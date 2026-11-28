@@ -4,9 +4,13 @@
 
 ## 当前发布
 
-[v0.1.3 已发布](https://github.com/z19910928-afk/neural-network-ai-creation/releases/tag/v0.1.3)，发布时间为北京时间 2026-10-21 21:20:16（UTC 13:20:16），安装包源码为 `2ccec26c22ca68dc182533ddb0fa4c79f8d4d965`。本版更新写作总管常驻对话、任务卡步骤与成果预览、灵感确认保存、回复未送达时的手动重试，以及历史规划保护，详见[更新说明](releases/v0.1.3.md)。
+[v0.1.4](https://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.4) 于 2026-11-28 发布。本版在 `v0.1.3` 基础上纳入七类全书一致性检查与发表门禁、提示词工坊、预算续写引擎超冲分类与软目标提示，以及本地服务绑定安全加固，并补齐了桌面端打包静态资源与模块清单，详见[更新说明](releases/v0.1.4.md)。
 
-同一源码的[完整产品检查](https://github.com/z19910928-afk/neural-network-ai-creation/actions/runs/39600478273)共 36 个步骤全部成功。[正式标签发布运行](https://github.com/z19910928-afk/neural-network-ai-creation/actions/runs/39600478386)已在三个原生环境完成构建和验收，发布页共提供 9 个资产：3 个安装程序、3 个备用 ZIP 和 3 份 SHA256 校验文件。
+发布流程由 GitHub Actions `墨屿桌面安装包` 在三个原生平台完成构建、内置服务测试、真实窗口与安装检查，并逐一核对 6 个安装文件与 3 份 `SHA256SUMS-*.txt` 后自动创建 Release。工程验收未调用真实远程模型，不代表真实文学质量评测通过，也不解除“仅限单人本机技术预览、非多租户/非公网服务”的限制。
+
+历史版本 [v0.1.3](https://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.3) 保留下载，发布时间为北京时间 2026-10-21 21:20:16（UTC 13:20:16），安装包源码为 `2ccec26c22ca68dc182533ddb0fa4c79f8d4d965`。本版更新写作总管常驻对话、任务卡步骤与成果预览、灵感确认保存、回复未送达时的手动重试，以及历史规划保护，详见[更新说明](releases/v0.1.3.md)。
+
+同一源码的[完整产品检查](https://github.com/z19910928-afk/ai-creation/actions/runs/39600478273)共 36 个步骤全部成功。[正式标签发布运行](https://github.com/z19910928-afk/ai-creation/actions/runs/39600478386)已在三个原生环境完成构建和验收，发布页共提供 9 个资产：3 个安装程序、3 个备用 ZIP 和 3 份 SHA256 校验文件。
 
 | 正式构建平台 | 包内后台 | 真实窗口 | 安装后运行 |
 | --- | --- | --- | --- |
@@ -40,9 +44,9 @@ Windows 另通过默认卸载后保留应用数据的检查，卸载前后样本
 
 | 电脑 | 安装文件 | 备用压缩包 |
 | --- | --- | --- |
-| Mac，Apple 芯片 | `Moyu-0.1.3-mac-arm64.dmg` | `Moyu-0.1.3-mac-arm64.zip` |
-| Mac，Intel 芯片 | `Moyu-0.1.3-mac-x64.dmg` | `Moyu-0.1.3-mac-x64.zip` |
-| Windows，64 位 Intel 或 AMD | `Moyu-0.1.3-win-x64.exe` | `Moyu-0.1.3-win-x64.zip` |
+| Mac，Apple 芯片 | `Moyu-0.1.4-mac-arm64.dmg` | `Moyu-0.1.4-mac-arm64.zip` |
+| Mac，Intel 芯片 | `Moyu-0.1.4-mac-x64.dmg` | `Moyu-0.1.4-mac-x64.zip` |
+| Windows，64 位 Intel 或 AMD | `Moyu-0.1.4-win-x64.exe` | `Moyu-0.1.4-win-x64.zip` |
 
 Mac 需要 macOS 15 或更新版本，可在左上角苹果菜单的“关于本机”查看系统版本和芯片名称。打开 DMG 后将“墨屿”拖入“应用程序”；Windows 打开 EXE，按安装窗口完成安装。Windows 安装包可选择安装目录，默认只为当前用户安装。
 

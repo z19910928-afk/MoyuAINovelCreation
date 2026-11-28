@@ -21,6 +21,10 @@ static_files = (
     "agent-settings.css",
     "model-picker.js",
     "model-picker.css",
+    "consistency-panel.js",
+    "consistency-panel.css",
+    "prompt-workshop.js",
+    "prompt-workshop.css",
 )
 schema_files = ("docs/schema-v1.sql", "docs/schema-v1.1-migration.sql")
 datas = []
@@ -35,7 +39,13 @@ for name in schema_files:
         raise RuntimeError("A required desktop resource is missing or unsafe")
     datas.append((str(source), str(Path(name).parent)))
 datas += copy_metadata("langgraph", recursive=True)
-hiddenimports = ["backend.server"]
+hiddenimports = [
+    "backend.server",
+    "backend.moyu_consistency",
+    "backend.moyu_continuation",
+    "backend.moyu_extract",
+    "backend.moyu_prompt_templates",
+]
 for package in ("langgraph", "langgraph_sdk", "langchain_core", "pydantic", "pydantic_core"):
     hiddenimports += collect_submodules(package)
 

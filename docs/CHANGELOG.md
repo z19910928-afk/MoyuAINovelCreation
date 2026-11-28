@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-11-28 · 墨屿 v0.1.4 桌面安装包发布
+
+- 补齐 `desktop/backend.spec` 与 `tests/desktop_backend_fixtures.py` 中 `v0.1.3` 之后新增的前端资源（`consistency-panel.{js,css}`、`prompt-workshop.{js,css}`）与后端模块（`moyu_consistency`、`moyu_continuation`、`moyu_extract`、`moyu_prompt_templates`），确保三平台打包内含一致。
+- 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.4`，新增 [v0.1.4 发布说明](releases/v0.1.4.md)，并更新 `README.md` 与 `docs/desktop-packaging.md` 的安装入口。
+- 本次发布仍保持单人本机技术预览范围（无账号权限、非公网多租户）；`Q1` 3000 字续写基准仍为 `7/9 = 77.8%`（未达 80% 线），未修改 22 个核心清单文件的当前字节。
+
 ## 2026-11-05 · 重验 server / consistency / extract 当前字节
 
 - `tests/server_bind_fixtures.py` 4 tests、`tests/ai_contract_fixtures.py` AI contract、`tests/context_http_fixtures.py` `passed=True`（3 个规模档、workflow 3/3）全部通过；`backend/server.py` 8198 行 / `f74c885f…`。

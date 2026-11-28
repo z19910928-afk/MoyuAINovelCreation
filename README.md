@@ -93,11 +93,11 @@ curl 'http://127.0.0.1:4173/api/consistency?min_severity=high'
 
 | 电脑 | 安装下载 | 版本 |
 | --- | --- | --- |
-| Mac · Apple 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/neural-network-ai-creation/releases/download/v0.1.3/Moyu-0.1.3-mac-arm64.dmg) | v0.1.3 |
-| Mac · Intel 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/neural-network-ai-creation/releases/download/v0.1.3/Moyu-0.1.3-mac-x64.dmg) | v0.1.3 |
-| Windows · 64 位 | [下载 EXE 安装程序](https://github.com/z19910928-afk/neural-network-ai-creation/releases/download/v0.1.3/Moyu-0.1.3-win-x64.exe) | v0.1.3 |
+| Mac · Apple 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.4/Moyu-0.1.4-mac-arm64.dmg) | v0.1.4 |
+| Mac · Intel 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.4/Moyu-0.1.4-mac-x64.dmg) | v0.1.4 |
+| Windows · 64 位 | [下载 EXE 安装程序](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.4/Moyu-0.1.4-win-x64.exe) | v0.1.4 |
 
-> v0.1.3 已完成三个平台的原生构建与安装验证，包含写作总管常驻对话、任务卡步骤与成果预览、灵感确认保存、回复未送达时的手动重试，以及历史规划保护。备用 ZIP 和 `SHA256SUMS-*.txt` 校验文件见 [v0.1.3 发布页](https://github.com/z19910928-afk/neural-network-ai-creation/releases/tag/v0.1.3)。Mac 需要 macOS 15 或更新版本；首次打开提示及安装方法见[桌面安装说明](docs/desktop-packaging.md)。
+> v0.1.4 将七类全书一致性检查、提示词工坊、预算续写超冲识别与软目标提示纳入桌面安装包，并补齐了桌面静态资源与后端模块打包清单；备用 ZIP 和 `SHA256SUMS-*.txt` 校验文件见 [v0.1.4 发布页](https://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.4)。Mac 需要 macOS 15 或更新版本；首次打开提示及安装方法见[桌面安装说明](docs/desktop-packaging.md)。
 
 ### 从源码运行
 

@@ -37,6 +37,8 @@ STATIC_FILES = (
     "knowledge-workspace.js", "writing-inbox.js", "knowledge-workspace.css",
     "editor-preferences.css", "agent-chat.js", "agent-chat.css", "agent-settings.js",
     "agent-settings.css", "model-picker.js", "model-picker.css",
+    "consistency-panel.js", "consistency-panel.css",
+    "prompt-workshop.js", "prompt-workshop.css",
 )
 BODY = "Desktop fixture manuscript. A door opens in the rain."
 
