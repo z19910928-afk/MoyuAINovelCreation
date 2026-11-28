@@ -502,10 +502,9 @@ async function main() {
 
   await test('clipboard-write-from-user-gesture', async () => {
     currentStep = 'activate-native-desktop-window';
-    // 冒烟模式在 ready-to-show 时不显示窗口（desktop/main.cjs:176），本用例是窗口第一次 show，
-    // 因此 macOS 的协作式激活会丢掉单次 app.focus({steal:true})：窗口 visible=true、isFocused=false。
-    // 这里叠加三条独立原生路径（激活策略/dock、窗口层级 moveTop、按 PID 置前），断言仍要求
-    // isFocused() 为真，不放宽、不 skip。
+    // 冒烟模式在 ready-to-show 时不显示窗口（desktop/main.cjs:176），本用例是窗口第一次 show。
+    // 先按干净的原生激活顺序请求一次聚焦，再通过只读状态轮询留给 macOS WindowServer 异步落焦时间；
+    // 仅当长时间仍未落焦时才低频升级触发前置与置顶，断言仍要求 isFocused() 为真，不放宽、不 skip。
     const frontmostByPid = () => new Promise(resolve => {
       if (process.platform !== 'darwin') { resolve({skipped: true}); return; }
       const pid = application?.process?.()?.pid;
@@ -516,36 +515,55 @@ async function main() {
         {pid, error: String(error.code ?? error.message ?? ''), stderr: String(stderr || '').trim().slice(0, 160)} :
         {pid, ok: true}));
     });
-    const activate = () => application.evaluate(async ({app, BrowserWindow}) => {
+    const readFocusState = () => application.evaluate(({app, BrowserWindow}) => {
       const window = BrowserWindow.getAllWindows()[0];
-      if (process.platform === 'darwin') {
-        // 无 bundle 的开发态启动可能不是 regular 策略，先纠正再抢占前台。
-        try { app.setActivationPolicy?.('regular'); } catch {}
-        try { await app.dock?.show(); } catch {}
-      }
-      if (window.isMinimized()) window.restore();
-      if (!window.isVisible()) window.show();
-      // 短暂置顶把窗口提到前台层级，随后恢复原状态，避免改变产品窗口语义。
-      const wasAlwaysOnTop = window.isAlwaysOnTop();
-      if (!wasAlwaysOnTop) window.setAlwaysOnTop(true, 'floating');
-      window.moveTop();
-      window.focus();
-      if (process.platform === 'darwin') app.focus({steal: true});
-      if (!wasAlwaysOnTop) window.setAlwaysOnTop(false);
       return {window_focused: window.isFocused(), window_visible: window.isVisible(),
         window_minimized: window.isMinimized(), application_active: app.isActive?.() ?? null,
         application_hidden: app.isHidden?.() ?? null,
-        activation_policy: app.getActivationPolicy?.() ?? null,
-        always_on_top_used: !wasAlwaysOnTop};
+        activation_policy: app.getActivationPolicy?.() ?? null};
     });
-    let activation = null;
+    const requestFocus = ({useAlwaysOnTop = false} = {}) => application.evaluate(
+      async ({app, BrowserWindow}, {alwaysOnTop}) => {
+        const window = BrowserWindow.getAllWindows()[0];
+        if (process.platform === 'darwin') {
+          try { app.setActivationPolicy?.('regular'); } catch {}
+          try { await app.dock?.show(); } catch {}
+          app.focus({steal: true});
+        }
+        if (window.isMinimized()) window.restore();
+        if (!window.isVisible()) window.show();
+        const wasAlwaysOnTop = window.isAlwaysOnTop();
+        const didAlwaysOnTop = alwaysOnTop && !wasAlwaysOnTop;
+        if (didAlwaysOnTop) {
+          window.setAlwaysOnTop(true, 'floating');
+          window.moveTop();
+          window.setAlwaysOnTop(false);
+        }
+        window.focus();
+        if (process.platform === 'darwin') app.focus({steal: true});
+        return {window_focused: window.isFocused(), window_visible: window.isVisible(),
+          window_minimized: window.isMinimized(), application_active: app.isActive?.() ?? null,
+          application_hidden: app.isHidden?.() ?? null,
+          activation_policy: app.getActivationPolicy?.() ?? null,
+          always_on_top_used: didAlwaysOnTop};
+      },
+      {alwaysOnTop: useAlwaysOnTop},
+    );
+    let activation = await requestFocus({useAlwaysOnTop: false});
     let activationAttempts = 0;
     let nativeActivation = null;
     try {
       await until(async () => {
+        if (activation.window_focused) return true;
         activationAttempts += 1;
-        nativeActivation = await frontmostByPid();
-        activation = await activate();
+        if (activationAttempts === 20) {
+          activation = await requestFocus({useAlwaysOnTop: false});
+        } else if (activationAttempts === 45 || activationAttempts === 75) {
+          nativeActivation = await frontmostByPid();
+          activation = await requestFocus({useAlwaysOnTop: true});
+        } else {
+          activation = {...activation, ...(await readFocusState())};
+        }
         return activation.window_focused;
       }, 'NATIVE_WINDOW_FOCUS', 10000);
     } catch (error) {
