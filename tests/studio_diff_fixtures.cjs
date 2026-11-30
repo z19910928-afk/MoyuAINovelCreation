@@ -1011,4 +1011,193 @@ for (const fnName of [
 }
 assert.equal(typeof maSandbox.globalThis.MoyuStudioMultiAgent.computePipelineSteps, 'function', 'Missing export MoyuStudioMultiAgent.computePipelineSteps');
 
-console.log('studio full fixtures: ok (28 cases)');
+// 辅助加载器：抽取 author-workspace.js 中独立 IIFE 引擎
+function loadEngine(name, extraGlobals = {}) {
+  const start = fullSource.indexOf(`const ${name}=(()=>{`);
+  const endTag = `globalThis.${name}=${name};`;
+  const end = fullSource.indexOf(endTag);
+  assert.ok(start >= 0 && end > start, `${name} block missing in frontend/author-workspace.js`);
+  const store = new Map();
+  const localStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: k => { store.delete(k); },
+  };
+  const sb = {
+    globalThis: {},
+    localStorage,
+    requestedProject: 'unit-proj-1',
+    TextEncoder,
+    Uint8Array,
+    Uint32Array,
+    DataView,
+    ...extraGlobals,
+  };
+  vm.runInNewContext(fullSource.slice(start, end + endTag.length), sb);
+  return {api: sb.globalThis[name], sandbox: sb};
+}
+
+// 29. MoyuStudioTypesetter：一键中文小说排版（段首两格缩进、空行清理、弯引号、省略号与分隔线跳过）
+const {api: typesetter} = loadEngine('MoyuStudioTypesetter');
+const messyBody = '  林深推开门，低声说"你终于来了..."   \n\n\n\n> 引用段落不缩进\n***\n\t窗外风雨--大作。  \n\n';
+const formattedBody = typesetter.formatNovelBody(messyBody);
+assert.equal(
+  formattedBody,
+  '\u3000\u3000林深推开门，低声说“你终于来了……”\n\n> 引用段落不缩进\n***\n\u3000\u3000窗外风雨——大作。',
+);
+
+// 30. MoyuStudioTypesetter：单章目标字数边界钳制与读写持久化
+assert.equal(typesetter.getChapterGoal('p-goal'), 3000);
+assert.equal(typesetter.setChapterGoal(4500, 'p-goal'), 4500);
+assert.equal(typesetter.getChapterGoal('p-goal'), 4500);
+assert.equal(typesetter.setChapterGoal(50, 'p-goal'), 300);
+assert.equal(typesetter.setChapterGoal(999999, 'p-goal'), 50000);
+
+// 31. MoyuStudioPublisher：网文平台纯享投稿正文（去 Markdown 标记、段首全角两格缩进、净字数）
+const {api: publisher} = loadEngine('MoyuStudioPublisher');
+const platformRes = publisher.toPlatformPlainText({
+  title: '第一章 雨夜来客',
+  body: '# 标题\n\n**林深**推开铁门。\n\n> 雨水砸在铁皮上。\n\n***\n\n无人应答。',
+}, {includeTitle: true, indent: true});
+assert.ok(platformRes.text.startsWith('第一章 雨夜来客\n\n\u3000\u3000标题'));
+assert.ok(!platformRes.text.includes('**'));
+assert.ok(platformRes.text.includes('\u3000\u3000林深推开铁门。'));
+assert.ok(platformRes.text.includes('* * *'));
+assert.equal(platformRes.paragraphCount, 5);
+assert.ok(platformRes.netChars > 10);
+
+// 32. MoyuStudioPublisher：纯前端 TXT / DOCX / 分章 ZIP 生成（校验合法 ZIP 头 PK\x03\x04）
+const fullTxt = publisher.buildFullTxt({title: '雾港迷案', summary: '雨夜悬疑长篇'}, [
+  {title: '第一章 雾港', body: '钟声响起。'},
+  {title: '第二章 暗巷', body: '脚步声逼近。'},
+]);
+assert.ok(fullTxt.includes('《雾港迷案》') && fullTxt.includes('\u3000\u3000钟声响起。'));
+const docxBytes = publisher.buildClientDocxBytes({title: '雾港迷案', summary: '简介'}, [{title: '第一章', body: '雾气弥漫。'}]);
+assert.equal(docxBytes[0], 0x50);
+assert.equal(docxBytes[1], 0x4b);
+assert.equal(docxBytes[2], 0x03);
+assert.equal(docxBytes[3], 0x04);
+assert.ok(Buffer.from(docxBytes).toString('utf8').includes('word/document.xml'));
+const zipBytes = publisher.buildClientChapterZipBytes({title: '雾港迷案'}, [{title: '第一章 雾港', body: '雾气弥漫。'}]);
+assert.equal(zipBytes[0], 0x50);
+assert.equal(zipBytes[1], 0x4b);
+assert.ok(Buffer.from(zipBytes).toString('utf8').includes('000_目录清单.txt'));
+
+// 33. MoyuStudioSensitiveCheck：内置敏感词与作者自定义关注词双层检出与位置准确
+const {api: sensitive} = loadEngine('MoyuStudioSensitiveCheck');
+const customSaved = sensitive.saveCustomWords(['旧禁词', '旧禁词', '口癖词'], 'p-sens');
+assert.deepEqual(Array.from(customSaved), ['旧禁词', '口癖词']);
+const sensHits = sensitive.scanText('正文正常内容，这里出现加微信号和旧禁词两处。', customSaved);
+assert.equal(sensHits.length, 2);
+assert.equal(sensHits[0].word, '加微信号');
+assert.equal(sensHits[1].word, '旧禁词');
+assert.equal(sensHits[1].level, 'custom');
+
+// 34. MoyuStudioNameGen：六大题材确定性起名器（去重、数量准确、同种子可复现）
+const {api: nameGen} = loadEngine('MoyuStudioNameGen');
+assert.equal(Object.keys(nameGen.BANKS).length, 6);
+const namesA = nameGen.generate('modern_male', 12, 20261130);
+const namesB = nameGen.generate('modern_male', 12, 20261130);
+assert.equal(namesA.length, 12);
+assert.deepEqual(Array.from(namesA), Array.from(namesB));
+const sectNames = nameGen.generate('sect_skill', 8, 99);
+assert.equal(sectNames.length, 8);
+assert.equal(new Set(sectNames).size, 8);
+
+// 35. MoyuStudioRecycleCache：回收站本地缓存增删
+const {api: recycleCache} = loadEngine('MoyuStudioRecycleCache', {MoyuStudioTypesetter: typesetter});
+recycleCache.rememberChapter({id: 'ch-del-1', title: '废稿章', body: '正文内容'});
+recycleCache.rememberRecord({id: 'rec-del-1', type: '人物', name: '旧角色'});
+assert.equal(recycleCache.read().chapters.length, 1);
+assert.equal(recycleCache.read().records.length, 1);
+recycleCache.forgetChapter('ch-del-1');
+recycleCache.forgetRecord('rec-del-1');
+assert.equal(recycleCache.read().chapters.length, 0);
+assert.equal(recycleCache.read().records.length, 0);
+
+// 36. MoyuStudioVoiceProfile：代表作样本句长/段长/对话占比分析
+const {api: voice} = loadEngine('MoyuStudioVoiceProfile');
+const sampleStats = voice.analyzeStyleSample('“别回头。”林深压低声音。\n\n铁门缓缓合拢。“钥匙在谁手里？”他问。');
+assert.ok(sampleStats.chars > 20);
+assert.ok(sampleStats.avgSentenceLen > 0 && sampleStats.avgSentenceLen <= 20);
+assert.ok(sampleStats.dialogueRatio >= 30);
+assert.ok(sampleStats.tags.length >= 2);
+
+// 37. MoyuStudioVoiceProfile：24 条去 AI 味套话黑名单扫描与自定义禁用词
+const savedVoice = voice.saveProfile({
+  sampleText: '雨砸在青石上，他没回头，只把火柴划亮。',
+  antiAiEnabled: true,
+  customBanned: ['微微一笑'],
+  styleNote: '克制冷峻，少用心理总结',
+});
+const clicheRes = voice.scanCliches('他嘴角勾起一抹弧度，眼神微眯，空气仿佛凝固，最后微微一笑。', savedVoice);
+assert.equal(clicheRes.total, 4);
+assert.ok(clicheRes.hits.some(h => h.phrase === '嘴角勾起一抹'));
+assert.ok(clicheRes.hits.some(h => h.phrase === '微微一笑'));
+
+// 38. MoyuStudioVoiceProfile：文风锚定指令自动生成与长度上限校验
+const directive = voice.buildStyleDirective(savedVoice);
+assert.ok(directive.includes('【个人文风样本锚定】'));
+assert.ok(directive.includes('【去AI味禁词】'));
+assert.ok(directive.includes('【笔法铁律】'));
+assert.ok(directive.length <= 650);
+
+// 39. MoyuStudioBatchRunner：多章连写队列创建、单章状态流转与进度汇总
+const {api: batchRunner} = loadEngine('MoyuStudioBatchRunner');
+let q = batchRunner.createQueue([
+  {id: 'b1', title: '第1章'},
+  {id: 'b2', title: '第2章'},
+  {id: 'b3', title: '第3章'},
+]);
+assert.equal(q.items.length, 3);
+q = batchRunner.updateItem(q, 'b1', {status: 'done', writerChars: 2800, aiRunId: 'run-1'});
+q = batchRunner.updateItem(q, 'b2', {status: 'error', error: '超时'});
+const qSum = batchRunner.summarize(q);
+assert.equal(qSum.total, 3);
+assert.equal(qSum.done, 1);
+assert.equal(qSum.failed, 1);
+assert.equal(qSum.pending, 1);
+assert.equal(qSum.totalWords, 2800);
+
+// 40. MoyuStudioBatchExtract：从章节正文自动提炼人物/地点/物品并排除停用词与已入库设定
+const {api: batchExtract} = loadEngine('MoyuStudioBatchExtract');
+const batchExtracted = batchExtract.extractCandidatesFromChapters([
+  {
+    title: '第一章 雾港',
+    body: '沈清晏低声道：“东西在《海图残卷》里。”\n他们走进青石码头，周船长问道：“今晚开船吗？”\n沈清晏冷笑道：“当然。”\n林岚说道：“我早就入库了。”',
+  },
+], [{name: '林岚', aliases: []}]);
+assert.ok(batchExtracted.some(x => x.name === '沈清晏' && x.type === '人物' && x.count === 2));
+assert.ok(batchExtracted.some(x => x.name === '周船长' && x.type === '人物'));
+assert.ok(batchExtracted.some(x => x.name === '海图残卷' && x.type === '物品'));
+assert.ok(batchExtracted.some(x => x.name === '青石码头' && x.type === '地点'));
+assert.ok(!batchExtracted.some(x => x.name === '林岚'), 'Already existing record must be deduplicated');
+assert.ok(!batchExtracted.some(x => x.name === '他们'), 'Stopword pronouns must be excluded');
+
+// 41. MoyuStudioVolumeRecap：分卷前情滚动摘要汇总
+const {api: volRecap} = loadEngine('MoyuStudioVolumeRecap', {MoyuStudioTypesetter: typesetter});
+const digestRes = volRecap.buildVolumeDigest(
+  {id: 'vol-1', title: '第一卷 雾港暗潮', chapters: [{title: '第1章 起航'}]},
+  [
+    {id: 'c1', volume_id: 'vol-1', title: '第1章 起航', recap: '林深登上旧货轮并拿到红泥钥匙。', hook: '船舱底传来敲击声', body: '夜雨倾盆。'},
+    {id: 'c2', volume_id: 'vol-2', title: '第2章 他卷', recap: '另一卷内容', body: '不该混入第一卷'},
+  ],
+);
+assert.equal(digestRes.matchedCount, 1);
+assert.ok(digestRes.digest.includes('第一卷 雾港暗潮'));
+assert.ok(digestRes.digest.includes('林深登上旧货轮并拿到红泥钥匙'));
+assert.ok(!digestRes.digest.includes('另一卷内容'));
+
+// 42. MoyuStudioGlobalReplace：全书跨章查找替换预览与标题计数
+const {api: globalReplace} = loadEngine('MoyuStudioGlobalReplace');
+const repPreview = globalReplace.previewReplace([
+  {id: 'r1', title: '第一章 遇见沈旧名', body: '沈旧名看着怀表，沈旧名沉默了。'},
+  {id: 'r2', title: '第二章 雾夜', body: '没有命中。'},
+  {id: 'r3', title: '第三章 重逢', body: '远处的沈旧名挥了挥手。'},
+], '沈旧名', '沈清晏', {includeTitles: true});
+assert.equal(repPreview.matches.length, 2);
+assert.equal(repPreview.totalReplacements, 4);
+assert.equal(repPreview.matches[0].count, 3);
+assert.equal(repPreview.matches[1].count, 1);
+
+console.log('studio full fixtures: ok (42 cases)');

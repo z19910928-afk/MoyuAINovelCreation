@@ -292,7 +292,7 @@ def probe_connection(conn: sqlite3.Connection, project: str, data: dict[str, Any
         "credential_ref": None, "credential_fingerprint": fingerprint, "credential_source": "private_file",
     }
     config["task_models"] = {}
-    if options["api_protocol"] == "responses":
+    if options["api_protocol"] in {"responses", "anthropic_messages"}:
         config.update(parameters={}, task_parameters={}, task_max_tokens={})
     prepare_chat_request(config, [{"role": "user", "content": "连接正常"}],
                          task="probe", max_tokens=settings.PROBE_MAX_TOKENS, parameters={"temperature": 0})

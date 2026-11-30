@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2026-11-30 · 三阶段旗舰级全量升级（码字手感、回收站与投稿百宝箱、文风仿写与双版 PK、Anthropic 原生协议与百章长篇工具）
+
+- **后端零表结构扩展与原生 Anthropic 协议兼容**：新增 `backend/moyu_studio_ext.py`（通过根目录 `server.py` 与 `desktop/service_entry.py` 挂载，并纳入 `desktop/backend.spec` 隐藏导入，严格零新增 SQLite 表、零改动 22 个核心锁定文件），提供回收站聚合（`GET /api/studio/recycle-bin`）、章节目录调序（`POST /api/studio/chapters/reorder`）、标准 OOXML Word `.docx` 与分章纯享 TXT 压缩包导出（`POST /api/studio/export/{docx,txt-zip}`）、跨章原子查找替换（`POST /api/studio/replace-across-book`）以及遵循不可变账本契约的已归档废书彻底清理（`DELETE /api/studio/projects/{id}`，配合 `backend/moyu_workspace.py` 过滤 `project.purged` 事件）。同步升级 `backend/moyu_provider.py`、`backend/moyu_settings.py`、`backend/moyu_model_connections.py`、`frontend/model-picker.js` 与 `frontend/agent-settings.js` 支持原生 `anthropic_messages` 协议（含 `/v1/messages` JSON/SSE、`thinking` 块隔离及冻结请求往返一致）并将默认空闲/总超时放宽至 `90s / 300s` 以兼容深度思考模型。
+- **第一阶段（码字手感、回收站管书与连载投稿百宝箱）**：在 `frontend/author-workspace.js`、`frontend/editor-preferences.css` 与 `frontend/index.html`（静态版本升至 `v8`）新增 `MoyuStudioTypesetter`（一键中文小说排版段首两格缩进与弯引号规整、回车自动缩进、真全屏专注禅模式 + `Esc` 退出、打字机居中滚动、单章目标字数进度胶囊）、正文划词浮动 AI 菜单 `#studioSelectionMenu`（五感扩写/精简/强冲突/潜台词/去 AI 味/双版 PK/送总管，流式改写后直入红绿 Diff 采纳）、正文目录排序与软删除 + 统一回收站一键恢复章节/设定卡、书架筛选与已归档清理、顶栏与编辑器「快速导出」（免终稿门禁直接导出 `.txt` / `.docx` / 分章 `.zip`，内置后端+纯前端双保险）、「📋 投稿复制」以及「🛠 码字百宝箱」（敏感词预检定位、浏览器 TTS 听书校对、六大题材灵感起名器一键入库设定卡）。
+- **第二阶段（文风仿写、去 AI 味、双版 PK、流式吐字与首屏减负）**：新增 `MoyuStudioVoiceProfile`（支持粘贴至多 3,000 字代表作常驻文风样本并自动分析句长/段长/对话率，内置 24 条网文去 AI 味套话黑名单与套话扫描，自动注入执笔作家、大纲推进与划词润色）、`authorOpenABCompareModal` 同段/同章 A/B 双版本抽卡 PK、多智能体编辑部单轮实时流式吐字与长章轮次进度条、`#studioQuotaCard` 额度与 Token 统计 + 深度思考模型 `16,000` 一键调优按钮、总览页统一三步新手引导卡与左侧可折叠导航分组。
+- **第三阶段（百章长篇进阶工具）**：新增受控多章连写队列 `MoyuStudioBatchRunner`（2–5 章连续草稿生成、暂停/续跑/重试与逐章红绿采纳）、旧书/章节批量提炼人物/地点/物品设定卡 `MoyuStudioBatchExtract`（支持 0 费用本机极速提炼与 AI 深度提炼）、分卷前情滚动摘要 `MoyuStudioVolumeRecap` 以及全书跨章安全查找替换与人物设定卡联动改名 `MoyuStudioGlobalReplace`。
+- **全量自动化与真实浏览器验收**：新增 `tests/studio_ext_fixtures.py`（5/5）并扩展 `tests/studio_diff_fixtures.cjs` 至 42 项单元测试（42/42）；全部协议/模型设置/删章/布局/静态缓存/自动备份/桌面后端/导入归档生命周期回归测试全部通过，隔离环境真实 Chromium 在 `1440×900` 与 `1280×900`（`.topbar` 精确 `64px`、零横向溢出、`0` 控制台报错）及三套主题下完成三阶段全部 18 项端到端实测；22 个核心清单锁定文件零字节变动（`verify_manifest.py` 与 `current_bytes_fixtures.py` 通过）。
+
 ## 2026-11-30 · 全书节奏曲线诊断仪、人物出场热力矩阵与编辑部原位连写流水线
 
 - **全书节奏曲线诊断仪（纯本机 0 费用）**：在 `frontend/author-workspace.js` 与 `frontend/editor-preferences.css`（并在 `frontend/index.html` 同步静态资源版本至 `v7`）新增纯本机规则引擎 `MoyuStudioStoryAnalytics` 并在「故事结构」视图嵌入 `#studioStoryAnalytics` 诊断面板；基于章节字数、段数、中英文引号对话占比及动作/冲突词与短句节奏张力，实时绘制全书字数柱状与冲突张力双轨 SVG 图表，自动检出明显过短断档章、连续低张力平淡段、对话占比偏高及纯叙述偏高四类节奏预警，支持一键跳回原章或把改稿建议填入右侧写作总管草稿区（全程纯本机 0 费用诊断，绝不自动发送付费请求）。

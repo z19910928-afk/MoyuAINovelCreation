@@ -46,6 +46,7 @@ hiddenimports = [
     "backend.moyu_continuation",
     "backend.moyu_extract",
     "backend.moyu_prompt_templates",
+    "backend.moyu_studio_ext",
 ]
 for package in ("langgraph", "langgraph_sdk", "langchain_core", "pydantic", "pydantic_core"):
     hiddenimports += collect_submodules(package)

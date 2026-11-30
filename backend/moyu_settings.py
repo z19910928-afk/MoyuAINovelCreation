@@ -123,7 +123,7 @@ def _text(value: Any, name: str, length: int) -> str:
 
 def _connection_options(payload: dict[str, Any]) -> dict[str, Any]:
     api_protocol = payload.get("api_protocol", "chat_completions")
-    if not isinstance(api_protocol, str) or api_protocol not in {"chat_completions", "responses"}:
+    if not isinstance(api_protocol, str) or api_protocol not in {"chat_completions", "responses", "anthropic_messages"}:
         raise ValueError("模型接口协议无效。")
     token_parameter = payload.get("output_token_parameter", "max_tokens")
     if not isinstance(token_parameter, str) or token_parameter not in {"max_tokens", "max_completion_tokens"}:

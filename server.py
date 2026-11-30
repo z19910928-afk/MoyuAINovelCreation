@@ -9,6 +9,8 @@ from backend import server as service
 
 
 if __name__ == "__main__":
+    from backend import moyu_studio_ext
+    moyu_studio_ext.install(service)
     moyu_auto_backup.start_scheduler(os.environ.get("MOYU_DB") or service.DB_PATH)
     service.main()
 else:

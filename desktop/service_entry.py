@@ -64,6 +64,9 @@ def configure_environment():
 
 
 def make_handler(service, token):
+    from backend import moyu_studio_ext
+    moyu_studio_ext.install(service)
+
     class DesktopHandler(service.Handler):
         def log_message(self, fmt, *args):
             pass

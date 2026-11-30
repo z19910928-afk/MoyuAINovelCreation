@@ -44,7 +44,7 @@
     <select id="agentLibraryConnection"></select><p class="agent-library-empty" hidden>模型库暂无可用模型。</p></div>
    <fieldset class="agent-independent-fields"><legend>独立连接</legend><div class="agent-settings-grid">
     <label>服务商<select id="agentProvider">${providers.map(item=>`<option value="${item.id}" ${item.id===(independent.provider||'openai_compatible')?'selected':''}>${escape(item.label)}</option>`).join('')}</select></label>
-    <label>接入方式<select id="agentApiProtocol"><option value="chat_completions" ${independent.api_protocol!=='responses'?'selected':''}>通用兼容（Chat）</option><option value="responses" ${independent.api_protocol==='responses'?'selected':''}>Responses</option></select></label>
+    <label>接入方式<select id="agentApiProtocol"><option value="chat_completions" ${independent.api_protocol==='chat_completions'||!independent.api_protocol?'selected':''}>通用兼容（Chat）</option><option value="responses" ${independent.api_protocol==='responses'?'selected':''}>Responses</option><option value="anthropic_messages" ${independent.api_protocol==='anthropic_messages'?'selected':''}>Anthropic 原生（Messages）</option></select></label>
     <label class="agent-settings-wide">服务地址<input id="agentBaseUrl" type="url" maxlength="2048" autocomplete="off" spellcheck="false" value="${escape(independent.base_url||'')}" placeholder="https://example.com/v1"></label>
     <label class="agent-settings-wide">访问密钥<input id="agentApiKey" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false" placeholder="${independent.api_key_configured?'已保存，留空保留':'本机免密模型可留空'}"></label>
     <div class="moyu-model-field"><label for="agentModel">模型名称</label><div class="moyu-model-row"><div class="moyu-model-combobox">
@@ -119,14 +119,21 @@
    form.querySelector('.agent-library-empty').hidden=verified.length>0;
   }
   function updateProtocol(){
-   const responses=field('agentApiProtocol').value==='responses';
-   form.querySelector('.agent-chat-compatibility').hidden=responses;
+   const proto=field('agentApiProtocol').value;
+   const responses=proto==='responses';
+   const anthropic=proto==='anthropic_messages';
+   form.querySelector('.agent-chat-compatibility').hidden=responses||anthropic;
    field('agentMaxTokens').min=responses?'16':'1';
-   const thinking=field('agentThinking'),invalid=responses&&['enabled','disabled'].includes(thinking.value);
-   for(const option of thinking.options)if(['enabled','disabled'].includes(option.value))option.hidden=responses&&option.value!==thinking.value;
-   thinking.setCustomValidity(invalid?'Responses 不支持 DeepSeek 专用思考设置，请选择通用思考强度。':'');
+   const thinking=field('agentThinking');
+   const invalid=(responses&&['enabled','disabled'].includes(thinking.value))||(anthropic&&thinking.value!=='default');
+   for(const option of thinking.options){
+    if(anthropic)option.hidden=option.value!=='default'&&option.value!==thinking.value;
+    else if(['enabled','disabled'].includes(option.value))option.hidden=responses&&option.value!==thinking.value;
+    else option.hidden=false;
+   }
+   thinking.setCustomValidity(invalid?(anthropic?'Anthropic 原生接口请保持思考设置为“模型默认”。':'Responses 不支持 DeepSeek 专用思考设置，请选择通用思考强度。'):'');
    field('agentProtocolWarning').hidden=!invalid;
-   field('agentProtocolWarning').textContent=invalid?'当前 DeepSeek 专用思考设置不适用于 Responses，请调整后测试。':'';
+   field('agentProtocolWarning').textContent=invalid?(anthropic?'Anthropic 原生接口不支持自定义思考参数，请切回“模型默认”。':'当前 DeepSeek 专用思考设置不适用于 Responses，请调整后测试。'):'';
    const userAgent=field('agentUserAgent');
    userAgent.setCustomValidity(userAgent.value.length>256||/[^\x20-\x7e]/.test(userAgent.value)?
     '请求标识请使用 256 字以内的英文、数字或标点。':'');
@@ -171,7 +178,7 @@
    field('agentApiKey').placeholder='本机免密模型可留空';
    field('agentBaseUrl').value=provider.base_url;field('agentModel').value='';
    for(const id of ['agentCustomRequestPath','agentModelsPath','agentUserAgent'])field(id).value='';
-   field('agentApiProtocol').value='chat_completions';field('agentThinking').value='default';
+   field('agentApiProtocol').value=provider.id==='anthropic'?'anthropic_messages':'chat_completions';field('agentThinking').value='default';
    field('agentOutputTokenParameter').value='max_tokens';field('agentIncludeUsage').checked=false;
    invalidate();modelPicker.changed({reset:true});
   });

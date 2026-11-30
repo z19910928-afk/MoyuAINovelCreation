@@ -16,7 +16,7 @@
    const address = new URL(value);
    if (!['http:', 'https:'].includes(address.protocol) || address.username || address.password || address.search || address.hash) return '';
    let route = address.pathname.replace(/\/+$/, '');
-   route = route.replace(/\/(?:chat\/completions|responses|models)$/, '');
+   route = route.replace(/\/(?:chat\/completions|responses|messages|models)$/, '');
    return address.origin + route;
   } catch { return ''; }
  }
@@ -36,7 +36,7 @@
   if (!base || !requestPath(custom) || !requestPath(models)) return null;
   const origin = new URL(base).origin;
   return {
-   request:custom ? origin + custom : base + (body.api_protocol === 'responses' ? '/responses' : '/chat/completions'),
+   request:custom ? origin + custom : base + (body.api_protocol === 'responses' ? '/responses' : body.api_protocol === 'anthropic_messages' ? '/messages' : '/chat/completions'),
    models:models ? origin + models : base + '/models',
   };
  }

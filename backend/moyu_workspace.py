@@ -114,7 +114,11 @@ def project_rows(conn):
               WHERE n.project_id=p.id AND n.kind='chapter' AND NOT EXISTS
                 (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id=n.id)) characters
           FROM project p LEFT JOIN app_project_meta m ON m.project_id=p.id
-            LEFT JOIN app_workspace w ON w.project_id=p.id ORDER BY p.rowid
+            LEFT JOIN app_workspace w ON w.project_id=p.id
+          WHERE NOT EXISTS (
+            SELECT 1 FROM event_log e WHERE e.project_id=p.id AND e.event_type='project.purged'
+          )
+          ORDER BY p.rowid
         """)
     ]
 

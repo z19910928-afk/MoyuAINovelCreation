@@ -27,7 +27,7 @@ MAX_RESPONSE_BYTES = 2_000_000
 MAX_LINE_BYTES = 256_000
 MAX_JSON_DEPTH = 24
 FINISH_REASONS = {"stop", "length", "content_filter", "tool_calls", "function_call"}
-API_PROTOCOLS = {"chat_completions", "responses"}
+API_PROTOCOLS = {"chat_completions", "responses", "anthropic_messages"}
 TRANSPORT_DEFAULTS = {
     "provider": "openai_compatible", "custom_request_path": "", "models_path": "", "user_agent": "",
 }
@@ -273,7 +273,7 @@ def _api_protocol(config: Mapping[str, Any]) -> str:
         raise ProviderError("模型请求设置无效。", code="invalid_configuration")
     value = config.get("api_protocol", "chat_completions")
     if not isinstance(value, str) or value not in API_PROTOCOLS:
-        raise ProviderError("接口协议必须为 Chat Completions 或 Responses。",
+        raise ProviderError("接口协议必须为 Chat Completions、Responses 或 Anthropic Messages。",
                             code="invalid_configuration")
     return value
 
@@ -282,6 +282,26 @@ def request_messages(payload: Mapping[str, Any],
                      api_protocol: str = "chat_completions") -> list[dict[str, str]]:
     """Read an explicitly chosen protocol's unchanged text-message list."""
     protocol = _api_protocol({"api_protocol": api_protocol})
+    if protocol == "anthropic_messages":
+        if not isinstance(payload, Mapping) or "input" in payload:
+            raise ProviderError("模型请求的消息字段与接口协议冲突。", code="invalid_request")
+        raw_messages = payload.get("messages")
+        if not isinstance(raw_messages, list) or not 1 <= len(raw_messages) <= 100:
+            raise ProviderError("模型请求缺少有效消息列表。", code="invalid_request")
+        reconstructed: list[dict[str, str]] = []
+        if "system" in payload:
+            system_text = payload["system"]
+            if not isinstance(system_text, str) or not system_text:
+                raise ProviderError("Anthropic 系统提示词必须为非空文字。", code="invalid_request")
+            reconstructed.append({"role": "system", "content": system_text})
+        for message in raw_messages:
+            if (not isinstance(message, dict)
+                    or message.get("role") not in {"user", "assistant"}
+                    or not isinstance(message.get("content"), str)
+                    or set(message) - {"role", "content"}):
+                raise ProviderError("模型请求必须保留有效的角色和文字消息。", code="invalid_request")
+            reconstructed.append(message)
+        return reconstructed
     key, other = ("input", "messages") if protocol == "responses" else ("messages", "input")
     if not isinstance(payload, Mapping) or other in payload:
         raise ProviderError("模型请求的消息字段与接口协议冲突。",
@@ -358,7 +378,7 @@ def _endpoint(base_url: str, resource: str = "chat/completions", *,
         raise ProviderError("模型服务端口无效。", code="invalid_configuration") from None
     path = parsed.path.rstrip("/")
     # A copied endpoint identifies the API base; protocol is chosen explicitly.
-    for suffix in ("/chat/completions", "/responses", "/models"):
+    for suffix in ("/chat/completions", "/responses", "/messages", "/models"):
         if path.endswith(suffix):
             path = path[:-len(suffix)]
             break
@@ -369,7 +389,8 @@ def _endpoint(base_url: str, resource: str = "chat/completions", *,
 def _transport_endpoint(config: Mapping[str, Any], *, models: bool = False) -> dict[str, Any]:
     options = transport_options(config)
     protocol = _api_protocol(config)
-    resource = "models" if models else "responses" if protocol == "responses" else "chat/completions"
+    resource = ("models" if models else "responses" if protocol == "responses"
+                else "messages" if protocol == "anthropic_messages" else "chat/completions")
     endpoint, host, port, path = _endpoint(
         config.get("base_url", ""), resource,
         custom_path=options["models_path" if models else "custom_request_path"])
@@ -411,7 +432,11 @@ def list_models(config: Mapping[str, Any]) -> dict[str, Any]:
     timeout = _finite_number(config.get("connect_timeout", 10), "连接超时", 0.1, 90)
     total_timeout = _finite_number(config.get("total_timeout", 30), "总超时", 0.1, 90)
     headers = {"Accept": "application/json", "User-Agent": transport["user_agent"]}
-    if secret:
+    if _api_protocol(config) == "anthropic_messages":
+        headers["anthropic-version"] = "2023-06-01"
+        if secret:
+            headers["x-api-key"] = secret
+    elif secret:
         headers["Authorization"] = "Bearer " + secret
     try:
         context = ssl.create_default_context() if endpoint.startswith("https:") else None
@@ -575,6 +600,9 @@ def prepare_chat_request(
         if protocol == "responses" and "name" in message:
             raise ProviderError("Responses 接口不支持消息名称，请移除消息中的 name 字段。",
                                 code="invalid_request")
+        if protocol == "anthropic_messages" and "name" in message:
+            raise ProviderError("Anthropic 接口不支持消息名称，请移除消息中的 name 字段。",
+                                code="invalid_request")
     if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= 128_000:
         raise ProviderError("生成长度必须为 1 至 128000 的整数。", code="invalid_request")
     if protocol == "responses" and max_tokens < 16:
@@ -650,6 +678,29 @@ def prepare_chat_request(
             transmitted["reasoning"] = {"effort": effective["reasoning_effort"]}
         payload = {"model": model, "input": messages, token_parameter: max_tokens,
                    **transmitted, "stream": stream, "store": False}
+    elif protocol == "anthropic_messages":
+        unsupported = set(effective) & {
+            "presence_penalty", "frequency_penalty", "seed", "stop", "thinking", "reasoning_effort",
+        }
+        if unsupported:
+            names = "、".join(sorted(unsupported))
+            raise ProviderError(
+                f"Anthropic 原生接口不支持这些参数：{names}。请在用途设置中移除后重新测试。",
+                code="invalid_request")
+        token_parameter = "max_tokens"
+        transmitted = dict(effective)
+        system_text = None
+        chat_messages = list(messages)
+        if chat_messages and chat_messages[0]["role"] in {"system", "developer"}:
+            system_text = chat_messages[0]["content"]
+            chat_messages = chat_messages[1:]
+        if not chat_messages or any(item["role"] not in {"user", "assistant"} for item in chat_messages):
+            raise ProviderError("Anthropic 原生接口仅支持首条系统提示与用户/助手对话消息。",
+                                code="invalid_request")
+        payload = {"model": model, "max_tokens": max_tokens, "messages": chat_messages,
+                   **transmitted, "stream": stream}
+        if system_text:
+            payload["system"] = system_text
     else:
         transmitted = effective
         payload = {"model": model, "messages": messages, token_parameter: max_tokens,
@@ -663,7 +714,7 @@ def prepare_chat_request(
     if response_format == "json":
         if protocol == "responses":
             payload["text"] = {"format": {"type": "json_object"}}
-        else:
+        elif protocol == "chat_completions":
             payload["response_format"] = {"type": "json_object"}
     body = _encoded(payload)
     if len(body) > MAX_REQUEST_BYTES:
@@ -1536,6 +1587,143 @@ class _ResponsesAccumulator(_Accumulator):
         return result
 
 
+class _AnthropicAccumulator(_Accumulator):
+    """Parse native Anthropic /v1/messages JSON and SSE streams safely."""
+
+    api_protocol = "anthropic_messages"
+    _STOP_MAP = {
+        "end_turn": "stop",
+        "stop_sequence": "stop",
+        "max_tokens": "length",
+        "tool_use": "tool_calls",
+        "refusal": "content_filter",
+    }
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._input_tokens: int | None = None
+        self._output_tokens: int | None = None
+
+    def _observe_anthropic_usage(self, raw: Any) -> None:
+        if not isinstance(raw, dict):
+            return
+        if "input_tokens" in raw and isinstance(raw["input_tokens"], int) and not isinstance(raw["input_tokens"], bool) and raw["input_tokens"] >= 0:
+            self._input_tokens = raw["input_tokens"]
+        if "output_tokens" in raw and isinstance(raw["output_tokens"], int) and not isinstance(raw["output_tokens"], bool) and raw["output_tokens"] >= 0:
+            self._output_tokens = raw["output_tokens"]
+        mapped: dict[str, int] = {}
+        if self._input_tokens is not None:
+            mapped["prompt_tokens"] = self._input_tokens
+        if self._output_tokens is not None:
+            mapped["completion_tokens"] = self._output_tokens
+        if self._input_tokens is not None and self._output_tokens is not None:
+            mapped["total_tokens"] = self._input_tokens + self._output_tokens
+        if mapped:
+            self.observe_usage(mapped)
+
+    def _observe_stop_reason(self, reason: Any) -> None:
+        if reason is None or reason == "":
+            return
+        if not isinstance(reason, str):
+            raise ProviderError("Anthropic 返回了无效结束原因。", code="invalid_response")
+        mapped = self._STOP_MAP.get(reason)
+        if mapped is None:
+            raise ProviderError("Anthropic 返回了未知结束原因。", code="invalid_response")
+        if reason == "refusal":
+            self.refused = True
+        self.finish_reason = mapped
+
+    def payload(self, data: Any, *, sse: bool, event: str = "message",
+                provider_id: str = "") -> None:
+        if not isinstance(data, dict):
+            raise ProviderError("Anthropic 回复格式无效。", code="invalid_response")
+        self.events_observed += 1
+        if len(self.protocol_events) < 20:
+            self.protocol_events.append({
+                "event": _redact(event, self.secret)[:80],
+                "shape": _protocol_shape(data, self.secret),
+            })
+        if not sse:
+            if data.get("type") == "error":
+                raise ProviderError("Anthropic 服务返回错误响应。", code="provider_http_error")
+            model = _returned_model(data)
+            if model is not None:
+                self.returned_model = _redact(model, self.secret)
+            if isinstance(data.get("id"), str) and data["id"]:
+                self.provider_id = _redact(data["id"], self.secret)[:512]
+            self._observe_anthropic_usage(data.get("usage"))
+            self._observe_stop_reason(data.get("stop_reason"))
+            blocks = data.get("content")
+            if not isinstance(blocks, list):
+                raise ProviderError("Anthropic 回复缺少 content 列表。", code="invalid_response")
+            for block in blocks:
+                if not isinstance(block, dict):
+                    continue
+                btype = block.get("type")
+                if btype == "text" and isinstance(block.get("text"), str):
+                    self.feed(block["text"], event=event, provider_id=provider_id or self.provider_id)
+                elif btype in {"thinking", "redacted_thinking"}:
+                    self.reasoning_field_events += 1
+                    thinking_val = block.get("thinking")
+                    if isinstance(thinking_val, str):
+                        self.reasoning_characters += len(thinking_val)
+                        self.reasoning_nonempty_events += bool(thinking_val.strip())
+            return
+
+        kind = data.get("type") or event
+        if kind == "error":
+            raise ProviderError("Anthropic 流式回复返回错误事件。", code="provider_stream_error")
+        if kind == "message_start":
+            msg = data.get("message")
+            if isinstance(msg, dict):
+                model = _returned_model(msg)
+                if model is not None:
+                    self.returned_model = _redact(model, self.secret)
+                if isinstance(msg.get("id"), str) and msg["id"]:
+                    self.provider_id = _redact(msg["id"], self.secret)[:512]
+                self._observe_anthropic_usage(msg.get("usage"))
+            return
+        if kind == "content_block_start":
+            block = data.get("content_block")
+            if isinstance(block, dict):
+                btype = block.get("type")
+                if btype == "text" and isinstance(block.get("text"), str) and block["text"]:
+                    self.feed(block["text"], event=kind, provider_id=provider_id or self.provider_id)
+                elif btype in {"thinking", "redacted_thinking"}:
+                    self.reasoning_field_events += 1
+            return
+        if kind == "content_block_delta":
+            delta = data.get("delta")
+            if isinstance(delta, dict):
+                dtype = delta.get("type")
+                if dtype == "text_delta" and isinstance(delta.get("text"), str) and delta["text"]:
+                    self.feed(delta["text"], event=kind, provider_id=provider_id or self.provider_id)
+                elif dtype == "thinking_delta":
+                    self.reasoning_field_events += 1
+                    piece = delta.get("thinking")
+                    if isinstance(piece, str):
+                        self.reasoning_characters += len(piece)
+                        self.reasoning_nonempty_events += bool(piece.strip())
+            return
+        if kind == "message_delta":
+            delta = data.get("delta")
+            if isinstance(delta, dict):
+                self._observe_stop_reason(delta.get("stop_reason"))
+            self._observe_anthropic_usage(data.get("usage"))
+            return
+        if kind == "message_stop":
+            self.saw_done = True
+            return
+
+
+def _accumulator_class(protocol: str) -> type[_Accumulator]:
+    if protocol == "responses":
+        return _ResponsesAccumulator
+    if protocol == "anthropic_messages":
+        return _AnthropicAccumulator
+    return _Accumulator
+
+
 def _read_sse(response: Any, accumulator: _Accumulator,
               account: Callable[[bytes], None], assert_running: Callable[[], None]) -> None:
     data_lines: list[str] = []
@@ -1594,7 +1782,7 @@ def normalize_json_completion(data: Any, task: str = "continue",
                               schema: Mapping[str, Any] | None = None, *,
                               api_protocol: str = "chat_completions") -> dict[str, Any]:
     protocol = _api_protocol({"api_protocol": api_protocol})
-    accumulator_type = _ResponsesAccumulator if protocol == "responses" else _Accumulator
+    accumulator_type = _accumulator_class(protocol)
     accumulator = accumulator_type(task, response_format, "", None, schema)
     accumulator.payload(data, sse=False)
     return accumulator.result(sse=False, finalize=True)
@@ -1606,7 +1794,7 @@ def parse_sse_completion(response: Any, task: str = "continue",
                          api_protocol: str = "chat_completions") -> dict[str, Any]:
     """Compatibility parser for already-opened streams and offline fixtures."""
     protocol = _api_protocol({"api_protocol": api_protocol})
-    accumulator_type = _ResponsesAccumulator if protocol == "responses" else _Accumulator
+    accumulator_type = _accumulator_class(protocol)
     accumulator = accumulator_type(task, response_format, "", None, schema)
     total = 0
 
@@ -1657,8 +1845,8 @@ def call_chat_completion(
     if cancel.is_set():
         raise ProviderCanceled()
     connect_timeout = _finite_number(config.get("connect_timeout", 10), "连接超时", 0.1, 90)
-    idle_timeout = _finite_number(config.get("idle_timeout", 30), "等待分片超时", 0.1, 180)
-    total_timeout = _finite_number(config.get("total_timeout", 180), "总超时", 0.1, 600)
+    idle_timeout = _finite_number(config.get("idle_timeout", 90), "等待分片超时", 0.1, 300)
+    total_timeout = _finite_number(config.get("total_timeout", 300), "总超时", 0.1, 900)
     response_limit = config.get("max_response_bytes", MAX_RESPONSE_BYTES)
     if isinstance(response_limit, bool) or not isinstance(response_limit, int) or not 1 <= response_limit <= 10_000_000:
         raise ProviderError("模型回复大小上限无效。", code="invalid_configuration")
@@ -1667,13 +1855,16 @@ def call_chat_completion(
     thinking_disabled = (effective.get("thinking") == {"type": "disabled"}
                          or effective.get("reasoning_effort") == "none"
                          or effective.get("reasoning", {}).get("effort") == "none")
-    accumulator_type = (
-        _ResponsesAccumulator if prepared["api_protocol"] == "responses" else _Accumulator)
+    accumulator_type = _accumulator_class(prepared["api_protocol"])
     accumulator = accumulator_type(task, response_format, secret, on_chunk, schema,
                                    thinking_disabled=thinking_disabled)
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream" if stream else "application/json",
                "User-Agent": prepared["user_agent"], "X-Client-Request-Id": prepared["request_audit"]["request_id"]}
-    if secret:
+    if prepared["api_protocol"] == "anthropic_messages":
+        headers["anthropic-version"] = "2023-06-01"
+        if secret:
+            headers["x-api-key"] = secret
+    elif secret:
         headers["Authorization"] = "Bearer " + secret
     if prepared["endpoint"].startswith("https:"):
         connection: http.client.HTTPConnection = http.client.HTTPSConnection(
