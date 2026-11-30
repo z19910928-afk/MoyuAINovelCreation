@@ -299,7 +299,7 @@ function authorWorkbenchRail(){
  <option value="continue">续写</option><option value="polish">润色所选文字</option><option value="scene">本章场景计划</option>
  <option value="outline">故事总纲</option><option value="brainstorm">创意方向</option><option value="summary">回顾与交接</option>
  <option value="check">连续性检查</option></select><input id="aiInstruction" maxlength="2000" aria-label="补充要求" placeholder="补充要求">
- <button class="primary-btn" id="aiGenerate">生成候选</button></div><label class="ai-budget-toggle" id="aiBudgetRow" hidden><input type="checkbox" id="aiBudgetContinuation"> 按字数预算多轮续写（约 3,000 字）</label><div class="ai-reference-row" id="aiReferenceTools" aria-live="polite"></div><p class="ai-status" id="aiStatus"></p>
+ <button class="primary-btn" id="aiGenerate">生成候选</button></div><div class="studio-preset-strip" id="studioEditorPresets" aria-label="快捷写作指令"></div><label class="ai-budget-toggle" id="aiBudgetRow" hidden><input type="checkbox" id="aiBudgetContinuation"> 按字数预算多轮续写（约 3,000 字）</label><div class="ai-reference-row" id="aiReferenceTools" aria-live="polite"></div><p class="ai-status" id="aiStatus"></p>
  <textarea class="ai-output" id="aiOutput" aria-label="AI 候选结果">${esc(aiDraft?.text||'')}</textarea>
  <div class="ai-result-meta"><span>${esc(aiStatus.model||'未配置模型')}</span><div class="ai-actions">
  <button class="ghost-btn" id="aiCopy" ${aiDraft?'':'disabled'}>复制</button><button class="ghost-btn" id="aiClear">拒绝 / 停止</button>
@@ -426,6 +426,7 @@ function authorBindWorkbench(){
  authorBindWritingAgent();authorLoadWorkbenchContext();
  authorBindStudioEditorTools();
  authorBindInstructionMentions();
+ if(typeof authorBindEditorPresets==='function')authorBindEditorPresets();
  if(aiDraft)authorRevealWorkbenchSection('workbenchCandidateSection');
 }
 
@@ -510,10 +511,13 @@ function authorRememberUndo(c,nextBody){
 
 function authorEditBody(value,{history=true}={}){
  const c=chapter();if(!c)return;
+ const prevCount=Array.from(String(c.body||'').replace(/\s/g,'')).length;
+ const nextCount=Array.from(String(value||'').replace(/\s/g,'')).length;
  if(history)authorRememberUndo(c,value);
  c.body=value;c.updated=Date.now();c.review_status='stale';c.review={...c.review,status:'stale'};c.reviewed_at=null;
+ if(nextCount>prevCount&&typeof MoyuStudioWritingLog!=='undefined')MoyuStudioWritingLog.recordDelta(nextCount-prevCount);
  const body=document.querySelector('#chapterBody');if(body)setEditorInputValue(body,value);
- save();const count=document.querySelector('#liveCount');if(count)count.textContent=`${Array.from(value.replace(/\s/g,'')).length} 字`;
+ save();const count=document.querySelector('#liveCount');if(count)count.textContent=`${nextCount} 字`;
  document.querySelector('#projectMeta').textContent=`${state.chapters.length} 章 · ${words()} 字`;
  const pill=document.querySelector('.review-pill');if(pill)pill.textContent='审稿：已过期';captureSelection();updateCandidateRevisionControls();
  authorWorkbenchContextStale();
@@ -1068,11 +1072,11 @@ function authorRenderBlueprint(){
  ${[['premise','一句话故事'],['genre','题材'],['audience','读者'],['tone','风格基调'],['contract','创作约定'],['outline','故事总纲']].map(([key,label])=>
  `<label>${label}${['genre','audience','tone'].includes(key)?`<input data-blueprint-field="${key}" value="${esc(b[key]||'')}">`:
  `<textarea data-blueprint-field="${key}">${esc(typeof b[key]==='string'?b[key]:JSON.stringify(b[key]||'',null,2))}</textarea>`}</label>`).join('')}</div>
- <div class="plan-volumes">${(b.volumes||[]).map((v,vi)=>`<section class="plan-volume"><header><div><h3>${esc(v.title)}</h3><p>${esc(v.summary||'')}</p></div>
+ <div class="plan-volumes">${(b.volumes||[]).map((v,vi)=>`<section class="plan-volume" draggable="true" data-drag-volume="${vi}" data-volume-id="${safeId(v.id)}"><header><div class="studio-plan-heading-main"><span class="studio-drag-grip" title="按住拖拽调整分卷顺序" aria-hidden="true">⋮⋮</span><div><h3>${esc(v.title)}</h3><p>${esc(v.summary||'')}</p></div></div>
  <div class="plan-actions"><button class="ghost-btn" data-plan-move="volume" data-index="${vi}" data-direction="-1" title="上移卷" ${vi===0?'disabled':''}>↑</button>
  <button class="ghost-btn" data-plan-move="volume" data-index="${vi}" data-direction="1" title="下移卷" ${vi===b.volumes.length-1?'disabled':''}>↓</button>
  <button class="ghost-btn" data-volume-edit="${safeId(v.id)}">编辑卷</button><button class="ghost-btn" data-plan-add-chapter="${safeId(v.id)}">＋ 章节</button></div></header>
- ${(v.chapters||[]).map((c,ci)=>`<div class="plan-chapter"><div class="plan-chapter-heading"><div><strong>${esc(c.title)}</strong><p>${esc(c.goal||'')}</p></div>
+ ${(v.chapters||[]).map((c,ci)=>`<div class="plan-chapter" draggable="true" data-drag-chapter="${ci}" data-drag-volume-id="${safeId(v.id)}"><div class="plan-chapter-heading"><div class="studio-plan-heading-main"><span class="studio-drag-grip" title="按住拖拽调整章节顺序或跨卷移动" aria-hidden="true">⋮⋮</span><div><strong>${esc(c.title)}</strong><p>${esc(c.goal||'')}</p></div></div>
  <div class="plan-actions"><button class="ghost-btn" data-plan-move="chapter" data-volume="${safeId(v.id)}" data-index="${ci}" data-direction="-1" title="上移章节" ${ci===0?'disabled':''}>↑</button>
  <button class="ghost-btn" data-plan-move="chapter" data-volume="${safeId(v.id)}" data-index="${ci}" data-direction="1" title="下移章节" ${ci===v.chapters.length-1?'disabled':''}>↓</button>
  <button class="ghost-btn" data-plan-edit-chapter="${safeId(c.id)}" data-volume="${safeId(v.id)}">编辑</button><button class="ghost-btn" data-plan-add-scene="${safeId(c.id)}" data-volume="${safeId(v.id)}">＋ 场景</button></div></div>
@@ -1098,6 +1102,7 @@ function authorRenderBlueprint(){
   if(authorBlueprintLocked()){if(!authorBlueprintFrozen.has(control))authorBlueprintFrozen.set(control,control.disabled);control.disabled=true}
   else if(authorBlueprintFrozen.has(control)){control.disabled=authorBlueprintFrozen.get(control);authorBlueprintFrozen.delete(control)}
  });
+ if(typeof authorBindBlueprintDrag==='function')authorBindBlueprintDrag(host);
 }
 function authorMergeBlueprint(){
  const pending=authorBlueprintConflict;if(!pending||authorBlueprintLocked())return;
@@ -2216,14 +2221,41 @@ async function authorReferenceDialog(documentId=null){
  }catch(error){if(current()){results.innerHTML='<div class="empty">参考来源暂时无法读取。</div>';errorBox.textContent=error.message}}
 }
 
-views.plot=()=>`${authorPageHead('情节与伏笔','<button class="primary-btn" data-action="newPlot">＋ 伏笔</button>')}
- <div class="plot-board">${[['setup','埋下线索'],['develop','推进中'],['payoff','已回收']].map(([stage,label])=>
- `<section class="plot-col"><h4>${label} · ${state.plot[stage].length}</h4>${state.plot[stage].map((raw,index)=>{
-  const x=typeof raw==='string'?{text:raw,id:'',stage}:raw;
-  return `<article class="plot-item"><strong>${esc(x.text)}</strong>${x.stale?'<p class="check-bad">来源已变，需要复核</p>':''}
-  <div class="plot-actions"><button class="ghost-btn" data-plot-edit="${safeId(x.id)}" data-plot-stage="${stage}" data-plot-index="${index}">编辑</button>
-  <button class="ghost-btn" data-plot-move="${safeId(x.id)}" data-plot-stage="${stage}" data-plot-index="${index}">状态与原句</button></div></article>`;
- }).join('')||'<div class="empty">暂无伏笔</div>'}</section>`).join('')}</div>`;
+views.plot=()=>{
+ const stages=[['setup','埋下线索'],['develop','推进中'],['payoff','已回收']];
+ const total=stages.reduce((n,[s])=>n+(Array.isArray(state.plot?.[s])?state.plot[s].length:0),0);
+ const openCount=(state.plot?.setup?.length||0)+(state.plot?.develop?.length||0);
+ return `${authorPageHead('情节与伏笔','<button class="primary-btn" data-action="newPlot">＋ 伏笔</button>')}
+ <div class="studio-plot-toolbar">
+  <input id="studioPlotFilter" class="studio-plot-filter" type="search" placeholder="筛选伏笔关键词…" aria-label="筛选伏笔关键词">
+  <span class="studio-plot-stats">共 ${total} 条伏笔 · 待回收 ${openCount} 条 · 支持拖拽换栏或一键推进</span>
+ </div>
+ <div class="plot-board studio-plot-board">${stages.map(([stage,label],stageIdx)=>{
+  const list=Array.isArray(state.plot?.[stage])?state.plot[stage]:[];
+  return `<section class="plot-col studio-plot-col" data-plot-col="${stage}">
+   <header class="studio-plot-col-head"><h4>${label}</h4><span class="studio-plot-count">${list.length}</span></header>
+   <div class="studio-plot-dropzone" data-plot-dropzone="${stage}">${list.map((raw,index)=>{
+   const x=typeof raw==='string'?{text:raw,id:'',stage}:raw;
+   const prevStage=stageIdx>0?stages[stageIdx-1][0]:'';
+   const nextStage=stageIdx<stages.length-1?stages[stageIdx+1][0]:'';
+   return `<article class="plot-item studio-plot-card" draggable="true" data-plot-card-id="${esc(x.id||'')}" data-plot-card-stage="${stage}" data-plot-card-index="${index}">
+    <div class="studio-plot-card-top">
+     <span class="studio-drag-grip" title="按住拖拽到其他栏" aria-hidden="true">⋮⋮ 拖拽换栏</span>
+     <div class="studio-plot-step-btns">
+      ${prevStage?`<button type="button" class="ghost-btn studio-step-btn" data-plot-step="${prevStage}" data-plot-stage="${stage}" data-plot-index="${index}" title="退回「${stages[stageIdx-1][1]}」">←</button>`:''}
+      ${nextStage?`<button type="button" class="ghost-btn studio-step-btn" data-plot-step="${nextStage}" data-plot-stage="${stage}" data-plot-index="${index}" title="推进到「${stages[stageIdx+1][1]}」">→</button>`:''}
+     </div>
+    </div>
+    <strong>${esc(x.text)}</strong>${x.stale?'<p class="check-bad">来源已变，需要复核</p>':''}
+    <div class="plot-actions">
+     <button type="button" class="ghost-btn" data-plot-edit="${safeId(x.id)}" data-plot-stage="${stage}" data-plot-index="${index}">编辑</button>
+     <button type="button" class="ghost-btn" data-plot-move="${safeId(x.id)}" data-plot-stage="${stage}" data-plot-index="${index}">状态与原句</button>
+     <button type="button" class="ghost-btn studio-plot-ai-btn" data-plot-chat="${stage}" data-plot-index="${index}" title="把这条伏笔带入右侧写作总管讨论推进或回收方案">✦ 构思</button>
+     <button type="button" class="ghost-btn danger-btn" data-plot-archive="${safeId(x.id)}" data-plot-stage="${stage}" data-plot-index="${index}">归档</button>
+    </div></article>`;
+  }).join('')||'<div class="empty studio-plot-empty">拖入伏笔卡片，或点右上角「＋ 伏笔」</div>'}</div></section>`;
+ }).join('')}</div>`;
+};
 actions.newPlot=()=>authorPlotForm();
 views.memory=()=>`${authorPageHead('记忆中枢','<button class="primary-btn" data-action="chapterAnalysis">提取当前章记忆</button>')}
  <div class="record-grid memory-grid">${state.memory.map(m=>`<article class="record-card memory-card">
@@ -3748,6 +3780,498 @@ function authorEnhanceStoryGraph(){
  draw();
 }
 
+/* ========== Studio 每日码字目标与近 12 周写作热力图 ========== */
+const MoyuStudioWritingLog=(()=>{
+ function dateKey(input=new Date()){
+  const d=input instanceof Date?input:new Date(input);
+  if(Number.isNaN(d.getTime()))return '';
+  const y=d.getFullYear(),m=String(d.getMonth()+1).padStart(2,'0'),day=String(d.getDate()).padStart(2,'0');
+  return `${y}-${m}-${day}`;
+ }
+ function storageKey(){
+  const pid=(typeof requestedProject==='string'&&requestedProject)||state?.project?.id||'default-project';
+  return `moyu.studio.writingLog:${pid}`;
+ }
+ function readData(){
+  try{
+   const parsed=JSON.parse(localStorage.getItem(storageKey())||'null');
+   const goal=Number(parsed?.dailyGoal);
+   const days=parsed?.days&&typeof parsed.days==='object'&&!Array.isArray(parsed.days)?parsed.days:{};
+   return {dailyGoal:Number.isFinite(goal)&&goal>=100?Math.min(100000,Math.round(goal)):2000,days};
+  }catch{return {dailyGoal:2000,days:{}}}
+ }
+ function writeData(data){
+  try{localStorage.setItem(storageKey(),JSON.stringify(data))}catch{}
+ }
+ function setDailyGoal(goal){
+  const clean=Math.max(100,Math.min(100000,Math.round(Number(goal)||2000)));
+  const data=readData();data.dailyGoal=clean;writeData(data);return clean;
+ }
+ function recordDelta(delta,now=new Date()){
+  const add=Math.round(Number(delta)||0);
+  if(add<=0)return readData();
+  const key=dateKey(now);if(!key)return readData();
+  const data=readData();
+  data.days[key]=(Number(data.days[key])||0)+add;
+  writeData(data);
+  return data;
+ }
+ function computeMetrics(days={},dailyGoal=2000,chapters=[],now=new Date()){
+  const safeGoal=Math.max(100,Math.round(Number(dailyGoal)||2000));
+  const todayDate=new Date(now.getFullYear(),now.getMonth(),now.getDate());
+  const todayStr=dateKey(todayDate);
+  const merged={};
+  Object.entries(days||{}).forEach(([k,v])=>{
+   const num=Math.max(0,Math.round(Number(v)||0));
+   if(num>0)merged[k]=num;
+  });
+  (Array.isArray(chapters)?chapters:[]).forEach(ch=>{
+   const key=dateKey(ch?.updated);
+   if(!key||key===todayStr||Object.prototype.hasOwnProperty.call(merged,key))return;
+   const len=Array.from(String(ch?.body||'').replace(/\s/g,'')).length;
+   if(len>0)merged[key]=(merged[key]||0)+len;
+  });
+  const todayWords=merged[todayStr]||0;
+  const pct=Math.min(100,Math.round((todayWords/safeGoal)*100));
+  let weekWords=0;
+  for(let i=0;i<7;i+=1){
+   const d=new Date(todayDate);d.setDate(todayDate.getDate()-i);
+   weekWords+=merged[dateKey(d)]||0;
+  }
+  let streak=0;
+  const startOffset=todayWords>0?0:1;
+  for(let i=startOffset;i<365;i+=1){
+   const d=new Date(todayDate);d.setDate(todayDate.getDate()-i);
+   if((merged[dateKey(d)]||0)>0)streak+=1;
+   else break;
+  }
+  const cells=[];
+  let activeDays=0;
+  for(let i=83;i>=0;i-=1){
+   const d=new Date(todayDate);d.setDate(todayDate.getDate()-i);
+   const key=dateKey(d);
+   const count=merged[key]||0;
+   if(count>0)activeDays+=1;
+   const ratio=count/safeGoal;
+   const level=count<=0?0:ratio>=1?4:ratio>=0.65?3:ratio>=0.3?2:1;
+   cells.push({date:key,words:count,level,isToday:i===0});
+  }
+  return {todayStr,todayWords,dailyGoal:safeGoal,pct,weekWords,streak,activeDays,cells};
+ }
+ return {dateKey,readData,setDailyGoal,recordDelta,computeMetrics};
+})();
+globalThis.MoyuStudioWritingLog=MoyuStudioWritingLog;
+
+views.dashboard=function(){
+ const totalWords=words();
+ const doneCount=state.chapters.filter(c=>c.status==='完成').length;
+ const bookPct=state.project.goal?Math.min(100,Math.round(totalWords/state.project.goal*100)):0;
+ const logData=MoyuStudioWritingLog.readData();
+ const m=MoyuStudioWritingLog.computeMetrics(logData.days,logData.dailyGoal,state.chapters);
+ const resumeChapter=state.chapters.find(c=>c.id===activeChapter)||state.chapters.slice().reverse()[0];
+ const recentHtml=state.chapters.slice().reverse().slice(0,5).map(c=>`<div class="chapter-row" data-chapter="${safeId(c.id)}"><div class="chapter-number">${state.chapters.indexOf(c)+1}</div><div><strong>${esc(c.title)}</strong><small>${new Date(c.updated).toLocaleDateString('zh-CN')} · ${Array.from(String(c.body||'').replace(/\s/g,'')).length} 字</small></div><div class="chapter-status">${esc(c.status)}</div></div>`).join('')||'<div class="empty">还没有章节，点右上角开始写第一章。</div>';
+ const heatCells=m.cells.map(cell=>`<span class="studio-heat-cell${cell.isToday?' is-today':''}" data-level="${cell.level}" title="${esc(cell.date)} · ${cell.words.toLocaleString()} 字" aria-label="${esc(cell.date)} 写作 ${cell.words} 字"></span>`).join('');
+ return `<div class="view-head"><div><h2>创作概览</h2><p>掌握全书字数进度、每日码字节奏与最近章节，一秒回到上次落笔处。</p></div><div class="view-head-actions">${resumeChapter?`<button type="button" class="ghost-btn" data-dashboard-resume="${safeId(resumeChapter.id)}">✍️ 继续写作</button>`:''}${state.project.book_status==='complete'?'':'<button class="primary-btn" data-action="newChapter">＋ 新建章节</button>'}</div></div>
+ ${workflowCard()}
+ <div class="stats">
+  <div class="stat-card"><div class="stat-label">全书总字数</div><div class="stat-value">${totalWords.toLocaleString()}</div><div class="stat-note">全书目标 ${Number(state.project.goal||0).toLocaleString()} 字</div></div>
+  <div class="stat-card"><div class="stat-label">章节数</div><div class="stat-value">${state.chapters.length}</div><div class="stat-note">${doneCount} 章已完成</div></div>
+  <div class="stat-card"><div class="stat-label">设定卡片</div><div class="stat-value">${state.records.length}</div><div class="stat-note">人物、地点与其他设定</div></div>
+  <div class="stat-card"><div class="stat-label">全书进度</div><div class="stat-value">${bookPct}%</div><div class="stat-note">按全书目标字数计算</div></div>
+ </div>
+ <div class="dashboard-grid">
+  <section class="panel"><div class="panel-title"><h3>最近章节</h3><span>${state.chapters.length} 个章节</span></div><div class="chapter-list">${recentHtml}</div></section>
+  <section class="panel studio-rhythm-panel">
+   <div class="panel-title"><div><h3>今日码字目标与写作热力图</h3><p class="panel-subtitle">近 12 周共活跃 ${m.activeDays} 天 · 近 7 天累计 ${m.weekWords.toLocaleString()} 字</p></div><button type="button" class="ghost-btn studio-goal-edit-btn" data-studio-goal-btn>调整日目标</button></div>
+   <div class="studio-goal-summary">
+    <div class="studio-goal-numbers"><strong>${m.todayWords.toLocaleString()}</strong><span>/ ${m.dailyGoal.toLocaleString()} 字（${m.pct}%）</span></div>
+    <span class="studio-streak-pill" title="按每日新增字数统计连续写作天数">${m.streak>0?`连续写作 ${m.streak} 天`:'今天开始打卡'}</span>
+   </div>
+   <div class="studio-goal-bar" role="progressbar" aria-valuenow="${m.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="今日码字进度"><span style="width:${m.pct}%"></span></div>
+   <div class="studio-heatmap-wrap">
+    <div class="studio-heatmap-grid" role="img" aria-label="近12周每日写作热力图">${heatCells}</div>
+    <div class="studio-heatmap-legend"><span>12 周前</span><span class="studio-heatmap-scale">少 <i data-level="0"></i><i data-level="1"></i><i data-level="2"></i><i data-level="3"></i><i data-level="4"></i> 多</span><span>今天</span></div>
+   </div>
+   <div class="studio-rhythm-shortcuts">
+    ${resumeChapter?`<button type="button" class="ghost-btn" data-dashboard-resume="${safeId(resumeChapter.id)}">回到《${esc(resumeChapter.title)}》</button>`:''}
+    <button type="button" class="ghost-btn" data-dashboard-jump="consistency">全书一致性体检</button>
+    <button type="button" class="ghost-btn" data-dashboard-jump="plot">打开伏笔看板</button>
+   </div>
+  </section>
+ </div>`;
+};
+
+function authorBindDashboardView(){
+ document.querySelectorAll('[data-dashboard-resume]').forEach(btn=>btn.onclick=()=>{
+  activeChapter=btn.dataset.dashboardResume;storage.set(cacheKey(':active'),activeChapter);view='editor';render();
+ });
+ document.querySelectorAll('[data-dashboard-jump]').forEach(btn=>btn.onclick=()=>{
+  view=btn.dataset.dashboardJump;render();
+ });
+ document.querySelector('[data-studio-goal-btn]')?.addEventListener('click',()=>{
+  const current=MoyuStudioWritingLog.readData().dailyGoal;
+  const wrap=authorForm('设置每日写作目标',`<p class="modal-help">设定你希望每天完成的字数目标，仪表盘会自动统计当日完成度、连更天数与热力图深浅。</p>
+  <div class="studio-goal-presets">${[1000,2000,3000,5000].map(n=>`<button type="button" class="ghost-btn" data-goal-preset="${n}">${n.toLocaleString()} 字/天</button>`).join('')}</div>
+  <label>自定义每日目标（字）<input id="studioDailyGoalInput" type="number" min="100" max="100000" step="100" value="${current}" required></label>`,async w=>{
+   const val=Number(w.querySelector('#studioDailyGoalInput').value);
+   if(!Number.isFinite(val)||val<100||val>100000)throw new Error('请输入 100 到 100,000 之间的字数目标');
+   const saved=MoyuStudioWritingLog.setDailyGoal(val);
+   render();toast(`每日写作目标已更新为 ${saved.toLocaleString()} 字`);
+  },'保存目标');
+  wrap.querySelectorAll('[data-goal-preset]').forEach(btn=>btn.onclick=()=>{
+   wrap.querySelector('#studioDailyGoalInput').value=btn.dataset.goalPreset;
+  });
+ });
+}
+
+/* ========== Studio 伏笔三栏拖拽看板与大纲拖拽排布 ========== */
+const MoyuStudioReorder=(()=>{
+ const STAGES=['setup','develop','payoff'];
+ function reorderList(items,fromIndex,toIndex){
+  const list=Array.isArray(items)?items.slice():[];
+  if(!list.length)return list;
+  const from=Number(fromIndex),to=Math.max(0,Math.min(list.length-1,Number(toIndex)));
+  if(!Number.isInteger(from)||from<0||from>=list.length||!Number.isInteger(to)||from===to)return list;
+  const [moved]=list.splice(from,1);
+  list.splice(to,0,moved);
+  return list;
+ }
+ function moveChapter(volumes,fromVolId,fromIndex,toVolId,toIndex){
+  const next=(Array.isArray(volumes)?volumes:[]).map(v=>({...v,chapters:Array.isArray(v.chapters)?v.chapters.slice():[]}));
+  const src=next.find(v=>String(v.id)===String(fromVolId));
+  const dst=next.find(v=>String(v.id)===String(toVolId));
+  const from=Number(fromIndex);
+  if(!src||!dst||!Number.isInteger(from)||from<0||from>=src.chapters.length)return next;
+  const [moved]=src.chapters.splice(from,1);
+  if(toIndex===null||toIndex===undefined||!Number.isInteger(Number(toIndex))){
+   dst.chapters.push(moved);
+  }else{
+   const clamped=Math.max(0,Math.min(dst.chapters.length,Number(toIndex)));
+   dst.chapters.splice(clamped,0,moved);
+  }
+  return next;
+ }
+ function stepStage(stage,delta){
+  const idx=STAGES.indexOf(stage);
+  if(idx<0)return null;
+  const nextIdx=idx+Number(delta||0);
+  return nextIdx>=0&&nextIdx<STAGES.length?STAGES[nextIdx]:null;
+ }
+ return {STAGES,reorderList,moveChapter,stepStage};
+})();
+globalThis.MoyuStudioReorder=MoyuStudioReorder;
+
+let authorPlotBusy=false;
+const authorPlotStageLabels={setup:'埋下线索',develop:'推进中',payoff:'已回收'};
+async function authorMovePlotStage(fromStage,fromIndex,toStage){
+ if(authorPlotBusy||!fromStage||!toStage||fromStage===toStage)return;
+ const list=state.plot?.[fromStage];
+ if(!Array.isArray(list)||fromIndex<0||fromIndex>=list.length)return;
+ const raw=list[fromIndex];
+ const item=typeof raw==='string'?{id:'',text:raw,stage:fromStage}:raw;
+ if(!item?.text)return;
+ authorPlotBusy=true;
+ try{
+  if(item.id&&backendOnline){
+   await durableOperation(`/api/plot/${encodeURIComponent(item.id)}`,'PATCH',{stage:toStage,text:item.text});
+   storyLoaded=false;
+  }else{
+   list.splice(fromIndex,1);
+   state.plot[toStage]??=[];
+   state.plot[toStage].push({...item,id:item.id||crypto.randomUUID(),stage:toStage});
+   save();
+   if(backendOnline)await syncBackend();
+  }
+  render();
+  toast(`已移至「${authorPlotStageLabels[toStage]||toStage}」`);
+ }catch(error){
+  toast(`伏笔移动未完成：${error.message}`);
+ }finally{
+  authorPlotBusy=false;
+ }
+}
+
+async function authorArchivePlotItem(stage,index){
+ if(authorPlotBusy)return;
+ const list=state.plot?.[stage];
+ if(!Array.isArray(list)||index<0||index>=list.length)return;
+ const raw=list[index];
+ const item=typeof raw==='string'?{id:'',text:raw,stage}:raw;
+ if(!confirm(`确认归档这条伏笔吗？\n\n${String(item.text||'').slice(0,120)}\n\n归档后将从看板隐藏，正文与历史记录保留。`))return;
+ authorPlotBusy=true;
+ try{
+  if(item.id&&backendOnline){
+   await durableOperation(`/api/plot/${encodeURIComponent(item.id)}`,'DELETE',{reason:'author archived from plot kanban'});
+   storyLoaded=false;
+  }else{
+   list.splice(index,1);
+   save();
+   if(backendOnline)await syncBackend();
+  }
+  render();
+  toast('伏笔已归档');
+ }catch(error){
+  toast(`伏笔归档失败：${error.message}`);
+ }finally{
+  authorPlotBusy=false;
+ }
+}
+
+function authorBindPlotKanban(){
+ const filter=document.querySelector('#studioPlotFilter');
+ if(filter){
+  filter.oninput=()=>{
+   const q=filter.value.trim().toLocaleLowerCase();
+   document.querySelectorAll('.studio-plot-card').forEach(card=>{
+    card.hidden=!!q&&!card.textContent.toLocaleLowerCase().includes(q);
+   });
+  };
+ }
+ document.querySelectorAll('[data-plot-step]').forEach(btn=>btn.onclick=()=>{
+  authorMovePlotStage(btn.dataset.plotStage,Number(btn.dataset.plotIndex),btn.dataset.plotStep);
+ });
+ document.querySelectorAll('[data-plot-archive]').forEach(btn=>btn.onclick=()=>{
+  authorArchivePlotItem(btn.dataset.plotStage,Number(btn.dataset.plotIndex));
+ });
+ document.querySelectorAll('[data-plot-chat]').forEach(btn=>btn.onclick=()=>{
+  const stage=btn.dataset.plotChat,index=Number(btn.dataset.plotIndex);
+  const raw=state.plot?.[stage]?.[index];
+  const text=typeof raw==='string'?raw:raw?.text;
+  if(!text)return;
+  const label=authorPlotStageLabels[stage]||stage;
+  const prompt=`请结合当前作品资料与前文进度，帮我围绕这条处于「${label}」阶段的伏笔给出 2 个具体的推进或回收构思（先讨论思路与反转代价，不要直接改写正文）：\n【伏笔】${text}`;
+  if(globalThis.MoyuAgentChat?.fillDraft?.(prompt,{replace:false}))toast('已将伏笔带入右侧写作总管');
+  else toast('写作总管暂不可用');
+ });
+ let dragging=null;
+ document.querySelectorAll('.studio-plot-card').forEach(card=>{
+  card.addEventListener('dragstart',event=>{
+   dragging={stage:card.dataset.plotCardStage,index:Number(card.dataset.plotCardIndex)};
+   card.classList.add('is-dragging');
+   try{event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',JSON.stringify(dragging))}catch{}
+  });
+  card.addEventListener('dragend',()=>{
+   card.classList.remove('is-dragging');
+   document.querySelectorAll('.studio-plot-col.is-drop-target').forEach(col=>col.classList.remove('is-drop-target'));
+   dragging=null;
+  });
+ });
+ document.querySelectorAll('[data-plot-col]').forEach(col=>{
+  const targetStage=col.dataset.plotCol;
+  col.addEventListener('dragover',event=>{
+   if(!dragging||dragging.stage===targetStage)return;
+   event.preventDefault();
+   try{event.dataTransfer.dropEffect='move'}catch{}
+   col.classList.add('is-drop-target');
+  });
+  col.addEventListener('dragleave',event=>{
+   if(!col.contains(event.relatedTarget))col.classList.remove('is-drop-target');
+  });
+  col.addEventListener('drop',event=>{
+   event.preventDefault();
+   col.classList.remove('is-drop-target');
+   let payload=dragging;
+   if(!payload){try{payload=JSON.parse(event.dataTransfer.getData('text/plain')||'null')}catch{}}
+   if(!payload||payload.stage===targetStage)return;
+   authorMovePlotStage(payload.stage,Number(payload.index),targetStage);
+  });
+ });
+}
+
+function authorBindBlueprintDrag(host){
+ if(!host||!authorBlueprint||authorBlueprintLocked())return;
+ let drag=null;
+ const clearMarks=()=>host.querySelectorAll('.is-dragging,.is-drop-target').forEach(el=>el.classList.remove('is-dragging','is-drop-target'));
+ host.querySelectorAll('[data-drag-volume]').forEach(volEl=>{
+  const vi=Number(volEl.dataset.dragVolume);
+  const volId=volEl.dataset.volumeId;
+  volEl.addEventListener('dragstart',event=>{
+   if(event.target.closest?.('[data-drag-chapter]'))return;
+   drag={kind:'volume',index:vi,volumeId:volId};
+   volEl.classList.add('is-dragging');
+   try{event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',JSON.stringify(drag))}catch{}
+  });
+  volEl.addEventListener('dragend',()=>{clearMarks();drag=null});
+  volEl.addEventListener('dragover',event=>{
+   if(!drag)return;
+   if(drag.kind==='volume'&&drag.index===vi)return;
+   event.preventDefault();
+   try{event.dataTransfer.dropEffect='move'}catch{}
+   volEl.classList.add('is-drop-target');
+  });
+  volEl.addEventListener('dragleave',event=>{if(!volEl.contains(event.relatedTarget))volEl.classList.remove('is-drop-target')});
+  volEl.addEventListener('drop',async event=>{
+   if(!drag)return;
+   if(drag.kind==='chapter'&&event.target.closest?.('[data-drag-chapter]'))return;
+   event.preventDefault();clearMarks();
+   if(authorBlueprintLocked())return;
+   if(drag.kind==='volume'&&drag.index!==vi){
+    authorBlueprint.volumes=MoyuStudioReorder.reorderList(authorBlueprint.volumes,drag.index,vi);
+    authorBlueprintDirty=true;authorCacheBlueprint();
+    if(await authorSaveBlueprint()){authorRenderBlueprint();toast('分卷顺序已更新')}
+   }else if(drag.kind==='chapter'){
+    authorBlueprint.volumes=MoyuStudioReorder.moveChapter(authorBlueprint.volumes,drag.volumeId,drag.index,volId,null);
+    authorBlueprintDirty=true;authorCacheBlueprint();
+    if(await authorSaveBlueprint()){authorRenderBlueprint();toast('章节已移动到目标分卷')}
+   }
+   drag=null;
+  });
+ });
+ host.querySelectorAll('[data-drag-chapter]').forEach(chEl=>{
+  const ci=Number(chEl.dataset.dragChapter);
+  const volId=chEl.dataset.dragVolumeId;
+  chEl.addEventListener('dragstart',event=>{
+   event.stopPropagation();
+   drag={kind:'chapter',index:ci,volumeId:volId};
+   chEl.classList.add('is-dragging');
+   try{event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',JSON.stringify(drag))}catch{}
+  });
+  chEl.addEventListener('dragend',()=>{clearMarks();drag=null});
+  chEl.addEventListener('dragover',event=>{
+   if(!drag||drag.kind!=='chapter')return;
+   if(drag.volumeId===volId&&drag.index===ci)return;
+   event.preventDefault();event.stopPropagation();
+   try{event.dataTransfer.dropEffect='move'}catch{}
+   chEl.classList.add('is-drop-target');
+  });
+  chEl.addEventListener('dragleave',event=>{if(!chEl.contains(event.relatedTarget))chEl.classList.remove('is-drop-target')});
+  chEl.addEventListener('drop',async event=>{
+   if(!drag||drag.kind!=='chapter')return;
+   if(drag.volumeId===volId&&drag.index===ci)return;
+   event.preventDefault();event.stopPropagation();clearMarks();
+   if(authorBlueprintLocked())return;
+   authorBlueprint.volumes=MoyuStudioReorder.moveChapter(authorBlueprint.volumes,drag.volumeId,drag.index,volId,ci);
+   authorBlueprintDirty=true;authorCacheBlueprint();
+   if(await authorSaveBlueprint()){authorRenderBlueprint();toast('章节顺序已更新')}
+   drag=null;
+  });
+ });
+}
+
+/* ========== Studio 多题材 AI 快捷写作指令模板库 ========== */
+const MoyuStudioPromptPresets=(()=>{
+ const CATEGORIES=['节奏与爽点','人物与对话','画面与描写','悬疑与伏笔'];
+ const BUILTIN=[
+  {id:'pace-slow',category:'节奏与爽点',title:'慢镜头加压',builtin:true,prompt:'把这一段关键冲突放慢节奏，拆解成呼吸、眼神、停顿与细微动作，拉满压迫感，不要直接替主角总结情绪。'},
+  {id:'pace-hook',category:'节奏与爽点',title:'章尾强钩子',builtin:true,prompt:'在结尾制造一个突发变数、未说出口的真相或不得不立刻应对的新危机，给读者留下强烈追读欲，保持与已确认设定一致。'},
+  {id:'pace-tight',category:'节奏与爽点',title:'删水词提节奏',builtin:true,prompt:'压缩重复解释和抒情空话，只保留推动剧情的动作、对白和明确因果，让句子短促有力、节奏紧凑。'},
+  {id:'char-subtext',category:'人物与对话',title:'潜台词对峙',builtin:true,prompt:'让对话双方各怀心思，不要直接摊牌，通过试探、避重就轻、反问与小动作暗中交锋，体现人物立场差异。'},
+  {id:'char-contrast',category:'人物与对话',title:'强化人设反差',builtin:true,prompt:'结合已确认的人物设定，用一个具体的临场选择展现角色外表克制与内心执念的反差，避免脸谱化。'},
+  {id:'char-antagonist',category:'人物与对话',title:'反派智商在线',builtin:true,prompt:'让对手基于合理利益与掌握的有限信息做出有威胁的反制，避免强行降智，让主角的破局显得更有含金量。'},
+  {id:'scene-senses',category:'画面与描写',title:'五感沉浸扩写',builtin:true,prompt:'围绕当前场景补充光线、气味、温度、环境声响与触感细节，克制用词、不堆砌华丽辞藻，让读者身临其境。'},
+  {id:'scene-action',category:'画面与描写',title:'打斗动作细化',builtin:true,prompt:'按「起手—试探—变招—破局—代价」写清双方距离、受力反馈与消耗，画面空间清晰，不写成抽象对波。'},
+  {id:'scene-classic',category:'画面与描写',title:'雅致克制润色',builtin:true,prompt:'收束现代口语和套话，增强句式节律与画面留白，不改动原有情节走向和人物关系。'},
+  {id:'plot-plant',category:'悬疑与伏笔',title:'自然埋设伏笔',builtin:true,prompt:'把后续关键线索自然藏在日常物件、环境异样或随口一句闲话里，当下合理、回头细思极恐，不要生硬点破。'},
+  {id:'plot-payoff',category:'悬疑与伏笔',title:'伏笔回收构思',builtin:true,prompt:'请先结合已确认的旧线索，给我 2 种不同力度的伏笔回收方案，说明各自的反转效果与人物代价，暂不直接改写正文。'},
+  {id:'plot-logic',category:'悬疑与伏笔',title:'逻辑漏洞自查',builtin:true,prompt:'请逐段核对人物知情范围、时间跨度、伤势状态和物品去向，列出可能穿帮的地方并给最小改动建议，暂不直接改写正文。'}
+ ];
+ function storageKey(){
+  const pid=(typeof requestedProject==='string'&&requestedProject)||state?.project?.id||'default-project';
+  return `moyu.studio.promptPresets:${pid}`;
+ }
+ function loadCustom(){
+  try{
+   const parsed=JSON.parse(localStorage.getItem(storageKey())||'[]');
+   return Array.isArray(parsed)?parsed.filter(p=>p&&p.id&&p.title&&p.prompt):[];
+  }catch{return []}
+ }
+ function saveCustom(list){
+  try{localStorage.setItem(storageKey(),JSON.stringify(list))}catch{}
+ }
+ function listAll(){return [...loadCustom(),...BUILTIN]}
+ function addCustom({title,category,prompt}){
+  const cleanTitle=String(title||'').trim().slice(0,24);
+  const cleanCat=String(category||'自定义').trim().slice(0,16)||'自定义';
+  const cleanPrompt=String(prompt||'').trim().slice(0,1000);
+  if(!cleanTitle||!cleanPrompt)return null;
+  const custom=loadCustom();
+  const entry={id:'preset-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,6),title:cleanTitle,category:cleanCat,prompt:cleanPrompt,builtin:false};
+  custom.unshift(entry);saveCustom(custom.slice(0,40));return entry;
+ }
+ function removeCustom(id){
+  const next=loadCustom().filter(item=>item.id!==id);saveCustom(next);return next;
+ }
+ function filter(category='全部',query=''){
+  const q=String(query||'').trim().toLocaleLowerCase();
+  return listAll().filter(item=>{
+   if(category==='自定义'&&item.builtin)return false;
+   if(category&&category!=='全部'&&category!=='自定义'&&item.category!==category)return false;
+   if(q&&!(`${item.title} ${item.category} ${item.prompt}`).toLocaleLowerCase().includes(q))return false;
+   return true;
+  });
+ }
+ return {CATEGORIES,BUILTIN,listAll,loadCustom,addCustom,removeCustom,filter};
+})();
+
+function authorOpenPromptPresetModal(onApply,{targetLabel='输入框'}={}){
+ const wrap=document.createElement('div');wrap.className='modal-backdrop';
+ let selectedCategory='全部';
+ function renderModal(){
+  const cats=['全部',...MoyuStudioPromptPresets.CATEGORIES,'自定义'];
+  const items=MoyuStudioPromptPresets.filter(selectedCategory,'');
+  const catHtml=cats.map(cat=>`<button type="button" class="studio-filter-chip" data-preset-cat="${esc(cat)}" aria-pressed="${selectedCategory===cat}">${esc(cat)}</button>`).join('');
+  const cardsHtml=items.map(item=>`<article class="studio-preset-card">
+   <div class="studio-preset-card-head"><div><strong>${esc(item.title)}</strong>${item.category==='自定义'?'':`<span class="record-tag">${esc(item.category)}</span>`}${item.builtin?'':'<small class="studio-tpl-badge studio-tpl-badge--custom">自定义</small>'}</div>
+   <div class="studio-preset-card-actions"><button type="button" class="primary-btn studio-preset-use" data-preset-apply="${esc(item.id)}">填入${esc(targetLabel)}</button>${item.builtin?'':`<button type="button" class="ghost-btn danger-btn" data-preset-del="${esc(item.id)}">删除</button>`}</div></div>
+   <p>${esc(item.prompt)}</p></article>`).join('')||'<div class="empty">这一分类下还没有自定义指令，可以在下方新建收藏。</div>';
+  wrap.innerHTML=`<div class="modal studio-preset-modal"><h3>⚡ 快捷写作指令库</h3>
+   <p class="modal-help">点选后会把指令填入${esc(targetLabel)}，你可以继续补充修改，不会自动消耗模型额度。</p>
+   <div class="studio-filter-bar studio-preset-cats" role="group" aria-label="按题材手法筛选指令">${catHtml}</div>
+   <div class="studio-preset-list">${cardsHtml}</div>
+   <form class="studio-tpl-create" data-preset-form><h4>＋ 收藏我的常用指令</h4>
+    <div class="settings-fields"><label>指令短名称<input id="presetTitle" maxlength="24" placeholder="例如：悬疑·冷峻收尾" required></label>
+    <label>分类<select id="presetCategory"><option value="自定义">自定义</option>${MoyuStudioPromptPresets.CATEGORIES.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></label></div>
+    <label>具体要求<textarea id="presetPrompt" rows="2" maxlength="1000" placeholder="写下你常让 AI 执行的具体风格、节奏或审稿要求…" required></textarea></label>
+    <div class="modal-actions"><button type="button" class="ghost-btn" data-close>关闭</button><button type="submit" class="primary-btn">收藏这条指令</button></div>
+   </form></div>`;
+  wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
+  wrap.querySelectorAll('[data-preset-cat]').forEach(btn=>btn.onclick=()=>{selectedCategory=btn.dataset.presetCat;renderModal()});
+  wrap.querySelectorAll('[data-preset-apply]').forEach(btn=>btn.onclick=()=>{
+   const found=MoyuStudioPromptPresets.listAll().find(x=>x.id===btn.dataset.presetApply);
+   if(!found)return;
+   if(typeof onApply==='function')onApply(found.prompt,found);
+   wrap.remove();
+  });
+  wrap.querySelectorAll('[data-preset-del]').forEach(btn=>btn.onclick=()=>{
+   MoyuStudioPromptPresets.removeCustom(btn.dataset.presetDel);renderModal();if(typeof authorBindEditorPresets==='function')authorBindEditorPresets();toast('自定义指令已删除');
+  });
+  wrap.querySelector('[data-preset-form]').onsubmit=e=>{
+   e.preventDefault();
+   const created=MoyuStudioPromptPresets.addCustom({
+    title:wrap.querySelector('#presetTitle').value,
+    category:wrap.querySelector('#presetCategory').value,
+    prompt:wrap.querySelector('#presetPrompt').value
+   });
+   if(!created)return toast('请填写指令名称与具体要求');
+   selectedCategory='全部';renderModal();if(typeof authorBindEditorPresets==='function')authorBindEditorPresets();toast(`指令“${created.title}”已收藏`);
+  };
+ }
+ document.body.append(wrap);renderModal();
+}
+MoyuStudioPromptPresets.openModal=authorOpenPromptPresetModal;
+globalThis.MoyuStudioPromptPresets=MoyuStudioPromptPresets;
+
+function authorBindEditorPresets(){
+ const host=document.querySelector('#studioEditorPresets');
+ const input=document.querySelector('#aiInstruction');
+ if(!host||!input)return;
+ const quick=MoyuStudioPromptPresets.listAll().slice(0,4);
+ const applyToInput=(promptText,item)=>{
+  input.value=promptText;
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+  input.focus();
+  toast(item?`已填入指令「${item.title}」`:'已填入快捷指令');
+ };
+ host.innerHTML=`<span class="studio-preset-label">⚡ 快捷指令</span>${quick.map(item=>`<button type="button" class="studio-preset-chip" data-editor-preset="${esc(item.id)}" title="${esc(item.prompt)}">${esc(item.title)}</button>`).join('')}<button type="button" class="studio-preset-chip studio-preset-more" data-editor-preset-all>全部指令…</button>`;
+ host.querySelectorAll('[data-editor-preset]').forEach(btn=>btn.onclick=()=>{
+  const found=MoyuStudioPromptPresets.listAll().find(x=>x.id===btn.dataset.editorPreset);
+  if(found)applyToInput(found.prompt,found);
+ });
+ host.querySelector('[data-editor-preset-all]')?.addEventListener('click',()=>{
+  authorOpenPromptPresetModal(applyToInput,{targetLabel:'补充要求'});
+ });
+}
+
 const authorOriginalRender=render;
 render=function(){
  authorRememberEditorPosition();
@@ -3761,6 +4285,8 @@ render=function(){
  document.body.classList.remove('workbench-focus');
  document.body.classList.toggle('workbench-library-collapsed',view==='editor'&&authorReadLibraryCollapsed());
  authorOriginalRender();authorBind();
+ if(view==='dashboard')authorBindDashboardView();
+ if(view==='plot')authorBindPlotKanban();
  if(view==='world')authorBindWorldView();
  if(view==='story')authorEnhanceStoryGraph();
  if(view==='editor'){authorRestoreChapterNavigation(libraryScroll);authorRestoreEditorPosition()}

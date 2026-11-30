@@ -198,4 +198,96 @@ assert.ok(prompt.includes('引擎建议：统一为左臂或补充二次受伤�
 const minimalPrompt = cActions.buildRepairPrompt({});
 assert.ok(minimalPrompt.includes('未命名问题'));
 
-console.log('studio diff, mention, templates, graph & consistency fixtures: ok (8 cases)');
+// 9. Writing goal & 12-week heatmap metrics
+const wStart = fullSource.indexOf('const MoyuStudioWritingLog=(()=>{');
+const wEnd = fullSource.indexOf('globalThis.MoyuStudioWritingLog=MoyuStudioWritingLog;');
+assert.ok(wStart >= 0 && wEnd > wStart, 'MoyuStudioWritingLog block missing');
+const wSnippet = fullSource.slice(wStart, wEnd + 'globalThis.MoyuStudioWritingLog=MoyuStudioWritingLog;'.length);
+const wStorage = new Map();
+const wSandbox = {
+  globalThis: {},
+  requestedProject: 'proj-heat',
+  state: {project: {id: 'proj-heat'}},
+  localStorage: {
+    getItem: k => (wStorage.has(k) ? wStorage.get(k) : null),
+    setItem: (k, v) => wStorage.set(k, String(v)),
+  },
+};
+vm.runInNewContext(wSnippet, wSandbox);
+const wLog = wSandbox.globalThis.MoyuStudioWritingLog;
+const fixedNow = new Date(2026, 10, 30, 10, 0, 0);
+assert.equal(wLog.dateKey(fixedNow), '2026-11-30');
+assert.equal(wLog.setDailyGoal(3000), 3000);
+wLog.recordDelta(1500, fixedNow);
+wLog.recordDelta(600, new Date(2026, 10, 29, 9, 0, 0));
+wLog.recordDelta(-50, fixedNow); // negative delta ignored
+const stored = wLog.readData();
+assert.equal(stored.days['2026-11-30'], 1500);
+const metrics = wLog.computeMetrics(
+  stored.days,
+  stored.dailyGoal,
+  [{updated: new Date(2026, 10, 28, 12, 0, 0).getTime(), body: '第一章历史正文十个字左右'}],
+  fixedNow,
+);
+assert.equal(metrics.todayWords, 1500);
+assert.equal(metrics.dailyGoal, 3000);
+assert.equal(metrics.pct, 50);
+assert.equal(metrics.streak, 3, 'Today + yesterday + historical chapter day = 3 day streak');
+assert.equal(metrics.cells.length, 84, '12 weeks x 7 days');
+assert.equal(metrics.cells[83].isToday, true);
+assert.equal(metrics.cells[83].level, 2);
+
+// 10. Plot stage stepping & blueprint volume/chapter drag reordering
+const rStart = fullSource.indexOf('const MoyuStudioReorder=(()=>{');
+const rEnd = fullSource.indexOf('globalThis.MoyuStudioReorder=MoyuStudioReorder;');
+assert.ok(rStart >= 0 && rEnd > rStart, 'MoyuStudioReorder block missing');
+const rSnippet = fullSource.slice(rStart, rEnd + 'globalThis.MoyuStudioReorder=MoyuStudioReorder;'.length);
+const rSandbox = {globalThis: {}};
+vm.runInNewContext(rSnippet, rSandbox);
+const reorder = rSandbox.globalThis.MoyuStudioReorder;
+assert.deepEqual(JSON.parse(JSON.stringify(reorder.reorderList(['v1', 'v2', 'v3'], 0, 2))), ['v2', 'v3', 'v1']);
+assert.equal(reorder.stepStage('setup', 1), 'develop');
+assert.equal(reorder.stepStage('setup', -1), null);
+assert.equal(reorder.stepStage('payoff', 1), null);
+const movedCross = reorder.moveChapter(
+  [
+    {id: 'vol-1', chapters: [{id: 'c1'}, {id: 'c2'}]},
+    {id: 'vol-2', chapters: [{id: 'c3'}]},
+  ],
+  'vol-1',
+  0,
+  'vol-2',
+  1,
+);
+assert.deepEqual(JSON.parse(JSON.stringify(movedCross)), [
+  {id: 'vol-1', chapters: [{id: 'c2'}]},
+  {id: 'vol-2', chapters: [{id: 'c3'}, {id: 'c1'}]},
+]);
+
+// 11. Genre AI prompt presets & custom favorite CRUD
+const pStart = fullSource.indexOf('const MoyuStudioPromptPresets=(()=>{');
+const pEnd = fullSource.indexOf('return {CATEGORIES,BUILTIN,listAll,loadCustom,addCustom,removeCustom,filter};\n})();');
+assert.ok(pStart >= 0 && pEnd > pStart, 'MoyuStudioPromptPresets block missing');
+const pSnippet = fullSource.slice(pStart, pEnd + 'return {CATEGORIES,BUILTIN,listAll,loadCustom,addCustom,removeCustom,filter};\n})();'.length) + '\nglobalThis.MoyuStudioPromptPresets=MoyuStudioPromptPresets;';
+const pStorage = new Map();
+const pSandbox = {
+  globalThis: {},
+  requestedProject: 'proj-presets',
+  state: {project: {id: 'proj-presets'}},
+  localStorage: {
+    getItem: k => (pStorage.has(k) ? pStorage.get(k) : null),
+    setItem: (k, v) => pStorage.set(k, String(v)),
+  },
+};
+vm.runInNewContext(pSnippet, pSandbox);
+const presets = pSandbox.globalThis.MoyuStudioPromptPresets;
+assert.equal(presets.BUILTIN.length, 12);
+assert.ok(presets.filter('悬疑与伏笔').length >= 3);
+const savedPreset = presets.addCustom({title: '冷峻收尾', category: '自定义', prompt: '最后一句留白收束，不要说教。'});
+assert.ok(savedPreset && savedPreset.id.startsWith('preset-'));
+assert.equal(presets.filter('自定义').length, 1);
+assert.equal(presets.listAll()[0].id, savedPreset.id);
+presets.removeCustom(savedPreset.id);
+assert.equal(presets.filter('自定义').length, 0);
+
+console.log('studio full fixtures: ok (11 cases)');

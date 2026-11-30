@@ -282,7 +282,8 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:none;bor
 .agent-chat-history-list button:hover{background:var(--studio-hover)}
 
 /* @ 快捷引用弹窗与胶囊 */
-.studio-mention-btn{display:inline-flex;align-items:center;gap:3px;border:1px solid var(--studio-border);border-radius:6px;background:var(--studio-subtle);color:var(--muted);padding:2px 7px;min-height:24px;font-size:11px;cursor:pointer}
+.agent-chat-context{flex-wrap:wrap;row-gap:5px}
+.studio-mention-btn{display:inline-flex;align-items:center;gap:3px;border:1px solid var(--studio-border);border-radius:6px;background:var(--studio-subtle);color:var(--muted);padding:2px 7px;min-height:24px;font-size:11px;cursor:pointer;white-space:nowrap}
 .studio-mention-btn:hover{border-color:var(--studio-accent);color:var(--studio-accent);background:var(--accent-soft)}
 .studio-mention-chips{display:flex;flex-wrap:wrap;gap:5px;margin:4px 0}
 .studio-mention-chips:empty{display:none}
@@ -395,6 +396,78 @@ html[data-theme="dark"] .workbench-results .workbench-rail-nav [aria-selected="t
 .studio-graph-inspector-info small{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
 .studio-graph-inspector-actions{display:inline-flex;gap:6px;flex-wrap:wrap}
 .studio-graph-inspector-actions .ghost-btn{height:28px;min-height:28px;padding:0 10px;font-size:11px}
+
+/* ========== 12. 创作概览：每日码字目标与近 12 周写作热力图 ========== */
+.studio-rhythm-panel{display:grid;gap:12px;align-content:start}
+.studio-goal-edit-btn{height:28px;min-height:28px;padding:0 10px;font-size:11px;white-space:nowrap;flex-shrink:0}
+.studio-goal-summary{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.studio-goal-numbers{display:inline-flex;align-items:baseline;gap:6px;font-variant-numeric:tabular-nums}
+.studio-goal-numbers strong{font-size:28px;line-height:1.1;color:var(--ink);font-weight:700}
+.studio-goal-numbers span{font-size:12px;color:var(--muted)}
+.studio-streak-pill{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;background:var(--accent-soft);color:var(--studio-accent);font-size:11px;font-weight:600;white-space:nowrap}
+.studio-goal-bar{height:8px;border-radius:999px;background:var(--studio-subtle);border:1px solid var(--studio-border);overflow:hidden}
+.studio-goal-bar>span{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--studio-accent),color-mix(in srgb,var(--studio-accent) 72%,#10b981));transition:width .25s ease}
+.studio-heatmap-wrap{display:grid;gap:7px;padding:12px;border-radius:10px;background:var(--studio-subtle);border:1px solid var(--studio-border)}
+.studio-heatmap-grid{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,12px);grid-template-columns:repeat(12,minmax(0,1fr));gap:4px}
+.studio-heat-cell{display:block;width:100%;height:12px;border-radius:3px;background:color-mix(in srgb,var(--studio-border-strong) 45%,var(--studio-surface));border:1px solid color-mix(in srgb,var(--studio-border) 60%,transparent)}
+.studio-heat-cell[data-level="1"]{background:color-mix(in srgb,var(--studio-accent) 26%,var(--studio-surface));border-color:transparent}
+.studio-heat-cell[data-level="2"]{background:color-mix(in srgb,var(--studio-accent) 48%,var(--studio-surface));border-color:transparent}
+.studio-heat-cell[data-level="3"]{background:color-mix(in srgb,var(--studio-accent) 74%,var(--studio-surface));border-color:transparent}
+.studio-heat-cell[data-level="4"]{background:var(--studio-accent);border-color:transparent}
+.studio-heat-cell.is-today{outline:1.5px solid var(--ink);outline-offset:1px}
+.studio-heatmap-legend{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10px;color:var(--muted)}
+.studio-heatmap-scale{display:inline-flex;align-items:center;gap:3px}
+.studio-heatmap-scale i{display:inline-block;width:10px;height:10px;border-radius:2px;background:color-mix(in srgb,var(--studio-border-strong) 45%,var(--studio-surface))}
+.studio-heatmap-scale i[data-level="1"]{background:color-mix(in srgb,var(--studio-accent) 26%,var(--studio-surface))}
+.studio-heatmap-scale i[data-level="2"]{background:color-mix(in srgb,var(--studio-accent) 48%,var(--studio-surface))}
+.studio-heatmap-scale i[data-level="3"]{background:color-mix(in srgb,var(--studio-accent) 74%,var(--studio-surface))}
+.studio-heatmap-scale i[data-level="4"]{background:var(--studio-accent)}
+.studio-rhythm-shortcuts{display:flex;flex-wrap:wrap;gap:7px}
+.studio-rhythm-shortcuts .ghost-btn{height:30px;min-height:30px;padding:0 11px;font-size:12px}
+.studio-goal-presets{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 12px}
+.studio-goal-presets .ghost-btn{height:30px;min-height:30px;padding:0 10px;font-size:12px}
+
+/* ========== 13. 伏笔三栏拖拽看板 & 大纲拖拽排布 ========== */
+.studio-plot-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin:-8px 0 16px}
+.studio-plot-filter{flex:0 1 280px;max-width:100%;height:34px;padding:0 11px;border-radius:8px;border:1px solid var(--studio-border);background:var(--studio-surface);color:var(--ink);font-size:12px}
+.studio-plot-stats{font-size:12px;color:var(--muted)}
+.studio-plot-col{display:grid;grid-template-rows:auto 1fr;gap:10px;min-height:240px;transition:border-color .15s ease,background-color .15s ease,box-shadow .15s ease}
+.studio-plot-col-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.studio-plot-col-head h4{margin:0}
+.studio-plot-count{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:20px;padding:0 6px;border-radius:999px;background:var(--studio-subtle);border:1px solid var(--studio-border);font-size:11px;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums}
+.studio-plot-dropzone{display:grid;gap:9px;align-content:start;min-height:160px}
+.studio-plot-col.is-drop-target{border-color:var(--studio-accent)!important;background:var(--accent-soft)!important;box-shadow:var(--studio-ring)}
+.studio-plot-card{display:grid;gap:8px;cursor:grab;transition:opacity .15s ease,border-color .15s ease,transform .15s ease}
+.studio-plot-card:active{cursor:grabbing}
+.studio-plot-card.is-dragging{opacity:.45}
+.studio-plot-card-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.studio-drag-grip{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);cursor:grab;user-select:none;letter-spacing:.02em}
+.studio-plot-step-btns{display:inline-flex;gap:4px}
+.studio-step-btn{height:24px;min-height:24px;min-width:26px;padding:0 6px;font-size:11px}
+.studio-plot-card .plot-actions{display:flex;flex-wrap:wrap;gap:5px}
+.studio-plot-card .plot-actions .ghost-btn{height:26px;min-height:26px;padding:0 8px;font-size:11px}
+.studio-plot-ai-btn{color:var(--studio-accent);border-color:color-mix(in srgb,var(--studio-accent) 32%,var(--studio-border));background:var(--accent-soft)}
+.studio-plot-ai-btn:hover{background:var(--studio-accent);border-color:var(--studio-accent);color:var(--studio-accent-ink)}
+.studio-plot-empty{padding:20px 12px;font-size:12px}
+.studio-plan-heading-main{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.plan-volume.is-dragging,.plan-chapter.is-dragging{opacity:.48}
+.plan-volume.is-drop-target,.plan-chapter.is-drop-target{outline:2px dashed var(--studio-accent);outline-offset:2px;background:var(--accent-soft)}
+
+/* ========== 14. 多题材 AI 快捷指令条 & 指令模板库 ========== */
+.studio-preset-strip{display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin:7px 0 6px}
+.studio-preset-label{font-size:11px;color:var(--muted);font-weight:600;margin-right:2px;white-space:nowrap}
+.studio-preset-chip{height:25px;min-height:25px;padding:0 9px;border-radius:999px;border:1px solid var(--studio-border);background:var(--studio-subtle);color:var(--ink);font-size:11px;line-height:1;cursor:pointer;white-space:nowrap}
+.studio-preset-chip:hover{border-color:var(--studio-accent);color:var(--studio-accent);background:var(--accent-soft)}
+.studio-preset-more{border-style:dashed;color:var(--studio-accent)}
+.studio-preset-modal{max-width:720px;width:min(720px,calc(100vw - 36px))}
+.studio-preset-cats{margin:10px 0 12px}
+.studio-preset-list{display:grid;gap:8px;max-height:290px;overflow-y:auto;margin-bottom:14px;padding-right:2px}
+.studio-preset-card{display:grid;gap:6px;padding:10px 12px;border-radius:9px;border:1px solid var(--studio-border);background:var(--studio-subtle)}
+.studio-preset-card-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.studio-preset-card-head strong{font-size:13px;color:var(--ink);margin-right:6px}
+.studio-preset-card-actions{display:inline-flex;gap:6px}
+.studio-preset-card-actions button{height:27px;min-height:27px;padding:0 10px;font-size:11px}
+.studio-preset-card p{margin:0;font-size:12px;line-height:1.65;color:var(--muted)}
 
 @media(prefers-reduced-motion:reduce){
   button,input,select,textarea{transition:none}
