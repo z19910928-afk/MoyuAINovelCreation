@@ -93,11 +93,11 @@ curl 'http://127.0.0.1:4173/api/consistency?min_severity=high'
 
 | 电脑 | 安装下载 | 版本 |
 | --- | --- | --- |
-| Mac · Apple 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.5/Moyu-0.1.5-mac-arm64.dmg) | v0.1.5 |
-| Mac · Intel 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.5/Moyu-0.1.5-mac-x64.dmg) | v0.1.5 |
-| Windows · 64 位 | [下载 EXE 安装程序](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.5/Moyu-0.1.5-win-x64.exe) | v0.1.5 |
+| Mac · Apple 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.6/Moyu-0.1.6-mac-arm64.dmg) | v0.1.6 |
+| Mac · Intel 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.6/Moyu-0.1.6-mac-x64.dmg) | v0.1.6 |
+| Windows · 64 位 | [下载 EXE 安装程序](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.6/Moyu-0.1.6-win-x64.exe) | v0.1.6 |
 
-> v0.1.5 带来了现代浅白/宣纸/暗夜三套桌面主题、逐条红绿改稿审校、`@` 快捷引用资料、自定义题材设定卡模板、可拖拽缩放人物关系画布、一致性问题一键送写作总管改稿、每日目标与近 12 周写作热力图、伏笔与大纲拖拽排布、多题材 AI 快捷指令库以及本地滚动自动备份；备用 ZIP 和 `SHA256SUMS-*.txt` 校验文件见 [v0.1.5 发布页](https://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.5)。Mac 需要 macOS 15 或更新版本；首次打开提示及安装方法见[桌面安装说明](docs/desktop-packaging.md)。
+> v0.1.6 在 v0.1.5 旗舰写作台基础上新增**只填书名 AI 一键开书向导**、**正文单按钮全书推进条**与**4 智能体写作编辑部（设定管家 / 策划总编 / 执笔作家 / 毒舌主编协同接力与多模型分工）**；备用 ZIP 和 `SHA256SUMS-*.txt` 校验文件见 [v0.1.6 发布页](https://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.6)。Mac 需要 macOS 15 或更新版本；首次打开提示及安装方法见[桌面安装说明](docs/desktop-packaging.md)。
 
 ### 从源码运行
 
