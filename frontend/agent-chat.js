@@ -95,14 +95,19 @@
  const publicError=error=>error?.message||'连接暂时没有回应，请稍后重试';
  function notify(message=''){notice=message;$('#agentChatNotice').textContent=message}
  function openSettings(){view='settings';render();document.querySelector('#agentSettingsHost')?.scrollIntoView()}
- function fillDraft(text){
-  if(session?.restored_read_only||sendOperation||creating)return;
-  const previous=input.value.trim(),addition=String(text||'').trim();
-  if(!addition)return;
+ function fillDraft(text,{replace=false}={}){
+  if(session?.restored_read_only||sendOperation||creating){
+   if(session?.restored_read_only)notify('当前是历史只读对话，请先点击右上角“＋”新建对话后再继续。');
+   return false;
+  }
+  const previous=replace?'':input.value.trim(),addition=String(text||'').trim();
+  if(!addition)return false;
   const combined=previous?previous+'\n\n'+addition:addition;
-  if(combined.length>input.maxLength){notify('输入草稿较长，请先整理后再添加。');return}
-  input.value=combined;pendingSend=null;++draftRevision;rememberDraft();notify('');updateControls();input.focus();
+  if(combined.length>input.maxLength){notify('输入草稿较长，请先整理后再添加。');return false}
+  input.value=combined;pendingSend=null;++draftRevision;rememberDraft();notify('');updateControls();
+  input.scrollIntoView({block:'nearest'});input.focus();
   input.setSelectionRange(input.value.length,input.value.length);
+  return true;
  }
  function inlineMarkdown(text){
   // Only our own formatting tags enter HTML; model text is always escaped.
@@ -830,6 +835,6 @@
  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&historyOpen){historyOpen=false;$('.agent-chat-history').hidden=true;$('[data-chat-history]').focus()}});
  window.addEventListener('moyu:agent-settings-changed',()=>{notify('');loadSessions(false)});
  window.addEventListener('pagehide',rememberDraft);
- globalThis.MoyuAgentChat={sync,quoteSelection,selectionChanged:updateControls,focus:()=>input.focus(),refresh:()=>loadSessions(false)};
+ globalThis.MoyuAgentChat={sync,quoteSelection,selectionChanged:updateControls,focus:()=>input.focus(),refresh:()=>loadSessions(false),fillDraft};
  sync();
 })();

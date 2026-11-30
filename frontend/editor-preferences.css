@@ -334,6 +334,68 @@ html[data-theme="dark"] .agent-chat-connection button{background:var(--studio-su
 html[data-theme="dark"] .toast{background:#1f2a35;color:#e6edf3;border:1px solid var(--studio-border-strong)}
 html[data-theme="dark"] .workbench-results .workbench-rail-nav [aria-selected="true"]{color:var(--studio-accent);border-bottom-color:var(--studio-accent)}
 
+/* ========== 10. 自定义题材设定卡模板 & 设定库筛选 ========== */
+.studio-filter-bar{display:flex;flex-wrap:wrap;gap:6px;margin:-10px 0 18px}
+.studio-filter-chip{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius:999px;border:1px solid var(--studio-border);background:var(--studio-surface);color:var(--muted);font-size:12px}
+.studio-filter-chip small{font-size:10px;opacity:.75;font-variant-numeric:tabular-nums}
+.studio-filter-chip:hover{border-color:var(--studio-accent);color:var(--studio-accent)}
+.studio-filter-chip[aria-pressed="true"]{background:var(--studio-accent);border-color:var(--studio-accent);color:var(--studio-accent-ink);font-weight:500}
+.studio-card-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;margin:8px 0 10px;padding:9px 10px;border-radius:8px;background:var(--studio-subtle);border:1px solid var(--studio-border)}
+.studio-card-fields>div{min-width:0}
+.studio-card-fields dt{font-size:10px;color:var(--muted);line-height:1.4}
+.studio-card-fields dd{margin:1px 0 0;font-size:12px;color:var(--ink);line-height:1.5;overflow-wrap:anywhere}
+.studio-template-section{margin:8px 0 10px;padding:10px 12px;border-radius:9px;background:var(--studio-subtle);border:1px solid var(--studio-border)}
+.studio-tpl-bar{display:grid;gap:7px}
+.studio-tpl-title{font-size:11px;font-weight:600;color:var(--muted)}
+.studio-tpl-pills{display:flex;flex-wrap:wrap;gap:5px}
+.studio-tpl-pill{height:26px;min-height:26px;padding:0 9px;border-radius:999px;border:1px solid var(--studio-border);background:var(--studio-surface);color:var(--muted);font-size:11px}
+.studio-tpl-pill:hover{border-color:var(--studio-accent);color:var(--studio-accent)}
+.studio-tpl-pill[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--studio-accent);color:var(--studio-accent);font-weight:600}
+.studio-tpl-fields-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px;margin-top:10px;padding-top:10px;border-top:1px dashed var(--studio-border)}
+.studio-tpl-fields-grid label{display:grid;gap:4px;margin:0}
+.studio-tpl-fields-grid span{font-size:11px;color:var(--muted)}
+.studio-tpl-fields-grid input{height:32px;min-height:32px;padding:0 9px;border-radius:6px;font-size:12px}
+.studio-tpl-modal{max-width:680px;width:min(680px,calc(100vw - 36px))}
+.studio-tpl-list{display:grid;gap:8px;max-height:240px;overflow-y:auto;margin:10px 0 16px}
+.studio-tpl-item{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:10px 12px;border-radius:9px;border:1px solid var(--studio-border);background:var(--studio-subtle)}
+.studio-tpl-item strong{font-size:13px;color:var(--ink);margin-right:6px}
+.studio-tpl-item p{margin:5px 0 0;font-size:11px;color:var(--muted);line-height:1.6}
+.studio-tpl-badge{display:inline-block;margin-left:4px;padding:1px 6px;border-radius:999px;background:var(--studio-surface);border:1px solid var(--studio-border);font-size:10px;color:var(--muted)}
+.studio-tpl-badge--custom{background:var(--accent-soft);border-color:transparent;color:var(--studio-accent)}
+.studio-tpl-create{padding-top:12px;border-top:1px solid var(--studio-border)}
+.studio-tpl-create h4{margin:0 0 10px;font-size:13px;color:var(--ink)}
+
+/* ========== 11. 可拖拽缩放交互式人物关系画布 ========== */
+.studio-graph-interactive{display:grid;gap:10px}
+.studio-graph-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 12px;border-radius:10px;background:var(--studio-subtle);border:1px solid var(--studio-border)}
+.studio-graph-tools-left{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.studio-graph-tools-left .ghost-btn{height:28px;min-height:28px;padding:0 9px;font-size:12px}
+.studio-graph-zoom-label{min-width:44px;text-align:center;font-size:11px;font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
+.studio-graph-hint{font-size:11px;color:var(--muted)}
+.studio-graph-stage{position:relative;border-radius:12px;border:1px solid var(--studio-border);background-color:var(--studio-surface);background-image:radial-gradient(var(--studio-border-strong) 1px,transparent 1px);background-size:18px 18px;overflow:hidden;touch-action:none}
+.studio-graph-svg{display:block;width:100%;height:420px;cursor:grab;user-select:none}
+.studio-graph-svg:active{cursor:grabbing}
+.studio-graph-svg #story-arrow path{fill:var(--studio-accent)}
+.studio-graph-edge{transition:opacity .15s ease}
+.studio-graph-edge path{fill:none;stroke:var(--studio-border-strong);stroke-width:1.8}
+.studio-graph-edge text{fill:var(--muted);font-size:11px;font-weight:500;paint-order:stroke;stroke:var(--studio-surface);stroke-width:4px;stroke-linejoin:round}
+.studio-graph-edge.is-dimmed,.studio-graph-node.is-dimmed{opacity:.22}
+.studio-graph-node{cursor:move;transition:opacity .15s ease}
+.studio-graph-node rect:first-of-type{fill:var(--studio-elevated);stroke:var(--studio-border-strong);stroke-width:1.4;filter:drop-shadow(0 3px 8px rgba(15,23,42,.08))}
+.studio-graph-node:hover rect:first-of-type,.studio-graph-node.is-selected rect:first-of-type{stroke:var(--studio-accent);stroke-width:2.2}
+.studio-graph-node--character .studio-node-accent{fill:#0f766e}
+.studio-graph-node--faction .studio-node-accent{fill:#4f46e5}
+.studio-graph-node--place .studio-node-accent{fill:#d97706}
+.studio-graph-node--item .studio-node-accent{fill:#be185d}
+.studio-node-name{fill:var(--ink);font-size:13px;font-weight:600}
+.studio-node-kind{fill:var(--muted);font-size:10px}
+.studio-graph-inspector{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 14px;border-radius:10px;border:1px solid color-mix(in srgb,var(--studio-accent) 32%,var(--studio-border));background:var(--accent-soft)}
+.studio-graph-inspector-info{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
+.studio-graph-inspector-info strong{font-size:13px;color:var(--ink)}
+.studio-graph-inspector-info small{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+.studio-graph-inspector-actions{display:inline-flex;gap:6px;flex-wrap:wrap}
+.studio-graph-inspector-actions .ghost-btn{height:28px;min-height:28px;padding:0 10px;font-size:11px}
+
 @media(prefers-reduced-motion:reduce){
   button,input,select,textarea{transition:none}
 }

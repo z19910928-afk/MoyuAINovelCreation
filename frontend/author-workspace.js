@@ -3309,6 +3309,445 @@ function authorBindInstructionMentions(){
  if(instruction)authorInstructionMentionController=MoyuStudioMention.attach({input:instruction});
 }
 
+/* ========== Studio 自定义题材设定卡模板引擎 ========== */
+const MoyuStudioCardTemplates=(()=>{
+ const BUILTIN=[
+  {id:'char-general',name:'人物·通用卡',type:'人物',builtin:true,fields:[
+   {key:'身份阵营',placeholder:'例如：夜航船舵手 / 城防暗桩'},
+   {key:'性格特征',placeholder:'外冷内热、极重承诺'},
+   {key:'核心欲望',placeholder:'此刻最想得到或守住什么'},
+   {key:'弱点与秘密',placeholder:'一旦暴露就会陷入危机的软肋'},
+   {key:'外貌与习惯',placeholder:'标志性穿着、口癖或小动作'}
+  ]},
+  {id:'char-xuanhuan',name:'玄幻·修士卡',type:'人物',builtin:true,fields:[
+   {key:'当前境界',placeholder:'例如：金丹初期 / 化神巅峰'},
+   {key:'所属宗门',placeholder:'青云剑宗内门'},
+   {key:'主修功法',placeholder:'太虚剑诀（第三重）'},
+   {key:'本命法宝',placeholder:'青冥古剑（残缺）'},
+   {key:'隐藏机缘',placeholder:'尚未暴露的底牌或血脉'}
+  ]},
+  {id:'char-mystery',name:'悬疑·嫌疑人',type:'人物',builtin:true,fields:[
+   {key:'表面身份',placeholder:'古董修复师 / 受害者合伙人'},
+   {key:'作案动机',placeholder:'利益冲突、旧怨或灭口需求'},
+   {key:'不在场证明',placeholder:'案发当晚声称在哪里、谁能作证'},
+   {key:'关键破绽',placeholder:'证词或物证上的矛盾点'},
+   {key:'知情秘密',placeholder:'只有他知道的隐情'}
+  ]},
+  {id:'char-romance',name:'言情·情感卡',type:'人物',builtin:true,fields:[
+   {key:'人设反差',placeholder:'表面克制禁欲，私下极度护短'},
+   {key:'心动触发点',placeholder:'什么瞬间会动摇心防'},
+   {key:'情感顾虑',placeholder:'原生家庭、身份悬殊或旧伤'},
+   {key:'相处雷区',placeholder:'绝不能触碰的底线'},
+   {key:'关系节点',placeholder:'初遇→试探→破防→双向奔赴'}
+  ]},
+  {id:'place-world',name:'地点·场景卡',type:'地点',builtin:true,fields:[
+   {key:'地理位置',placeholder:'雾港第七码头北侧'},
+   {key:'视觉与氛围',placeholder:'常年浓雾、铁锈味、煤油灯影'},
+   {key:'核心规则',placeholder:'入夜宵禁、无通行令不得靠岸'},
+   {key:'控制势力',placeholder:'港务司与盐帮共治'},
+   {key:'关键出入口',placeholder:'潮落时露出的旧排水暗道'}
+  ]},
+  {id:'item-clue',name:'物品·法宝/线索',type:'物品',builtin:true,fields:[
+   {key:'品阶分类',placeholder:'关键物证 / 地阶法宝 / 密信'},
+   {key:'外形细节',placeholder:'铜钥匙齿间卡着未干红泥'},
+   {key:'核心能力',placeholder:'开启旧库房或触发隐藏机关'},
+   {key:'使用代价',placeholder:'每次动用损耗灵力或留下痕迹'},
+   {key:'当前归属',placeholder:'第一章起由主角贴身保管'}
+  ]}
+ ];
+ function storageKey(){
+  const pid=(typeof requestedProject==='string'&&requestedProject)||state?.project?.id||'default-project';
+  return `moyu.studio.cardTemplates:${pid}`;
+ }
+ function loadCustom(){
+  try{
+   const parsed=JSON.parse(localStorage.getItem(storageKey())||'[]');
+   return Array.isArray(parsed)?parsed.filter(t=>t&&t.id&&t.name&&Array.isArray(t.fields)):[];
+  }catch{return []}
+ }
+ function saveCustom(list){
+  try{localStorage.setItem(storageKey(),JSON.stringify(list))}catch{}
+ }
+ function listAll(){return [...BUILTIN,...loadCustom()]}
+ function addCustom({name,type,fields}){
+  const cleanName=String(name||'').trim().slice(0,32);
+  const cleanType=String(type||'其他').trim().slice(0,24)||'其他';
+  const cleanFields=(Array.isArray(fields)?fields:[])
+   .map(f=>typeof f==='string'?{key:f.trim().slice(0,24),placeholder:''}:{key:String(f?.key||'').trim().slice(0,24),placeholder:String(f?.placeholder||'').trim().slice(0,60)})
+   .filter(f=>f.key);
+  if(!cleanName||!cleanFields.length)return null;
+  const custom=loadCustom();
+  const entry={id:'custom-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,6),name:cleanName,type:cleanType,builtin:false,fields:cleanFields.slice(0,12)};
+  custom.push(entry);saveCustom(custom);return entry;
+ }
+ function removeCustom(id){
+  const next=loadCustom().filter(item=>item.id!==id);saveCustom(next);return next;
+ }
+ function parseDescription(raw){
+  const text=String(raw||'').replace(/\r\n?/g,'\n');
+  const lines=text.split('\n');
+  const fields=[];const rest=[];
+  let inHeader=true;
+  for(let i=0;i<lines.length;i+=1){
+   const line=lines[i];
+   if(inHeader){
+    const match=line.match(/^【([^】\n]{1,28})】\s*(.*)$/);
+    if(match){fields.push({key:match[1].trim(),value:match[2].trim()});continue}
+    if(!line.trim()&&fields.length)continue;
+    if(line.trim()==='---'&&fields.length){inHeader=false;continue}
+    inHeader=false;
+   }
+   rest.push(line);
+  }
+  return {fields,freeText:rest.join('\n').trim()};
+ }
+ function serializeDescription(fields,freeText){
+  const lines=(fields||[])
+   .map(item=>({key:String(item?.key||'').trim(),value:String(item?.value||'').trim()}))
+   .filter(item=>item.key&&item.value)
+   .map(item=>`【${item.key}】${item.value}`);
+  const free=String(freeText||'').trim();
+  if(!lines.length)return free;
+  if(!free)return lines.join('\n');
+  return `${lines.join('\n')}\n---\n${free}`;
+ }
+ return {BUILTIN,listAll,loadCustom,addCustom,removeCustom,parseDescription,serializeDescription};
+})();
+globalThis.MoyuStudioCardTemplates=MoyuStudioCardTemplates;
+
+let authorWorldFilterType='全部';
+views.world=function(){
+ const allRecords=Array.isArray(state.records)?state.records:[];
+ const types=['全部',...new Set(allRecords.map(r=>r.type||'其他'))];
+ if(!types.includes(authorWorldFilterType))authorWorldFilterType='全部';
+ const filtered=authorWorldFilterType==='全部'?allRecords:allRecords.filter(r=>(r.type||'其他')===authorWorldFilterType);
+ const chips=types.map(t=>`<button type="button" class="studio-filter-chip" data-world-type="${esc(t)}" aria-pressed="${authorWorldFilterType===t}">${esc(t)}<small>${t==='全部'?allRecords.length:allRecords.filter(r=>(r.type||'其他')===t).length}</small></button>`).join('');
+ const cards=filtered.map(r=>{
+  const parsed=MoyuStudioCardTemplates.parseDescription(r.description);
+  const fieldsHtml=parsed.fields.length?`<dl class="studio-card-fields">${parsed.fields.slice(0,6).map(f=>`<div><dt>${esc(f.key)}</dt><dd>${esc(f.value)}</dd></div>`).join('')}</dl>`:'';
+  const bodyHtml=parsed.freeText?`<p>${esc(parsed.freeText)}</p>`:(!parsed.fields.length?'<p class="workbench-empty" style="margin:0">暂无描述</p>':'');
+  return `<article class="record-card"><span class="record-tag">${esc(r.type)}</span><h4>${esc(r.name)}</h4>${Array.isArray(r.aliases)&&r.aliases.length?`<small class="record-aliases">别名：${esc(r.aliases.join('、'))}</small>`:''}${fieldsHtml}${bodyHtml}<small class="record-scope">${esc(recordScopeLabel(r))}</small><div class="knowledge-card-actions"><button class="ghost-btn" data-record="${safeId(r.id)}">编辑</button><button class="ghost-btn" data-record-knowledge="${safeId(r.id)}">关联与原文</button></div></article>`;
+ }).join('');
+ return `<div class="view-head"><div><h2>设定库</h2><p>按题材模板结构化管理人物、功法、线索与地点，每条设定自动同步进 AI 上下文。</p></div><div class="view-head-actions"><button type="button" class="ghost-btn" data-studio-templates>🧩 卡片模板</button><button class="primary-btn" data-action="newRecord">＋ 新建设定</button></div></div>${allRecords.length?`<div class="studio-filter-bar" role="group" aria-label="按类型筛选设定">${chips}</div>`:''}<div class="record-grid">${cards||'<div class="empty">还没有设定卡片。点右上角“＋ 新建设定”并挑选一个题材模板开始吧。</div>'}</div>`;
+};
+
+function authorOpenTemplateManager(){
+ const wrap=document.createElement('div');wrap.className='modal-backdrop';
+ function renderManager(){
+  const all=MoyuStudioCardTemplates.listAll();
+  const listHtml=all.map(t=>`<article class="studio-tpl-item"><div><strong>${esc(t.name)}</strong><span class="record-tag">${esc(t.type)}</span>${t.builtin?'<small class="studio-tpl-badge">内置</small>':'<small class="studio-tpl-badge studio-tpl-badge--custom">自定义</small>'}<p>${esc(t.fields.map(f=>f.key).join(' · '))}</p></div>${t.builtin?'':`<button type="button" class="ghost-btn danger-btn" data-tpl-delete="${esc(t.id)}">删除</button>`}</article>`).join('');
+  wrap.innerHTML=`<div class="modal studio-tpl-modal"><h3>题材设定卡模板</h3><p class="modal-help">选用或自建题材模板后，新建设定会自动出现对应结构化字段，保存时直接写入设定并供 AI 阅读。</p>
+  <div class="studio-tpl-list">${listHtml}</div>
+  <form class="studio-tpl-create" data-tpl-form><h4>＋ 新建自定义模板</h4>
+   <div class="settings-fields"><label>模板名称<input id="tplName" placeholder="例如：科幻·机甲卡 / 权谋·朝堂官职" required></label><label>对应设定类型<input id="tplType" placeholder="例如：物品 / 势力 / 人物" value="设定"></label></div>
+   <label>字段清单（每行一个字段名，最多 12 个）<textarea id="tplFields" rows="4" placeholder="型号代号&#10;核心能源&#10;武装配置&#10;驾驶限制" required></textarea></label>
+   <div class="modal-actions"><button type="button" class="ghost-btn" data-close>关闭</button><button type="submit" class="primary-btn">保存新模板</button></div>
+  </form></div>`;
+  wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
+  wrap.querySelectorAll('[data-tpl-delete]').forEach(btn=>btn.onclick=()=>{
+   MoyuStudioCardTemplates.removeCustom(btn.dataset.tplDelete);renderManager();toast('自定义模板已删除');
+  });
+  wrap.querySelector('[data-tpl-form]').onsubmit=e=>{
+   e.preventDefault();
+   const name=wrap.querySelector('#tplName').value.trim();
+   const type=wrap.querySelector('#tplType').value.trim()||'设定';
+   const lines=wrap.querySelector('#tplFields').value.split(/[\n,，、]/).map(s=>s.trim()).filter(Boolean);
+   const created=MoyuStudioCardTemplates.addCustom({name,type,fields:lines});
+   if(!created)return toast('请填写模板名称和至少 1 个字段');
+   renderManager();toast(`模板“${created.name}”已保存`);
+  };
+ }
+ document.body.append(wrap);renderManager();
+}
+
+function authorBindWorldView(){
+ document.querySelectorAll('[data-world-type]').forEach(btn=>btn.onclick=()=>{
+  authorWorldFilterType=btn.dataset.worldType;render();
+ });
+ document.querySelector('[data-studio-templates]')?.addEventListener('click',authorOpenTemplateManager);
+}
+
+const authorOriginalEditRecord=editRecord;
+editRecord=function(id){
+ authorOriginalEditRecord(id);
+ const forms=document.querySelectorAll('.author-form');
+ const form=forms[forms.length-1];
+ const descEl=form?.querySelector('#recordDesc');
+ const typeEl=form?.querySelector('#recordType');
+ if(!form||!descEl||!typeEl||form.querySelector('.studio-template-section'))return;
+ const templates=MoyuStudioCardTemplates.listAll();
+ const parsed=MoyuStudioCardTemplates.parseDescription(descEl.value);
+ let activeTpl=null;
+ if(parsed.fields.length){
+  const existingKeys=new Set(parsed.fields.map(f=>f.key));
+  activeTpl=templates.find(t=>t.fields.some(f=>existingKeys.has(f.key)))||null;
+ }
+ const section=document.createElement('div');
+ section.className='studio-template-section';
+ const descLabel=descEl.previousElementSibling;
+ if(descLabel&&descLabel.tagName==='LABEL')descLabel.before(section);
+ else descEl.before(section);
+ const fieldValues=new Map(parsed.fields.map(f=>[f.key,f.value]));
+ let freeNotes=parsed.freeText;
+
+ function syncToDesc(){
+  const ordered=[];
+  const seen=new Set();
+  if(activeTpl){
+   activeTpl.fields.forEach(f=>{seen.add(f.key);const val=fieldValues.get(f.key)||'';if(val.trim())ordered.push({key:f.key,value:val.trim()})});
+  }
+  fieldValues.forEach((val,key)=>{if(!seen.has(key)&&val.trim())ordered.push({key,value:val.trim()})});
+  descEl.value=MoyuStudioCardTemplates.serializeDescription(ordered,freeNotes);
+ }
+ function renderTemplateSection(){
+  const pills=templates.map(t=>`<button type="button" class="studio-tpl-pill" data-pick-tpl="${esc(t.id)}" aria-pressed="${activeTpl?.id===t.id}">${esc(t.name)}</button>`).join('');
+  const fieldsToShow=activeTpl?activeTpl.fields.slice():[];
+  fieldValues.forEach((val,key)=>{if(val&&!fieldsToShow.some(f=>f.key===key))fieldsToShow.push({key,placeholder:''})});
+  const fieldsHtml=fieldsToShow.length?`<div class="studio-tpl-fields-grid">${fieldsToShow.map(f=>`<label><span>${esc(f.key)}</span><input type="text" data-tpl-field="${esc(f.key)}" value="${esc(fieldValues.get(f.key)||'')}" placeholder="${esc(f.placeholder||'填写'+f.key)}"></label>`).join('')}</div>`:'';
+  section.innerHTML=`<div class="studio-tpl-bar"><span class="studio-tpl-title">题材结构模板（可选）</span><div class="studio-tpl-pills">${pills}</div></div>${fieldsHtml}`;
+  section.querySelectorAll('[data-pick-tpl]').forEach(btn=>btn.onclick=()=>{
+   const chosen=templates.find(t=>t.id===btn.dataset.pickTpl)||null;
+   activeTpl=activeTpl?.id===chosen?.id?null:chosen;
+   if(activeTpl&&!id&&(!typeEl.value.trim()||typeEl.value.trim()==='人物'))typeEl.value=activeTpl.type;
+   renderTemplateSection();
+  });
+  section.querySelectorAll('[data-tpl-field]').forEach(input=>{
+   input.oninput=()=>{
+    fieldValues.set(input.dataset.tplField,input.value);
+    syncToDesc();
+   };
+  });
+ }
+ descEl.addEventListener('input',()=>{
+  const re=MoyuStudioCardTemplates.parseDescription(descEl.value);
+  freeNotes=re.freeText;
+ });
+ renderTemplateSection();
+};
+
+/* ========== Studio 可拖拽缩放交互式人物关系画布 ========== */
+const MoyuStudioGraph=(()=>{
+ function computeCircleLayout(nodes,width=820,height=440){
+  const list=Array.isArray(nodes)?nodes:[];
+  const map=new Map();
+  if(!list.length)return map;
+  if(list.length===1){map.set(list[0].id,{x:Math.round(width/2),y:Math.round(height/2)});return map}
+  const cx=width/2,cy=height/2;
+  const rx=Math.max(150,Math.min(width*0.36,120+list.length*24));
+  const ry=Math.max(115,Math.min(height*0.35,90+list.length*16));
+  list.forEach((node,i)=>{
+   const angle=(-Math.PI/2)+(2*Math.PI*i)/list.length;
+   map.set(node.id,{x:Math.round(cx+rx*Math.cos(angle)),y:Math.round(cy+ry*Math.sin(angle))});
+  });
+  return map;
+ }
+ function computeEdgePath(from,to,curveOffset=0){
+  const dx=to.x-from.x,dy=to.y-from.y,dist=Math.hypot(dx,dy)||1;
+  const ux=dx/dist,uy=dy/dist;
+  const edgeT=(hw,hh)=>Math.min(hw/Math.max(1e-6,Math.abs(ux)),hh/Math.max(1e-6,Math.abs(uy)));
+  const tStart=Math.min(edgeT(71,27),dist*0.42);
+  const tEnd=Math.min(edgeT(76,31),dist*0.44);
+  const startX=from.x+ux*tStart,startY=from.y+uy*tStart;
+  const endX=to.x-ux*tEnd,endY=to.y-uy*tEnd;
+  const mx=(startX+endX)/2-uy*curveOffset,my=(startY+endY)/2+ux*curveOffset;
+  return {d:`M ${startX.toFixed(1)} ${startY.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${endX.toFixed(1)} ${endY.toFixed(1)}`,labelX:mx,labelY:my-7};
+ }
+ return {computeCircleLayout,computeEdgePath};
+})();
+globalThis.MoyuStudioGraph=MoyuStudioGraph;
+
+function authorEnhanceStoryGraph(){
+ const wrap=document.querySelector('.story-graph-wrap');
+ const relationships=Array.isArray(storyMap?.relationships)?storyMap.relationships:[];
+ if(!wrap||!relationships.length)return;
+ const nodes=[];const seen=new Set();const degree=new Map();
+ relationships.forEach(rel=>{
+  const fId=String(rel.from_entity_id||rel.from_name||''),tId=String(rel.to_entity_id||rel.to_name||'');
+  if(fId)degree.set(fId,(degree.get(fId)||0)+1);
+  if(tId)degree.set(tId,(degree.get(tId)||0)+1);
+  [[rel.from_entity_id,rel.from_name,rel.from_kind],[rel.to_entity_id,rel.to_name,rel.to_kind]].forEach(([id,name,kind])=>{
+   const key=String(id||name||'');if(!key||seen.has(key))return;seen.add(key);
+   nodes.push({id:key,name:name||'未命名设定',kind:kind||'设定',recordId:state.records?.some(r=>r.id===key)?key:null});
+  });
+ });
+ if(!nodes.length)return;
+ const W=840,H=460;
+ const layoutKey=`moyu.studio.graphLayout:${requestedProject||'default'}:${state.branch_id||'main'}`;
+ const positions=MoyuStudioGraph.computeCircleLayout(nodes,W,H);
+ try{
+  const saved=JSON.parse(localStorage.getItem(layoutKey)||'null');
+  if(saved&&typeof saved==='object'){
+   nodes.forEach(n=>{
+    const p=saved[n.id];
+    if(p&&Number.isFinite(p.x)&&Number.isFinite(p.y))positions.set(n.id,{x:p.x,y:p.y});
+   });
+  }
+ }catch{}
+ function persistLayout(){
+  const obj={};positions.forEach((v,k)=>{obj[k]={x:Math.round(v.x),y:Math.round(v.y)}});
+  try{localStorage.setItem(layoutKey,JSON.stringify(obj))}catch{}
+ }
+ let zoom=1,panX=0,panY=0,selectedNodeId=null;
+ const kindTone=kind=>{
+  if(/人物|角色/.test(kind))return 'character';
+  if(/势力|组织|宗门/.test(kind))return 'faction';
+  if(/地点|场景/.test(kind))return 'place';
+  return 'item';
+ };
+ wrap.classList.add('studio-graph-interactive');
+ wrap.innerHTML=`<div class="studio-graph-toolbar" role="toolbar" aria-label="关系画布控制">
+  <div class="studio-graph-tools-left">
+   <button type="button" class="ghost-btn" data-graph-zoom="in" title="放大">＋</button>
+   <span class="studio-graph-zoom-label" data-graph-zoom-label>100%</span>
+   <button type="button" class="ghost-btn" data-graph-zoom="out" title="缩小">－</button>
+   <button type="button" class="ghost-btn" data-graph-fit title="居中适配">适配画布</button>
+   <button type="button" class="ghost-btn" data-graph-reset title="重新环形排布">自动排布</button>
+  </div>
+  <span class="studio-graph-hint">拖拽卡片自由排布 · 拖拽空白平移 · 双击卡片编辑设定</span>
+ </div>
+ <div class="studio-graph-stage"><svg class="story-graph studio-graph-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="可拖拽人物关系图谱">
+  <defs><marker id="story-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z"></path></marker></defs>
+  <g class="studio-graph-viewport" data-graph-viewport><g data-graph-edges></g><g data-graph-nodes></g></g>
+ </svg></div>
+ <div class="studio-graph-inspector" data-graph-inspector hidden></div>
+ <p class="story-graph-note">画布位置自动保存在本机；连线文字为已保存的关系类型，支持拖拽节点、缩放画布与点击高亮关联。</p>`;
+
+ const svg=wrap.querySelector('svg.story-graph');
+ const viewport=wrap.querySelector('[data-graph-viewport]');
+ const edgesGroup=wrap.querySelector('[data-graph-edges]');
+ const nodesGroup=wrap.querySelector('[data-graph-nodes]');
+ const zoomLabel=wrap.querySelector('[data-graph-zoom-label]');
+ const inspector=wrap.querySelector('[data-graph-inspector]');
+
+ function applyTransform(){
+  viewport.setAttribute('transform',`translate(${panX.toFixed(1)},${panY.toFixed(1)}) scale(${zoom.toFixed(3)})`);
+  zoomLabel.textContent=`${Math.round(zoom*100)}%`;
+ }
+ function incidentIds(nodeId){
+  const set=new Set([nodeId]);
+  relationships.forEach(rel=>{
+   const f=String(rel.from_entity_id||rel.from_name||''),t=String(rel.to_entity_id||rel.to_name||'');
+   if(f===nodeId)set.add(t);
+   if(t===nodeId)set.add(f);
+  });
+  return set;
+ }
+ function renderInspector(){
+  if(!selectedNodeId){inspector.hidden=true;inspector.innerHTML='';return}
+  const node=nodes.find(n=>n.id===selectedNodeId);if(!node){inspector.hidden=true;return}
+  const rels=relationships.filter(r=>String(r.from_entity_id||r.from_name||'')===node.id||String(r.to_entity_id||r.to_name||'')===node.id);
+  const relSummary=rels.slice(0,4).map(r=>`${esc(r.from_name)} —${esc(r.relation_type||'相关')}→ ${esc(r.to_name)}`).join(' · ');
+  inspector.hidden=false;
+  inspector.innerHTML=`<div class="studio-graph-inspector-info"><strong>${esc(node.name)}</strong><span class="record-tag">${esc(node.kind)}</span><small>${relSummary||'暂无连线'}</small></div>
+  <div class="studio-graph-inspector-actions">${node.recordId?`<button type="button" class="ghost-btn" data-graph-edit-record="${safeId(node.recordId)}">编辑设定卡</button><button type="button" class="ghost-btn" data-graph-knowledge="${safeId(node.recordId)}">关联与原文</button>`:''}<button type="button" class="ghost-btn" data-graph-clear>取消选中</button></div>`;
+  inspector.querySelector('[data-graph-edit-record]')?.addEventListener('click',()=>editRecord(node.recordId));
+  inspector.querySelector('[data-graph-knowledge]')?.addEventListener('click',()=>{if(typeof showRecordKnowledge==='function')showRecordKnowledge(node.recordId)});
+  inspector.querySelector('[data-graph-clear]')?.addEventListener('click',()=>{selectedNodeId=null;draw();renderInspector()});
+ }
+ function draw(){
+  const pairCount=new Map();
+  const focusSet=selectedNodeId?incidentIds(selectedNodeId):null;
+  edgesGroup.innerHTML=relationships.map(rel=>{
+   const fId=String(rel.from_entity_id||rel.from_name||''),tId=String(rel.to_entity_id||rel.to_name||'');
+   const from=positions.get(fId),to=positions.get(tId);if(!from||!to)return '';
+   const pairKey=[fId,tId].sort().join('::');
+   const seq=(pairCount.get(pairKey)||0);pairCount.set(pairKey,seq+1);
+   const offset=seq===0?0:(seq%2===1?34:-34)*Math.ceil(seq/2);
+   const geom=MoyuStudioGraph.computeEdgePath(from,to,offset);
+   const active=!focusSet||(fId===selectedNodeId||tId===selectedNodeId);
+   const label=String(rel.relation_type||'相关').slice(0,16);
+   return `<g class="story-edge studio-graph-edge${active?'':' is-dimmed'}"><path d="${geom.d}" marker-end="url(#story-arrow)"></path><text x="${geom.labelX.toFixed(1)}" y="${geom.labelY.toFixed(1)}" text-anchor="middle">${esc(label)}</text></g>`;
+  }).join('');
+  nodesGroup.innerHTML=nodes.map(node=>{
+   const p=positions.get(node.id);
+   const active=!focusSet||focusSet.has(node.id);
+   const isSel=selectedNodeId===node.id;
+   const tone=kindTone(node.kind);
+   return `<g class="story-node studio-graph-node studio-graph-node--${tone}${isSel?' is-selected':''}${active?'':' is-dimmed'}" data-graph-node="${esc(node.id)}" transform="translate(${p.x.toFixed(1)},${p.y.toFixed(1)})" tabindex="0">
+    <title>${esc(node.name)} · ${esc(node.kind)}（${degree.get(node.id)||0} 条关系，可拖拽，双击编辑）</title>
+    <rect x="-70" y="-26" width="140" height="52" rx="11"></rect>
+    <rect class="studio-node-accent" x="-70" y="-26" width="5" height="52" rx="3"></rect>
+    <text class="studio-node-name" x="2" y="-3" text-anchor="middle">${esc(String(node.name).slice(0,12))}</text>
+    <text class="story-node-kind studio-node-kind" x="2" y="15" text-anchor="middle">${esc(String(node.kind).slice(0,8))} · ${degree.get(node.id)||0}连线</text>
+   </g>`;
+  }).join('');
+  applyTransform();
+ }
+
+ function toSvgCoords(clientX,clientY){
+  const rect=svg.getBoundingClientRect();
+  const sx=(clientX-rect.left)*(W/Math.max(1,rect.width));
+  const sy=(clientY-rect.top)*(H/Math.max(1,rect.height));
+  return {sx,sy,wx:(sx-panX)/zoom,wy:(sy-panY)/zoom};
+ }
+
+ let dragState=null;
+ svg.addEventListener('pointerdown',event=>{
+  const nodeEl=event.target.closest?.('[data-graph-node]');
+  const pt=toSvgCoords(event.clientX,event.clientY);
+  if(nodeEl){
+   const id=nodeEl.dataset.graphNode;
+   const pos=positions.get(id);
+   if(!pos)return;
+   dragState={kind:'node',id,offsetX:pos.x-pt.wx,offsetY:pos.y-pt.wy,startX:event.clientX,startY:event.clientY,moved:false};
+   svg.setPointerCapture?.(event.pointerId);
+   event.preventDefault();
+  }else{
+   dragState={kind:'pan',startPanX:panX,startPanY:panY,startSx:pt.sx,startSy:pt.sy,moved:false};
+   svg.setPointerCapture?.(event.pointerId);
+  }
+ });
+ svg.addEventListener('pointermove',event=>{
+  if(!dragState)return;
+  const pt=toSvgCoords(event.clientX,event.clientY);
+  if(dragState.kind==='node'){
+   if(Math.hypot(event.clientX-dragState.startX,event.clientY-dragState.startY)>3)dragState.moved=true;
+   positions.set(dragState.id,{x:pt.wx+dragState.offsetX,y:pt.wy+dragState.offsetY});
+   draw();
+  }else if(dragState.kind==='pan'){
+   const dx=pt.sx-dragState.startSx,dy=pt.sy-dragState.startSy;
+   if(Math.hypot(dx,dy)>3)dragState.moved=true;
+   panX=dragState.startPanX+dx;panY=dragState.startPanY+dy;
+   applyTransform();
+  }
+ });
+ const finishDrag=event=>{
+  if(!dragState)return;
+  const stateSnap=dragState;dragState=null;
+  try{svg.releasePointerCapture?.(event.pointerId)}catch{}
+  if(stateSnap.kind==='node'){
+   if(stateSnap.moved){persistLayout()}
+   else{selectedNodeId=selectedNodeId===stateSnap.id?null:stateSnap.id;draw();renderInspector()}
+  }else if(stateSnap.kind==='pan'&&!stateSnap.moved&&selectedNodeId){
+   selectedNodeId=null;draw();renderInspector();
+  }
+ };
+ svg.addEventListener('pointerup',finishDrag);
+ svg.addEventListener('pointercancel',finishDrag);
+ svg.addEventListener('dblclick',event=>{
+  const nodeEl=event.target.closest?.('[data-graph-node]');
+  if(!nodeEl)return;
+  const node=nodes.find(n=>n.id===nodeEl.dataset.graphNode);
+  if(node?.recordId)editRecord(node.recordId);
+ });
+ svg.addEventListener('wheel',event=>{
+  if(!event.ctrlKey&&!event.metaKey)return;
+  event.preventDefault();
+  zoom=Math.max(0.55,Math.min(1.85,zoom*(event.deltaY<0?1.12:0.89)));
+  applyTransform();
+ },{passive:false});
+
+ wrap.querySelector('[data-graph-zoom="in"]').onclick=()=>{zoom=Math.min(1.85,zoom+0.15);applyTransform()};
+ wrap.querySelector('[data-graph-zoom="out"]').onclick=()=>{zoom=Math.max(0.55,zoom-0.15);applyTransform()};
+ wrap.querySelector('[data-graph-fit]').onclick=()=>{zoom=1;panX=0;panY=0;applyTransform()};
+ wrap.querySelector('[data-graph-reset]').onclick=()=>{
+  const fresh=MoyuStudioGraph.computeCircleLayout(nodes,W,H);
+  fresh.forEach((v,k)=>positions.set(k,v));
+  zoom=1;panX=0;panY=0;persistLayout();draw();toast('已重置为环形布局');
+ };
+ draw();
+}
+
 const authorOriginalRender=render;
 render=function(){
  authorRememberEditorPosition();
@@ -3322,6 +3761,8 @@ render=function(){
  document.body.classList.remove('workbench-focus');
  document.body.classList.toggle('workbench-library-collapsed',view==='editor'&&authorReadLibraryCollapsed());
  authorOriginalRender();authorBind();
+ if(view==='world')authorBindWorldView();
+ if(view==='story')authorEnhanceStoryGraph();
  if(view==='editor'){authorRestoreChapterNavigation(libraryScroll);authorRestoreEditorPosition()}
  if(view==='editor')authorLoadEditorBlueprint();
  if(['library','blueprint','settings','backups','references'].includes(view))authorLoadPage();

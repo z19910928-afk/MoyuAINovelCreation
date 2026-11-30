@@ -82,4 +82,120 @@ assert.equal(mention.collectItems('红泥').length, 1);
 assert.equal(mention.collectItems('林岚')[0].badge, '人物');
 assert.equal(mention.collectItems('雨夜')[0].badge, '章节');
 
-console.log('studio diff & mention fixtures: ok (5 cases)');
+// 6. Card templates: parse/serialize round-trip & custom template CRUD
+const tStart = fullSource.indexOf('const MoyuStudioCardTemplates=(()=>{');
+const tEnd = fullSource.indexOf('globalThis.MoyuStudioCardTemplates=MoyuStudioCardTemplates;');
+assert.ok(tStart >= 0 && tEnd > tStart, 'MoyuStudioCardTemplates block missing');
+const tSnippet = fullSource.slice(tStart, tEnd + 'globalThis.MoyuStudioCardTemplates=MoyuStudioCardTemplates;'.length);
+const memStorage = new Map();
+const tSandbox = {
+  globalThis: {},
+  requestedProject: 'proj-test',
+  state: {project: {id: 'proj-test'}},
+  localStorage: {
+    getItem: k => (memStorage.has(k) ? memStorage.get(k) : null),
+    setItem: (k, v) => memStorage.set(k, String(v)),
+    removeItem: k => memStorage.delete(k),
+  },
+};
+vm.runInNewContext(tSnippet, tSandbox);
+const tpl = tSandbox.globalThis.MoyuStudioCardTemplates;
+assert.ok(Array.isArray(tpl.BUILTIN) && tpl.BUILTIN.length >= 6, 'Expected >= 6 built-in card templates');
+const serialized = tpl.serializeDescription(
+  [{key: '当前境界', value: '金丹初期'}, {key: '主修功法', value: '太虚剑诀'}, {key: '空字段', value: '   '}],
+  '幼年曾流落雾港。',
+);
+assert.equal(serialized, '【当前境界】金丹初期\n【主修功法】太虚剑诀\n---\n幼年曾流落雾港。');
+const parsed = tpl.parseDescription(serialized);
+assert.deepEqual(JSON.parse(JSON.stringify(parsed.fields)), [
+  {key: '当前境界', value: '金丹初期'},
+  {key: '主修功法', value: '太虚剑诀'},
+]);
+assert.equal(parsed.freeText, '幼年曾流落雾港。');
+const plainParsed = tpl.parseDescription('普通自由文本描述，没有结构化字段。');
+assert.equal(plainParsed.fields.length, 0);
+assert.equal(plainParsed.freeText, '普通自由文本描述，没有结构化字段。');
+assert.equal(tpl.serializeDescription([], '仅自由文本'), '仅自由文本');
+assert.equal(tpl.serializeDescription([{key: '身份', value: '掌门'}], ''), '【身份】掌门');
+const added = tpl.addCustom({name: '科幻·机甲卡', type: '物品', fields: ['型号', '能源']});
+assert.ok(added && added.id.startsWith('custom-') && added.fields.length === 2);
+assert.equal(tpl.listAll().length, tpl.BUILTIN.length + 1);
+tpl.removeCustom(added.id);
+assert.equal(tpl.listAll().length, tpl.BUILTIN.length);
+
+// 7. Interactive relationship graph geometry helpers
+const gStart = fullSource.indexOf('const MoyuStudioGraph=(()=>{');
+const gEnd = fullSource.indexOf('globalThis.MoyuStudioGraph=MoyuStudioGraph;');
+assert.ok(gStart >= 0 && gEnd > gStart, 'MoyuStudioGraph block missing');
+const gSnippet = fullSource.slice(gStart, gEnd + 'globalThis.MoyuStudioGraph=MoyuStudioGraph;'.length);
+const gSandbox = {globalThis: {}};
+vm.runInNewContext(gSnippet, gSandbox);
+const graph = gSandbox.globalThis.MoyuStudioGraph;
+assert.equal(graph.computeCircleLayout([]).size, 0);
+const single = graph.computeCircleLayout([{id: 'n1'}], 800, 400);
+assert.deepEqual(JSON.parse(JSON.stringify(single.get('n1'))), {x: 400, y: 200});
+const multi = graph.computeCircleLayout([{id: 'a'}, {id: 'b'}, {id: 'c'}, {id: 'd'}], 840, 460);
+assert.equal(multi.size, 4);
+for (const pos of multi.values()) {
+  assert.ok(Number.isFinite(pos.x) && Number.isFinite(pos.y));
+}
+const edge = graph.computeEdgePath({x: 150, y: 200}, {x: 520, y: 260}, 34);
+assert.match(edge.d, /^M -?\d+\.\d+ -?\d+\.\d+ Q -?\d+\.\d+ -?\d+\.\d+ -?\d+\.\d+ -?\d+\.\d+$/);
+assert.ok(Number.isFinite(edge.labelX) && Number.isFinite(edge.labelY));
+// Close nodes should still yield finite non-NaN path without exploding
+const closeEdge = graph.computeEdgePath({x: 200, y: 200}, {x: 220, y: 205}, 0);
+assert.match(closeEdge.d, /^M -?\d+\.\d+ -?\d+\.\d+ Q -?\d+\.\d+ -?\d+\.\d+ -?\d+\.\d+ -?\d+\.\d+$/);
+
+// 8. Consistency finding -> Writing Supervisor repair prompt & chapter resolution
+const cPath = path.resolve(__dirname, '..', 'frontend', 'consistency-panel.js');
+const cSource = fs.readFileSync(cPath, 'utf8');
+const cSandbox = {
+  globalThis: {},
+  views: {},
+  state: {
+    chapters: [
+      {id: 'ch-1', ordinal: 1, title: '雨夜敲门'},
+      {id: 'ch-2', ordinal: 2, title: '码头暗潮'},
+    ],
+  },
+  esc: s => String(s ?? ''),
+  toast: () => {},
+  render: () => {},
+  document: {
+    readyState: 'complete',
+    querySelector: () => null,
+    addEventListener: () => {},
+  },
+};
+vm.runInNewContext(cSource, cSandbox);
+const cActions = cSandbox.globalThis.MoyuConsistencyActions;
+assert.ok(cActions && typeof cActions.buildRepairPrompt === 'function' && typeof cActions.findingChapterId === 'function');
+assert.equal(cActions.findingChapterId({evidence: {chapter_id: 'ch-2'}}), 'ch-2');
+assert.equal(cActions.findingChapterId({evidence: {chapter_ids: ['bad id!', 'ch-1']}}), 'ch-1');
+assert.equal(cActions.findingChapterId({evidence: {}}), '');
+const prompt = cActions.buildRepairPrompt({
+  severity: 'high',
+  category: 'fact',
+  title: '林岚左臂伤势前后不一致',
+  detail: '第1章写右臂受伤，第2章写成左臂缠绷带。',
+  suggestion: '统一为左臂或补充二次受伤经过。',
+  evidence: {
+    chapter_ids: ['ch-1', 'ch-2'],
+    entity_id: '林岚',
+    attribute: null,
+    objects: [{value: '青云城'}, {value: '西域荒漠'}],
+  },
+});
+assert.ok(prompt.includes('事实矛盾 · 高危'));
+assert.ok(prompt.includes('林岚左臂伤势前后不一致'));
+assert.ok(prompt.includes('第1章《雨夜敲门》'));
+assert.ok(prompt.includes('第2章《码头暗潮》'));
+assert.ok(prompt.includes('冲突取值：青云城、西域荒漠'));
+assert.ok(!prompt.includes('[object Object]'));
+assert.ok(!prompt.includes('属性：null'));
+assert.ok(prompt.includes('引擎建议：统一为左臂或补充二次受伤经过。'));
+// Missing/empty fields should never throw
+const minimalPrompt = cActions.buildRepairPrompt({});
+assert.ok(minimalPrompt.includes('未命名问题'));
+
+console.log('studio diff, mention, templates, graph & consistency fixtures: ok (8 cases)');

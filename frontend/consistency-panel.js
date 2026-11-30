@@ -190,12 +190,76 @@
     return '<div class="consistency-evidence" aria-label="证据定位">' + rows.join('') + '</div>';
   }
 
-  function findingHtml(item) {
+  function findingChapterId(item) {
+    const ev = item && item.evidence;
+    if (!ev || typeof ev !== 'object') return '';
+    if (typeof ev.chapter_id === 'string' && safeChapterId(ev.chapter_id)) return ev.chapter_id;
+    if (Array.isArray(ev.chapter_ids)) {
+      for (const cid of ev.chapter_ids) {
+        if (typeof cid === 'string' && safeChapterId(cid)) return cid;
+      }
+    }
+    return '';
+  }
+
+  function buildRepairPrompt(item) {
+    const severity = severityLabel(item && item.severity);
+    const category = (item && (item.category_label || CATEGORY_LABELS[item.category] || item.category)) || '一致性';
+    const title = (item && item.title) || '未命名问题';
+    const detail = (item && item.detail) || '';
+    const suggestion = (item && item.suggestion) || '';
+    const ev = item && item.evidence && typeof item.evidence === 'object' ? item.evidence : {};
+    const index = chapterIndex();
+    const resolveChapter = val => {
+      const ch = index.byId.get(String(val));
+      return ch ? `第${ch.ordinal}章《${ch.title}》` : String(val);
+    };
+    const formatVal = (k, val) => {
+      if (val === null || val === undefined) return '';
+      if (k === 'chapter_id' || k === 'chapter_ids') return resolveChapter(val);
+      if (typeof val === 'object') {
+        if (Object.prototype.hasOwnProperty.call(val, 'value') && Object.keys(val).length === 1 && val.value !== null && val.value !== undefined) {
+          return String(val.value);
+        }
+        try { return JSON.stringify(val); } catch { return String(val); }
+      }
+      return String(val);
+    };
+    const evLines = Object.entries(ev)
+      .filter(([, v]) => v !== null && v !== undefined && !(Array.isArray(v) && !v.length))
+      .slice(0, 6)
+      .map(([k, v]) => {
+        const label = EVIDENCE_LABELS[k] || k;
+        const val = Array.isArray(v)
+          ? v.map(x => formatVal(k, x)).filter(Boolean).join('、')
+          : formatVal(k, v);
+        return val ? `${label}：${val}` : '';
+      })
+      .filter(Boolean);
+    const parts = [
+      `请帮我分析并给出修改方案，解决下面这条全书一致性问题（先说明改动思路，不要未经确认直接改写正文）：`,
+      `【${category} · ${severity}】${title}`,
+    ];
+    if (detail) parts.push(`问题描述：${detail}`);
+    if (suggestion) parts.push(`引擎建议：${suggestion}`);
+    if (evLines.length) parts.push(`证据定位：${evLines.join('；')}`);
+    parts.push('请结合已确认的人物与设定，给我 1–2 个具体、最小改动且不破坏前文连贯性的改稿方案。');
+    return parts.join('\n');
+  }
+
+  function findingHtml(item, idx) {
     const severity = item && SEVERITIES.some(entry => entry[0] === item.severity) ? item.severity : 'unknown';
     const category = item && (item.category_label || CATEGORY_LABELS[item.category] || item.category || '未分类');
     const suggestion = item && item.suggestion
       ? '<p class="consistency-finding-suggestion"><span>建议</span>' + linkChapterRefs(item.suggestion) + '</p>'
       : '';
+    const linkedChapter = findingChapterId(item);
+    const actions = '<div class="consistency-finding-actions">' +
+      '<button type="button" class="ghost-btn consistency-fix-btn" data-consistency-fix="' + esc(idx) + '" data-consistency-fix-open="0" title="将问题与证据带入右侧写作总管讨论改稿">✦ 让写作总管帮我改</button>' +
+      (linkedChapter
+        ? '<button type="button" class="ghost-btn consistency-fix-btn" data-consistency-fix="' + esc(idx) + '" data-consistency-fix-open="1" title="跳转到来源章节并把问题带入写作总管">定位原章并改稿</button>'
+        : '') +
+      '</div>';
     return '<article class="consistency-finding" data-severity="' + esc(severity) + '">' +
       '<div class="consistency-finding-head">' + severityBadge(severity) +
       '<span class="consistency-finding-category">' + esc(category) + '</span>' +
@@ -203,7 +267,7 @@
       '<p class="consistency-finding-detail">' + linkChapterRefs(item && item.detail ? item.detail : '') + '</p>' +
       suggestion +
       evidenceHtml(item && item.evidence) +
-      '<p class="consistency-finding-id">问题编号 ' + esc(item && item.id ? item.id : '') + '</p>' +
+      '<div class="consistency-finding-foot"><p class="consistency-finding-id">问题编号 ' + esc(item && item.id ? item.id : '') + '</p>' + actions + '</div>' +
       '</article>';
   }
 
@@ -315,7 +379,7 @@
       return '<div class="consistency-empty" role="status"><strong>当前筛选下没有问题</strong>' +
         '<p>全量检查共发现 ' + esc(total) + ' 个问题，切换到「全部」可以查看完整清单。</p></div>';
     }
-    return findings.map(findingHtml).join('');
+    return findings.map((item, idx) => findingHtml(item, idx)).join('');
   }
 
   function findingsHeadHtml() {
@@ -435,6 +499,24 @@
         }
         return;
       }
+      const fixButton = target.closest('[data-consistency-fix]');
+      if (fixButton) {
+        event.preventDefault();
+        const index = Number(fixButton.getAttribute('data-consistency-fix'));
+        const openEditor = fixButton.getAttribute('data-consistency-fix-open') === '1';
+        const item = currentReport && Array.isArray(currentReport.findings) ? currentReport.findings[index] : null;
+        if (!item) return;
+        const prompt = buildRepairPrompt(item);
+        const targetChapter = findingChapterId(item);
+        if (openEditor && targetChapter) openChapter(targetChapter);
+        if (globalThis.MoyuAgentChat && typeof globalThis.MoyuAgentChat.fillDraft === 'function') {
+          const ok = globalThis.MoyuAgentChat.fillDraft(prompt, { replace: false });
+          if (ok) toast(openEditor && targetChapter ? '已定位来源章节，并将问题带入写作总管' : '已将一致性问题带入右侧写作总管');
+        } else {
+          toast('写作总管暂不可用，请刷新页面后重试');
+        }
+        return;
+      }
       const chapterLink = target.closest('[data-chapter]');
       if (chapterLink) {
         event.preventDefault();
@@ -492,6 +574,8 @@
     }
     handleMainChange();
   }
+
+  globalThis.MoyuConsistencyActions = { buildRepairPrompt, findingChapterId };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init, { once: true });

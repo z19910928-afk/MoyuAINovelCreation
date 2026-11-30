@@ -57,6 +57,11 @@
 .consistency-finding-suggestion{margin:0;padding:8px 10px;border-radius:6px;background:#f7f9f9;font-size:12px;line-height:1.7;color:var(--muted);overflow-wrap:anywhere}
 .consistency-finding-suggestion span{display:inline-block;margin-right:6px;color:var(--accent);font-weight:600}
 .consistency-finding-id{margin:0;font-size:10px;color:#9aa6ab}
+.consistency-finding-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:4px;padding-top:8px;border-top:1px dashed var(--line)}
+.consistency-finding-actions{display:inline-flex;flex-wrap:wrap;gap:6px}
+[data-consistency-refresh]{white-space:nowrap;flex-shrink:0}
+.consistency-fix-btn{height:28px;min-height:28px;padding:0 10px;font-size:11px;font-weight:500;white-space:nowrap;color:var(--accent);border-color:color-mix(in srgb,var(--accent) 32%,var(--line));background:var(--accent-soft)}
+.consistency-fix-btn:hover{background:var(--accent);border-color:var(--accent);color:#fff}
 .consistency-evidence{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
 .consistency-evidence-item{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:3px 7px;border:1px solid var(--line);border-radius:5px;background:#fbfcfc;font-size:11px;color:var(--muted)}
 .consistency-evidence-key{color:#87949a;white-space:nowrap}
