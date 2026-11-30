@@ -93,11 +93,11 @@ curl 'http://127.0.0.1:4173/api/consistency?min_severity=high'
 
 | 电脑 | 安装下载 | 版本 |
 | --- | --- | --- |
-| Mac · Apple 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.4/Moyu-0.1.4-mac-arm64.dmg) | v0.1.4 |
-| Mac · Intel 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.4/Moyu-0.1.4-mac-x64.dmg) | v0.1.4 |
-| Windows · 64 位 | [下载 EXE 安装程序](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.4/Moyu-0.1.4-win-x64.exe) | v0.1.4 |
+| Mac · Apple 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.5/Moyu-0.1.5-mac-arm64.dmg) | v0.1.5 |
+| Mac · Intel 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.5/Moyu-0.1.5-mac-x64.dmg) | v0.1.5 |
+| Windows · 64 位 | [下载 EXE 安装程序](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.5/Moyu-0.1.5-win-x64.exe) | v0.1.5 |
 
-> v0.1.4 将七类全书一致性检查、提示词工坊、预算续写超冲识别与软目标提示纳入桌面安装包，并补齐了桌面静态资源与后端模块打包清单；备用 ZIP 和 `SHA256SUMS-*.txt` 校验文件见 [v0.1.4 发布页](https://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.4)。Mac 需要 macOS 15 或更新版本；首次打开提示及安装方法见[桌面安装说明](docs/desktop-packaging.md)。
+> v0.1.5 带来了现代浅白/宣纸/暗夜三套桌面主题、逐条红绿改稿审校、`@` 快捷引用资料、自定义题材设定卡模板、可拖拽缩放人物关系画布、一致性问题一键送写作总管改稿、每日目标与近 12 周写作热力图、伏笔与大纲拖拽排布、多题材 AI 快捷指令库以及本地滚动自动备份；备用 ZIP 和 `SHA256SUMS-*.txt` 校验文件见 [v0.1.5 发布页](https://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.5)。Mac 需要 macOS 15 或更新版本；首次打开提示及安装方法见[桌面安装说明](docs/desktop-packaging.md)。
 
 ### 从源码运行
 
@@ -195,7 +195,7 @@ server.py     源码版启动入口
 
 当前版本面向单人电脑端创作。写作总管能够协调现有规划、写作、记忆与审稿流程，正文采纳和事实确认由作者决定，完整开书到完稿的自动编排仍在持续完善。
 
-Obsidian 的完整双向同步、定时自动备份、DOCX / PDF 导出和多人协作尚未实现。工程验证与文学效果分别评测，当前没有“文学第一梯队”或“永不遗忘”的效果承诺。
+Obsidian 的完整双向同步、DOCX / PDF 导出和多人协作尚未实现。工程验证与文学效果分别评测，当前没有“文学第一梯队”或“永不遗忘”的效果承诺。
 
 具体版本、已知问题与验证边界保留在对应文档中。
 
