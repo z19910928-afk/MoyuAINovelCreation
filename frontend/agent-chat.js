@@ -54,8 +54,8 @@
   <nav class="agent-chat-results" aria-label="当前章节结果" hidden><button type="button" data-chat-result="workbenchAgentSection">任务进度</button><button type="button" data-chat-result="workbenchCandidateSection">正文候选</button><button type="button" data-chat-result="workbenchContextSection">本章依据</button></nav>
   <div id="agentChatFeed" class="agent-chat-feed" role="log" aria-label="创作对话" aria-live="polite" aria-relevant="additions text"></div>
   <section class="agent-chat-history" aria-label="历史对话" hidden><div class="agent-chat-history-head"><strong>历史对话</strong>${button('close','关闭历史对话','data-chat-history-close')}</div><div class="agent-chat-history-list"></div></section>
-  <form id="agentChatForm" class="agent-chat-composer"><div class="agent-chat-materials"><span>参考范围</span><strong>作品资料</strong><span id="agentChatReferenceCount"></span></div><div class="agent-chat-context"><label title="可额外带入当前章节正文"><input id="agentChatIncludeChapter" type="checkbox" checked><span id="agentChatChapter">当前章节</span></label><button type="button" data-chat-quote title="引用所选正文">${icon('quote')}引用选区</button></div>
-  <div id="agentChatReferences" class="agent-chat-references"></div><p id="agentChatNotice" class="agent-chat-notice" role="status"></p>
+  <form id="agentChatForm" class="agent-chat-composer"><div class="agent-chat-materials"><span>参考范围</span><strong>作品资料</strong><span id="agentChatReferenceCount"></span></div><div class="agent-chat-context"><label title="可额外带入当前章节正文"><input id="agentChatIncludeChapter" type="checkbox" checked><span id="agentChatChapter">当前章节</span></label><button type="button" class="studio-mention-btn" data-chat-mention title="输入 @ 引用人物、设定、伏笔或章节">@ 引用资料</button><button type="button" data-chat-quote title="引用所选正文">${icon('quote')}引用选区</button></div>
+  <div id="agentChatReferences" class="agent-chat-references"></div><div id="agentChatMentions" class="studio-mention-chips" aria-label="已提及的作品资料"></div><p id="agentChatNotice" class="agent-chat-notice" role="status"></p>
   <textarea id="agentChatInput" aria-label="给写作总管的消息" maxlength="6000" placeholder="想写什么，或哪里需要调整？" rows="3"></textarea>
   <div class="agent-chat-send-row"><span id="agentChatSaveState" class="agent-chat-save-state">正在连接本机…</span><button class="agent-chat-send" id="agentChatSend" type="submit" title="发送消息" aria-label="发送消息">${icon('send')}</button></div></form>`;
  const $=selector=>host.querySelector(selector),feed=$('#agentChatFeed'),input=$('#agentChatInput');
@@ -208,6 +208,7 @@
   $('#agentChatChapter').textContent=c?'当前章 · '+c.title:'当前没有章节';
   $('.agent-chat-context label').title=c?c.title:'当前没有章节';
   $('[data-chat-quote]').disabled=!validSelection()||readOnly||references.length>=3;
+  const mentionBtn=$('[data-chat-mention]');if(mentionBtn)mentionBtn.disabled=readOnly;
   document.querySelectorAll('[data-agent-chat-quote]').forEach(element=>element.disabled=!validSelection()||readOnly||references.length>=3);
  }
  function relativeDate(value){
@@ -530,7 +531,9 @@
    if(!await syncBackend())throw new Error('请先保存或合并当前稿件。');
    if(!current(captured))return;
    if(!await ensureSession(captured))return;
-   const payload={content,chapter_id:cid,include_chapter:include,references:refs};
+   const mentionBlock=mentionController?.formatContextBlock()||'';
+   const outboundContent=mentionBlock?`${content}\n\n${mentionBlock}`:content;
+   const payload={content:outboundContent,chapter_id:cid,include_chapter:include,references:refs};
    const signature=JSON.stringify(payload);
    if(!pendingSend||pendingSend.signature!==signature)pendingSend={request_id:crypto.randomUUID(),signature};
    rememberDraft();
@@ -538,7 +541,7 @@
     body:JSON.stringify({...payload,request_id:pendingSend.request_id})},captured);
    if(!applyBundle(data,captured))return;
    pendingSend=null;
-   if(draftRevision===revision&&input.value.trim()===content){input.value='';references=[];++draftRevision;renderReferences()}
+   if(draftRevision===revision&&input.value.trim()===content){input.value='';references=[];mentionController?.clear();++draftRevision;renderReferences()}
    rememberDraft();notify('');renderMessages();loadSessions(false);
   }catch(error){if(current(captured)){notify(publicError(error));rememberDraft()}}
   finally{if(sendOperation===operation){sendOperation=null;renderMessages();schedule(0)}}
@@ -795,7 +798,7 @@
    if(observed)rememberDraft();
    observed=next;observedScope={...scope()};++epoch;++sessionEpoch;clearTimeout(timer);session=null;sessions=[];messages=[];activeRun=null;settings=null;contextSummary=null;
    writingTasks.clear();actionErrors.clear();++bundleRevision;
-   loading=backendOnline;loadError='';sendOperation=null;actionOperation=null;creating=false;references=[];pendingSend=null;pendingCreation=null;
+   loading=backendOnline;loadError='';sendOperation=null;actionOperation=null;creating=false;references=[];mentionController?.clear();pendingSend=null;pendingCreation=null;
    historyOpen=false;$('.agent-chat-history').hidden=true;notify('');restoreDraft();renderMessages(true);loadSessions(true);
   }else if(backendOnline&&!session&&!loading&&!sessions.length){loading=true;loadSessions(true)}
   $('#agentChatProject').textContent=state.project.title;
@@ -803,6 +806,10 @@
   $('#agentChatBranch').textContent=scope().branch==='main'?'主线':scope().branch;
   $('.agent-chat-results').hidden=view!=='editor';renderMessages();
  }
+ const mentionController=globalThis.MoyuStudioMention?.attach({
+  input,chipHost:$('#agentChatMentions'),triggerButton:$('[data-chat-mention]'),
+  onChange:()=>{pendingSend=null;++draftRevision;updateControls()}
+ })||null;
  $('#agentChatForm').addEventListener('submit',send);
  $('#agentChatSend').addEventListener('click',event=>{if(running()){event.preventDefault();cancel()}});
  input.addEventListener('input',()=>{++draftRevision;pendingSend=null;rememberDraft();updateControls()});

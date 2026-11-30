@@ -424,6 +424,8 @@ function authorBindWorkbench(){
  authorSyncBudgetContinuationRow();
  Object.keys(CHAPTER_PLAN_FIELDS).forEach(id=>document.getElementById(id)?.addEventListener('input',authorWorkbenchContextStale));
  authorBindWritingAgent();authorLoadWorkbenchContext();
+ authorBindStudioEditorTools();
+ authorBindInstructionMentions();
  if(aiDraft)authorRevealWorkbenchSection('workbenchCandidateSection');
 }
 
@@ -461,10 +463,20 @@ function authorEditorView(){
  <button data-format="scene" title="场景分隔" aria-label="场景分隔">***</button>
  <button class="ghost-btn" data-action="reviewChapter">本章审稿</button><button class="ghost-btn" data-action="chapterAnalysis">章后记忆</button>
  <button class="ghost-btn" data-action="revisionHistory">历史</button><button class="ghost-btn" data-agent-chat-quote title="将所选原文加入写作总管">引用选区</button>
- <button class="ghost-btn" data-workbench-results-open>结果</button>${authorEditorPreferenceControls()}<span class="editor-meta" id="selectionState">未选文字</span></div>
+ <button class="ghost-btn" data-workbench-results-open>结果</button>
+ <button type="button" class="ghost-btn" data-studio-find aria-pressed="false" title="文内查找与替换（⌘/Ctrl+F）">查找</button>
+ <button type="button" class="ghost-btn" data-studio-outline aria-pressed="false" title="本章段落速跳">段纲</button>${authorEditorPreferenceControls()}<span class="editor-meta" id="selectionState">未选文字</span></div>
+ <div id="studioFindBar" class="studio-find-bar" role="region" aria-label="文内查找与替换" hidden>
+  <div class="studio-find-group"><input id="studioFindQuery" type="search" placeholder="查找正文内容…" aria-label="查找正文内容"><span id="studioFindCount" class="studio-find-count">0 处</span><button type="button" class="ghost-btn" data-find-prev title="上一处">↑</button><button type="button" class="ghost-btn" data-find-next title="下一处">↓</button></div>
+  <div class="studio-find-group"><input id="studioReplaceValue" type="text" placeholder="替换为…" aria-label="替换内容"><button type="button" class="ghost-btn" data-replace-one>替换</button><button type="button" class="ghost-btn" data-replace-all>全部替换</button><button type="button" class="ghost-btn" data-find-close aria-label="关闭查找替换">×</button></div>
+ </div>
+ <div id="studioOutlineBar" class="studio-outline-bar" role="region" aria-label="本章段落脉络" hidden>
+  <div class="studio-outline-head"><strong>本章段落速跳</strong><button type="button" class="ghost-btn" data-outline-close style="height:24px;min-height:24px;padding:0 7px;font-size:11px">收起</button></div>
+  <div id="studioOutlineList" class="studio-outline-list"></div>
+ </div>
  <input class="title-input" id="chapterTitle" value="${esc(c.title)}" aria-label="章节标题">
  <textarea class="chapter-editor" id="chapterBody" aria-label="章节正文">${esc(c.body)}</textarea>
- <div class="editor-footer"><span id="liveCount">${Array.from(c.body.replace(/\s/g,'')).length} 字</span>
+ <div class="editor-footer"><span id="liveCount">${Array.from(c.body.replace(/\s/g,'')).length} 字</span><span class="studio-reading-meta" id="studioReadingMeta"></span>
  <select id="chapterStatus" aria-label="章节状态">${['草稿','进行中','完成'].map(label=>`<option ${c.status===label?'selected':''}>${label}</option>`).join('')}</select>
  <span class="review-pill">审稿：${reviewLabel}</span>
  ${state.project.book_status==='complete'?'':`<button class="ghost-btn" data-action="finishChapter" ${authorFinishing?'disabled':''}>完成本章，写下一章</button>`}</div>
@@ -2825,6 +2837,478 @@ function authorCharacterStateForm(item){
  });
 }
 
+const AUTHOR_THEME_KEY='moyu.ui.theme';
+const AUTHOR_THEMES=[
+ {id:'light',label:'浅白',color:'#f5f7f9',icon:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>'},
+ {id:'paper',label:'宣纸',color:'#f3ede3',icon:'<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/>'},
+ {id:'dark',label:'暗夜',color:'#0e1318',icon:'<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>'}
+];
+function authorReadTheme(){
+ try{
+  const saved=localStorage.getItem(AUTHOR_THEME_KEY);
+  return AUTHOR_THEMES.some(item=>item.id===saved)?saved:'light';
+ }catch{return 'light'}
+}
+function authorApplyTheme(themeId){
+ const entry=AUTHOR_THEMES.find(item=>item.id===themeId)||AUTHOR_THEMES[0];
+ if(entry.id==='light')delete document.documentElement.dataset.theme;
+ else document.documentElement.dataset.theme=entry.id;
+ const meta=document.querySelector('meta[name="theme-color"]');
+ if(meta)meta.setAttribute('content',entry.color);
+ const button=document.querySelector('#themeToggleBtn');
+ if(button){
+  button.innerHTML=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${entry.icon}</svg><span class="theme-switcher-label">${entry.label}</span>`;
+  button.dataset.theme=entry.id;
+ }
+}
+authorApplyTheme(authorReadTheme());
+document.querySelector('#themeToggleBtn')?.addEventListener('click',()=>{
+ const current=authorReadTheme();
+ const index=AUTHOR_THEMES.findIndex(item=>item.id===current);
+ const next=AUTHOR_THEMES[(index+1)%AUTHOR_THEMES.length].id;
+ try{localStorage.setItem(AUTHOR_THEME_KEY,next)}catch{}
+ authorApplyTheme(next);
+});
+
+/* ========== Studio 逐条红绿改稿差分引擎 ========== */
+const MoyuStudioDiff=(()=>{
+ function splitSegments(text,paragraphOnly=false){
+  const source=String(text??'');
+  if(!source)return [];
+  const paragraphs=source.match(/[^\n]*\n+|[^\n]+$/g)||[source];
+  if(paragraphOnly)return paragraphs;
+  const out=[];
+  for(const para of paragraphs){
+   const parts=para.match(/[^。！？；!?;…\n]+[。！？；!?;…]*\n*|\n+/g);
+   if(parts&&parts.length)out.push(...parts);
+   else out.push(para);
+  }
+  return out;
+ }
+ function lcsOps(a,b){
+  const m=a.length,n=b.length;
+  const dp=Array.from({length:m+1},()=>new Int32Array(n+1));
+  for(let i=m-1;i>=0;i-=1){
+   const row=dp[i],next=dp[i+1],ai=a[i];
+   for(let j=n-1;j>=0;j-=1){
+    row[j]=ai===b[j]?next[j+1]+1:Math.max(next[j],row[j+1]);
+   }
+  }
+  const ops=[];
+  let i=0,j=0;
+  while(i<m&&j<n){
+   if(a[i]===b[j]){ops.push({type:'equal',text:a[i]});i+=1;j+=1}
+   else if(dp[i+1][j]>=dp[i][j+1]){ops.push({type:'del',text:a[i]});i+=1}
+   else{ops.push({type:'add',text:b[j]});j+=1}
+  }
+  while(i<m){ops.push({type:'del',text:a[i]});i+=1}
+  while(j<n){ops.push({type:'add',text:b[j]});j+=1}
+  return ops;
+ }
+ function buildHunks(beforeText,afterText){
+  const before=String(beforeText??''),after=String(afterText??'');
+  if(before===after)return before?[{id:'h0',type:'equal',before,after,choice:'accept'}]:[];
+  let segA=splitSegments(before,false),segB=splitSegments(after,false);
+  if(segA.length*segB.length>120000){
+   segA=splitSegments(before,true);segB=splitSegments(after,true);
+  }
+  if(segA.length*segB.length>120000){
+   return [{id:'h0',type:'change',before,after,choice:'accept'}];
+  }
+  const ops=lcsOps(segA,segB),hunks=[];
+  let pendingDel='',pendingAdd='',eqBuf='';
+  const flushEq=()=>{if(eqBuf){hunks.push({id:'h'+hunks.length,type:'equal',before:eqBuf,after:eqBuf,choice:'accept'});eqBuf=''}};
+  const flushChange=()=>{
+   if(pendingDel||pendingAdd){
+    hunks.push({id:'h'+hunks.length,type:'change',before:pendingDel,after:pendingAdd,choice:'accept'});
+    pendingDel='';pendingAdd='';
+   }
+  };
+  for(const op of ops){
+   if(op.type==='equal'){flushChange();eqBuf+=op.text}
+   else{flushEq();if(op.type==='del')pendingDel+=op.text;else pendingAdd+=op.text}
+  }
+  flushChange();flushEq();
+  return hunks;
+ }
+ function compose(hunks){
+  return (hunks||[]).map(item=>item.type==='change'&&item.choice==='reject'?item.before:item.after).join('');
+ }
+ return {splitSegments,buildHunks,compose};
+})();
+globalThis.MoyuStudioDiff=MoyuStudioDiff;
+
+showCandidateDifference=function(draft){
+ const source=draft.source;const wrap=document.createElement('div');wrap.className='modal-backdrop';
+ const before=source.mode==='append'?'（在原稿末尾添加）':source.range?.quote||'';
+ const diffOrigin=source.mode==='append'?'':before;
+ const target={outline:'故事总纲',scene:'本章场景计划',summary:'章节回顾与下一章任务',check:'本章审稿记录',brainstorm:'创意方向'}[draft.task]||'选中正文';
+ const useHunks=source.mode!=='structure';
+ const hunks=useHunks?MoyuStudioDiff.buildHunks(diffOrigin,draft.text):[];
+ const changeHunks=hunks.filter(item=>item.type==='change');
+ const currentMerged=()=>useHunks&&changeHunks.length?MoyuStudioDiff.compose(hunks):draft.text;
+ wrap.innerHTML=`<div class="modal candidate-modal"><h3>确认${source.mode==='structure'?target:'改稿'}</h3>
+ <p class="modal-help">《${esc(chapter(source.chapter_id)?.title||'来源章节')}》 · ${source.mode==='structure'?target:`字符 ${source.range.start}—${source.range.end}`}</p>
+ ${changeHunks.length?`<section class="studio-diff-panel" aria-label="逐条红绿改稿审校">
+  <div class="studio-diff-head"><span class="studio-diff-summary" data-diff-summary></span><div class="studio-diff-bulk"><button type="button" class="ghost-btn" data-diff-all="accept">全部接受</button><button type="button" class="ghost-btn" data-diff-all="reject">全部保留原文</button></div></div>
+  <div class="studio-diff-list" data-diff-list></div>
+ </section>`:''}
+ <div class="candidate-columns"><section><h4>修改前</h4><pre>${esc(before)}</pre></section><section><h4>候选内容</h4><pre data-merged-preview>${esc(draft.text)}</pre></section></div>
+ <div class="modal-actions"><button class="ghost-btn" data-close>继续比较</button><button class="primary-btn" data-apply>确认采纳</button></div></div>`;
+ document.body.append(wrap);
+ const previewEl=wrap.querySelector('[data-merged-preview]');
+ const applyBtn=wrap.querySelector('[data-apply]');
+ function renderDiffPanel(){
+  if(!changeHunks.length)return;
+  const acceptedCount=changeHunks.filter(item=>item.choice==='accept').length;
+  const rejectedCount=changeHunks.length-acceptedCount;
+  const summary=wrap.querySelector('[data-diff-summary]');
+  if(summary)summary.textContent=`共 ${changeHunks.length} 处改动 · 已选接受 ${acceptedCount} 处 · 保留原文 ${rejectedCount} 处`;
+  const list=wrap.querySelector('[data-diff-list]');
+  if(list){
+   let idx=0;
+   list.innerHTML=hunks.map(item=>{
+    if(item.type==='equal'){
+     const snippet=item.before.trim();
+     if(!snippet)return '';
+     const short=snippet.length>72?snippet.slice(0,34)+' …… '+snippet.slice(-28):snippet;
+     return `<div class="studio-diff-context">${esc(short)}</div>`;
+    }
+    idx+=1;
+    const isAccept=item.choice==='accept';
+    return `<article class="studio-diff-hunk" data-hunk-id="${esc(item.id)}" data-choice="${esc(item.choice)}">
+     <div class="studio-diff-hunk-bar"><span>第 ${idx} 处${item.before&&item.after?'修改':item.after?'新增':'删除'}</span><div class="studio-diff-hunk-actions">
+      <button type="button" class="studio-diff-btn" data-hunk-id="${esc(item.id)}" data-hunk-choice="accept" data-active="${isAccept}" aria-pressed="${isAccept}">✓ 接受</button>
+      <button type="button" class="studio-diff-btn" data-hunk-id="${esc(item.id)}" data-hunk-choice="reject" data-active="${!isAccept}" aria-pressed="${!isAccept}">✕ 保留原文</button>
+     </div></div>
+     <div class="studio-diff-lines">${item.before?`<div class="studio-diff-del">- ${esc(item.before)}</div>`:''}${item.after?`<div class="studio-diff-add">+ ${esc(item.after)}</div>`:''}</div>
+    </article>`;
+   }).join('');
+   list.querySelectorAll('[data-hunk-choice]').forEach(btn=>btn.onclick=()=>{
+    const targetHunk=hunks.find(item=>item.id===btn.dataset.hunkId);
+    if(!targetHunk)return;
+    targetHunk.choice=btn.dataset.hunkChoice;
+    renderDiffPanel();
+   });
+  }
+  const merged=currentMerged();
+  if(previewEl)previewEl.textContent=merged;
+  const noEffectiveChange=acceptedCount===0;
+  if(applyBtn&&!adopting)applyBtn.disabled=noEffectiveChange;
+ }
+ wrap.querySelectorAll('[data-diff-all]').forEach(btn=>btn.onclick=()=>{
+  const choice=btn.dataset.diffAll;
+  changeHunks.forEach(item=>{item.choice=choice});
+  renderDiffPanel();
+ });
+ renderDiffPanel();
+ wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
+ applyBtn.onclick=async()=>{
+  if(adopting||draft.decision==='accepted')return;
+  const chosenText=currentMerged();
+  if(changeHunks.length&&changeHunks.every(item=>item.choice==='reject'))return toast('请至少接受一处改动，或点击“继续比较”关闭');
+  adopting=true;applyBtn.disabled=true;displayCandidate(draft);
+  try{
+   const current=chapter(source.chapter_id);
+   if(source.project_id!==requestedProject||source.branch_id!==(state.branch_id||'main')||!current||
+    current.revision_id!==source.source_revision_id||await sha256(current.body)!==source.source_body_hash)throw new Error('原稿在比较期间有变化，请重新生成');
+   const replacement=source.mode==='append'?`${current.body?'\n\n':''}${chosenText}`:chosenText;
+   let structured=draft.structured;
+   if(source.mode==='structure'&&chosenText!==draft.originalText){
+    try{structured=JSON.parse(chosenText)}catch{throw new Error('结构候选格式有误，请保持字段完整或重新生成')}
+   }
+   const result=await durableOperation(`${API_BASE}/ai/runs/${encodeURIComponent(draft.ai_run_id)}/apply`,'POST',{
+    ...source,source_body_hash:source.source_body_hash,start:source.range.start,end:source.range.end,range:source.range,
+    replacement,structured,candidate_hash:await sha256(chosenText),decision:chosenText===draft.originalText?'accepted':'edited',
+    expected_head:confirmedState?.head_revision,reason:chosenText===draft.text?'作者查看差异后确认采纳':'作者逐条筛选差异后确认采纳'});
+   if(result.applied===false&&!result.idempotent)throw new Error('候选未应用，当前稿件保持原样');
+   draft.decision='accepted';persistCandidates();rememberCandidateView(null);wrap.remove();render();toast(result.idempotent?'这份候选已采纳过':'候选已经保存');
+  }catch(error){toast(`采纳未完成：${error.message}`);applyBtn.disabled=false}
+  finally{adopting=false;displayCandidate(activeCandidate())}
+ };
+};
+
+/* ========== Studio 文内查找替换、段落速跳与实时创作统计 ========== */
+const authorSessionBaselines=new Map();
+function authorUpdateReadingMeta(){
+ const bodyEl=document.querySelector('#chapterBody'),metaEl=document.querySelector('#studioReadingMeta'),c=chapter();
+ if(!bodyEl||!metaEl||!c)return;
+ const text=bodyEl.value||'';
+ const chars=Array.from(text.replace(/\s/g,'')).length;
+ const paragraphs=text.split(/\n+/).filter(line=>line.trim()).length;
+ const minutes=chars?Math.max(1,Math.ceil(chars/450)):0;
+ const key=`${requestedProject}:${state.branch_id||'main'}:${c.id}`;
+ if(!authorSessionBaselines.has(key))authorSessionBaselines.set(key,chars);
+ const delta=chars-authorSessionBaselines.get(key);
+ const deltaBadge=delta!==0?`<span class="studio-session-delta">本次 ${delta>0?'+':''}${delta} 字</span>`:'';
+ metaEl.innerHTML=`<span>${paragraphs} 段</span><span>·</span><span>约 ${minutes} 分钟读完</span>${deltaBadge}`;
+}
+function authorScrollTextareaToIndex(textarea,index){
+ if(!textarea)return;
+ const total=Math.max(1,(textarea.value||'').length);
+ const ratio=Math.max(0,Math.min(1,index/total));
+ textarea.scrollTop=Math.max(0,Math.round(ratio*(textarea.scrollHeight-textarea.clientHeight)));
+}
+function authorBindStudioEditorTools(){
+ const bodyEl=document.querySelector('#chapterBody');
+ if(!bodyEl)return;
+ authorUpdateReadingMeta();
+ bodyEl.addEventListener('input',authorUpdateReadingMeta);
+
+ const findBtn=document.querySelector('[data-studio-find]');
+ const findBar=document.querySelector('#studioFindBar');
+ const findInput=document.querySelector('#studioFindQuery');
+ const replaceInput=document.querySelector('#studioReplaceValue');
+ const countEl=document.querySelector('#studioFindCount');
+ let matches=[],activeIndex=-1;
+ function recomputeMatches(selectCurrent=false){
+  const q=findInput?.value||'';
+  matches=[];
+  if(q){
+   const hay=(bodyEl.value||'').toLowerCase(),needle=q.toLowerCase();
+   let pos=0;
+   while((pos=hay.indexOf(needle,pos))!==-1){matches.push(pos);pos+=Math.max(1,needle.length)}
+  }
+  if(!matches.length){activeIndex=-1;if(countEl)countEl.textContent=q?'0 处':'0 处';return}
+  if(activeIndex<0||activeIndex>=matches.length)activeIndex=0;
+  if(countEl)countEl.textContent=`${activeIndex+1} / ${matches.length}`;
+  if(selectCurrent){
+   const start=matches[activeIndex],end=start+q.length;
+   bodyEl.focus();bodyEl.setSelectionRange(start,end);authorScrollTextareaToIndex(bodyEl,start);
+  }
+ }
+ function toggleFindBar(open){
+  if(!findBar||!findBtn)return;
+  const next=typeof open==='boolean'?open:findBar.hidden;
+  findBar.hidden=!next;findBtn.setAttribute('aria-pressed',String(next));
+  if(next){
+   const sel=(bodyEl.value||'').slice(bodyEl.selectionStart||0,bodyEl.selectionEnd||0).trim();
+   if(sel&&sel.length<=60&&!sel.includes('\n')&&findInput&&!findInput.value)findInput.value=sel;
+   recomputeMatches(false);
+   findInput?.focus();findInput?.select();
+  }
+ }
+ findBtn?.addEventListener('click',()=>toggleFindBar());
+ findBar?.querySelector('[data-find-close]')?.addEventListener('click',()=>{toggleFindBar(false);bodyEl.focus()});
+ findInput?.addEventListener('input',()=>{activeIndex=0;recomputeMatches(false)});
+ findInput?.addEventListener('keydown',event=>{
+  if(event.key==='Enter'){event.preventDefault();if(!matches.length)recomputeMatches(false);if(matches.length){activeIndex=(activeIndex+(event.shiftKey?-1:1)+matches.length)%matches.length;recomputeMatches(true)}}
+  if(event.key==='Escape'){event.preventDefault();toggleFindBar(false);bodyEl.focus()}
+ });
+ findBar?.querySelector('[data-find-prev]')?.addEventListener('click',()=>{
+  if(!matches.length)recomputeMatches(false);
+  if(matches.length){activeIndex=(activeIndex-1+matches.length)%matches.length;recomputeMatches(true)}
+ });
+ findBar?.querySelector('[data-find-next]')?.addEventListener('click',()=>{
+  if(!matches.length)recomputeMatches(false);
+  if(matches.length){activeIndex=(activeIndex+1)%matches.length;recomputeMatches(true)}
+ });
+ findBar?.querySelector('[data-replace-one]')?.addEventListener('click',()=>{
+  const q=findInput?.value||'',rep=replaceInput?.value??'';
+  if(!q)return;
+  recomputeMatches(false);
+  if(!matches.length)return toast('当前正文没有找到匹配文字');
+  const start=matches[activeIndex],end=start+q.length;
+  bodyEl.value=bodyEl.value.slice(0,start)+rep+bodyEl.value.slice(end);
+  bodyEl.dispatchEvent(new Event('input',{bubbles:true}));
+  bodyEl.focus();bodyEl.setSelectionRange(start,start+rep.length);
+  recomputeMatches(false);
+  toast('已替换 1 处，支持撤销');
+ });
+ findBar?.querySelector('[data-replace-all]')?.addEventListener('click',()=>{
+  const q=findInput?.value||'',rep=replaceInput?.value??'';
+  if(!q)return;
+  recomputeMatches(false);
+  if(!matches.length)return toast('当前正文没有找到匹配文字');
+  const count=matches.length;
+  let out='',cursor=0;
+  for(const pos of matches){out+=bodyEl.value.slice(cursor,pos)+rep;cursor=pos+q.length}
+  out+=bodyEl.value.slice(cursor);
+  bodyEl.value=out;
+  bodyEl.dispatchEvent(new Event('input',{bubbles:true}));
+  recomputeMatches(false);
+  toast(`已全部替换 ${count} 处，支持撤销`);
+ });
+
+ const outlineBtn=document.querySelector('[data-studio-outline]');
+ const outlineBar=document.querySelector('#studioOutlineBar');
+ const outlineList=document.querySelector('#studioOutlineList');
+ function renderOutline(){
+  if(!outlineList)return;
+  const text=bodyEl.value||'',items=[];
+  let offset=0,paraNum=0;
+  for(const line of text.split('\n')){
+   const trimmed=line.trim();
+   if(trimmed){
+    paraNum+=1;
+    const isScene=/^(\*\*\*|---|===|#{1,3}\s)/.test(trimmed);
+    if(isScene||items.length<40){
+     items.push({offset,label:isScene?'场景':`P${paraNum}`,preview:trimmed.slice(0,44)+(trimmed.length>44?'…':'')});
+    }
+   }
+   offset+=line.length+1;
+  }
+  outlineList.innerHTML=items.length?items.map(item=>`<button type="button" class="studio-outline-item" data-jump="${item.offset}"><small>${esc(item.label)}</small><span>${esc(item.preview)}</span></button>`).join(''):'<p class="workbench-empty" style="margin:4px 0">当前正文为空，写下第一段后即可快速定位。</p>';
+  outlineList.querySelectorAll('[data-jump]').forEach(btn=>btn.onclick=()=>{
+   const pos=Number(btn.dataset.jump)||0;
+   bodyEl.focus();bodyEl.setSelectionRange(pos,pos);authorScrollTextareaToIndex(bodyEl,pos);
+  });
+ }
+ outlineBtn?.addEventListener('click',()=>{
+  if(!outlineBar)return;
+  const next=outlineBar.hidden;
+  outlineBar.hidden=!next;outlineBtn.setAttribute('aria-pressed',String(next));
+  if(next)renderOutline();
+ });
+ outlineBar?.querySelector('[data-outline-close]')?.addEventListener('click',()=>{
+  if(!outlineBar||!outlineBtn)return;
+  outlineBar.hidden=true;outlineBtn.setAttribute('aria-pressed','false');
+ });
+ bodyEl.addEventListener('input',()=>{if(outlineBar&&!outlineBar.hidden)renderOutline()});
+ globalThis.__authorToggleStudioFind=toggleFindBar;
+}
+
+/* ========== Studio @ 快捷上下文引用引擎（写作总管 & 续写指令共用） ========== */
+const MoyuStudioMention=(()=>{
+ function collectItems(query=''){
+  const q=String(query||'').trim().toLowerCase(),items=[];
+  const records=Array.isArray(state.records)?state.records:[];
+  records.filter(r=>r&&!r.archived&&r.name).forEach(r=>{
+   const badge=r.type||'设定';
+   items.push({key:'record:'+r.id,kind:'record',badge,title:r.name,
+    subtitle:(r.description||'').replace(/\s+/g,' ').slice(0,60)||'作品设定卡',
+    snippet:`[${badge}·${r.name}] ${(r.description||'').replace(/\s+/g,' ').slice(0,180)}`});
+  });
+  const plotEntries=[];
+  if(Array.isArray(state.plot)){
+   state.plot.forEach((p,idx)=>plotEntries.push({item:p,stageLabel:p?.stage||'伏笔',fallbackId:`arr-${idx}`}));
+  }else if(state.plot&&typeof state.plot==='object'){
+   for(const [stageKey,stageLabel] of [['setup','埋下线索'],['develop','推进中'],['payoff','已回收']]){
+    const bucket=Array.isArray(state.plot[stageKey])?state.plot[stageKey]:[];
+    bucket.forEach((p,idx)=>plotEntries.push({item:p,stageLabel,fallbackId:`${stageKey}-${idx}`}));
+   }
+  }
+  plotEntries.forEach(({item,stageLabel,fallbackId})=>{
+   if(!item||(typeof item==='object'&&item.archived))return;
+   const text=typeof item==='string'?item.trim():String(item.text||item.title||'').trim();
+   if(!text)return;
+   const id=typeof item==='object'&&item.id?item.id:fallbackId;
+   const shortTitle=text.length>26?text.slice(0,26)+'…':text;
+   items.push({key:'plot:'+id,kind:'plot',badge:'伏笔',title:shortTitle,
+    subtitle:`${stageLabel} · ${text.replace(/\s+/g,' ').slice(0,52)}`,
+    snippet:`[伏笔(${stageLabel})] ${text.replace(/\s+/g,' ').slice(0,180)}`});
+  });
+  const chapters=Array.isArray(state.chapters)?state.chapters:[];
+  chapters.filter(ch=>ch&&ch.title).forEach(ch=>{
+   const len=Array.from((ch.body||'').replace(/\s/g,'')).length;
+   const excerpt=(ch.body||'').replace(/\s+/g,' ').slice(0,120);
+   items.push({key:'chapter:'+ch.id,kind:'chapter',badge:'章节',title:ch.title,
+    subtitle:`${len} 字${ch.status?' · '+ch.status:''}`,
+    snippet:`[章节·${ch.title}（${len}字）] ${excerpt||'暂无正文'}`});
+  });
+  if(!q)return items.slice(0,12);
+  return items.filter(item=>item.title.toLowerCase().includes(q)||item.badge.toLowerCase().includes(q)||item.subtitle.toLowerCase().includes(q)).slice(0,12);
+ }
+ function attach({input,chipHost=null,triggerButton=null,onChange=null}={}){
+  if(!input)return null;
+  let mentions=[],open=false,activeIdx=0,candidates=[],triggerStart=-1;
+  const popover=document.createElement('div');
+  popover.className='studio-mention-popover';popover.setAttribute('role','listbox');popover.setAttribute('aria-label','引用作品资料');popover.hidden=true;
+  document.body.append(popover);
+  function positionPopover(){
+   const rect=input.getBoundingClientRect();
+   const popHeight=Math.min(248,popover.scrollHeight||200);
+   const spaceAbove=rect.top;
+   const top=spaceAbove>popHeight+12?rect.top-popHeight-6:Math.min(window.innerHeight-popHeight-8,rect.bottom+6);
+   const left=Math.max(12,Math.min(rect.left,window.innerWidth-332));
+   popover.style.top=`${Math.max(8,Math.round(top))}px`;
+   popover.style.left=`${Math.round(left)}px`;
+  }
+  function close(){open=false;popover.hidden=true;triggerStart=-1;candidates=[]}
+  function renderChips(){
+   if(!chipHost)return;
+   chipHost.innerHTML=mentions.map((item,i)=>`<span class="studio-mention-chip" data-mention-key="${esc(item.key)}"><small>${esc(item.badge)}</small><span>${esc(item.title)}</span><button type="button" data-remove-mention="${i}" aria-label="移除引用 ${esc(item.title)}">×</button></span>`).join('');
+   chipHost.querySelectorAll('[data-remove-mention]').forEach(btn=>btn.onclick=()=>{
+    mentions.splice(Number(btn.dataset.removeMention),1);renderChips();onChange?.(mentions);
+   });
+  }
+  function choose(item){
+   if(!item)return;
+   const pos=input.selectionStart??input.value.length;
+   const start=triggerStart>=0?triggerStart:pos;
+   const insert=`@${item.title} `;
+   input.value=input.value.slice(0,start)+insert+input.value.slice(pos);
+   const caret=start+insert.length;
+   input.focus();input.setSelectionRange(caret,caret);
+   if(chipHost&&!mentions.some(m=>m.key===item.key)&&mentions.length<6){
+    mentions.push(item);renderChips();
+   }
+   close();
+   input.dispatchEvent(new Event('input',{bubbles:true}));
+   onChange?.(mentions);
+  }
+  function renderPopover(){
+   if(!candidates.length){
+    popover.innerHTML='<div class="studio-mention-empty">没有匹配的人物、设定、伏笔或章节</div>';
+   }else{
+    if(activeIdx>=candidates.length)activeIdx=0;
+    popover.innerHTML=candidates.map((item,idx)=>`<button type="button" class="studio-mention-option" role="option" data-mention-idx="${idx}" aria-selected="${idx===activeIdx}"><span class="studio-mention-badge">${esc(item.badge)}</span><span class="studio-mention-meta"><strong>${esc(item.title)}</strong><small>${esc(item.subtitle)}</small></span></button>`).join('');
+    popover.querySelectorAll('[data-mention-idx]').forEach(btn=>{
+     btn.onmousedown=e=>{e.preventDefault();choose(candidates[Number(btn.dataset.mentionIdx)])};
+    });
+   }
+   popover.hidden=false;open=true;positionPopover();
+  }
+  function detectTrigger(){
+   const pos=input.selectionStart??input.value.length;
+   const before=input.value.slice(0,pos);
+   const match=before.match(/(?:^|[\s，。！？、；：(\[（【])@([^\s@]{0,24})$/);
+   if(!match){close();return}
+   triggerStart=pos-match[1].length-1;
+   candidates=collectItems(match[1]);
+   activeIdx=0;
+   renderPopover();
+  }
+  input.addEventListener('input',detectTrigger);
+  input.addEventListener('keydown',event=>{
+   if(!open)return;
+   if(event.key==='ArrowDown'){event.preventDefault();if(candidates.length){activeIdx=(activeIdx+1)%candidates.length;renderPopover()}}
+   else if(event.key==='ArrowUp'){event.preventDefault();if(candidates.length){activeIdx=(activeIdx-1+candidates.length)%candidates.length;renderPopover()}}
+   else if((event.key==='Enter'||event.key==='Tab')&&!event.metaKey&&!event.ctrlKey&&!event.isComposing&&candidates.length){
+    event.preventDefault();event.stopPropagation();choose(candidates[activeIdx]);
+   }else if(event.key==='Escape'){event.preventDefault();close()}
+  });
+  triggerButton?.addEventListener('click',()=>{
+   if(input.disabled)return;
+   const pos=input.selectionStart??input.value.length;
+   const needSpace=pos>0&&!/\s/.test(input.value[pos-1]);
+   const addition=(needSpace?' ':'')+'@';
+   input.value=input.value.slice(0,pos)+addition+input.value.slice(pos);
+   const next=pos+addition.length;
+   input.focus();input.setSelectionRange(next,next);
+   detectTrigger();
+  });
+  const onOutside=event=>{if(open&&!popover.contains(event.target)&&event.target!==input&&event.target!==triggerButton)close()};
+  document.addEventListener('pointerdown',onOutside);
+  return {
+   getMentions:()=>mentions.slice(),
+   clear:()=>{mentions=[];renderChips();close()},
+   formatContextBlock:()=>mentions.length?'【提及的作品资料】\n'+mentions.map(item=>'- '+item.snippet).join('\n'):'',
+   destroy:()=>{close();popover.remove();document.removeEventListener('pointerdown',onOutside)}
+  };
+ }
+ return {collectItems,attach};
+})();
+globalThis.MoyuStudioMention=MoyuStudioMention;
+
+let authorInstructionMentionController=null;
+function authorBindInstructionMentions(){
+ authorInstructionMentionController?.destroy();
+ authorInstructionMentionController=null;
+ const instruction=document.querySelector('#aiInstruction');
+ if(instruction)authorInstructionMentionController=MoyuStudioMention.attach({input:instruction});
+}
+
 const authorOriginalRender=render;
 render=function(){
  authorRememberEditorPosition();
@@ -2859,6 +3343,9 @@ document.addEventListener('pointerdown',event=>{
 document.addEventListener('keydown',event=>{
  const settings=document.querySelector('.editor-reading-settings[open]');
  if(event.key==='Escape'&&settings){settings.open=false;settings.querySelector('summary').focus()}
+ if((event.metaKey||event.ctrlKey)&&!event.shiftKey&&!event.altKey&&event.key.toLowerCase()==='f'&&view==='editor'){
+  if(typeof globalThis.__authorToggleStudioFind==='function'){event.preventDefault();globalThis.__authorToggleStudioFind(true)}
+ }
 });
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')authorRememberEditorPosition()});
 window.addEventListener('pagehide',()=>authorRememberEditorPosition());

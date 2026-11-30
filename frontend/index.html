@@ -3,24 +3,28 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#f4f6f7" />
+  <meta name="theme-color" content="#f5f7f9" />
   <link rel="icon" href="data:," />
   <title>墨屿 · 小说创作台</title>
   <link rel="stylesheet" href="styles.css?v=20261024-budget-toggle-v013" />
   <link rel="stylesheet" href="knowledge-workspace.css?v=20261018-model-config-v012" />
-  <link rel="stylesheet" href="editor-preferences.css?v=20261018-model-config-v012" />
-  <link rel="stylesheet" href="agent-chat.css?v=20261018-model-config-v012" />
+  <link rel="stylesheet" href="agent-chat.css?v=20261130-studio-v1" />
   <link rel="stylesheet" href="agent-settings.css?v=20261018-model-config-v012" />
   <link rel="stylesheet" href="model-picker.css?v=20261018-model-config-v012" />
-  <link rel="stylesheet" href="consistency-panel.css?v=20261023-consistency-v1" />
+  <link rel="stylesheet" href="consistency-panel.css?v=20261130-studio-v1" />
   <link rel="stylesheet" href="prompt-workshop.css?v=20261023-prompts-v2" />
+  <link rel="stylesheet" href="editor-preferences.css?v=20261130-studio-v1" />
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
-      <div class="brand"><span class="brand-mark">墨</span><div><strong>墨屿</strong><small>小说创作台</small></div></div>
+      <div class="brand"><span class="brand-mark">墨</span><div><strong>墨屿</strong><small>长篇小说创作台</small></div></div>
       <div class="top-actions">
         <button id="saveState" class="save-state" title="查看保存状态">正在连接本机…</button>
+        <button type="button" class="ghost-btn top-action-btn theme-switcher-btn" id="themeToggleBtn" title="切换界面主题（现代浅白 / 暖雅宣纸 / 护眼暗夜）" aria-label="切换界面主题">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+          <span class="theme-switcher-label">浅白</span>
+        </button>
         <button type="button" class="ghost-btn top-action-btn" id="finalCheckBtn" title="终稿检查">终稿检查</button>
         <button type="button" class="ghost-btn top-action-btn" id="markdownExportBtn" title="导出文稿">导出文稿</button>
         <button type="button" class="ghost-btn top-action-btn" id="epubExportBtn" title="导出电子书">导出电子书</button>
@@ -32,25 +36,32 @@
       <aside class="sidebar">
         <div class="project-card"><span class="eyebrow">当前作品</span><h1 id="projectTitle">未命名长篇</h1><p id="projectMeta">0 章 · 0 字</p><button class="ghost-btn" id="editProjectBtn">编辑作品信息</button></div>
         <nav class="nav-list" aria-label="主导航">
-          <button class="nav-item active" data-view="dashboard"><span>⌂</span>总览</button>
-          <button class="nav-item" data-view="library"><span>▤</span>作品书架</button>
-          <button class="nav-item" data-view="blueprint"><span>☷</span>创作规划</button>
-          <button class="nav-item" data-view="editor"><span>✦</span>创作工作台</button>
-          <button class="nav-item" data-view="world"><span>♧</span>设定库</button>
-          <button class="nav-item" data-view="memory"><span>✦</span>记忆中枢</button>
-          <button class="nav-item" data-view="plot"><span>◇</span>情节与伏笔</button>
-          <button class="nav-item" data-view="story"><span>⌘</span>故事结构</button>
-          <button class="nav-item" data-view="search"><span>⌕</span>全文搜索</button>
-          <button class="nav-item" data-view="assistant"><span>⌕</span>写作总管</button>
-          <button class="nav-item" data-view="inbox"><span>☷</span>全书待办<span id="writingInboxCount" class="task-count"></span></button>
-          <button class="nav-item" data-view="consistency"><span>✓</span>一致性检查</button>
-          <button class="nav-item" data-view="prompts"><span>✎</span>提示词工坊</button>
-          <button class="nav-item" data-view="tasks"><span>☰</span>生成任务<span id="taskCount" class="task-count"></span></button>
-          <button class="nav-item" data-view="settings"><span>⚙</span>模型与风格</button>
-          <button class="nav-item" data-view="backups"><span>▣</span>备份中心</button>
-          <button class="nav-item" data-view="references"><span>▥</span>旧书与参考库</button>
+          <div class="nav-group-label" aria-hidden="true">核心创作</div>
+          <button class="nav-item active" data-view="dashboard"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg></span>总览</button>
+          <button class="nav-item" data-view="library"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/></svg></span>作品书架</button>
+          <button class="nav-item" data-view="blueprint"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M7 12h10"/><path d="M10 18h4"/></svg></span>创作规划</button>
+          <button class="nav-item" data-view="editor"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"/></svg></span>创作工作台</button>
+
+          <div class="nav-group-label" aria-hidden="true">世界与记忆</div>
+          <button class="nav-item" data-view="world"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>设定库</button>
+          <button class="nav-item" data-view="memory"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/></svg></span>记忆中枢</button>
+          <button class="nav-item" data-view="plot"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/></svg></span>情节与伏笔</button>
+          <button class="nav-item" data-view="story"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/></svg></span>故事结构</button>
+          <button class="nav-item" data-view="search"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></span>全文搜索</button>
+
+          <div class="nav-group-label" aria-hidden="true">质检与工坊</div>
+          <button class="nav-item" data-view="assistant"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg></span>写作总管</button>
+          <button class="nav-item" data-view="inbox"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg></span>全书待办<span id="writingInboxCount" class="task-count"></span></button>
+          <button class="nav-item" data-view="consistency"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg></span>一致性检查</button>
+          <button class="nav-item" data-view="prompts"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg></span>提示词工坊</button>
+          <button class="nav-item" data-view="tasks"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg></span>生成任务<span id="taskCount" class="task-count"></span></button>
+
+          <div class="nav-group-label" aria-hidden="true">资料与系统</div>
+          <button class="nav-item" data-view="settings"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span>模型与风格</button>
+          <button class="nav-item" data-view="backups"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg></span>备份中心</button>
+          <button class="nav-item" data-view="references"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg></span>旧书与参考库</button>
         </nav>
-        <div class="sidebar-foot"><span class="status-dot"></span>数据保存在本机<div class="shortcut">墨屿</div></div>
+        <div class="sidebar-foot"><span class="status-dot"></span>数据保存在本机<div class="shortcut">墨屿 Studio</div></div>
       </aside>
       <main id="main" class="main"></main>
       <aside id="agentChat" class="agent-chat" aria-label="写作总管对话"></aside>
@@ -66,9 +77,9 @@
   <script src="prompt-workshop.js?v=20261023-prompts-v2"></script>
   <script src="model-picker.js?v=20261018-model-config-v012"></script>
   <script src="agent-settings.js?v=20261018-model-config-v012"></script>
-  <script src="author-workspace.js?v=20261024-budget-toggle-v013"></script>
+  <script src="author-workspace.js?v=20261130-studio-v1"></script>
   <script src="knowledge-workspace.js?v=20261018-model-config-v012"></script>
   <script src="writing-inbox.js?v=20261018-model-config-v012"></script>
-  <script src="agent-chat.js?v=20261018-model-config-v012"></script>
+  <script src="agent-chat.js?v=20261130-studio-v1"></script>
 </body>
 </html>
