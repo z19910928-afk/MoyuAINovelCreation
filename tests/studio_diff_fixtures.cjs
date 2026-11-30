@@ -702,4 +702,313 @@ const criticStrictModel = ma.resolveRoleModel('critic', {
 assert.equal(criticStrictModel.label, '严格审稿模型（专用）');
 ma.saveConfig({...fastCfgSaved, criticFast: false});
 
-console.log('studio full fixtures: ok (22 cases)');
+// 23. Story Analytics: chapter metrics (words, paragraphs, Chinese/English dialogue %, tension) & book aggregates
+const saStart = fullSource.indexOf('const MoyuStudioStoryAnalytics=(()=>{');
+const saEnd = fullSource.indexOf('globalThis.MoyuStudioStoryAnalytics=MoyuStudioStoryAnalytics;');
+assert.ok(saStart >= 0 && saEnd > saStart, 'MoyuStudioStoryAnalytics block missing');
+const saSnippet = fullSource.slice(saStart, saEnd + 'globalThis.MoyuStudioStoryAnalytics=MoyuStudioStoryAnalytics;'.length);
+const saSandbox = {globalThis: {}};
+vm.runInNewContext(saSnippet, saSandbox);
+const sa = saSandbox.globalThis.MoyuStudioStoryAnalytics;
+assert.ok(sa && typeof sa.analyzeChapterMetrics === 'function');
+
+const chDialogue = {
+  id: 'sa-1',
+  title: '第 1 章 码头对白',
+  status: '完成',
+  body: '林岚问：“今晚第七码头真的会停电吗？”\n\n大副笑答：「船票名单早就改了！」"别回头看。"',
+};
+const chAction = {
+  id: 'sa-2',
+  title: '第 2 章 暗哨反杀',
+  status: '完成',
+  body: '暗哨忽然暴露！黑影猛地冲出！\n\n刀光骤变！林岚反杀逼近，陷阱炸碎，血溅甲板，危机失控！\n\n警报响彻港口？退路已断！',
+};
+const chCalm = {
+  id: 'sa-3',
+  title: '第 3 章 晨港日常',
+  status: '草稿',
+  body: '清晨的海风吹过安静的木质长廊，远处的渔船缓缓靠岸，岸边商铺陆续支起帆布摊位整理昨日留下的货箱。\n\n茶馆老板擦拭着柜台上的青花茶壶，炉火慢慢烧开一壶淡水，街巷里的行人沿着石板路走向集市采购日用杂物。',
+};
+const chEmpty = {id: 'sa-4', title: '第 4 章 待写空白', status: '草稿', body: '   \n\n  '};
+
+const mDialogue = sa.analyzeChapterMetrics(chDialogue, 0);
+const mAction = sa.analyzeChapterMetrics(chAction, 1);
+const mCalm = sa.analyzeChapterMetrics(chCalm, 2);
+const mEmpty = sa.analyzeChapterMetrics(chEmpty, 3);
+
+assert.equal(mDialogue.words, 42);
+assert.equal(mDialogue.paragraphs, 2);
+assert.equal(mDialogue.dialoguePct, 64);
+assert.equal(mAction.paragraphs, 3);
+assert.equal(mAction.dialoguePct, 0);
+assert.equal(mCalm.paragraphs, 2);
+assert.equal(mCalm.dialoguePct, 0);
+assert.ok(mDialogue.dialoguePct > 60 && mCalm.dialoguePct === 0, 'High dialogue chapter must exceed pure narration chapter');
+assert.ok(mAction.tension > mCalm.tension + 40, `Expected high tension (${mAction.tension}) >> calm tension (${mCalm.tension})`);
+assert.equal(mEmpty.words, 0);
+assert.equal(mEmpty.paragraphs, 0);
+assert.equal(mEmpty.dialoguePct, 0);
+assert.equal(mEmpty.tension, 0);
+
+const bookStats = sa.computeBookAnalytics([chDialogue, chAction, chCalm, chEmpty]);
+assert.equal(bookStats.chapters.length, 4);
+assert.equal(bookStats.writtenCount, 3);
+assert.equal(bookStats.completedCount, 2);
+assert.equal(bookStats.totalWords, mDialogue.words + mAction.words + mCalm.words);
+assert.equal(bookStats.avgWords, Math.round((mDialogue.words + mAction.words + mCalm.words) / 3));
+assert.equal(bookStats.avgDialoguePct, Math.round((mDialogue.dialoguePct + mAction.dialoguePct + mCalm.dialoguePct) / 3));
+assert.equal(bookStats.avgTension, Math.round((mDialogue.tension + mAction.tension + mCalm.tension) / 3));
+
+// 24. Story Analytics: detectPacingAlerts (all 4 alert types + balanced empty result)
+const flatLine = '清晨海风轻轻吹过安静的木质栈道，远处的商船缓缓停靠在港口边上，码头工人有条不紊地清点今日运抵的木箱与账册。';
+const flatTalkLine = '林岚望着平静的港湾慢慢说道：“今天的货物清单已经全部核对完毕，下午我们按原计划去账房交接单据。”';
+const alertBook = sa.computeBookAnalytics([
+  {
+    id: 'p1',
+    title: '第 1 章 急促交锋',
+    status: '完成',
+    body: '“立刻撤离！暗哨已经暴露，前面有陷阱！”\n“退路被封，我们直接冲出去反杀！”\n'.repeat(4),
+  },
+  {
+    id: 'p2',
+    title: '第 2 章 漫长铺陈',
+    status: '完成',
+    body: flatLine.repeat(16),
+  },
+  {
+    id: 'p3',
+    title: '第 3 章 平静航行',
+    status: '完成',
+    body: (flatLine + flatTalkLine).repeat(9),
+  },
+  {
+    id: 'p4',
+    title: '第 4 章 港湾日常',
+    status: '草稿',
+    body: (flatLine + flatTalkLine).repeat(9),
+  },
+]);
+const pacingAlerts = sa.detectPacingAlerts(alertBook);
+const alertTypes = Array.from(pacingAlerts, a => a.type);
+assert.ok(alertTypes.includes('short_chapter'), 'Should detect short_chapter');
+assert.ok(alertTypes.includes('flat_stretch'), 'Should detect flat_stretch');
+assert.ok(alertTypes.includes('dialogue_high'), 'Should detect dialogue_high');
+assert.ok(alertTypes.includes('dialogue_low'), 'Should detect dialogue_low');
+assert.equal(pacingAlerts.length, 4);
+const alertByType = Object.fromEntries(Array.from(pacingAlerts, a => [a.type, a]));
+assert.equal(alertByType.short_chapter.chapterId, 'p1');
+assert.equal(alertByType.flat_stretch.chapterId, 'p4');
+assert.equal(alertByType.dialogue_high.chapterId, 'p1');
+assert.equal(alertByType.dialogue_low.chapterId, 'p2');
+for (const a of pacingAlerts) {
+  assert.ok(typeof a.chapterId === 'string' && a.chapterId.length > 0, `Alert ${a.type} missing chapterId`);
+  assert.ok(typeof a.promptHint === 'string' && a.promptHint.trim().length > 0, `Alert ${a.type} missing promptHint`);
+}
+
+const balancedCalm = (flatLine + flatTalkLine).repeat(7);
+const balancedTense = (flatLine + '林岚猛地拔出短刀逼近黑影，低吼道：“暗哨已经暴露，前面全是陷阱，大家立刻跟我冲出港口反杀突围！”').repeat(7);
+const balancedAnalytics = sa.computeBookAnalytics([
+  {id: 'b1', title: '第 1 章 铺垫', body: balancedCalm},
+  {id: 'b2', title: '第 2 章 冲突', body: balancedTense},
+  {id: 'b3', title: '第 3 章 过渡', body: balancedCalm},
+  {id: 'b4', title: '第 4 章 高潮', body: balancedTense},
+]);
+assert.deepEqual(Array.from(sa.detectPacingAlerts(balancedAnalytics)), []);
+
+// 25. Story Analytics: buildCharacterMatrix (filter non-characters, aliases, heat 0..4, desc sort, max 12, written-only absentStreak)
+const matrixRecords = [
+  {id: 'loc-1', type: '地点', name: '第七码头'},
+  {id: 'item-1', type: '物品', name: '红泥钥匙'},
+  {id: 'char-lin', type: '人物', name: '林岚', aliases: ['小岚', '阿岚']},
+  {id: 'char-zhou', type: '角色', name: '周船长', aliases: '老周，老船长;船长伯'},
+  {id: 'char-edge', type: '人物', name: '白鹭'},
+  ...Array.from({length: 11}, (_, i) => ({id: `char-extra-${i + 1}`, type: '人物', name: `配角${i + 1}号`})),
+];
+const matrixChapters = [
+  {
+    id: 'mc1',
+    title: '第 1 章',
+    body: [
+      '第七码头'.repeat(20),
+      '红泥钥匙'.repeat(15),
+      '林岚'.repeat(10),
+      '小岚'.repeat(3),
+      '阿岚'.repeat(2),
+      '周船长老周',
+      '白鹭'.repeat(6),
+      ...Array.from({length: 11}, (_, i) => `配角${i + 1}号`.repeat(11 - i)),
+    ].join(' '),
+  },
+  {
+    id: 'mc2',
+    title: '第 2 章',
+    body: ['林岚'.repeat(7), '老船长'.repeat(3), '白鹭'.repeat(14)].join(' '),
+  },
+  {id: 'mc3', title: '第 3 章（空白占位）', body: '   \n  '},
+  {id: 'mc4', title: '第 4 章', body: '白鹭走进长廊，配角1号在远处观望。'},
+  {id: 'mc5', title: '第 5 章', body: '夜色沉沉，配角1号留在甲板值守。'},
+  {id: 'mc6', title: '第 6 章（空白占位）', body: ''},
+];
+const charMatrix = sa.buildCharacterMatrix(matrixChapters, matrixRecords);
+assert.equal(charMatrix.rows.length, 12, 'Character matrix must cap at 12 rows');
+assert.ok(!charMatrix.rows.some(r => r.name === '第七码头' || r.name === '红泥钥匙'), 'Non-character records must be filtered out');
+for (let i = 1; i < charMatrix.rows.length; i++) {
+  assert.ok(
+    charMatrix.rows[i - 1].totalMentions >= charMatrix.rows[i].totalMentions,
+    'Character rows must be sorted by totalMentions descending',
+  );
+}
+const linRow = charMatrix.rows.find(r => r.id === 'char-lin');
+const zhouRow = charMatrix.rows.find(r => r.id === 'char-zhou');
+const edgeRow = charMatrix.rows.find(r => r.id === 'char-edge');
+assert.ok(linRow && zhouRow && edgeRow);
+assert.deepEqual(Array.from(linRow.aliases), ['小岚', '阿岚']);
+assert.equal(linRow.totalMentions, 22);
+assert.equal(linRow.appearedChapters, 2);
+assert.equal(linRow.cells[0].count, 15);
+assert.equal(linRow.cells[0].heat, 4);
+assert.equal(linRow.cells[1].count, 7);
+assert.equal(linRow.cells[1].heat, 3);
+assert.equal(linRow.cells[2].count, 0);
+assert.equal(linRow.cells[2].heat, 0);
+assert.equal(linRow.lastAppearedIndex, 1);
+assert.equal(linRow.absentStreak, 2, 'Empty chapters (mc3, mc6) must not count toward absentStreak');
+
+assert.deepEqual(Array.from(zhouRow.aliases), ['老周', '老船长', '船长伯']);
+assert.equal(zhouRow.totalMentions, 5);
+assert.equal(zhouRow.cells[0].count, 2);
+assert.equal(zhouRow.cells[0].heat, 1);
+assert.equal(zhouRow.cells[1].count, 3);
+assert.equal(zhouRow.cells[1].heat, 2);
+assert.equal(zhouRow.lastAppearedIndex, 1);
+assert.equal(zhouRow.absentStreak, 2);
+
+assert.equal(edgeRow.cells[0].count, 6);
+assert.equal(edgeRow.cells[0].heat, 2);
+assert.equal(edgeRow.cells[1].count, 14);
+assert.equal(edgeRow.cells[1].heat, 3);
+assert.equal(edgeRow.cells[3].count, 1);
+assert.equal(edgeRow.cells[3].heat, 1);
+assert.equal(edgeRow.lastAppearedIndex, 3);
+assert.equal(edgeRow.absentStreak, 1);
+
+const unseenMatrix = sa.buildCharacterMatrix(
+  [{id: 'u1', title: '第 1 章', body: '海面起雾。'}],
+  [{id: 'unseen', type: '人物', name: '隐者'}],
+);
+assert.equal(unseenMatrix.rows[0].lastAppearedIndex, -1);
+assert.equal(unseenMatrix.rows[0].absentStreak, 0);
+
+// 26. Story Analytics: findMissingCharacters & composeMissingCharacterPrompt
+const missingMatrix = sa.buildCharacterMatrix(
+  [
+    {id: 'f1', title: '第 1 章 起航', body: '沈青出现三次：沈青、沈青。陈大副在旁。路人甲路过。主角林岚登船。刚离场者挥手。'},
+    {id: 'f2', title: '第 2 章 夜雾', body: '陈大副递来罗盘，刚离场者记下航向。'},
+    {id: 'f3', title: '第 3 章 暗礁', body: '主角林岚掌舵，刚离场者观察海图。'},
+    {id: 'f4', title: '第 4 章 孤岛', body: '船队靠岸补给淡水。'},
+    {id: 'f5', title: '第 5 章 暗潮再起', body: '主角林岚发现旧账本的缺页。'},
+    {id: 'f6', title: '第 6 章 空白草稿', body: '  '},
+  ],
+  [
+    {id: 'c-shen', type: '人物', name: '沈青'},
+    {id: 'c-chen', type: '人物', name: '陈大副'},
+    {id: 'c-passer', type: '人物', name: '路人甲'},
+    {id: 'c-never', type: '人物', name: '未登场者'},
+    {id: 'c-hero', type: '人物', name: '主角林岚'},
+    {id: 'c-recent', type: '人物', name: '刚离场者'},
+  ],
+);
+const missingList = sa.findMissingCharacters(missingMatrix);
+assert.deepEqual(Array.from(missingList, r => r.name), ['沈青', '陈大副']);
+assert.equal(missingList[0].totalMentions, 3);
+assert.equal(missingList[0].absentStreak, 4);
+assert.equal(missingList[1].totalMentions, 2);
+assert.equal(missingList[1].absentStreak, 3);
+const missingPrompt = sa.composeMissingCharacterPrompt(missingList[0], '第 5 章 暗潮再起');
+assert.ok(missingPrompt.includes('沈青'));
+assert.ok(missingPrompt.includes('连续 4 个已写章节'));
+assert.ok(missingPrompt.includes('第 5 章 暗潮再起'));
+
+// 27. Multi-Agent computePipelineSteps: 5-step relay track across all workflow states
+const stepStates = steps => Array.from(steps, s => s.state);
+
+const stepsIdle = ma.computePipelineSteps({
+  sess: {roles: {lore: {state: 'idle'}, planner: {state: 'idle'}, writer: {state: 'idle'}, critic: {state: 'idle'}}},
+  bodyChars: 0,
+  hasReadyDraft: false,
+  chapter: {status: '草稿'},
+});
+assert.equal(stepsIdle.length, 5);
+assert.deepEqual(Array.from(stepsIdle, s => s.id), ['lore', 'planner', 'writer', 'critic', 'finish']);
+assert.deepEqual(Array.from(stepsIdle, s => s.num), [1, 2, 3, 4, 5]);
+assert.deepEqual(stepStates(stepsIdle), ['pending', 'pending', 'pending', 'pending', 'pending']);
+assert.equal(stepsIdle[2].label, '执笔成文');
+assert.equal(stepsIdle[4].label, '归档下一章');
+
+const stepsWriterRunning = ma.computePipelineSteps({
+  sess: {roles: {lore: {state: 'done'}, planner: {state: 'done'}, writer: {state: 'running'}, critic: {state: 'idle'}}},
+  bodyChars: 0,
+  hasReadyDraft: false,
+  chapter: {status: '草稿'},
+});
+assert.deepEqual(stepStates(stepsWriterRunning), ['done', 'done', 'active', 'pending', 'pending']);
+
+const stepsReadyDraft = ma.computePipelineSteps({
+  sess: {roles: {lore: {state: 'done'}, planner: {state: 'done'}, writer: {state: 'done'}, critic: {state: 'idle'}}},
+  bodyChars: 120,
+  hasReadyDraft: true,
+  chapter: {status: '草稿'},
+});
+assert.deepEqual(stepStates(stepsReadyDraft), ['done', 'done', 'active', 'pending', 'pending']);
+assert.equal(stepsReadyDraft[2].label, '待采纳成稿');
+
+const stepsAdopted = ma.computePipelineSteps({
+  sess: {roles: {lore: {state: 'done'}, planner: {state: 'done'}, writer: {state: 'done'}, critic: {state: 'idle'}}},
+  bodyChars: 1600,
+  hasReadyDraft: false,
+  chapter: {status: '草稿'},
+});
+assert.deepEqual(stepStates(stepsAdopted), ['done', 'done', 'done', 'pending', 'active']);
+assert.equal(stepsAdopted[2].label, '执笔成文');
+assert.equal(stepsAdopted[4].label, '归档下一章');
+
+const stepsExistingBody = ma.computePipelineSteps({
+  sess: {roles: {lore: {state: 'idle'}, planner: {state: 'idle'}, writer: {state: 'idle'}, critic: {state: 'idle'}}},
+  bodyChars: 600,
+  hasReadyDraft: false,
+  chapter: {status: '草稿'},
+});
+assert.deepEqual(stepStates(stepsExistingBody), ['pending', 'pending', 'done', 'pending', 'active']);
+
+const stepsArchived = ma.computePipelineSteps({
+  sess: {roles: {lore: {state: 'done'}, planner: {state: 'done'}, writer: {state: 'done'}, critic: {state: 'done'}}},
+  bodyChars: 1600,
+  hasReadyDraft: false,
+  chapter: {status: '完成'},
+});
+assert.deepEqual(stepStates(stepsArchived), ['done', 'done', 'done', 'done', 'done']);
+assert.equal(stepsArchived[4].label, '本章已归档');
+
+const stepsError = ma.computePipelineSteps({
+  sess: {roles: {lore: {state: 'done'}, planner: {state: 'error'}, writer: {state: 'error'}, critic: {state: 'error'}}},
+  bodyChars: 0,
+  hasReadyDraft: false,
+  chapter: {status: '草稿'},
+});
+assert.deepEqual(stepStates(stepsError), ['done', 'error', 'error', 'error', 'pending']);
+
+// 28. Complete exports check for MoyuStudioStoryAnalytics & MoyuStudioMultiAgent.computePipelineSteps
+for (const fnName of [
+  'analyzeChapterMetrics',
+  'computeBookAnalytics',
+  'detectPacingAlerts',
+  'buildCharacterMatrix',
+  'findMissingCharacters',
+  'composeMissingCharacterPrompt',
+]) {
+  assert.equal(typeof saSandbox.globalThis.MoyuStudioStoryAnalytics[fnName], 'function', `Missing export MoyuStudioStoryAnalytics.${fnName}`);
+}
+assert.equal(typeof maSandbox.globalThis.MoyuStudioMultiAgent.computePipelineSteps, 'function', 'Missing export MoyuStudioMultiAgent.computePipelineSteps');
+
+console.log('studio full fixtures: ok (28 cases)');
