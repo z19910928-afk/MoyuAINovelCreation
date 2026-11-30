@@ -603,6 +603,10 @@ html[data-theme="dark"] .studio-ma-card[data-role="critic"]{--ma-role-accent:#f4
 .studio-ma-persona>textarea{width:calc(100% - 16px);margin:8px}
 .studio-ma-persona p,.studio-ma-persona small{margin:0;font-size:11px;line-height:1.5;color:var(--muted)}
 .studio-ma-card-foot{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:auto;padding-top:8px;border-top:1px solid var(--studio-border);min-width:0;max-width:100%}
+.studio-ma-fast-toggle{display:inline-flex;align-items:center;gap:6px;width:fit-content;max-width:100%;padding:4px 9px;border-radius:7px;border:1px solid color-mix(in oklab,var(--ma-role-accent,var(--studio-accent)) 28%,var(--studio-border));background:color-mix(in oklab,var(--ma-role-accent,var(--studio-accent)) 8%,var(--studio-subtle));font-size:11.5px;line-height:1.35;color:var(--ink);cursor:pointer;user-select:none}
+.studio-ma-fast-toggle input{margin:0;accent-color:var(--ma-role-accent,var(--studio-accent));flex-shrink:0}
+.studio-ma-fast-toggle span{min-width:0;overflow-wrap:anywhere}
+.studio-ma-fallback-note{margin:0;padding:6px 9px;border-radius:7px;border:1px solid color-mix(in oklab,var(--ma-role-accent,var(--studio-accent)) 30%,var(--studio-border));background:color-mix(in oklab,var(--ma-role-accent,var(--studio-accent)) 9%,var(--studio-surface));font-size:11.5px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
 .studio-ma-card-foot button,.studio-ma-card-foot .ghost-btn,.studio-ma-card-foot .primary-btn{height:auto;min-height:28px;padding:4px 10px;font-size:11.5px;line-height:1.35;border-radius:7px;max-width:100%;white-space:normal;text-align:center}
 .studio-ma-card-foot small,.studio-ma-card-foot span{font-size:11px;color:var(--muted);min-width:0;overflow-wrap:anywhere}
 .studio-ma-footer-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 14px;min-width:0;max-width:100%;padding:11px 13px;border-radius:10px;border:1px solid color-mix(in oklab,var(--studio-accent) 26%,var(--studio-border));background:color-mix(in oklab,var(--accent-soft) 55%,var(--studio-surface))}

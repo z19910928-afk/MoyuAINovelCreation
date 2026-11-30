@@ -5077,7 +5077,7 @@ const MoyuStudioMultiAgent=(()=>{
   return `moyu.studio.multiAgent:${pid}`;
  }
  function defaultConfig(){
-  return {presetId:'webnovel-fast',personas:{},longChapter:true};
+  return {presetId:'webnovel-fast',personas:{},longChapter:true,criticFast:false};
  }
  function loadConfig(){
   try{
@@ -5087,7 +5087,8 @@ const MoyuStudioMultiAgent=(()=>{
    return {
     presetId:presetOk?parsed.presetId:'webnovel-fast',
     personas:parsed.personas&&typeof parsed.personas==='object'?parsed.personas:{},
-    longChapter:parsed.longChapter!==false
+    longChapter:parsed.longChapter!==false,
+    criticFast:Boolean(parsed.criticFast)
    };
   }catch{return defaultConfig()}
  }
@@ -5105,16 +5106,15 @@ const MoyuStudioMultiAgent=(()=>{
   const role=ROLES.find(r=>r.id===roleId);
   return preset?.personas?.[roleId]||role?.defaultPersona||'';
  }
- function resolveRoleModel(roleId,settings){
+ function resolveRoleModel(roleId,settings,opts={}){
   const role=ROLES.find(r=>r.id===roleId);
   if(!role||!role.task)return {label:'确定性引擎（0 费用）',dedicated:false,configured:true};
   const s=settings||{};
   const conns=Array.isArray(s.connections)?s.connections:[];
   const taskMap=s.task_connections&&typeof s.task_connections==='object'?s.task_connections:{};
-  let chosenId=taskMap[role.task]||'';
-  if(!chosenId&&Array.isArray(role.aliases)){
-   for(const alias of role.aliases){if(taskMap[alias]){chosenId=taskMap[alias];break}}
-  }
+  const preferredOrder=roleId==='critic'&&opts?.criticFast?['check','semantic_review']:[role.task,...(Array.isArray(role.aliases)?role.aliases:[])];
+  let chosenId='';
+  for(const taskKey of preferredOrder){if(taskMap[taskKey]){chosenId=taskMap[taskKey];break}}
   const dedicated=Boolean(chosenId);
   const lookupId=chosenId||s.default_connection_id||'';
   const conn=lookupId?conns.find(c=>c.id===lookupId):null;
@@ -5206,12 +5206,41 @@ const MoyuStudioMultiAgent=(()=>{
   if(note)parts.push(`【作者补充要求】${note.slice(0,220)}`);
   return parts.join('\n\n').slice(0,1950);
  }
- function formatCriticOutput(rawResult){
+ function shouldFallbackCriticError(errMsg){
+  const msg=String(errMsg||'').trim();
+  if(!msg)return false;
+  if(/取消|abort|至少\s*60\s*字|401|403|密钥|今日生成上限|未配置/.test(msg))return false;
+  return /未完整生成|截断|超过大小上限|truncated|length|size|格式|结构|json|schema|验证|校验|超时|timeout|502|503|unknown/i.test(msg);
+ }
+ function composeCriticInstruction({preset,customPersona='',chapterTitle='当前章节',fastMode=false}){
+  const focus=String(customPersona||preset?.personas?.critic||'').trim()||'逻辑、动机、节奏与设定一致性';
+  if(fastMode){
+   return `你现在担任【毒舌主编 · 轻量快审】（流派：${preset?.name||'标准长篇编辑部'}）。审稿侧重：${focus}\n请对《${chapterTitle}》做简明快审：直接给出 3–5 条最关键的逻辑、动机、节奏或设定问题（每条控制在 60 字以内，写清问题与改法）填入 findings 数组，把简短原文定位词填入 evidence 数组，待作者确认项填入 uncertainties 数组；避免冗长逐字复核，直奔重点返回 JSON。`.slice(0,900);
+  }
+  return `你现在担任【毒舌主编】（流派：${preset?.name||'标准长篇编辑部'}）。审稿侧重：${focus}\n请对《${chapterTitle}》全文做严格审稿，找出逻辑、动机、节奏与设定问题。`.slice(0,900);
+ }
+ function formatCriticOutput(rawResult,opts={}){
   const st=rawResult&&typeof rawResult==='object'?rawResult.structured:null;
   const sevMap={contradiction:'矛盾',possible:'疑点',suggestion:'建议'};
   const catMap={causality:'因果',continuity:'连贯',foreshadowing:'伏笔',motivation:'动机',pacing:'节奏',pov:'视角',state:'状态',style:'文风',time:'时间'};
   if(st&&Array.isArray(st.findings)){
+   const isFlatCheck=opts.mode==='check'||Array.isArray(st.evidence)||(st.findings.length>0&&typeof st.findings[0]==='string');
    const lines=[];
+   if(isFlatCheck){
+    const flatItems=st.findings.map(x=>typeof x==='string'?x.trim():String(x?.message||'').trim()).filter(Boolean);
+    const prefix=opts.fallbackUsed?'【审稿结论 · 已自动切换轻量快审（适配思考模型）】':'【审稿结论 · 轻量快审】';
+    if(!flatItems.length){
+     lines.push(`${prefix}本轮未检出明显逻辑漏洞或人物 OOC，可直接沉淀章后记忆并归档推进下一章。`);
+    }else{
+     lines.push(`${prefix}共发现 ${flatItems.length} 条可优化项：`);
+     flatItems.slice(0,10).forEach((msg,i)=>lines.push(`${i+1}. ${msg}`));
+    }
+    const evList=(Array.isArray(st.evidence)?st.evidence:[]).map(x=>String(x||'').trim()).filter(Boolean);
+    if(evList.length)lines.push(`【原文线索】${evList.slice(0,4).join('；')}`);
+    const uncList=(Array.isArray(st.uncertainties)?st.uncertainties:[]).map(x=>String(x||'').trim()).filter(Boolean);
+    if(uncList.length)lines.push(`【待作者确认】${uncList.slice(0,3).join('；')}`);
+    return {memo:lines.join('\n'),issuesCount:flatItems.length,mode:'check',hasNativeReview:false,fallbackUsed:Boolean(opts.fallbackUsed)};
+   }
    if(!st.findings.length){
     lines.push('【审稿结论】本轮未检出明显逻辑漏洞或人物 OOC，可直接沉淀章后记忆并归档推进下一章。');
    }else{
@@ -5224,15 +5253,15 @@ const MoyuStudioMultiAgent=(()=>{
    if(Array.isArray(st.uncertainties)&&st.uncertainties.length){
     lines.push(`【待作者确认】${st.uncertainties.slice(0,3).join('；')}`);
    }
-   return {memo:lines.join('\n'),issuesCount:st.findings.length};
+   return {memo:lines.join('\n'),issuesCount:st.findings.length,mode:'semantic_review',hasNativeReview:true,fallbackUsed:false};
   }
   const text=String(typeof rawResult==='string'?rawResult:rawResult?.text||'').trim();
-  return {memo:text||'【审稿结论】已完成离线审稿检查，建议通读节奏与人物动机后进入下一章。',issuesCount:0};
+  return {memo:text||'【审稿结论】已完成离线审稿检查，建议通读节奏与人物动机后进入下一章。',issuesCount:0,mode:opts.mode||'offline',hasNativeReview:false,fallbackUsed:Boolean(opts.fallbackUsed)};
  }
  function composeRevisionPrompt(criticMemo,chapterTitle='当前章节'){
   return `请作为资深精修编辑，结合下面毒舌主编对《${chapterTitle}》的审稿意见，给我具体的最小改动精修方案（先说明每处改法，不要未经确认直接替换全文）：\n\n${String(criticMemo||'').slice(0,1400)}`;
  }
- return {ROLES,TEAM_PRESETS,loadConfig,saveConfig,defaultConfig,getPreset,effectivePersona,resolveRoleModel,formatPlannerOutput,buildLoreChecklist,composeWriterInstruction,formatCriticOutput,composeRevisionPrompt};
+ return {ROLES,TEAM_PRESETS,loadConfig,saveConfig,defaultConfig,getPreset,effectivePersona,resolveRoleModel,formatPlannerOutput,buildLoreChecklist,composeWriterInstruction,shouldFallbackCriticError,composeCriticInstruction,formatCriticOutput,composeRevisionPrompt};
 })();
 globalThis.MoyuStudioMultiAgent=MoyuStudioMultiAgent;
 
@@ -5403,23 +5432,59 @@ function authorMountMultiAgentDesk(host,{initialChapterId=null,onCloseModal=null
   const fresh=chapter(ch.id)||ch;
   const bodyChars=Array.from(String(fresh.body||'').replace(/\s/g,'')).length;
   if(bodyChars<60){
-   sess.roles.critic={state:'error',memo:sess.roles.critic.memo||'',error:'请先采纳或写出至少 60 字正文，再请毒舌主编审稿。',issuesCount:0};
+   sess.roles.critic={state:'error',memo:sess.roles.critic.memo||'',error:'请先采纳或写出至少 60 字正文，再请毒舌主编审稿。',issuesCount:0,hasNativeReview:false,fallbackNote:''};
    renderDesk();return false;
   }
-  sess.roles.critic={state:'running',memo:sess.roles.critic.memo||'',error:'',issuesCount:0};renderDesk();
+  const preset=MoyuStudioMultiAgent.getPreset(cfg.presetId);
+  const persona=MoyuStudioMultiAgent.effectivePersona('critic',cfg);
+  const runFastCheck=async(fallbackUsed)=>{
+   const fastInst=MoyuStudioMultiAgent.composeCriticInstruction({preset,customPersona:persona,chapterTitle:fresh.title,fastMode:true});
+   const res=await authorMultiAgentEnqueueAndWait('check',fresh,fastInst,{responseFormat:'json',alive});
+   if(!res||!alive())return false;
+   if(aiDraft?.job_id===res.job.id||aiDraft?.task==='check')aiDraft=null;
+   const formatted=MoyuStudioMultiAgent.formatCriticOutput(res.job.result,{mode:'check',fallbackUsed});
+   sess.roles.critic={
+    state:'done',
+    memo:formatted.memo,
+    error:'',
+    issuesCount:formatted.issuesCount,
+    hasNativeReview:false,
+    mode:'check',
+    fallbackNote:fallbackUsed?'严格审稿因思考模型截断/超限已自动切入轻量快审；建议勾选上方「⚡ 思考模型快审」下次直达。':''
+   };
+   renderDesk();
+   toast(fallbackUsed?'已自动切换为轻量快审并完成审稿':'毒舌主编已完成轻量快审');
+   return true;
+  };
+  sess.roles.critic={state:'running',memo:sess.roles.critic.memo||'',error:'',issuesCount:0,hasNativeReview:false,fallbackNote:''};renderDesk();
+  if(cfg.criticFast){
+   try{return await runFastCheck(false)}
+   catch(error){
+    sess.roles.critic={state:'error',memo:sess.roles.critic.memo||'',error:error.message,issuesCount:0,hasNativeReview:false,fallbackNote:''};renderDesk();
+    return false;
+   }
+  }
   try{
-   const preset=MoyuStudioMultiAgent.getPreset(cfg.presetId);
-   const persona=MoyuStudioMultiAgent.effectivePersona('critic',cfg);
-   const instruction=`你现在担任【毒舌主编】（流派：${preset.name}）。审稿侧重：${persona}\n请对《${fresh.title}》全文做严格审稿，找出逻辑、动机、节奏与设定问题。`;
-   const res=await authorMultiAgentEnqueueAndWait('semantic_review',fresh,instruction,{responseFormat:'json',alive});
+   const strictInst=MoyuStudioMultiAgent.composeCriticInstruction({preset,customPersona:persona,chapterTitle:fresh.title,fastMode:false});
+   const res=await authorMultiAgentEnqueueAndWait('semantic_review',fresh,strictInst,{responseFormat:'json',alive});
    if(!res||!alive())return false;
    if(aiDraft?.job_id===res.job.id||aiDraft?.task==='semantic_review')aiDraft=null;
-   const formatted=MoyuStudioMultiAgent.formatCriticOutput(res.job.result);
-   sess.roles.critic={state:'done',memo:formatted.memo,error:'',issuesCount:formatted.issuesCount};renderDesk();
+   const formatted=MoyuStudioMultiAgent.formatCriticOutput(res.job.result,{mode:'semantic_review',fallbackUsed:false});
+   sess.roles.critic={state:'done',memo:formatted.memo,error:'',issuesCount:formatted.issuesCount,hasNativeReview:formatted.hasNativeReview,mode:formatted.mode,fallbackNote:''};renderDesk();
    toast('毒舌主编已完成审稿');
    return true;
   }catch(error){
-   sess.roles.critic={state:'error',memo:sess.roles.critic.memo||'',error:error.message,issuesCount:0};renderDesk();
+   if(alive()&&MoyuStudioMultiAgent.shouldFallbackCriticError(error.message)){
+    sess.roles.critic={state:'running',memo:'严格审稿触发思考模型截断/超限，正在自动切换为「⚡ 轻量快审」重试…',error:'',issuesCount:0,hasNativeReview:false,fallbackNote:''};
+    renderDesk();
+    toast('严格审稿遇思考模型截断/超限，自动切入轻量快审…');
+    try{return await runFastCheck(true)}
+    catch(fallbackError){
+     sess.roles.critic={state:'error',memo:'',error:`严格审稿失败（${error.message}），自动降级轻量快审仍未成功：${fallbackError.message}`,issuesCount:0,hasNativeReview:false,fallbackNote:''};
+     renderDesk();return false;
+    }
+   }
+   sess.roles.critic={state:'error',memo:sess.roles.critic.memo||'',error:error.message,issuesCount:0,hasNativeReview:false,fallbackNote:''};renderDesk();
    return false;
   }
  }
@@ -5451,7 +5516,7 @@ function authorMountMultiAgentDesk(host,{initialChapterId=null,onCloseModal=null
   const presetButtons=MoyuStudioMultiAgent.TEAM_PRESETS.map(p=>`<button type="button" class="studio-ma-preset-btn" data-ma-preset="${esc(p.id)}" aria-pressed="${cfg.presetId===p.id}" title="${esc(p.tagline)}">${esc(p.name)}</button>`).join('');
   const cardsHtml=MoyuStudioMultiAgent.ROLES.map(role=>{
    const rs=sess.roles[role.id]||{state:'idle',memo:'',error:''};
-   const modelInfo=MoyuStudioMultiAgent.resolveRoleModel(role.id,settingsCache||aiStatus);
+   const modelInfo=MoyuStudioMultiAgent.resolveRoleModel(role.id,settingsCache||aiStatus,{criticFast:cfg.criticFast});
    const personaVal=MoyuStudioMultiAgent.effectivePersona(role.id,cfg);
    let extraAction='';
    if(role.id==='planner'&&sess.plannerFields&&rs.state==='done'){
@@ -5459,8 +5524,9 @@ function authorMountMultiAgentDesk(host,{initialChapterId=null,onCloseModal=null
    }else if(role.id==='writer'&&hasReadyDraft){
     extraAction=`<button type="button" class="primary-btn" data-ma-adopt>✓ 审阅并采纳</button>`;
    }else if(role.id==='critic'&&rs.state==='done'&&rs.memo){
-    extraAction=`<button type="button" class="ghost-btn" data-ma-open-review>📋 签收审稿意见</button><button type="button" class="ghost-btn" data-ma-critic-to-chat>✦ 送写作总管精修</button>`;
+    extraAction=`${rs.hasNativeReview?`<button type="button" class="ghost-btn" data-ma-open-review>📋 签收审稿意见</button>`:''}<button type="button" class="ghost-btn" data-ma-critic-to-chat>✦ 送写作总管精修</button>`;
    }
+   const criticModeToggle=role.id==='critic'?`<label class="studio-ma-fast-toggle" title="DeepSeek / GLM / Qwen / MiniMax 等强思考模型建议勾选，跳过超长逐字引证校验，直接快审出意见"><input type="checkbox" data-ma-critic-fast ${cfg.criticFast?'checked':''}><span>⚡ 思考模型快审（防深度思考截断）</span></label>`:'';
    return `<article class="studio-ma-card" data-role="${role.id}" data-state="${rs.state}">
     <div class="studio-ma-card-head">
      <div class="studio-ma-role-badge"><span>${role.icon}</span><strong>${esc(role.name)}</strong></div>
@@ -5468,9 +5534,11 @@ function authorMountMultiAgentDesk(host,{initialChapterId=null,onCloseModal=null
     </div>
     <div class="studio-ma-model-tag" title="可在「模型与风格 → 按用途选择模型」为每个角色单独指定模型">${esc(modelInfo.label)}</div>
     <p class="studio-ma-role-desc">${esc(role.desc)}</p>
+    ${criticModeToggle}
     <div class="studio-ma-memo">
      <textarea rows="${role.id==='writer'?5:4}" data-ma-memo="${role.id}" placeholder="${role.id==='lore'?'点击下方按钮即可 0 费用自动生成本章设定铁律…':role.id==='writer'?'等待执笔作家交稿（可直接查看或作为下一棒依据）…':'交接便签会显示在这里，支持直接修改后再传给下一位专家…'}">${esc(rs.memo||'')}</textarea>
     </div>
+    ${rs.fallbackNote?`<p class="studio-ma-fallback-note">${esc(rs.fallbackNote)}</p>`:''}
     ${rs.error?`<p class="form-error" role="alert">${esc(rs.error)}</p>`:''}
     <details class="studio-ma-persona"><summary>微调「${esc(role.name)}」专属要求</summary>
      <textarea rows="2" data-ma-persona="${role.id}" maxlength="400">${esc(personaVal)}</textarea>
@@ -5516,6 +5584,10 @@ function authorMountMultiAgentDesk(host,{initialChapterId=null,onCloseModal=null
   host.querySelector('[data-ma-extra]')?.addEventListener('input',e=>{sess.extraNote=e.target.value});
   host.querySelector('[data-ma-long]')?.addEventListener('change',e=>{
    const next=MoyuStudioMultiAgent.loadConfig();next.longChapter=e.target.checked;MoyuStudioMultiAgent.saveConfig(next);
+  });
+  host.querySelector('[data-ma-critic-fast]')?.addEventListener('change',e=>{
+   const next=MoyuStudioMultiAgent.loadConfig();next.criticFast=e.target.checked;MoyuStudioMultiAgent.saveConfig(next);
+   renderDesk();toast(next.criticFast?'毒舌主编已切换为「思考模型快审」':'毒舌主编已切回「严格审稿（截断时自动降级）」');
   });
   host.querySelectorAll('[data-ma-memo]').forEach(area=>area.addEventListener('input',e=>{
    const roleId=e.target.dataset.maMemo;
@@ -5583,7 +5655,7 @@ function authorMountMultiAgentDesk(host,{initialChapterId=null,onCloseModal=null
    if(!String(target.pov||'').trim()){target.pov=prev?.pov||state.records.find(r=>r.type==='人物')?.name||'主角';patched=true}
    if(patched){save();if(backendOnline)await syncBackend().catch(()=>{})}
    await actions.finishChapter();
-   if(chapter(target.id)?.status!=='完成'&&sess.roles.critic?.issuesCount>0){
+   if(chapter(target.id)?.status!=='完成'&&sess.roles.critic?.hasNativeReview&&sess.roles.critic?.issuesCount>0){
     actions.reviewChapter();
     toast('毒舌主编有待签收的审稿意见，请在弹窗处理后再归档');
    }

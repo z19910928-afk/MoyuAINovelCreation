@@ -633,6 +633,8 @@ const criticRes = ma.formatCriticOutput({
   },
 });
 assert.equal(criticRes.issuesCount, 3);
+assert.equal(criticRes.hasNativeReview, true);
+assert.equal(criticRes.mode, 'semantic_review');
 assert.ok(criticRes.memo.includes('共发现 3 条可优化项'));
 assert.ok(criticRes.memo.includes('[矛盾·时间]'));
 assert.ok(criticRes.memo.includes('[疑点·动机]'));
@@ -641,9 +643,63 @@ assert.ok(criticRes.memo.includes('→ 建议：统一改为雾灯冷光照射�
 assert.ok(criticRes.memo.includes('【待作者确认】红泥铜钥匙是否已交由船长保管？'));
 const cleanCritic = ma.formatCriticOutput({structured: {findings: [], uncertainties: []}});
 assert.equal(cleanCritic.issuesCount, 0);
+assert.equal(cleanCritic.hasNativeReview, true);
 assert.ok(cleanCritic.memo.includes('未检出明显逻辑漏洞'));
 const revPrompt = ma.composeRevisionPrompt(criticRes.memo, '第三章 雾海暗潮');
 assert.ok(revPrompt.includes('《第三章 雾海暗潮》'));
 assert.ok(revPrompt.includes('[矛盾·时间]') && revPrompt.includes('最小改动精修方案'));
 
-console.log('studio full fixtures: ok (20 cases)');
+// 21. Multi-Agent thinking-model critic fallback classifier & instruction builder
+assert.equal(ma.shouldFallbackCriticError('候选未完整生成，保留已有片段供查看，不能直接采纳。'), true);
+assert.equal(ma.shouldFallbackCriticError('模型回复超过大小上限，连接已停止。'), true);
+assert.equal(ma.shouldFallbackCriticError('JSON schema validation failed'), true);
+assert.equal(ma.shouldFallbackCriticError('请先采纳或写出至少 60 字正文，再请毒舌主编审稿。'), false);
+assert.equal(ma.shouldFallbackCriticError('已取消生成'), false);
+assert.equal(ma.shouldFallbackCriticError('401 无效密钥'), false);
+const fastInst = ma.composeCriticInstruction({preset: ma.getPreset('mystery-tight'), chapterTitle: '第1章 雨夜登船', fastMode: true});
+assert.ok(fastInst.includes('轻量快审') && fastInst.includes('findings') && fastInst.length <= 900);
+const strictInst = ma.composeCriticInstruction({preset: ma.getPreset('mystery-tight'), chapterTitle: '第1章 雨夜登船', fastMode: false});
+assert.ok(strictInst.includes('严格审稿') && !strictInst.includes('轻量快审'));
+
+// 22. Multi-Agent fast critic (`check` flat string schema) formatter & criticFast config + routing
+const flatCritic = ma.formatCriticOutput({
+  structured: {
+    findings: ['林岚右腕旧伤在中段提灯时未体现受力限制，建议改为左手持物。', '周伯现身时机略早，压缩了暗哨对峙张力。'],
+    evidence: ['她反手推开锈铁门', '远处马灯晃过集装箱'],
+    uncertainties: ['暗哨是否认识周伯？'],
+  },
+}, {mode: 'check', fallbackUsed: true});
+assert.equal(flatCritic.issuesCount, 2);
+assert.equal(flatCritic.mode, 'check');
+assert.equal(flatCritic.hasNativeReview, false);
+assert.equal(flatCritic.fallbackUsed, true);
+assert.ok(flatCritic.memo.includes('已自动切换轻量快审（适配思考模型）'));
+assert.ok(flatCritic.memo.includes('1. 林岚右腕旧伤在中段提灯时未体现受力限制'));
+assert.ok(flatCritic.memo.includes('【原文线索】她反手推开锈铁门；远处马灯晃过集装箱'));
+assert.ok(flatCritic.memo.includes('【待作者确认】暗哨是否认识周伯？'));
+
+const fastCfgSaved = ma.saveConfig({...ma.defaultConfig(), criticFast: true});
+assert.equal(ma.loadConfig().criticFast, true);
+const criticFastModel = ma.resolveRoleModel('critic', {
+  default_connection_id: 'c-default',
+  connections: [
+    {id: 'c-default', name: '默认模型', model: 'm-default'},
+    {id: 'c-sem', name: '严格审稿模型', model: 'm-sem'},
+    {id: 'c-chk', name: '轻量快审模型', model: 'm-chk'},
+  ],
+  task_connections: {semantic_review: 'c-sem', check: 'c-chk'},
+}, {criticFast: true});
+assert.equal(criticFastModel.label, '轻量快审模型（专用）');
+const criticStrictModel = ma.resolveRoleModel('critic', {
+  default_connection_id: 'c-default',
+  connections: [
+    {id: 'c-default', name: '默认模型', model: 'm-default'},
+    {id: 'c-sem', name: '严格审稿模型', model: 'm-sem'},
+    {id: 'c-chk', name: '轻量快审模型', model: 'm-chk'},
+  ],
+  task_connections: {semantic_review: 'c-sem', check: 'c-chk'},
+}, {criticFast: false});
+assert.equal(criticStrictModel.label, '严格审稿模型（专用）');
+ma.saveConfig({...fastCfgSaved, criticFast: false});
+
+console.log('studio full fixtures: ok (22 cases)');

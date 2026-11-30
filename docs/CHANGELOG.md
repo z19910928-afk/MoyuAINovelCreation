@@ -1,5 +1,10 @@
 # 更新记录
 
+## 2026-11-30 · 多智能体毒舌主编思考模型快审与截断自动降级兼容
+
+- **思考模型快审开关与自动降级**：针对 DeepSeek / GLM / Qwen / MiniMax 等强思考模型在 `semantic_review` 全章逐字引证 JSON 审稿中容易因深度思考耗尽 `max_tokens` 或触发响应体上限的问题，在 `frontend/author-workspace.js` 与 `frontend/editor-preferences.css` 为毒舌主编新增 **「⚡ 思考模型快审（防深度思考截断）」** 按作品记忆开关（直走轻量 `check` 扁平数组协议），并在默认严格审稿遇到截断/超限/格式校验失败时**自动无缝降级为轻量快审**，同时按实际审稿模式智能控制「📋 签收审稿意见」与「✦ 送写作总管精修」按钮及归档前检查逻辑。
+- **自动化单元测试扩展**：扩展 `tests/studio_diff_fixtures.cjs` 至 22 项单元测试（新增 Cases 21–22，覆盖降级错误分类器、快审/严审指令构建、扁平 `check` 审稿结构格式化、`criticFast` 持久化及双模式模型路由优先级）；严格不触碰 22 个核心清单锁定文件。
+
 ## 2026-11-30 · 墨屿 v0.1.6 桌面安装包发布
 
 - 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.6`，新增 [v0.1.6 发布说明](releases/v0.1.6.md)，并更新 `README.md` 与 `docs/desktop-packaging.md` 的安装入口。
