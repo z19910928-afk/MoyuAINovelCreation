@@ -290,4 +290,155 @@ assert.equal(presets.listAll()[0].id, savedPreset.id);
 presets.removeCustom(savedPreset.id);
 assert.equal(presets.filter('自定义').length, 0);
 
-console.log('studio full fixtures: ok (11 cases)');
+// 12. Book wizard: direction generation & multi-format parser
+const bStart = fullSource.indexOf('const MoyuStudioBookWizard=(()=>{');
+const bEnd = fullSource.indexOf('globalThis.MoyuStudioBookWizard=MoyuStudioBookWizard;');
+assert.ok(bStart >= 0 && bEnd > bStart, 'MoyuStudioBookWizard block missing');
+const bSnippet = fullSource.slice(bStart, bEnd + 'globalThis.MoyuStudioBookWizard=MoyuStudioBookWizard;'.length);
+const bSandbox = {globalThis: {}};
+vm.runInNewContext(bSnippet, bSandbox);
+const wizard = bSandbox.globalThis.MoyuStudioBookWizard;
+assert.equal(wizard.SCALES.length, 4);
+const offDirs = wizard.buildOfflineDirections('雾海诡船', '悬疑推理', '夜航船');
+assert.equal(offDirs.length, 3);
+assert.ok(offDirs.every(d => d.title && d.premise.includes('夜航船') && d.protagonist && d.location));
+const parsedJsonDirs = wizard.parseDirections(
+  {
+    structured: {
+      directions: [
+        {
+          name: '幽灵航线：主角林岚在第七码头追查失踪名单',
+          cost: '暴露底牌并被船东追杀',
+          surprise: '多出的第七名乘客竟是失踪多年的兄长',
+          foreshadowing: '铜钥匙齿间的未干红泥',
+        },
+        {
+          name: '沉船遗嘱：调查官沈砚重登旧灯塔查案',
+          cost: '失去原本的靠山与信任',
+          surprise: '遗嘱签名与林岚字迹一模一样',
+        },
+      ],
+    },
+  },
+  '雾海诡船',
+  '悬疑推理',
+);
+assert.equal(parsedJsonDirs.length, 3, 'Should pad to 3 selectable cards');
+assert.equal(parsedJsonDirs[0].title, '幽灵航线');
+assert.equal(parsedJsonDirs[0].protagonist, '林岚');
+assert.equal(parsedJsonDirs[0].location, '第七码头');
+assert.ok(parsedJsonDirs[0].premise.includes('核心代价：暴露底牌'));
+assert.equal(parsedJsonDirs[1].protagonist, '沈砚');
+const parsedTextDirs = wizard.parseDirections(
+  {text: '1. 血月归航\n主角发现船舱里有第七名不在名单上的乘客。\n2. 沉船遗嘱\n一份写着主角名字的旧航海日志浮出海面。'},
+  '雾海诡船',
+  '悬疑推理',
+);
+assert.equal(parsedTextDirs.length, 3);
+assert.ok(parsedTextDirs[0].premise.includes('第七名不在名单上'));
+
+// 13. Book wizard: offline blueprint & starter character/location record extraction
+const offBp = wizard.buildOfflineBlueprint({
+  title: '雾海诡船',
+  genre: '悬疑推理',
+  direction: offDirs[0],
+  counts: {volumes: 1, chapters_per_volume: 10, scenes_per_chapter: 2},
+});
+assert.equal(offBp.volumes.length, 1);
+assert.equal(offBp.volumes[0].chapters.length, 10);
+assert.equal(offBp.volumes[0].chapters[0].scenes.length, 2);
+const extracted = wizard.extractStarterRecords(
+  {
+    volumes: [
+      {
+        chapters: [
+          {
+            title: '第 1 章 启航',
+            goal: '查清失踪名单',
+            pov: '第一人称',
+            scenes: [
+              {title: '登船', goal: '核对船票', pov: '林岚（舵手）', location: '雾港第七码头'},
+              {title: '起雾', goal: '发现红泥', pov: '沈砚', location: '雾港第七码头'},
+            ],
+          },
+        ],
+      },
+    ],
+  },
+  [{name: '沈砚'}],
+  {protagonist: '林岚', location: '旧灯塔', premise: '追查沉船真相'},
+);
+const extractedNames = extracted.map(r => `${r.type}:${r.name}`);
+assert.ok(extractedNames.includes('人物:林岚'));
+assert.ok(!extractedNames.includes('人物:沈砚'), 'Existing record should not be duplicated');
+assert.ok(!extractedNames.includes('人物:第一人称'), 'Generic POV should be ignored');
+assert.ok(extractedNames.includes('地点:旧灯塔'));
+assert.ok(extractedNames.includes('地点:雾港第七码头'));
+assert.ok(extracted[0].description.includes('【身份阵营】'));
+
+// 14. Book wizard: safe default placeholder detection (never touches author text)
+assert.equal(
+  wizard.isDefaultPlaceholderChapter({id: 'c1', title: '第一章 还没有开始的故事', body: '把故事写在这里。\n\n提示：先写一个你最想看到的场景，不必一次写好。'}),
+  true,
+);
+assert.equal(
+  wizard.isDefaultPlaceholderChapter({id: 'c1', title: '第一章 还没有开始的故事', body: '林岚自己写下的真正第一段正文。'}),
+  false,
+);
+assert.equal(
+  wizard.isDefaultPlaceholderRecord({id: 'r1', name: '新人物', description: '记录人物的欲望、秘密和变化。'}),
+  true,
+);
+assert.equal(
+  wizard.isDefaultPlaceholderRecord({id: 'r1', name: '新人物', description: '作者改写过的设定。'}),
+  false,
+);
+
+// 15. Editor Autopilot single-button state machine across full book lifecycle
+const chBlank = {id: 'c1', title: '第 1 章', body: '', status: '草稿', chapter_goal: '引出红泥铜钥匙'};
+const chWritten = {id: 'c1', title: '第 1 章', body: '雨点砸在木门上。'.repeat(12), status: '草稿', chapter_goal: '引出红泥铜钥匙'};
+const chDone = {id: 'c1', title: '第 1 章', body: '正文'.repeat(40), status: '完成'};
+const ch2 = {id: 'c2', title: '第 2 章', body: '', status: '草稿'};
+assert.equal(wizard.computeChapterStep({configured: false, chapter: chBlank, chapters: [chBlank, ch2]}).primaryAction, 'openSettings');
+assert.equal(wizard.computeChapterStep({configured: true, chapter: chBlank, chapters: [chBlank, ch2]}).primaryAction, 'generateChapter');
+assert.equal(wizard.computeChapterStep({configured: true, busy: true, chapter: chBlank, chapters: [chBlank, ch2]}).primaryDisabled, true);
+assert.equal(
+  wizard.computeChapterStep({
+    configured: true,
+    draft: {task: 'brainstorm', complete: false, decision: 'pending', text: '{"directions":[]}'},
+    chapter: chBlank,
+    chapters: [chBlank, ch2],
+  }).primaryAction,
+  'generateChapter',
+  'Non-prose brainstorm draft must never lock autopilot bar',
+);
+assert.equal(
+  wizard.computeChapterStep({
+    configured: true,
+    draft: {task: 'continue', failed: true, complete: false, decision: 'pending'},
+    chapter: chBlank,
+    chapters: [chBlank, ch2],
+  }).primaryAction,
+  'generateChapter',
+  'Failed draft must never lock autopilot bar',
+);
+assert.equal(
+  wizard.computeChapterStep({configured: true, draft: {complete: true, decision: 'pending', text: '新生成的正文'}, chapter: chBlank, chapters: [chBlank, ch2]}).primaryAction,
+  'adopt',
+);
+assert.equal(
+  wizard.computeChapterStep({configured: true, chapter: chWritten, chapters: [chWritten, ch2], pendingMemoryCount: 2}).primaryAction,
+  'openMemory',
+);
+const finishMid = wizard.computeChapterStep({configured: true, chapter: chWritten, chapters: [chWritten, ch2], pendingMemoryCount: 0});
+assert.equal(finishMid.primaryAction, 'finishChapter');
+assert.ok(finishMid.primaryLabel.includes('下一章'));
+const finishLast = wizard.computeChapterStep({configured: true, chapter: chWritten, chapters: [chWritten], pendingMemoryCount: 0});
+assert.equal(finishLast.primaryAction, 'finishChapter');
+assert.ok(finishLast.primaryLabel.includes('终稿'));
+assert.equal(
+  wizard.computeChapterStep({configured: true, chapter: chDone, chapters: [chDone]}).primaryAction,
+  'finalCheck',
+);
+
+console.log('studio full fixtures: ok (15 cases)');
