@@ -564,9 +564,10 @@ views.backups=()=>`${authorPageHead('备份中心','<button class="ghost-btn" da
  <div id="backupList"><div class="empty">正在读取备份…</div></div>`;
 views.references=()=>`${authorPageHead('旧书与参考库','<button class="primary-btn" data-action="importBook">导入 TXT / MD / EPUB</button>')}
  <div id="referenceList"><div class="empty">正在读取参考来源…</div></div>`;
-views.assistant=()=>`${authorPageHead('写作总管')}
+views.assistant=()=>`${authorPageHead('写作总管 · 多智能体编辑部','<button type="button" class="ghost-btn studio-wizard-launch" data-studio-book-wizard>✨ 一键开书向导</button>')}
  <nav class="agent-overview-actions" aria-label="写作总管管理"><button type="button" class="ghost-btn" data-agent-focus-chat>继续对话</button>
- <button type="button" class="ghost-btn" data-agent-open-settings>连接设置</button><button type="button" class="ghost-btn" data-agent-open-tasks>生成任务</button></nav>
+ <button type="button" class="ghost-btn" data-agent-open-settings>连接与角色模型设置</button><button type="button" class="ghost-btn" data-agent-open-tasks>生成任务</button></nav>
+ <section id="studioMultiAgentDesk" class="studio-ma-desk" aria-label="多智能体写作编辑部"></section>
  <section class="agent-overview-results"><h3>创作进度与待处理结果</h3>
  <div id="agentSessions" aria-live="polite"><div class="empty">正在读取写作进度…</div></div></section>`;
 
@@ -767,6 +768,7 @@ function authorAgentPlanningPreview(row){
 
 function authorBindAssistant(){
  authorLoadAgent();
+ if(typeof authorMountMultiAgentDesk==='function')authorMountMultiAgentDesk(document.querySelector('#studioMultiAgentDesk'));
  document.querySelector('[data-agent-focus-chat]')?.addEventListener('click',()=>globalThis.MoyuAgentChat?.focus());
  for(const [selector,target] of [['[data-agent-open-settings]','settings'],['[data-agent-open-tasks]','tasks']])
   document.querySelector(selector)?.addEventListener('click',()=>{view=target;render()});
@@ -4547,7 +4549,7 @@ const MoyuStudioBookWizard=(()=>{
    return {key:'write_chapter',badge:'待写本章',progressText,
     summary:chapter.chapter_goal?`本章目标：${chapter.chapter_goal.slice(0,46)}${chapter.chapter_goal.length>46?'…':''}`:'已载入本章与前文资料，点一下即可按大纲直接生成正文。',
     primaryLabel:'✦ AI 按大纲写本章',primaryAction:'generateChapter',primaryDisabled:!backendOnline,
-    secondaryLabel:'✨ 开书/续卷向导',secondaryAction:'openWizard'};
+    secondaryLabel:'🤖 编辑部接力',secondaryAction:'openMultiAgent'};
   }
   if(pendingMemoryCount>0){
    return {key:'confirm_memory',badge:'记忆待确认',progressText,summary:`本章正文已有 ${bodyChars.toLocaleString()} 字，还有 ${pendingMemoryCount} 条新事实待确认后进入长篇记忆。`,
@@ -4613,6 +4615,7 @@ function authorRefreshAutopilotBar(){
  const runAction=async actionName=>{
   if(actionName==='openWizard')return authorOpenBookWizard({mode:'new'});
   if(actionName==='extendPlan')return authorOpenBookWizard({mode:'extend'});
+  if(actionName==='openMultiAgent')return authorOpenMultiAgentModal();
   if(actionName==='openSettings'){view='settings';render();return}
   if(actionName==='finalCheck')return actions.finalCheck();
   if(actionName==='openMemory'||actionName==='chapterAnalysis')return actions.chapterAnalysis();
@@ -5029,6 +5032,580 @@ document.addEventListener('click',event=>{
  event.preventDefault();
  authorOpenBookWizard({mode:launch.dataset.studioBookWizard==='extend'?'extend':'new'});
 });
+
+/* ========== Studio 多智能体写作编辑部（4 角色协同接力） ========== */
+const MoyuStudioMultiAgent=(()=>{
+ const ROLES=[
+  {id:'planner',name:'策划总编',icon:'📋',task:'scene',aliases:[],costLabel:'模型 · 场景规划',desc:'拆解本章核心冲突、视角、场景起伏与章尾强钩子，产出分场施工图。',defaultPersona:'注重冲突密度、信息差推进与章尾留钩，避免平铺直叙。'},
+  {id:'lore',name:'设定管家',icon:'🧭',task:null,aliases:[],costLabel:'确定性核查 · 0 费用',desc:'动笔前自动核对人物卡、知识边界、未回收伏笔与全书一致性隐患，给出红线清单。',defaultPersona:'严守已确认设定与角色知情边界，优先标出可能穿帮的细节。'},
+  {id:'writer',name:'执笔作家',icon:'✍️',task:'continue',aliases:[],costLabel:'模型 · 正文执笔',desc:'带着总编施工图与设定铁律执笔成文，专注动作画面、潜台词与情绪张力。',defaultPersona:'用可观察动作和细节表现情绪，句式有节奏感，绝不替主角说教总结。'},
+  {id:'critic',name:'毒舌主编',icon:'🔍',task:'semantic_review',aliases:['check'],costLabel:'模型 · 审稿质检',desc:'正文落盘后独立审查人物 OOC、节奏水词、逻辑漏洞与伏笔断线，给出精修意见。',defaultPersona:'直指节奏拖沓、动机突兀或前后矛盾处，每条意见给具体可改方案。'}
+ ];
+ const TEAM_PRESETS=[
+  {id:'webnovel-fast',name:'爽文强节奏编辑部',tagline:'高密度冲突 · 强预期兑现 · 章尾强钩子',
+   personas:{
+    planner:'按「立目标→遇强阻→小反转→大悬念」排布场景，每章必须给出清晰爽点或悬念回报。',
+    lore:'紧盯主角底牌、境界/资源数值和敌我信息差，禁止前后战力崩坏。',
+    writer:'短段推进、动作利落、对话交锋带情绪落差，砍掉多余心理独白与水词。',
+    critic:'重点抓注水段落、主角降智、爽点泄气和章尾钩子偏弱的问题。'
+   }},
+  {id:'mystery-tight',name:'悬疑烧脑推理组',tagline:'线索公平前置 · 信息差博弈 · 严查逻辑漏洞',
+   personas:{
+    planner:'围绕信息不对称设计试探与误导，每章埋设至少一条可复盘的细节线索。',
+    lore:'严查角色知情范围、时间先后、物证去向与不在场证明冲突。',
+    writer:'文风冷峻克制，把关键线索藏在动作、物品与环境细节里，不生硬点破。',
+    critic:'逐句排查时间线穿帮、角色提前知道未知信息或推理跳跃。'
+   }},
+  {id:'literary-depth',name:'细腻质感文学组',tagline:'五感白描 · 潜台词对峙 · 人物弧光',
+   personas:{
+    planner:'强调场景情绪递进与人物两难选择，让每一次决定都有真实心理与现实代价。',
+    lore:'守护人物性格底色、隐秘软肋与过往创伤的一贯性。',
+    writer:'注重光线、声音、气味与肢体留白，让人物通过潜台词和克制反应流露情感。',
+    critic:'指出说教腔、模板化形容词、情绪转折生硬或人物脸谱化处。'
+   }},
+  {id:'court-strategy',name:'古风权谋群像组',tagline:'多方势力牵制 · 留白交锋 · 称谓礼制严谨',
+   personas:{
+    planner:'兼顾明暗双线与多方势力博弈，确保对手智商在线且动机成立。',
+    lore:'严盯官职礼制、人物称谓、阵营关系与前文承诺的政治筹码。',
+    writer:'语言雅致凝练、收束现代网络口语，对话讲究弦外之音与气场压制。',
+    critic:'重点查称谓错乱、对手强行降智、朝堂逻辑失真与现代违和词。'
+   }}
+ ];
+
+ function storageKey(){
+  const pid=(typeof requestedProject==='string'&&requestedProject)||state?.project?.id||'default-project';
+  return `moyu.studio.multiAgent:${pid}`;
+ }
+ function defaultConfig(){
+  return {presetId:'webnovel-fast',personas:{},longChapter:true};
+ }
+ function loadConfig(){
+  try{
+   const parsed=JSON.parse(localStorage.getItem(storageKey())||'null');
+   if(!parsed||typeof parsed!=='object')return defaultConfig();
+   const presetOk=TEAM_PRESETS.some(p=>p.id===parsed.presetId);
+   return {
+    presetId:presetOk?parsed.presetId:'webnovel-fast',
+    personas:parsed.personas&&typeof parsed.personas==='object'?parsed.personas:{},
+    longChapter:parsed.longChapter!==false
+   };
+  }catch{return defaultConfig()}
+ }
+ function saveConfig(cfg){
+  try{localStorage.setItem(storageKey(),JSON.stringify(cfg))}catch{}
+  return cfg;
+ }
+ function getPreset(presetId){
+  return TEAM_PRESETS.find(p=>p.id===presetId)||TEAM_PRESETS[0];
+ }
+ function effectivePersona(roleId,cfg=loadConfig()){
+  const custom=String(cfg?.personas?.[roleId]||'').trim();
+  if(custom)return custom;
+  const preset=getPreset(cfg?.presetId);
+  const role=ROLES.find(r=>r.id===roleId);
+  return preset?.personas?.[roleId]||role?.defaultPersona||'';
+ }
+ function resolveRoleModel(roleId,settings){
+  const role=ROLES.find(r=>r.id===roleId);
+  if(!role||!role.task)return {label:'确定性引擎（0 费用）',dedicated:false,configured:true};
+  const s=settings||{};
+  const conns=Array.isArray(s.connections)?s.connections:[];
+  const taskMap=s.task_connections&&typeof s.task_connections==='object'?s.task_connections:{};
+  let chosenId=taskMap[role.task]||'';
+  if(!chosenId&&Array.isArray(role.aliases)){
+   for(const alias of role.aliases){if(taskMap[alias]){chosenId=taskMap[alias];break}}
+  }
+  const dedicated=Boolean(chosenId);
+  const lookupId=chosenId||s.default_connection_id||'';
+  const conn=lookupId?conns.find(c=>c.id===lookupId):null;
+  if(conn){
+   const label=conn.name||conn.model||'已配置模型';
+   return {label:dedicated?`${label}（专用）`:`${label}（默认）`,dedicated,configured:true};
+  }
+  if(s.configured||s.model){
+   return {label:`${s.model||'已配置模型'}（默认）`,dedicated:false,configured:true};
+  }
+  return {label:'未配置模型（离线演练）',dedicated:false,configured:false};
+ }
+ function formatPlannerOutput(rawResult,chapterObj){
+  const st=rawResult&&typeof rawResult==='object'?rawResult.structured:null;
+  if(st&&typeof st==='object'&&(st.goal||st.obstacle||st.exit||st.pov)){
+   const lines=[];
+   if(st.pov)lines.push(`【视角】${String(st.pov).trim()}`);
+   if(st.location)lines.push(`【地点】${String(st.location).trim()}${st.time?` · ${String(st.time).trim()}`:''}`);
+   if(st.goal)lines.push(`【本章目标】${String(st.goal).trim()}`);
+   if(st.obstacle)lines.push(`【核心阻力】${String(st.obstacle).trim()}`);
+   if(st.actions)lines.push(`【关键动作】${String(st.actions).trim()}`);
+   if(st.sensory)lines.push(`【氛围细节】${String(st.sensory).trim()}`);
+   if(st.exit)lines.push(`【章尾钩子】${String(st.exit).trim()}`);
+   return {
+    memo:lines.join('\n'),
+    fields:{
+     pov:String(st.pov||'').trim(),
+     chapter_goal:String(st.goal||'').trim(),
+     scene_plan:[st.location?`地点：${st.location}`:'',st.obstacle?`阻力：${st.obstacle}`:'',st.actions?`动作：${st.actions}`:'',st.sensory?`氛围：${st.sensory}`:''].filter(Boolean).join('\n'),
+     hook:String(st.exit||'').trim()
+    }
+   };
+  }
+  const text=String(typeof rawResult==='string'?rawResult:rawResult?.text||'').trim();
+  const fallback=text||`【本章目标】${chapterObj?.chapter_goal||'推进主线冲突'}\n【核心阻力】对手步步紧逼，主角必须做出不可撤回的选择\n【章尾钩子】留下引出下一章的突发悬念`;
+  return {memo:fallback,fields:null};
+ }
+ function buildLoreChecklist({chapter:ch=null,contextPack=null,consistencyReport=null,records=[],plot=null,memory=[]}){
+  const lines=[];
+  const recList=Array.isArray(records)?records:[];
+  const ctxRecIds=new Set((contextPack?.records||[]).map(r=>r.id));
+  const povText=String(ch?.pov||'').trim();
+  const titleGoal=`${ch?.title||''} ${ch?.chapter_goal||''} ${ch?.scene_plan||''}`;
+  const prioritized=recList.filter(r=>ctxRecIds.has(r.id)||(povText&&r.name&&povText.includes(r.name))||(r.name&&titleGoal.includes(r.name)));
+  const shownRecs=(prioritized.length?prioritized:recList).slice(0,5);
+  if(shownRecs.length){
+   lines.push('【核心人物与设定红线】');
+   shownRecs.forEach(r=>{
+    const brief=String(r.description||'暂无描述').replace(/\s+/g,' ').trim().slice(0,95);
+    lines.push(`- ${r.type||'设定'}「${r.name}」：${brief}`);
+   });
+  }
+  const ks=contextPack?.budget?.knowledge_scope;
+  if(ks&&Number(ks.filtered_count)>0){
+   lines.push(`【知识边界提醒】当前视角有 ${ks.filtered_count} 条隐藏/未揭示状态不可提前剧透。`);
+  }
+  const openPlots=[
+   ...((plot?.setup||[]).map(x=>typeof x==='string'?x:x?.text)),
+   ...((plot?.develop||[]).map(x=>typeof x==='string'?x:x?.text))
+  ].filter(Boolean).slice(0,4);
+  if(openPlots.length){
+   lines.push('【待推进/待回收伏笔】');
+   openPlots.forEach(t=>lines.push(`- ${String(t).slice(0,80)}`));
+  }
+  const confirmedMem=(Array.isArray(memory)?memory:[]).filter(m=>['已确认','accepted'].includes(m?.status)&&!m?.stale).slice(0,3);
+  if(confirmedMem.length){
+   lines.push('【已确认前文事实】');
+   confirmedMem.forEach(m=>lines.push(`- ${m.name}：${String(m.note||m.source_quote||'').slice(0,70)}`));
+  }
+  const risky=(consistencyReport?.findings||[]).filter(f=>['blocker','high'].includes(f?.severity)).slice(0,3);
+  if(risky.length){
+   lines.push('【避坑预警（一致性引擎检出）】');
+   risky.forEach(f=>lines.push(`- [${f.category_label||f.category}] ${f.title}：${String(f.detail||'').slice(0,70)}`));
+  }
+  if(!lines.length){
+   return '【设定管家核查】当前设定库与一致性报告暂无高危冲突，请保持人物语气前后统一、严格承接上章状态。';
+  }
+  return lines.join('\n').slice(0,1200);
+ }
+ function composeWriterInstruction({preset,customPersona='',plannerMemo='',loreMemo='',chapter:ch=null,extraNote=''}){
+  const parts=[`【编辑部协作流派】${preset?.name||'标准长篇编辑部'}（${preset?.tagline||''}）`];
+  const writerRule=String(customPersona||preset?.personas?.writer||'').trim();
+  if(writerRule)parts.push(`【执笔作家要求】${writerRule}`);
+  const planText=String(plannerMemo||'').trim()||[ch?.chapter_goal?`本章目标：${ch.chapter_goal}`:'',ch?.scene_plan?`场景计划：${ch.scene_plan}`:'',ch?.hook?`章尾钩子：${ch.hook}`:''].filter(Boolean).join('\n');
+  if(planText)parts.push(`【总编分场施工图】\n${planText.slice(0,680)}`);
+  const loreText=String(loreMemo||'').trim();
+  if(loreText)parts.push(`【设定管家铁律】\n${loreText.slice(0,680)}`);
+  const note=String(extraNote||'').trim();
+  if(note)parts.push(`【作者补充要求】${note.slice(0,220)}`);
+  return parts.join('\n\n').slice(0,1950);
+ }
+ function formatCriticOutput(rawResult){
+  const st=rawResult&&typeof rawResult==='object'?rawResult.structured:null;
+  const sevMap={contradiction:'矛盾',possible:'疑点',suggestion:'建议'};
+  const catMap={causality:'因果',continuity:'连贯',foreshadowing:'伏笔',motivation:'动机',pacing:'节奏',pov:'视角',state:'状态',style:'文风',time:'时间'};
+  if(st&&Array.isArray(st.findings)){
+   const lines=[];
+   if(!st.findings.length){
+    lines.push('【审稿结论】本轮未检出明显逻辑漏洞或人物 OOC，可直接沉淀章后记忆并归档推进下一章。');
+   }else{
+    lines.push(`【审稿结论】共发现 ${st.findings.length} 条可优化项：`);
+    st.findings.slice(0,10).forEach((f,i)=>{
+     const tag=`[${sevMap[f.severity]||f.severity||'建议'}·${catMap[f.category]||f.category||'文本'}]`;
+     lines.push(`${i+1}. ${tag} ${String(f.message||'').trim()}${f.suggestion?` → 建议：${String(f.suggestion).trim()}`:''}`);
+    });
+   }
+   if(Array.isArray(st.uncertainties)&&st.uncertainties.length){
+    lines.push(`【待作者确认】${st.uncertainties.slice(0,3).join('；')}`);
+   }
+   return {memo:lines.join('\n'),issuesCount:st.findings.length};
+  }
+  const text=String(typeof rawResult==='string'?rawResult:rawResult?.text||'').trim();
+  return {memo:text||'【审稿结论】已完成离线审稿检查，建议通读节奏与人物动机后进入下一章。',issuesCount:0};
+ }
+ function composeRevisionPrompt(criticMemo,chapterTitle='当前章节'){
+  return `请作为资深精修编辑，结合下面毒舌主编对《${chapterTitle}》的审稿意见，给我具体的最小改动精修方案（先说明每处改法，不要未经确认直接替换全文）：\n\n${String(criticMemo||'').slice(0,1400)}`;
+ }
+ return {ROLES,TEAM_PRESETS,loadConfig,saveConfig,defaultConfig,getPreset,effectivePersona,resolveRoleModel,formatPlannerOutput,buildLoreChecklist,composeWriterInstruction,formatCriticOutput,composeRevisionPrompt};
+})();
+globalThis.MoyuStudioMultiAgent=MoyuStudioMultiAgent;
+
+const authorMultiAgentSessions=new Map();
+function authorMultiAgentSessionFor(chapterId){
+ const key=`${requestedProject||'default'}:${state.branch_id||'main'}:${chapterId||'none'}`;
+ if(!authorMultiAgentSessions.has(key)){
+  authorMultiAgentSessions.set(key,{
+   extraNote:'',
+   plannerFields:null,
+   roles:{
+    planner:{state:'idle',memo:'',error:''},
+    lore:{state:'idle',memo:'',error:''},
+    writer:{state:'idle',memo:'',error:'',chars:0},
+    critic:{state:'idle',memo:'',error:'',issuesCount:0}
+   }
+  });
+ }
+ return authorMultiAgentSessions.get(key);
+}
+
+async function authorMultiAgentEnqueueAndWait(task,chapterObj,instruction,{responseFormat='json',budgeted=false,alive=()=>true}={}){
+ if(!backendOnline)throw new Error('本机服务未连接，请恢复连接后再调度智能体');
+ if(!await syncBackend())throw new Error('当前稿件尚未保存，请先处理保存提示');
+ const fresh=chapter(chapterObj.id)||chapterObj;
+ const bodyText=String(fresh.body||'');
+ const chars=Array.from(bodyText);
+ const isContinue=task==='continue';
+ const source={
+  project_id:requestedProject,branch_id:state.branch_id||'main',chapter_id:fresh.id,
+  source_revision_id:fresh.revision_id,source_body_hash:await sha256(bodyText),
+  range:isContinue?{start:chars.length,end:chars.length,quote:''}:{start:0,end:chars.length,quote:bodyText},
+  mode:isContinue?'append':'structure'
+ };
+ const payload={
+  task,chapter_id:fresh.id,instruction:String(instruction||'').slice(0,2000),source,
+  material_controls:materialControls(),retrieval_profile:retrievalProfile(),reference_selections:[],
+  stream:false,response_format:responseFormat
+ };
+ if(isContinue&&budgeted&&authorAIModelConfigured())payload.budgeted_continuation={...BUDGETED_CONTINUATION_DEFAULTS};
+ const queued=await durableOperation('/api/ai/queue','POST',payload);
+ const job=(queued.job||queued);
+ const jobId=job?.id;
+ if(!jobId)throw new Error('智能体任务未返回任务编号');
+ for(let attempt=0;attempt<240;attempt+=1){
+  if(!alive())return null;
+  const data=await authorJSON('/api/ai/queue');
+  const currentJob=(data.jobs||[]).find(item=>item.id===jobId);
+  if(currentJob){
+   if(currentJob.status==='success')return {job:currentJob,source};
+   if(['failed','canceled','unknown'].includes(currentJob.status)){
+    throw new Error(currentJob.error||`智能体任务未完成（${currentJob.status}）`);
+   }
+  }
+  await new Promise(resolve=>setTimeout(resolve,850));
+ }
+ throw new Error('智能体执行等待超时，可前往「生成任务」查看最新状态');
+}
+
+function authorMountMultiAgentDesk(host,{initialChapterId=null,onCloseModal=null}={}){
+ if(!host)return;
+ let selectedChapterId=initialChapterId||activeChapter||state.chapters[0]?.id||'';
+ let settingsCache=authorSettings||null;
+ let relayBusy=false;
+ let disposed=false;
+ const alive=()=>!disposed&&host.isConnected;
+
+ async function loadSettingsOnce(){
+  if(!backendOnline)return;
+  try{
+   const data=await authorJSON('/api/ai/settings');
+   if(!alive())return;
+   settingsCache=data.settings||data;
+   renderDesk();
+  }catch{}
+ }
+
+ function currentChapterObj(){
+  return state.chapters.find(c=>c.id===selectedChapterId)||state.chapters[0]||null;
+ }
+
+ async function runLore(ch,sess){
+  sess.roles.lore={state:'running',memo:'',error:''};renderDesk();
+  try{
+   let contextPack=null,consistencyReport=null;
+   if(backendOnline){
+    const [ctxRes,conRes]=await Promise.all([
+     authorJSON(`/api/context?chapter_id=${encodeURIComponent(ch.id)}&task=continue`).catch(()=>null),
+     authorJSON('/api/consistency').catch(()=>null)
+    ]);
+    contextPack=ctxRes;consistencyReport=conRes;
+   }
+   if(!alive())return false;
+   const memo=MoyuStudioMultiAgent.buildLoreChecklist({
+    chapter:ch,contextPack,consistencyReport,records:state.records,plot:state.plot,memory:state.memory
+   });
+   sess.roles.lore={state:'done',memo,error:''};renderDesk();
+   return true;
+  }catch(error){
+   sess.roles.lore={state:'error',memo:sess.roles.lore.memo||'',error:error.message};renderDesk();
+   return false;
+  }
+ }
+
+ async function runPlanner(ch,sess,cfg){
+  sess.roles.planner={state:'running',memo:sess.roles.planner.memo||'',error:''};renderDesk();
+  try{
+   const preset=MoyuStudioMultiAgent.getPreset(cfg.presetId);
+   const persona=MoyuStudioMultiAgent.effectivePersona('planner',cfg);
+   const loreHint=sess.roles.lore.memo?`\n参考设定管家核查：\n${sess.roles.lore.memo.slice(0,650)}`:'';
+   const extra=sess.extraNote?`\n作者额外要求：${sess.extraNote.slice(0,260)}`:'';
+   const instruction=`你现在担任【策划总编】（流派：${preset.name}）。职责要求：${persona}\n请为《${ch.title}》设计清晰的场景施工图（严格返回 pov、location、goal、obstacle、exit 等 JSON 字段）。${ch.chapter_goal?`\n原定本章目标：${ch.chapter_goal}`:''}${loreHint}${extra}`;
+   const res=await authorMultiAgentEnqueueAndWait('scene',ch,instruction,{responseFormat:'json',alive});
+   if(!res||!alive())return false;
+   if(aiDraft?.job_id===res.job.id||aiDraft?.task==='scene')aiDraft=null;
+   const formatted=MoyuStudioMultiAgent.formatPlannerOutput(res.job.result,ch);
+   sess.plannerFields=formatted.fields;
+   sess.roles.planner={state:'done',memo:formatted.memo,error:''};renderDesk();
+   return true;
+  }catch(error){
+   sess.roles.planner={state:'error',memo:sess.roles.planner.memo||'',error:error.message};renderDesk();
+   return false;
+  }
+ }
+
+ async function runWriter(ch,sess,cfg){
+  sess.roles.writer={state:'running',memo:sess.roles.writer.memo||'',error:'',chars:0};renderDesk();
+  try{
+   const preset=MoyuStudioMultiAgent.getPreset(cfg.presetId);
+   const instruction=MoyuStudioMultiAgent.composeWriterInstruction({
+    preset,
+    customPersona:MoyuStudioMultiAgent.effectivePersona('writer',cfg),
+    plannerMemo:sess.roles.planner.memo,
+    loreMemo:sess.roles.lore.memo,
+    chapter:ch,
+    extraNote:sess.extraNote
+   });
+   const res=await authorMultiAgentEnqueueAndWait('continue',ch,instruction,{
+    responseFormat:'text',budgeted:Boolean(cfg.longChapter),alive
+   });
+   if(!res||!alive())return false;
+   const text=String(res.job.result?.structured?.content||res.job.result?.text||'').trim();
+   if(!text)throw new Error('执笔作家未返回有效正文内容');
+   if(typeof jobSources!=='undefined'&&res.job.id&&res.source)jobSources.set(res.job.id,res.source);
+   const received=typeof receiveCandidateJob==='function'?receiveCandidateJob(res.job):null;
+   const draft=received||{
+    ...(res.job.result||{}),
+    task:'continue',text,originalText:text,model:res.job.model||aiStatus.model,
+    ai_run_id:res.job.ai_run_id,job_id:res.job.id,source:res.job.source||res.source,
+    complete:true,decision:'pending',last_seq:1,
+    budgeted_continuation:res.job.budgeted_continuation||null,progress:res.job.progress||null
+   };
+   candidateStore.set(draft.ai_run_id,draft);persistCandidates();
+   aiDraft=draft;aiRunId=draft.ai_run_id;
+   if(typeof rememberCandidateView==='function')rememberCandidateView(draft);
+   if(activeChapter===ch.id&&view==='editor')displayCandidate(draft);
+   const chars=Array.from(text.replace(/\s/g,'')).length;
+   sess.roles.writer={state:'done',memo:text,error:'',chars,aiRunId:draft.ai_run_id};renderDesk();
+   toast(`执笔作家已交稿（${chars.toLocaleString()} 字），可点下方「审阅并采纳本章正文」`);
+   return true;
+  }catch(error){
+   sess.roles.writer={state:'error',memo:sess.roles.writer.memo||'',error:error.message,chars:0};renderDesk();
+   return false;
+  }
+ }
+
+ async function runCritic(ch,sess,cfg){
+  const fresh=chapter(ch.id)||ch;
+  const bodyChars=Array.from(String(fresh.body||'').replace(/\s/g,'')).length;
+  if(bodyChars<60){
+   sess.roles.critic={state:'error',memo:sess.roles.critic.memo||'',error:'请先采纳或写出至少 60 字正文，再请毒舌主编审稿。',issuesCount:0};
+   renderDesk();return false;
+  }
+  sess.roles.critic={state:'running',memo:sess.roles.critic.memo||'',error:'',issuesCount:0};renderDesk();
+  try{
+   const preset=MoyuStudioMultiAgent.getPreset(cfg.presetId);
+   const persona=MoyuStudioMultiAgent.effectivePersona('critic',cfg);
+   const instruction=`你现在担任【毒舌主编】（流派：${preset.name}）。审稿侧重：${persona}\n请对《${fresh.title}》全文做严格审稿，找出逻辑、动机、节奏与设定问题。`;
+   const res=await authorMultiAgentEnqueueAndWait('semantic_review',fresh,instruction,{responseFormat:'json',alive});
+   if(!res||!alive())return false;
+   if(aiDraft?.job_id===res.job.id||aiDraft?.task==='semantic_review')aiDraft=null;
+   const formatted=MoyuStudioMultiAgent.formatCriticOutput(res.job.result);
+   sess.roles.critic={state:'done',memo:formatted.memo,error:'',issuesCount:formatted.issuesCount};renderDesk();
+   toast('毒舌主编已完成审稿');
+   return true;
+  }catch(error){
+   sess.roles.critic={state:'error',memo:sess.roles.critic.memo||'',error:error.message,issuesCount:0};renderDesk();
+   return false;
+  }
+ }
+
+ async function runFullRelay(){
+  const ch=currentChapterObj();if(!ch||relayBusy)return;
+  const cfg=MoyuStudioMultiAgent.loadConfig();
+  const sess=authorMultiAgentSessionFor(ch.id);
+  relayBusy=true;renderDesk();
+  try{
+   await runLore(ch,sess);
+   if(!alive())return;
+   const planOk=await runPlanner(ch,sess,cfg);
+   if(!planOk||!alive())return;
+   await runWriter(ch,sess,cfg);
+  }finally{
+   relayBusy=false;if(alive())renderDesk();
+  }
+ }
+
+ function renderDesk(){
+  const cfg=MoyuStudioMultiAgent.loadConfig();
+  const ch=currentChapterObj();
+  const sess=authorMultiAgentSessionFor(ch?.id||'none');
+  const statusLabel={idle:'待命',running:'工作中…',done:'已交稿',error:'待处理'};
+  const bodyChars=Array.from(String(ch?.body||'').replace(/\s/g,'')).length;
+  const hasReadyDraft=Boolean(ch&&aiDraft&&aiDraft.task==='continue'&&aiDraft.source?.chapter_id===ch.id&&aiDraft.complete&&aiDraft.decision==='pending');
+  const chapterOptions=state.chapters.map((c,i)=>`<option value="${safeId(c.id)}" ${c.id===ch?.id?'selected':''}>第 ${i+1} 章 · ${esc(c.title)}（${Array.from(String(c.body||'').replace(/\s/g,'')).length}字）</option>`).join('')||'<option value="">请先创建章节</option>';
+  const presetButtons=MoyuStudioMultiAgent.TEAM_PRESETS.map(p=>`<button type="button" class="studio-ma-preset-btn" data-ma-preset="${esc(p.id)}" aria-pressed="${cfg.presetId===p.id}" title="${esc(p.tagline)}">${esc(p.name)}</button>`).join('');
+  const cardsHtml=MoyuStudioMultiAgent.ROLES.map(role=>{
+   const rs=sess.roles[role.id]||{state:'idle',memo:'',error:''};
+   const modelInfo=MoyuStudioMultiAgent.resolveRoleModel(role.id,settingsCache||aiStatus);
+   const personaVal=MoyuStudioMultiAgent.effectivePersona(role.id,cfg);
+   let extraAction='';
+   if(role.id==='planner'&&sess.plannerFields&&rs.state==='done'){
+    extraAction=`<button type="button" class="ghost-btn" data-ma-sync-plan>写入本章任务卡</button>`;
+   }else if(role.id==='writer'&&hasReadyDraft){
+    extraAction=`<button type="button" class="primary-btn" data-ma-adopt>✓ 审阅并采纳</button>`;
+   }else if(role.id==='critic'&&rs.state==='done'&&rs.memo){
+    extraAction=`<button type="button" class="ghost-btn" data-ma-open-review>📋 签收审稿意见</button><button type="button" class="ghost-btn" data-ma-critic-to-chat>✦ 送写作总管精修</button>`;
+   }
+   return `<article class="studio-ma-card" data-role="${role.id}" data-state="${rs.state}">
+    <div class="studio-ma-card-head">
+     <div class="studio-ma-role-badge"><span>${role.icon}</span><strong>${esc(role.name)}</strong></div>
+     <span class="studio-ma-status-pill">${esc(statusLabel[rs.state]||'待命')}</span>
+    </div>
+    <div class="studio-ma-model-tag" title="可在「模型与风格 → 按用途选择模型」为每个角色单独指定模型">${esc(modelInfo.label)}</div>
+    <p class="studio-ma-role-desc">${esc(role.desc)}</p>
+    <div class="studio-ma-memo">
+     <textarea rows="${role.id==='writer'?5:4}" data-ma-memo="${role.id}" placeholder="${role.id==='lore'?'点击下方按钮即可 0 费用自动生成本章设定铁律…':role.id==='writer'?'等待执笔作家交稿（可直接查看或作为下一棒依据）…':'交接便签会显示在这里，支持直接修改后再传给下一位专家…'}">${esc(rs.memo||'')}</textarea>
+    </div>
+    ${rs.error?`<p class="form-error" role="alert">${esc(rs.error)}</p>`:''}
+    <details class="studio-ma-persona"><summary>微调「${esc(role.name)}」专属要求</summary>
+     <textarea rows="2" data-ma-persona="${role.id}" maxlength="400">${esc(personaVal)}</textarea>
+    </details>
+    <div class="studio-ma-card-foot">
+     <button type="button" class="ghost-btn" data-ma-run="${role.id}" ${relayBusy||!ch?'disabled':''}>▶ 仅跑${esc(role.name)}</button>
+     ${extraAction}
+    </div>
+   </article>`;
+  }).join('');
+
+  host.innerHTML=`<div class="studio-ma-header">
+   <div class="studio-ma-header-left">
+    <h3>🤖 多智能体写作编辑部</h3>
+    <p class="modal-help">4 位分工专家依次接力：设定管家核红线（0 费用）→ 策划总编出施工图 → 执笔作家写正文 → 毒舌主编审稿精修。</p>
+   </div>
+   <div class="studio-ma-header-controls">
+    <select class="studio-ma-chapter-select" data-ma-chapter aria-label="选择协作章节">${chapterOptions}</select>
+    <button type="button" class="ghost-btn" data-ma-model-settings>⚙️ 分配各角色模型</button>
+   </div>
+  </div>
+  <div class="studio-ma-preset-bar" role="group" aria-label="编辑部流派预设">${presetButtons}</div>
+  <div class="studio-ma-extra-row">
+   <input type="text" data-ma-extra value="${esc(sess.extraNote||'')}" maxlength="260" placeholder="可选：给本轮 4 人编辑部一句总指示（如：重点写林岚和船长在雾里的心理博弈）">
+   <label class="studio-autopilot-toggle" title="执笔作家开启多轮字数预算，目标约 3,000 字"><input type="checkbox" data-ma-long ${cfg.longChapter?'checked':''}><span>执笔约3000字长章</span></label>
+  </div>
+  <div class="studio-ma-grid">${cardsHtml}</div>
+  <div class="studio-ma-footer-bar">
+   <div class="studio-ma-footer-info">${ch?`当前章节：<strong>${esc(ch.title)}</strong>（正文 ${bodyChars.toLocaleString()} 字）· 接力前三棒消耗 2 次模型调用（未连模型时走离线演练）`:'请先建立章节或用「✨ 一键开书向导」建书'}</div>
+   <div class="studio-ma-footer-actions">
+    <button type="button" class="primary-btn" data-ma-relay ${relayBusy||!ch?'disabled':''}>${relayBusy?'编辑部接力写作中…':'🚀 启动 4 智能体接力写本章'}</button>
+    ${hasReadyDraft?`<button type="button" class="primary-btn" data-ma-adopt>✓ 审阅并采纳本章正文</button>`:''}
+    ${bodyChars>=60?`<button type="button" class="ghost-btn" data-ma-run="critic" ${relayBusy?'disabled':''}>🔍 毒舌主编审稿</button><button type="button" class="ghost-btn" data-ma-finish ${relayBusy?'disabled':''}>→ 归档并写下一章</button>`:''}
+   </div>
+  </div>`;
+
+  host.querySelector('[data-ma-chapter]')?.addEventListener('change',e=>{selectedChapterId=e.target.value;renderDesk()});
+  host.querySelector('[data-ma-model-settings]')?.addEventListener('click',()=>{if(onCloseModal)onCloseModal();view='settings';render()});
+  host.querySelectorAll('[data-ma-preset]').forEach(btn=>btn.onclick=()=>{
+   const next=MoyuStudioMultiAgent.loadConfig();next.presetId=btn.dataset.maPreset;next.personas={};
+   MoyuStudioMultiAgent.saveConfig(next);renderDesk();toast(`已切换编辑部流派：${MoyuStudioMultiAgent.getPreset(next.presetId).name}`);
+  });
+  host.querySelector('[data-ma-extra]')?.addEventListener('input',e=>{sess.extraNote=e.target.value});
+  host.querySelector('[data-ma-long]')?.addEventListener('change',e=>{
+   const next=MoyuStudioMultiAgent.loadConfig();next.longChapter=e.target.checked;MoyuStudioMultiAgent.saveConfig(next);
+  });
+  host.querySelectorAll('[data-ma-memo]').forEach(area=>area.addEventListener('input',e=>{
+   const roleId=e.target.dataset.maMemo;
+   if(sess.roles[roleId])sess.roles[roleId].memo=e.target.value;
+  }));
+  host.querySelectorAll('[data-ma-persona]').forEach(area=>area.addEventListener('change',e=>{
+   const roleId=e.target.dataset.maPersona;
+   const next=MoyuStudioMultiAgent.loadConfig();next.personas={...next.personas,[roleId]:e.target.value.trim()};
+   MoyuStudioMultiAgent.saveConfig(next);toast('角色专属要求已保存在本机');
+  }));
+  host.querySelector('[data-ma-relay]')?.addEventListener('click',runFullRelay);
+  host.querySelectorAll('[data-ma-run]').forEach(btn=>btn.addEventListener('click',async()=>{
+   const target=currentChapterObj();if(!target||relayBusy)return;
+   const roleId=btn.dataset.maRun,latestCfg=MoyuStudioMultiAgent.loadConfig();
+   relayBusy=true;renderDesk();
+   try{
+    if(roleId==='lore')await runLore(target,sess);
+    else if(roleId==='planner')await runPlanner(target,sess,latestCfg);
+    else if(roleId==='writer')await runWriter(target,sess,latestCfg);
+    else if(roleId==='critic')await runCritic(target,sess,latestCfg);
+   }finally{relayBusy=false;if(alive())renderDesk()}
+  }));
+  host.querySelector('[data-ma-sync-plan]')?.addEventListener('click',async()=>{
+   const target=currentChapterObj();if(!target||!sess.plannerFields)return;
+   if(sess.plannerFields.pov)target.pov=sess.plannerFields.pov;
+   if(sess.plannerFields.chapter_goal)target.chapter_goal=sess.plannerFields.chapter_goal;
+   if(sess.plannerFields.scene_plan)target.scene_plan=sess.plannerFields.scene_plan;
+   if(sess.plannerFields.hook)target.hook=sess.plannerFields.hook;
+   save();if(backendOnline)await syncBackend().catch(()=>{});
+   toast('总编分场施工图已同步到本章任务卡');
+  });
+  host.querySelectorAll('[data-ma-adopt]').forEach(btn=>btn.addEventListener('click',()=>{
+   const target=currentChapterObj();if(!target)return;
+   const savedDraft=(sess.roles.writer?.aiRunId&&candidateStore.get(sess.roles.writer.aiRunId))||aiDraft;
+   if(onCloseModal)onCloseModal();
+   activeChapter=target.id;storage.set(cacheKey(':active'),target.id);
+   if(view!=='editor'){view='editor';render()}
+   authorRevealWorkbenchSection('workbenchCandidateSection');
+   if(savedDraft){aiDraft=savedDraft;aiRunId=savedDraft.ai_run_id;displayCandidate(savedDraft)}
+   document.querySelector('#aiAdopt')?.click();
+  }));
+  host.querySelector('[data-ma-open-review]')?.addEventListener('click',()=>{
+   const target=currentChapterObj();if(!target)return;
+   if(onCloseModal)onCloseModal();
+   activeChapter=target.id;storage.set(cacheKey(':active'),target.id);
+   if(view!=='editor'){view='editor';render()}
+   actions.reviewChapter();
+  });
+  host.querySelector('[data-ma-critic-to-chat]')?.addEventListener('click',()=>{
+   const target=currentChapterObj();
+   const prompt=MoyuStudioMultiAgent.composeRevisionPrompt(sess.roles.critic.memo,target?.title||'当前章节');
+   if(globalThis.MoyuAgentChat?.fillDraft?.(prompt,{replace:false}))toast('已把毒舌主编审稿意见带入右侧写作总管');
+   else toast('写作总管暂不可用');
+  });
+  host.querySelector('[data-ma-finish]')?.addEventListener('click',async()=>{
+   const target=currentChapterObj();if(!target)return;
+   if(onCloseModal)onCloseModal();
+   activeChapter=target.id;storage.set(cacheKey(':active'),target.id);
+   if(view!=='editor'){view='editor';render()}
+   const idx=state.chapters.findIndex(item=>item.id===target.id);
+   const prev=idx>0?state.chapters[idx-1]:null;
+   let patched=false;
+   if(!String(target.chapter_goal||'').trim()){target.chapter_goal=`完成《${target.title||'本章'}》核心剧情推进`;patched=true}
+   if(!String(target.scene_plan||'').trim()){target.scene_plan=sess.roles.planner.memo||target.chapter_goal;patched=true}
+   if(!String(target.pov||'').trim()){target.pov=prev?.pov||state.records.find(r=>r.type==='人物')?.name||'主角';patched=true}
+   if(patched){save();if(backendOnline)await syncBackend().catch(()=>{})}
+   await actions.finishChapter();
+   if(chapter(target.id)?.status!=='完成'&&sess.roles.critic?.issuesCount>0){
+    actions.reviewChapter();
+    toast('毒舌主编有待签收的审稿意见，请在弹窗处理后再归档');
+   }
+  });
+ }
+
+ renderDesk();
+ loadSettingsOnce();
+ return ()=>{disposed=true};
+}
+
+function authorOpenMultiAgentModal(){
+ const wrap=document.createElement('div');wrap.className='modal-backdrop';
+ wrap.innerHTML=`<div class="modal studio-ma-modal">
+  <div class="studio-wiz-head"><div><h3>🤖 多智能体编辑部 · 本章接力工作台</h3><p class="modal-help">关闭本窗不会丢失正文与光标位置；4 位专家交接便签会自动保留在本章。</p></div><button type="button" class="icon-btn" data-ma-modal-close aria-label="关闭编辑部窗口">×</button></div>
+  <div class="studio-ma-modal-body"><div data-ma-modal-host></div></div>
+ </div>`;
+ document.body.append(wrap);
+ const close=()=>{dispose?.();wrap.remove()};
+ const dispose=authorMountMultiAgentDesk(wrap.querySelector('[data-ma-modal-host]'),{initialChapterId:activeChapter,onCloseModal:close});
+ wrap.querySelector('[data-ma-modal-close]')?.addEventListener('click',close);
+}
 
 const authorOriginalRender=render;
 render=function(){

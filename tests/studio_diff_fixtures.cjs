@@ -441,4 +441,209 @@ assert.equal(
   'finalCheck',
 );
 
-console.log('studio full fixtures: ok (15 cases)');
+// 16. Multi-Agent editorial room: 4 roles, 4 team presets, config persistence & effectivePersona override/fallback
+const maStart = fullSource.indexOf('const MoyuStudioMultiAgent=(()=>{');
+const maEnd = fullSource.indexOf('globalThis.MoyuStudioMultiAgent=MoyuStudioMultiAgent;');
+assert.ok(maStart >= 0 && maEnd > maStart, 'MoyuStudioMultiAgent block missing');
+const maSnippet = fullSource.slice(maStart, maEnd + 'globalThis.MoyuStudioMultiAgent=MoyuStudioMultiAgent;'.length);
+const maStorage = new Map();
+const maSandbox = {
+  globalThis: {},
+  requestedProject: 'proj-ma',
+  state: {project: {id: 'proj-ma'}},
+  localStorage: {
+    getItem: k => (maStorage.has(k) ? maStorage.get(k) : null),
+    setItem: (k, v) => maStorage.set(k, String(v)),
+    removeItem: k => maStorage.delete(k),
+  },
+};
+vm.runInNewContext(maSnippet, maSandbox);
+const ma = maSandbox.globalThis.MoyuStudioMultiAgent;
+assert.ok(ma && Array.isArray(ma.ROLES) && Array.isArray(ma.TEAM_PRESETS));
+assert.equal(ma.ROLES.length, 4);
+assert.deepEqual(Array.from(ma.ROLES, r => r.id), ['planner', 'lore', 'writer', 'critic']);
+assert.equal(ma.TEAM_PRESETS.length, 4);
+assert.deepEqual(Array.from(ma.TEAM_PRESETS, p => p.id), ['webnovel-fast', 'mystery-tight', 'literary-depth', 'court-strategy']);
+const defaultMaCfg = ma.loadConfig();
+assert.equal(defaultMaCfg.presetId, 'webnovel-fast');
+assert.equal(defaultMaCfg.longChapter, true);
+assert.equal(ma.effectivePersona('planner', defaultMaCfg), ma.getPreset('webnovel-fast').personas.planner);
+ma.saveConfig({
+  presetId: 'mystery-tight',
+  personas: {writer: '全篇冷峻白描，禁写大段心理独白。', critic: '   '},
+  longChapter: false,
+});
+assert.ok(maStorage.has('moyu.studio.multiAgent:proj-ma'));
+const reloadedMaCfg = ma.loadConfig();
+assert.equal(reloadedMaCfg.presetId, 'mystery-tight');
+assert.equal(reloadedMaCfg.longChapter, false);
+assert.equal(ma.effectivePersona('writer', reloadedMaCfg), '全篇冷峻白描，禁写大段心理独白。');
+assert.equal(ma.effectivePersona('planner', reloadedMaCfg), ma.getPreset('mystery-tight').personas.planner);
+assert.equal(ma.effectivePersona('critic', reloadedMaCfg), ma.getPreset('mystery-tight').personas.critic);
+maStorage.set('moyu.studio.multiAgent:proj-ma', JSON.stringify({presetId: 'unknown-preset', personas: {}, longChapter: true}));
+assert.equal(ma.loadConfig().presetId, 'webnovel-fast');
+
+// 17. Multi-Agent model routing: lore 0-cost, dedicated scene, critic check alias, default fallback, offline mode
+const maSettings = {
+  default_connection_id: 'conn-default',
+  connections: [
+    {id: 'conn-default', name: '主力写作模型', model: 'deepseek-v3'},
+    {id: 'conn-plan', name: '推理策划模型', model: 'deepseek-r1'},
+    {id: 'conn-check', name: '审校专用模型', model: 'claude-sonnet'},
+  ],
+  task_connections: {
+    scene: 'conn-plan',
+    check: 'conn-check',
+  },
+};
+const loreModel = ma.resolveRoleModel('lore', maSettings);
+assert.equal(loreModel.configured, true);
+assert.equal(loreModel.dedicated, false);
+assert.ok(loreModel.label.includes('确定性') && loreModel.label.includes('0 费用'));
+const plannerModel = ma.resolveRoleModel('planner', maSettings);
+assert.equal(plannerModel.configured, true);
+assert.equal(plannerModel.dedicated, true);
+assert.equal(plannerModel.label, '推理策划模型（专用）');
+const criticModel = ma.resolveRoleModel('critic', maSettings);
+assert.equal(criticModel.configured, true);
+assert.equal(criticModel.dedicated, true);
+assert.equal(criticModel.label, '审校专用模型（专用）');
+const writerModel = ma.resolveRoleModel('writer', maSettings);
+assert.equal(writerModel.configured, true);
+assert.equal(writerModel.dedicated, false);
+assert.equal(writerModel.label, '主力写作模型（默认）');
+const offlineModel = ma.resolveRoleModel('writer', {});
+assert.equal(offlineModel.configured, false);
+assert.equal(offlineModel.dedicated, false);
+assert.ok(offlineModel.label.includes('离线演练'));
+
+// 18. Multi-Agent planner output formatter: structured TASK_SCHEMAS["scene"] & plain-text fallback
+const structuredPlan = ma.formatPlannerOutput(
+  {
+    structured: {
+      pov: '林岚',
+      location: '第七码头甲板',
+      time: '子夜大雾',
+      goal: '偷换货舱乘客名单',
+      obstacle: '大副持灯巡逻且锁眼已生锈',
+      actions: '借缆绳阴影潜行，以红泥铜钥匙试探开锁',
+      sensory: '咸腥海风与甲板滴水回声',
+      exit: '名单末页竟签着失踪兄长的名字',
+    },
+  },
+  {chapter_goal: '原定目标'},
+);
+assert.ok(structuredPlan.memo.includes('【视角】林岚'));
+assert.ok(structuredPlan.memo.includes('【地点】第七码头甲板 · 子夜大雾'));
+assert.ok(structuredPlan.memo.includes('【本章目标】偷换货舱乘客名单'));
+assert.ok(structuredPlan.memo.includes('【核心阻力】大副持灯巡逻且锁眼已生锈'));
+assert.ok(structuredPlan.memo.includes('【关键动作】借缆绳阴影潜行，以红泥铜钥匙试探开锁'));
+assert.ok(structuredPlan.memo.includes('【氛围细节】咸腥海风与甲板滴水回声'));
+assert.ok(structuredPlan.memo.includes('【章尾钩子】名单末页竟签着失踪兄长的名字'));
+assert.deepEqual(JSON.parse(JSON.stringify(structuredPlan.fields)), {
+  pov: '林岚',
+  chapter_goal: '偷换货舱乘客名单',
+  scene_plan: '地点：第七码头甲板\n阻力：大副持灯巡逻且锁眼已生锈\n动作：借缆绳阴影潜行，以红泥铜钥匙试探开锁\n氛围：咸腥海风与甲板滴水回声',
+  hook: '名单末页竟签着失踪兄长的名字',
+});
+const plainPlan = ma.formatPlannerOutput({text: '一、雾中登船试探\n二、舱底发现旧日志'}, {chapter_goal: '备用目标'});
+assert.equal(plainPlan.memo, '一、雾中登船试探\n二、舱底发现旧日志');
+assert.equal(plainPlan.fields, null);
+const emptyPlan = ma.formatPlannerOutput({}, {chapter_goal: '拿回密信'});
+assert.ok(emptyPlan.memo.includes('【本章目标】拿回密信'));
+assert.equal(emptyPlan.fields, null);
+
+// 19. Multi-Agent lore checklist (<= 1200) & writer instruction composition (<= 1950)
+const loreChecklist = ma.buildLoreChecklist({
+  chapter: {id: 'c1', title: '第 1 章 雾港登船', pov: '林岚', chapter_goal: '核对第七码头船票'},
+  contextPack: {
+    records: [{id: 'r1'}],
+    budget: {knowledge_scope: {filtered_count: 3}},
+  },
+  records: [
+    {id: 'r1', type: '人物', name: '林岚', description: '夜航船舵手，右腕有旧疤，行事谨慎。'},
+    {id: 'r2', type: '地点', name: '第七码头', description: '废弃旧码头，子夜常起浓雾。'},
+  ],
+  plot: {
+    setup: ['铜钥匙齿间的未干红泥'],
+    develop: [{text: '大副隐瞒第七名乘客真实去向'}],
+    payoff: [{text: '已回收旧线索不应出现'}],
+  },
+  memory: [
+    {name: '林岚', status: '已确认', stale: false, note: '已在酒馆藏好备用船票'},
+    {name: '大副', status: '待确认', stale: false, note: '未确认记忆应忽略'},
+    {name: '船长', status: 'accepted', stale: true, note: '过期记忆应忽略'},
+  ],
+  consistencyReport: {
+    findings: [
+      {severity: 'blocker', category: 'fact', category_label: '事实矛盾', title: '林岚右腕伤势位置冲突', detail: '前文写右腕旧疤，不可写成左腕。'},
+      {severity: 'high', category: 'time', category_label: '时间线', title: '潮汐涨落时刻前后倒置', detail: '亥时涨潮，不可写成退潮露礁。'},
+      {severity: 'low', category: 'style', category_label: '文风', title: '低危提示应过滤', detail: '不应进入高危避坑预警。'},
+    ],
+  },
+});
+assert.ok(loreChecklist.length <= 1200, 'Lore checklist must stay <= 1200 chars');
+assert.ok(loreChecklist.includes('人物「林岚」') && loreChecklist.includes('地点「第七码头」'));
+assert.ok(loreChecklist.includes('3 条隐藏/未揭示状态'));
+assert.ok(loreChecklist.includes('铜钥匙齿间的未干红泥') && loreChecklist.includes('大副隐瞒第七名乘客真实去向'));
+assert.ok(!loreChecklist.includes('已回收旧线索不应出现'));
+assert.ok(loreChecklist.includes('林岚：已在酒馆藏好备用船票'));
+assert.ok(!loreChecklist.includes('未确认记忆应忽略') && !loreChecklist.includes('过期记忆应忽略'));
+assert.ok(loreChecklist.includes('林岚右腕伤势位置冲突') && loreChecklist.includes('潮汐涨落时刻前后倒置'));
+assert.ok(!loreChecklist.includes('低危提示应过滤'));
+const hugeLore = ma.buildLoreChecklist({
+  records: Array.from({length: 6}, (_, i) => ({id: `r${i}`, type: '人物', name: `角色${i}`, description: '详'.repeat(300)})),
+  plot: {setup: Array.from({length: 5}, (_, i) => `伏笔${i}${'线'.repeat(200)}`)},
+  memory: Array.from({length: 4}, (_, i) => ({name: `记${i}`, status: '已确认', stale: false, note: '事'.repeat(200)})),
+  consistencyReport: {findings: Array.from({length: 4}, (_, i) => ({severity: 'high', category: 'fact', title: `冲突${i}`, detail: '描'.repeat(200)}))},
+});
+assert.ok(hugeLore.length <= 1200, 'Oversized lore checklist must truncate <= 1200 chars');
+
+const writerInst = ma.composeWriterInstruction({
+  preset: ma.getPreset('mystery-tight'),
+  customPersona: '动作利落，不直接揭穿凶手。',
+  plannerMemo: structuredPlan.memo,
+  loreMemo: loreChecklist,
+  chapter: {chapter_goal: '备用目标'},
+  extraNote: '强化甲板上的雾气与脚步声压迫感',
+});
+assert.ok(writerInst.length <= 1950, 'Writer instruction must stay <= 1950 chars');
+assert.ok(writerInst.includes('悬疑烧脑推理组'));
+assert.ok(writerInst.includes('【总编分场施工图】') && writerInst.includes('偷换货舱乘客名单'));
+assert.ok(writerInst.includes('【设定管家铁律】') && writerInst.includes('3 条隐藏/未揭示状态'));
+assert.ok(writerInst.includes('【作者补充要求】强化甲板上的雾气与脚步声压迫感'));
+const longWriterInst = ma.composeWriterInstruction({
+  preset: ma.getPreset('webnovel-fast'),
+  customPersona: '规'.repeat(400),
+  plannerMemo: '场'.repeat(1200),
+  loreMemo: '铁'.repeat(1200),
+  extraNote: '补'.repeat(500),
+});
+assert.ok(longWriterInst.length <= 1950, 'Long writer instruction must strictly truncate <= 1950 chars');
+
+// 20. Multi-Agent critic formatter (STORY_REVIEW_SCHEMA) & revision prompt composer
+const criticRes = ma.formatCriticOutput({
+  structured: {
+    findings: [
+      {severity: 'contradiction', category: 'time', message: '前半段写子夜大雾，结尾却写烈日灼眼。', suggestion: '统一改为雾灯冷光照射甲板。'},
+      {severity: 'possible', category: 'motivation', message: '大副放行林岚的动机交代偏薄。', suggestion: '补一句两人早年交易暗语。'},
+      {severity: 'suggestion', category: 'pacing', message: '中段回忆偏长拖慢了试探节奏。'},
+    ],
+    uncertainties: ['红泥铜钥匙是否已交由船长保管？'],
+  },
+});
+assert.equal(criticRes.issuesCount, 3);
+assert.ok(criticRes.memo.includes('共发现 3 条可优化项'));
+assert.ok(criticRes.memo.includes('[矛盾·时间]'));
+assert.ok(criticRes.memo.includes('[疑点·动机]'));
+assert.ok(criticRes.memo.includes('[建议·节奏]'));
+assert.ok(criticRes.memo.includes('→ 建议：统一改为雾灯冷光照射甲板。'));
+assert.ok(criticRes.memo.includes('【待作者确认】红泥铜钥匙是否已交由船长保管？'));
+const cleanCritic = ma.formatCriticOutput({structured: {findings: [], uncertainties: []}});
+assert.equal(cleanCritic.issuesCount, 0);
+assert.ok(cleanCritic.memo.includes('未检出明显逻辑漏洞'));
+const revPrompt = ma.composeRevisionPrompt(criticRes.memo, '第三章 雾海暗潮');
+assert.ok(revPrompt.includes('《第三章 雾海暗潮》'));
+assert.ok(revPrompt.includes('[矛盾·时间]') && revPrompt.includes('最小改动精修方案'));
+
+console.log('studio full fixtures: ok (20 cases)');
