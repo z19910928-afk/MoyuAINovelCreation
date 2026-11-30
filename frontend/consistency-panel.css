@@ -26,10 +26,10 @@
 .consistency-meta{margin:0;font-size:11px;line-height:1.7;color:var(--muted)}
 
 /* 七类分类统计 */
-.consistency-categories{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.consistency-categories{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
 .consistency-category{display:grid;gap:3px;padding:12px 14px;background:var(--card);border:1px solid var(--line);border-radius:9px;min-width:0}
 .consistency-category.has-issues{border-color:#e2c9bd;background:#fffaf7}
-.consistency-category-label{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.consistency-category-label{font-size:12px;color:var(--muted);white-space:normal;overflow:visible;text-overflow:clip;line-height:1.45}
 .consistency-category strong{font-size:23px;line-height:1.15;color:var(--ink);font-variant-numeric:tabular-nums}
 .consistency-category small{font-size:10px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
 

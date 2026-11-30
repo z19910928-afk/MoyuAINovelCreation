@@ -168,16 +168,21 @@
  .workspace>.main{height:100%;min-width:0;overflow-y:auto;overscroll-behavior:contain}
  .settings-task-header,.settings-task-row{grid-template-columns:minmax(74px,.7fr) minmax(110px,1.7fr) minmax(74px,.8fr) minmax(92px,.9fr) minmax(124px,1.2fr) 36px;column-gap:8px}
  .is-writing-workbench .main{overflow:hidden}
- .desktop-workbench{position:relative;grid-template-columns:206px minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:calc(100dvh - 112px);min-height:0}
+ .desktop-workbench{position:relative;grid-template-columns:216px minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:calc(100dvh - 112px);min-height:0}
  .desktop-workbench:has(>.workbench-results:not([hidden])){grid-template-rows:minmax(220px,1fr) minmax(0,min(48dvh,480px))}
- .desktop-workbench>.workbench-library{grid-column:1;grid-row:1/-1}
+ .desktop-workbench>.workbench-library{grid-column:1;grid-row:1/-1;overflow-x:hidden}
+ .workbench-library-tabs button{white-space:nowrap}
+ .workbench-library .chapter-select{width:100%;overflow-wrap:anywhere}
  .desktop-workbench>.workbench-manuscript{grid-column:2;grid-row:1;padding-inline:22px}
+ .workbench-library-collapsed .desktop-workbench{grid-template-columns:minmax(0,1fr)}
+ .workbench-library-collapsed .desktop-workbench>.workbench-library{display:none}
+ .workbench-library-collapsed .desktop-workbench>.workbench-manuscript,.workbench-library-collapsed .workbench-results{grid-column:1}
  .workbench-focus .agent-chat{display:none}
  .workbench-focus .workbench-results,.workbench-focus .desktop-workbench>.workbench-manuscript{grid-column:1}
  .workbench-focus .desktop-workbench{grid-template-columns:minmax(0,1fr)}
 }
 @media(min-width:1500px){
  .agent-chat{width:390px;flex-basis:390px}
- .desktop-workbench{grid-template-columns:228px minmax(0,1fr)}
+ .desktop-workbench{grid-template-columns:236px minmax(0,1fr)}
  .desktop-workbench .workbench-manuscript{padding-inline:42px}
 }

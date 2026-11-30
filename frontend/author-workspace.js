@@ -406,6 +406,12 @@ function authorBindWorkbench(){
  });
  document.querySelector('[data-workbench-results-open]')?.addEventListener('click',()=>authorRevealWorkbenchSection(authorWorkbenchResultsSection));
  document.querySelector('[data-agent-chat-quote]')?.addEventListener('click',()=>globalThis.MoyuAgentChat?.quoteSelection());
+ document.querySelector('[data-workbench-library-toggle]')?.addEventListener('click',()=>{
+  const collapsed=!authorReadLibraryCollapsed();
+  try{localStorage.setItem(AUTHOR_LIBRARY_COLLAPSED_KEY,collapsed?'1':'0')}catch{}
+  authorSyncLibraryCollapsed(collapsed);
+ });
+ authorSyncLibraryCollapsed(authorReadLibraryCollapsed());
  document.querySelector('[data-workbench-focus]')?.addEventListener('click',event=>{
   const focused=document.body.classList.toggle('workbench-focus');
   event.currentTarget.setAttribute('aria-pressed',String(focused));event.currentTarget.textContent=focused?'退出专注':'专注写作';
@@ -429,11 +435,25 @@ function authorBindRecordKnowledgeLinks(host){
  });
 }
 
+const AUTHOR_LIBRARY_COLLAPSED_KEY='moyu.workbench.libraryCollapsed';
+function authorReadLibraryCollapsed(){
+ try{return localStorage.getItem(AUTHOR_LIBRARY_COLLAPSED_KEY)==='1'}catch{return false}
+}
+function authorSyncLibraryCollapsed(collapsed){
+ const active=view==='editor'&&!!collapsed;
+ document.body.classList.toggle('workbench-library-collapsed',active);
+ const button=document.querySelector('[data-workbench-library-toggle]');
+ if(button){
+  button.setAttribute('aria-pressed',String(active));
+  button.textContent=active?'展开资料栏':'收起资料栏';
+ }
+}
+
 function authorEditorView(){
  const c=chapter();
  const previous=c?state.chapters[state.chapters.findIndex(item=>item.id===c.id)-1]:null;
  const reviewLabel={passed:'已通过',needs_revision:'需修改',stale:'已过期',pending:'未完成',failed:'失败'}[c?.review_status]||'未审稿';
- return `<div class="workbench-path"><div><span title="${esc(state.project.title)}">${esc(state.project.title)}</span><button type="button" class="workbench-project-edit" data-workbench-project title="编辑作品信息" aria-label="编辑作品信息">⚙</button><span class="workbench-path-divider">/</span><strong>${esc(c?.title||'章节写作')}</strong></div><span class="workbench-branch" title="当前作品版本">${esc((state.branch_id||'main')==='main'?'主线':state.branch_id)}</span><button type="button" class="ghost-btn" data-workbench-focus aria-pressed="false">专注写作</button></div>
+ return `<div class="workbench-path"><div><span title="${esc(state.project.title)}">${esc(state.project.title)}</span><button type="button" class="workbench-project-edit" data-workbench-project title="编辑作品信息" aria-label="编辑作品信息">⚙</button><span class="workbench-path-divider">/</span><strong>${esc(c?.title||'章节写作')}</strong></div><span class="workbench-branch" title="当前作品版本">${esc((state.branch_id||'main')==='main'?'主线':state.branch_id)}</span><button type="button" class="ghost-btn" data-workbench-library-toggle aria-pressed="false">收起资料栏</button><button type="button" class="ghost-btn" data-workbench-focus aria-pressed="false">专注写作</button></div>
  <div class="editor-layout desktop-workbench">${authorWorkbenchLibrary()}<section class="editor-card workbench-manuscript" aria-label="章节编辑区">
  ${c?`<div class="editor-toolbar">
  <button data-editor-undo title="撤销最近修改" aria-label="撤销最近修改">↶</button><button data-editor-redo title="重做最近修改" aria-label="重做最近修改">↷</button>
@@ -2816,6 +2836,7 @@ render=function(){
  authorWorkbenchContextSequence++;
  document.body.classList.toggle('is-writing-workbench',view==='editor');
  document.body.classList.remove('workbench-focus');
+ document.body.classList.toggle('workbench-library-collapsed',view==='editor'&&authorReadLibraryCollapsed());
  authorOriginalRender();authorBind();
  if(view==='editor'){authorRestoreChapterNavigation(libraryScroll);authorRestoreEditorPosition()}
  if(view==='editor')authorLoadEditorBlueprint();

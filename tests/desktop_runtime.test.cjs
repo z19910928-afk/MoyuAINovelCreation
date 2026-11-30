@@ -64,3 +64,29 @@ test('a readiness message belongs to the spawned process and an actual port', ()
   assert.notEqual(runtime.newToken(), runtime.newToken());
   assert.match(runtime.newToken(), /^[a-f0-9]{64}$/);
 });
+
+test('version comparison and release link validation only trust official GitHub releases', () => {
+  assert.deepEqual(runtime.parseSemver('v0.1.4'), [0, 1, 4]);
+  assert.deepEqual(runtime.parseSemver('0.1.10'), [0, 1, 10]);
+  assert.equal(runtime.parseSemver('v0.1.4-rc.1'), null);
+  assert.equal(runtime.parseSemver('invalid'), null);
+  assert.equal(runtime.compareVersions('v0.1.5', '0.1.4'), 1);
+  assert.equal(runtime.compareVersions('v0.1.10', '0.1.4'), 1);
+  assert.equal(runtime.compareVersions('v0.1.4', '0.1.4'), 0);
+  assert.equal(runtime.compareVersions('v0.1.3', '0.1.4'), -1);
+  assert.equal(runtime.compareVersions('bad', '0.1.4'), null);
+  assert.equal(runtime.isTrustedReleaseURL(runtime.RELEASES_PAGE_URL), true);
+  assert.equal(
+    runtime.isTrustedReleaseURL('https://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.4'),
+    true,
+  );
+  for (const untrusted of [
+    'http://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.4',
+    'https://github.com.evil.example/z19910928-afk/ai-creation/releases/tag/v0.1.4',
+    'https://github.com/other/repo/releases/tag/v0.1.4',
+    'javascript:alert(1)',
+    'file:///tmp/release',
+  ]) {
+    assert.equal(runtime.isTrustedReleaseURL(untrusted), false, untrusted);
+  }
+});

@@ -41,6 +41,7 @@ for name in schema_files:
 datas += copy_metadata("langgraph", recursive=True)
 hiddenimports = [
     "backend.server",
+    "backend.moyu_auto_backup",
     "backend.moyu_consistency",
     "backend.moyu_continuation",
     "backend.moyu_extract",

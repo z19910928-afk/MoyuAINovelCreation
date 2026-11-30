@@ -178,6 +178,67 @@ function createWindow() {
   return window.loadURL(runtime.APP_ORIGIN + '/');
 }
 
+async function checkForUpdates() {
+  if (smoke) return;
+  const current = app.getVersion();
+  const parent = window && !window.isDestroyed() ? window : undefined;
+  try {
+    const response = await net.fetch(runtime.LATEST_RELEASE_API, {
+      headers: {'Accept': 'application/vnd.github+json', 'User-Agent': 'Moyu-Desktop/' + current},
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error('UPDATE_CHECK_HTTP_' + response.status);
+    const payload = await response.json();
+    const latestTag = typeof payload?.tag_name === 'string' ? payload.tag_name.trim() : '';
+    const cmp = runtime.compareVersions(latestTag, current);
+    if (cmp === null) throw new Error('UPDATE_CHECK_INVALID_VERSION');
+    const targetUrl = runtime.isTrustedReleaseURL(payload?.html_url) ?
+      payload.html_url : runtime.RELEASES_PAGE_URL;
+    if (cmp > 0) {
+      const result = await dialog.showMessageBox(parent, {
+        type: 'info',
+        title: '发现新版本',
+        message: '发现墨屿新版本 ' + latestTag,
+        detail: '当前版本为 v' + current + '。可前往 GitHub 发布页下载对应系统的安装包，升级前建议先导出作品备份。',
+        buttons: ['前往下载页', '稍后再说'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (result.response === 0) await shell.openExternal(targetUrl);
+      return;
+    }
+    await dialog.showMessageBox(parent, {
+      type: 'info',
+      title: '检查更新',
+      message: '当前已是最新版本（v' + current + '）',
+      detail: 'GitHub 最新发布版本为 ' + latestTag + '，无需升级。',
+      buttons: ['知道了'],
+      defaultId: 0,
+      noLink: true,
+    });
+  } catch {
+    const result = await dialog.showMessageBox(parent, {
+      type: 'warning',
+      title: '暂时无法检查更新',
+      message: '未能连接到 GitHub 获取版本信息',
+      detail: '当前版本为 v' + current + '。请检查网络后重试，或直接在浏览器打开发布页查看最新版本。',
+      buttons: ['打开发布页', '关闭'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (result.response === 0) await shell.openExternal(runtime.RELEASES_PAGE_URL);
+  }
+}
+
+function openAutoBackupsFolder() {
+  const directory = path.join(app.getPath('userData'), 'auto-backups');
+  fs.mkdirSync(directory, {recursive: true, mode: 0o700});
+  return shell.openPath(directory);
+}
+
 function installMenu() {
   const template = [];
   if (process.platform === 'darwin') {
@@ -197,9 +258,12 @@ function installMenu() {
     {role: 'togglefullscreen', label: '全屏'}, {role: 'minimize', label: '最小化'},
   ]}, {label: '帮助', submenu: [
     {label: '打开作品数据文件夹', click: () => shell.openPath(app.getPath('userData'))},
+    {label: '打开自动备份文件夹', click: () => openAutoBackupsFolder()},
+    {type: 'separator'},
+    {label: '检查更新…', click: () => { checkForUpdates().catch(() => {}); }},
     {label: '关于墨屿', click: () => dialog.showMessageBox(window, {type: 'info',
       title: '墨屿', message: '墨屿 ' + app.getVersion(),
-      detail: '作品保存在本机。模型连接请在“设置”中填写。'})},
+      detail: '作品保存在本机，自动滚动备份保存在 auto-backups 目录。模型连接请在“设置”中填写。'})},
   ]});
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }

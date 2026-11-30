@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-11-30 · 体验速修：排版自适应、手动检查更新与本地自动滚动备份
+
+- 修复 1440/1280 电脑屏下的两处界面拥挤问题：「一致性检查」七类统计卡改为自适应列宽并完整显示「关系/称谓矛盾」不截字；创作工作台微调资料栏宽度、禁止标签竖排与横向滚动，并新增「收起资料栏 / 展开资料栏」快捷切换（默认展开并记住偏好）。
+- 新增本地自动滚动备份模块 `backend/moyu_auto_backup.py`（使用 SQLite Online Backup API 与 `PRAGMA quick_check` 校验，按内容 SHA-256 去重，默认每 12 小时且仅在内容变化时在 `auto-backups/` 保留最近 7 份快照，支持 `MOYU_AUTO_BACKUP=0` 关闭），接入 `server.py`、`desktop/service_entry.py` 及桌面打包隐藏导入清单；新增 `tests/auto_backup_fixtures.py` 单元测试。
+- 桌面端「帮助」菜单新增「打开自动备份文件夹」与手动触发的只读「检查更新…」（对比 GitHub 最新 Release 版本并严格校验官方下载链接域名，绝不在启动或冒烟测试时自动联网）；`tests/desktop_runtime.test.cjs` 补齐版本号比较与链接白名单校验测试。
+- 补齐 `docs/desktop-packaging.md` 中的 `v0.1.4` 正式构建与发布运行编号（`46091266458` / `46091267159` / `46091943597`），并将活文档中残留的旧仓库网址统一更新为 `ai-creation`（不改动 `docs/audits/` 历史只读审计档案）。
+
 ## 2026-11-28 · 墨屿 v0.1.4 桌面安装包发布
 
 - 补齐 `desktop/backend.spec` 与 `tests/desktop_backend_fixtures.py` 中 `v0.1.3` 之后新增的前端资源（`consistency-panel.{js,css}`、`prompt-workshop.{js,css}`）与后端模块（`moyu_consistency`、`moyu_continuation`、`moyu_extract`、`moyu_prompt_templates`），确保三平台打包内含一致。
@@ -206,7 +213,7 @@ Q1 阶段交付记录；每条的细节见对应专项文档。
 - 重试前核对作品、分支、任务、检查点和规划候选。来源过期、候选变化、历史只读或离开原聊天时停止；并发恢复只提交一次。
 - 修复缺失的历史规划被重复读取或切页后误切到最新规划的问题，保留原选择并要求作者明确操作。
 - 本轮工程验证使用隔离作品和本机模拟服务；不代表文学质量达到第一梯队。详细范围见[任务中断恢复验收](audits/agent-task-recovery-20261021.md)。
-- 0.1.3 已[正式发布](https://github.com/z19910928-afk/neural-network-ai-creation/releases/tag/v0.1.3)，三平台原生构建与验收全部通过：Mac Apple 芯片、Mac Intel 的包内后台 19/19、真实窗口 10/10、安装后运行 10/10；Windows 为后台 18 通过（1 项 POSIX 专属检查跳过）、窗口 10/10、安装后运行 10/10。本机 Mac Apple 芯片包的构建命令与下载摘要见[本机安装包验收](audits/desktop-v013-local-20261021.md)。
+- 0.1.3 已[正式发布](https://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.3)，三平台原生构建与验收全部通过：Mac Apple 芯片、Mac Intel 的包内后台 19/19、真实窗口 10/10、安装后运行 10/10；Windows 为后台 18 通过（1 项 POSIX 专属检查跳过）、窗口 10/10、安装后运行 10/10。本机 Mac Apple 芯片包的构建命令与下载摘要见[本机安装包验收](audits/desktop-v013-local-20261021.md)。
 
 ## 2026-10-21 · 任务中断后的手动恢复
 

@@ -6,6 +6,8 @@ const path = require('node:path');
 const os = require('node:os');
 
 const APP_ORIGIN = 'moyu://app';
+const RELEASES_PAGE_URL = 'https://github.com/z19910928-afk/ai-creation/releases';
+const LATEST_RELEASE_API = 'https://api.github.com/repos/z19910928-afk/ai-creation/releases/latest';
 const CSP = [
   "default-src 'self'",
   "script-src 'self'",
@@ -100,5 +102,36 @@ function newToken() {
   return crypto.randomBytes(32).toString('hex');
 }
 
-module.exports = {APP_ORIGIN, CSP, isAppURL, isDownloadURL, proxyURL, proxyHeaders,
-  backendEnvironment, smokeDataDirectory, backendCommand, readyMessage, newToken};
+function parseSemver(value) {
+  if (typeof value !== 'string') return null;
+  const match = value.trim().match(/^v?(\d+)\.(\d+)\.(\d+)$/);
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function compareVersions(candidate, current) {
+  const left = parseSemver(candidate);
+  const right = parseSemver(current);
+  if (!left || !right) return null;
+  for (let index = 0; index < 3; index += 1) {
+    if (left[index] !== right[index]) return left[index] > right[index] ? 1 : -1;
+  }
+  return 0;
+}
+
+function isTrustedReleaseURL(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.hostname === 'github.com' &&
+      !url.username && !url.password && !url.port &&
+      (url.pathname === '/z19910928-afk/ai-creation/releases' ||
+        url.pathname.startsWith('/z19910928-afk/ai-creation/releases/'));
+  } catch {
+    return false;
+  }
+}
+
+module.exports = {APP_ORIGIN, CSP, RELEASES_PAGE_URL, LATEST_RELEASE_API,
+  isAppURL, isDownloadURL, proxyURL, proxyHeaders, backendEnvironment,
+  smokeDataDirectory, backendCommand, readyMessage, newToken,
+  parseSemver, compareVersions, isTrustedReleaseURL};

@@ -166,13 +166,19 @@ def main():
     httpd = None
     try:
         parent_pipe = os.environ.get("MOYU_DESKTOP_PARENT_PIPE") == "1"
+        auto_backup_enabled = os.environ.get("MOYU_AUTO_BACKUP", "1").strip().lower() not in {
+            "0", "false", "off", "no"
+        }
         token, port = configure_environment()
         if not getattr(sys, "frozen", False):
             sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        from backend import moyu_auto_backup
         from backend import server as service
 
         os.chdir(service.ROOT)
         service.init_db()
+        if auto_backup_enabled:
+            moyu_auto_backup.start_scheduler(os.environ["MOYU_DB"])
         httpd = DesktopHTTPServer(
             ("127.0.0.1", port), make_handler(service, token)
         )
