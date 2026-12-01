@@ -5323,3 +5323,680 @@ html[data-theme="dark"] .studio-bp-suite-pill.is-warn{color:#fcd34d}
     grid-template-columns:minmax(0,1fr);
   }
 }
+
+/* ========== NovelForge 风格总分树形创作目录（章节 · 大纲 · 世界观 · 总览） ========== */
+.workbench-library-head{
+  padding:10px 10px 7px !important;
+  gap:6px !important;
+}
+.studio-lib-head-title{
+  display:flex;
+  align-items:baseline;
+  gap:6px;
+  min-width:0;
+}
+.studio-lib-head-title strong{
+  font-size:13px;
+  font-weight:700;
+  color:var(--ink);
+  white-space:nowrap;
+}
+.studio-lib-head-title small{
+  font-size:10.5px;
+  color:var(--muted);
+  padding:1px 6px;
+  border-radius:999px;
+  background:var(--studio-subtle);
+  border:1px solid var(--studio-border);
+  white-space:nowrap;
+}
+.studio-lib-head-actions{
+  display:inline-flex;
+  align-items:center;
+  gap:2px;
+  flex-shrink:0;
+}
+.studio-lib-head-actions .icon-btn{
+  width:26px !important;
+  min-width:26px !important;
+  height:26px !important;
+  min-height:26px !important;
+  border-radius:6px;
+  color:var(--muted);
+  font-size:13px;
+}
+.studio-lib-head-actions .icon-btn:hover{
+  background:var(--studio-hover);
+  color:var(--studio-accent);
+}
+.workbench-library-tabs{
+  display:grid !important;
+  grid-template-columns:repeat(4,minmax(0,1fr)) !important;
+  gap:2px;
+  padding:0 8px !important;
+  border-bottom:1px solid var(--studio-border);
+}
+.workbench-library-tabs button{
+  min-width:0;
+  padding:7px 2px !important;
+  font-size:11.5px !important;
+  font-weight:500;
+  text-align:center;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  border-bottom:2px solid transparent;
+  color:var(--muted);
+  transition:color .14s ease,border-color .14s ease,background-color .14s ease;
+}
+.workbench-library-tabs button:hover{
+  color:var(--ink);
+  background:var(--studio-hover);
+  border-radius:5px 5px 0 0;
+}
+.workbench-library-tabs button[aria-selected="true"]{
+  color:var(--studio-accent) !important;
+  border-bottom-color:var(--studio-accent) !important;
+  font-weight:680 !important;
+}
+.workbench-library .workbench-filter{
+  width:calc(100% - 16px) !important;
+  margin:8px 8px 6px !important;
+  padding:6px 10px !important;
+  font-size:12px !important;
+  height:32px;
+  min-height:32px;
+  box-sizing:border-box;
+}
+.workbench-library [role="tabpanel"]{
+  padding:4px 8px 20px !important;
+}
+
+/* 「总」主控概览卡 */
+.studio-tree-master{
+  margin:2px 0 9px;
+  border:1px solid color-mix(in srgb,var(--studio-accent) 24%,var(--studio-border));
+  border-left:3px solid var(--studio-accent);
+  border-radius:9px;
+  background:var(--studio-surface);
+  overflow:hidden;
+}
+.studio-tree-master-head{
+  display:flex;
+  align-items:center;
+  gap:4px;
+  min-width:0;
+  padding:7px 7px 6px;
+  background:color-mix(in srgb,var(--accent-soft) 55%,var(--studio-surface));
+}
+.studio-tree-master-tag{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  flex-shrink:0;
+  width:17px;
+  height:17px;
+  border-radius:5px;
+  background:var(--studio-accent);
+  color:var(--studio-accent-ink,#fff);
+  font-size:10px;
+  font-weight:750;
+  line-height:1;
+}
+.studio-tree-master-title{
+  flex:1 1 auto;
+  min-width:0;
+  font-size:12px;
+  font-weight:680;
+  color:var(--ink);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.studio-tree-master-actions{
+  display:inline-flex;
+  align-items:center;
+  gap:2px;
+  flex-shrink:0;
+}
+.studio-tree-master-body{
+  padding:7px 8px 8px;
+  display:grid;
+  gap:6px;
+  border-top:1px solid var(--studio-border);
+}
+.studio-tree-master-list{
+  margin:0 !important;
+  padding:4px 6px 6px !important;
+  border-left:0 !important;
+  border-top:1px solid var(--studio-border);
+}
+.studio-tree-progress-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+  font-size:11px;
+  color:var(--muted);
+  font-variant-numeric:tabular-nums;
+}
+.studio-tree-progress-row strong{
+  color:var(--studio-accent);
+  font-weight:700;
+}
+.studio-tree-progress-bar{
+  height:5px;
+  border-radius:999px;
+  background:var(--studio-subtle);
+  overflow:hidden;
+}
+.studio-tree-progress-bar > span{
+  display:block;
+  height:100%;
+  border-radius:999px;
+  background:var(--studio-accent);
+  transition:width .2s ease;
+}
+.studio-tree-master-meta{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:5px;
+  font-size:10.5px;
+  color:var(--muted);
+}
+.studio-tree-pill-btn{
+  border:1px solid var(--studio-border);
+  background:var(--studio-subtle);
+  color:var(--ink);
+  border-radius:999px;
+  padding:2px 7px;
+  font-size:10.5px;
+  font-weight:600;
+  line-height:1.4;
+  min-height:0;
+  height:auto;
+  cursor:pointer;
+}
+.studio-tree-pill-btn.is-warn{
+  border-color:rgba(217,119,6,.42);
+  background:rgba(217,119,6,.12);
+  color:#b45309;
+}
+html[data-theme="dark"] .studio-tree-pill-btn.is-warn{
+  color:#fcd34d;
+}
+.studio-tree-pills{
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px;
+}
+.studio-tree-pills span{
+  font-size:10px;
+  padding:1px 6px;
+  border-radius:999px;
+  background:var(--studio-subtle);
+  border:1px solid var(--studio-border);
+  color:var(--muted);
+  max-width:100%;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+
+/* 「分」分支树结构与引导线 */
+.studio-tree-branch{
+  margin:0 0 8px !important;
+  padding:0 !important;
+}
+.studio-tree-branch-head{
+  display:flex;
+  align-items:center;
+  gap:4px;
+  min-width:0;
+  padding:5px 4px;
+  border-radius:7px;
+  transition:background-color .12s ease;
+}
+.studio-tree-branch-head:hover{
+  background:var(--studio-hover);
+}
+.studio-tree-caret{
+  flex:0 0 18px;
+  width:18px;
+  height:18px;
+  min-width:18px;
+  min-height:18px;
+  padding:0;
+  border:0;
+  border-radius:4px;
+  background:transparent;
+  color:var(--muted);
+  font-size:11px;
+  line-height:1;
+  display:grid;
+  place-items:center;
+  cursor:pointer;
+}
+.studio-tree-caret:hover{
+  background:var(--studio-subtle);
+  color:var(--ink);
+}
+.studio-tree-caret.is-sub{
+  flex:0 0 16px;
+  width:16px;
+  height:16px;
+  min-width:16px;
+  min-height:16px;
+  margin-top:4px;
+}
+.studio-tree-icon{
+  flex:0 0 auto;
+  font-size:12px;
+  line-height:1;
+}
+.workbench-library .studio-tree-branch-head h3,
+.studio-tree-branch-title{
+  flex:1 1 auto;
+  min-width:0;
+  margin:0 !important;
+  padding:0 !important;
+  font-size:11.5px !important;
+  font-weight:650 !important;
+  color:var(--ink) !important;
+  line-height:1.4;
+  overflow-wrap:anywhere;
+}
+.workbench-library .knowledge-group .studio-tree-branch-head h3{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:5px;
+}
+.workbench-library .knowledge-group .studio-tree-branch-head h3 span{
+  flex-shrink:0;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-width:18px;
+  height:17px;
+  padding:0 5px;
+  border-radius:999px;
+  background:var(--studio-subtle);
+  border:1px solid var(--studio-border);
+  color:var(--muted);
+  font-size:10px;
+  font-weight:650;
+  font-variant-numeric:tabular-nums;
+}
+.studio-tree-count{
+  flex-shrink:0;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-width:18px;
+  height:17px;
+  padding:0 5px;
+  border-radius:999px;
+  background:var(--studio-subtle);
+  border:1px solid var(--studio-border);
+  color:var(--muted);
+  font-size:10px;
+  font-weight:650;
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+}
+.studio-tree-mini-btn{
+  flex:0 0 20px;
+  width:20px;
+  height:20px;
+  min-width:20px;
+  min-height:20px;
+  padding:0;
+  border:0;
+  border-radius:5px;
+  background:transparent;
+  color:var(--muted);
+  font-size:11px;
+  line-height:1;
+  display:grid;
+  place-items:center;
+  cursor:pointer;
+}
+.studio-tree-mini-btn:hover{
+  background:var(--accent-soft);
+  color:var(--studio-accent);
+}
+.studio-tree-hover-tools{
+  display:inline-flex;
+  align-items:center;
+  gap:1px;
+  flex-shrink:0;
+  opacity:.72;
+  transition:opacity .12s ease;
+}
+.studio-tree-branch-head:hover .studio-tree-hover-tools,
+.studio-outline-ch-row:hover .studio-tree-hover-tools{
+  opacity:1;
+}
+.studio-tree-children{
+  margin-left:9px;
+  padding-left:8px;
+  border-left:1px solid var(--studio-border);
+  display:grid;
+  gap:3px;
+  margin-top:2px;
+}
+.studio-tree-children.is-level-3{
+  margin-left:8px;
+  padding-left:7px;
+  margin-top:3px;
+  margin-bottom:2px;
+}
+
+/* 章节行优化（状态圆点 + 摘要） */
+.studio-ch-title-line{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  min-width:0;
+}
+.studio-ch-dot{
+  flex:0 0 6px;
+  width:6px;
+  height:6px;
+  border-radius:999px;
+  background:var(--muted);
+  opacity:.55;
+}
+.studio-ch-dot.is-done{
+  background:#16a34a;
+  opacity:1;
+}
+.studio-ch-dot.is-doing{
+  background:#d97706;
+  opacity:1;
+}
+.studio-ch-title{
+  flex:1 1 auto;
+  min-width:0;
+  overflow-wrap:anywhere;
+}
+.workbench-library .chapter-select{
+  padding:7px 8px !important;
+  line-height:1.45 !important;
+}
+.workbench-library .chapter-select small{
+  display:block;
+  margin-top:2px;
+  padding-left:12px;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+
+/* 大纲总分节点 */
+.outline-select{
+  width:100%;
+  min-width:0;
+  border:0;
+  border-radius:7px;
+  background:transparent;
+  color:var(--ink);
+  text-align:left;
+  padding:6px 7px;
+  cursor:pointer;
+  display:grid;
+  gap:2px;
+  transition:background-color .12s ease;
+}
+.outline-select:hover{
+  background:var(--studio-hover);
+}
+.outline-select.active{
+  background:var(--accent-soft);
+  color:var(--studio-accent);
+}
+.outline-select strong{
+  font-size:12px;
+  font-weight:600;
+  color:inherit;
+  line-height:1.4;
+  overflow-wrap:anywhere;
+}
+.outline-select small{
+  font-size:10.5px;
+  color:var(--muted);
+  line-height:1.45;
+  display:-webkit-box;
+  -webkit-line-clamp:2;
+  -webkit-box-orient:vertical;
+  overflow:hidden;
+}
+.studio-outline-master-preview{
+  padding:4px 5px;
+  border-radius:6px;
+}
+.studio-outline-subnote{
+  display:block;
+  margin-top:3px;
+  padding-top:4px;
+  border-top:1px dashed var(--studio-border);
+  font-size:10.5px;
+  color:var(--muted);
+  line-height:1.45;
+  overflow-wrap:anywhere;
+}
+.studio-outline-vol-summary{
+  margin:2px 4px 4px;
+  padding:5px 7px;
+  border-radius:6px;
+  background:var(--studio-subtle);
+  color:var(--muted);
+  font-size:10.5px;
+  line-height:1.48;
+  cursor:pointer;
+  display:-webkit-box;
+  -webkit-line-clamp:3;
+  -webkit-box-orient:vertical;
+  overflow:hidden;
+}
+.studio-outline-vol-summary:hover{
+  color:var(--ink);
+}
+.studio-tree-subbranch{
+  display:grid;
+  gap:1px;
+}
+.studio-outline-ch-row{
+  display:flex;
+  align-items:flex-start;
+  gap:2px;
+  min-width:0;
+}
+.studio-tree-leaf-dot{
+  flex:0 0 14px;
+  text-align:center;
+  color:var(--muted);
+  font-size:11px;
+  line-height:22px;
+}
+.studio-outline-ch-btn{
+  flex:1 1 auto;
+  min-width:0;
+}
+.studio-outline-ch-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:5px;
+  min-width:0;
+}
+.studio-outline-link-pill{
+  flex-shrink:0;
+  font-style:normal;
+  font-size:9.5px;
+  padding:1px 5px;
+  border-radius:999px;
+  background:var(--studio-subtle);
+  border:1px solid var(--studio-border);
+  color:var(--muted);
+  white-space:nowrap;
+}
+.studio-outline-link-pill.is-linked{
+  background:var(--accent-soft);
+  border-color:color-mix(in srgb,var(--studio-accent) 28%,transparent);
+  color:var(--studio-accent);
+  font-weight:600;
+}
+.studio-scene-leaf{
+  padding:5px 7px;
+  border-radius:6px;
+  background:color-mix(in srgb,var(--studio-subtle) 65%,transparent);
+}
+.studio-scene-leaf strong{
+  font-size:11px;
+  font-weight:580;
+}
+
+/* 世界观分类与伏笔节点 */
+.workbench-library .knowledge-item{
+  display:flex;
+  align-items:flex-start;
+  gap:2px;
+  min-width:0;
+}
+.workbench-library .knowledge-item.is-placeholder{
+  opacity:.66;
+}
+.workbench-library .knowledge-select{
+  flex:1 1 auto;
+  min-width:0;
+  padding:6px 7px !important;
+  border-radius:7px;
+  text-align:left;
+}
+.workbench-library .knowledge-select:hover{
+  background:var(--studio-hover);
+}
+.workbench-library .knowledge-select strong{
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:4px;
+  font-size:12px;
+  color:var(--ink);
+  overflow-wrap:anywhere;
+}
+.workbench-library .knowledge-select small{
+  display:-webkit-box;
+  -webkit-line-clamp:2;
+  -webkit-box-orient:vertical;
+  overflow:hidden;
+  font-size:10.5px;
+  color:var(--muted);
+  line-height:1.42;
+}
+.studio-tree-placeholder-tag{
+  font-style:normal;
+  font-size:9.5px;
+  padding:0 4px;
+  border-radius:4px;
+  background:var(--studio-subtle);
+  border:1px solid var(--studio-border);
+  color:var(--muted);
+  font-weight:500;
+}
+.studio-plot-stage-dot{
+  display:inline-flex;
+  align-items:center;
+  padding:0 5px;
+  border-radius:4px;
+  font-size:9.5px;
+  font-weight:650;
+  line-height:1.5;
+  flex-shrink:0;
+}
+.studio-plot-stage-dot.is-setup{
+  background:rgba(217,119,6,.14);
+  color:#b45309;
+}
+.studio-plot-stage-dot.is-develop{
+  background:var(--accent-soft);
+  color:var(--studio-accent);
+}
+.studio-plot-stage-dot.is-payoff{
+  background:rgba(22,163,74,.14);
+  color:#15803d;
+}
+html[data-theme="dark"] .studio-plot-stage-dot.is-setup{color:#fcd34d}
+html[data-theme="dark"] .studio-plot-stage-dot.is-payoff{color:#86efac}
+
+/* 全景单树超根节点 */
+.studio-tree-super-root{
+  margin-bottom:10px;
+  border:1px solid var(--studio-border);
+  border-radius:10px;
+  background:color-mix(in srgb,var(--studio-surface) 88%,var(--studio-sidebar));
+  overflow:hidden;
+}
+.studio-tree-super-head{
+  display:flex;
+  align-items:center;
+  gap:5px;
+  padding:7px 7px;
+  background:var(--studio-subtle);
+  border-bottom:1px solid var(--studio-border);
+}
+.studio-tree-super-root.is-collapsed .studio-tree-super-head{
+  border-bottom:0;
+}
+.studio-tree-super-title{
+  flex:1 1 auto;
+  min-width:0;
+  font-size:12px;
+  font-weight:700;
+  color:var(--ink);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.studio-tree-super-body{
+  padding:6px 6px 4px;
+}
+
+.studio-tree-subempty{
+  margin:3px 4px;
+  font-size:11px;
+  color:var(--muted);
+  line-height:1.5;
+}
+.studio-inline-link{
+  border:0;
+  padding:0;
+  background:transparent;
+  color:var(--studio-accent);
+  font-size:11px;
+  font-weight:600;
+  cursor:pointer;
+  text-decoration:underline;
+}
+.studio-tree-empty-box{
+  padding:10px;
+  border-radius:8px;
+  border:1px dashed var(--studio-border);
+  background:var(--studio-subtle);
+  font-size:11.5px;
+  color:var(--muted);
+  line-height:1.55;
+  margin-bottom:8px;
+}
+.studio-tree-empty-box p{margin:0}
+.studio-tree-footer-links{
+  display:grid;
+  gap:4px;
+  margin-top:8px;
+  padding-top:6px;
+  border-top:1px dashed var(--studio-border);
+}

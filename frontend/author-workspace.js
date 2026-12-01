@@ -386,15 +386,9 @@ function authorReceiveBlueprint(data,draft){
  authorBlueprintDirty=!MoyuSync.equal(authorBlueprint,remote);
  authorBlueprintConflict=merged.conflicts.length?{base:draft.base||remote,remote,conflicts:merged.conflicts}:null;
  authorCacheBlueprint();authorRenderBlueprint();
- const sidebar=view==='editor'&&document.querySelector('#authorChapterTree');
- if(!sidebar)return;
- const scroll=sidebar.closest('.workbench-library')?.scrollTop||0;
- sidebar.innerHTML=authorChapterList();
- sidebar.querySelectorAll('[data-chapter]').forEach(button=>button.onclick=()=>{
-  if(activeChapter!==button.dataset.chapter)aiDraft=null;
-  activeChapter=button.dataset.chapter;storage.set(cacheKey(':active'),activeChapter);view='editor';render();
- });
- authorRestoreChapterNavigation(scroll);
+ if(view==='editor'&&document.querySelector('.workbench-library')&&typeof authorRefreshWorkbenchLibrary==='function'){
+  authorRefreshWorkbenchLibrary({keepScroll:true,restoreActive:true});
+ }
 }
 
 async function authorJSON(path,options={}){
@@ -434,42 +428,504 @@ function authorPageHead(title,actions=''){
  return `${authorBuildSubpageNavHtml()}<div class="view-head"><div><h2>${title}</h2></div><div class="view-head-actions">${actions}</div></div>`;
 }
 
-function authorChapterList(){
- const groups=new Map();
- for(const c of state.chapters){
-  const volume=c.volume_title||authorBlueprint?.volumes?.find(v=>v.id===c.volume_id)?.title||'章节';
-  if(!groups.has(volume))groups.set(volume,[]);
-  groups.get(volume).push(c);
+function authorTreeCollapseKey(){
+ const pid=(typeof requestedProject==='string'&&requestedProject)||state?.project?.id||'default';
+ return `moyu.studio.treeCollapsed.${pid}`;
+}
+function authorReadTreeCollapsedSet(){
+ try{
+  const parsed=JSON.parse(localStorage.getItem(authorTreeCollapseKey())||'[]');
+  return new Set(Array.isArray(parsed)?parsed.map(String):[]);
+ }catch{return new Set()}
+}
+function authorWriteTreeCollapsedSet(set){
+ try{localStorage.setItem(authorTreeCollapseKey(),JSON.stringify([...set]))}catch{}
+}
+function authorIsTreeCollapsed(key){
+ return authorReadTreeCollapsedSet().has(String(key));
+}
+function authorToggleTreeCollapsed(key,forceCollapsed){
+ const set=authorReadTreeCollapsedSet();
+ const k=String(key);
+ const next=typeof forceCollapsed==='boolean'?forceCollapsed:!set.has(k);
+ if(next)set.add(k);else set.delete(k);
+ authorWriteTreeCollapsedSet(set);
+ return next;
+}
+function authorParseChineseNumber(raw){
+ const s=String(raw||'').trim();
+ if(!s)return null;
+ if(/^\d+$/.test(s))return Number.parseInt(s,10);
+ const digits={'零':0,'〇':0,'一':1,'二':2,'两':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9};
+ const units={'十':10,'百':100,'千':1000,'万':10000};
+ let total=0,section=0,num=0,seen=false;
+ for(const ch of s){
+  if(ch in digits){num=digits[ch];seen=true}
+  else if(ch in units){
+   const u=units[ch];seen=true;
+   if(u===10000){section=(section+num)||1;total+=section*10000;section=0;num=0}
+   else{section+=(num||(u===10?1:0))*u;num=0}
+  }else return null;
  }
+ return seen?total+section+num:null;
+}
+function authorExtractChapterOrderNum(title){
+ const m=String(title||'').match(/第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[章回节话卷]/);
+ return m?authorParseChineseNumber(m[1]):null;
+}
+function authorOrderedChapterGroups(){
+ const bpVolumes=Array.isArray(authorBlueprint?.volumes)?authorBlueprint.volumes:[];
+ const byTitle=new Map();
+ const bpOrder=new Map();
+ bpVolumes.forEach((v,idx)=>{if(v?.title)bpOrder.set(v.title,idx)});
+ for(const c of state.chapters){
+  const matchedVol=c.volume_id?bpVolumes.find(v=>v.id===c.volume_id):null;
+  const volume=c.volume_title||matchedVol?.title||'章节';
+  if(!byTitle.has(volume)){
+   byTitle.set(volume,{title:volume,volumeId:c.volume_id||matchedVol?.id||'',chapters:[],words:0,doneCount:0});
+  }
+  const g=byTitle.get(volume);
+  g.chapters.push(c);
+  g.words+=Array.from(String(c.body||'').replace(/\s/g,'')).length;
+  if(c.status==='完成')g.doneCount+=1;
+ }
+ const list=[...byTitle.values()];
+ list.sort((a,b)=>{
+  const aIsDefault=a.title==='章节'&&list.length>1;
+  const bIsDefault=b.title==='章节'&&list.length>1;
+  if(aIsDefault!==bIsDefault)return aIsDefault?1:-1;
+  const ai=bpOrder.has(a.title)?bpOrder.get(a.title):9999;
+  const bi=bpOrder.has(b.title)?bpOrder.get(b.title):9999;
+  return ai-bi;
+ });
+ return list;
+}
+function authorDetectChapterOrderIssue(groups=authorOrderedChapterGroups()){
+ for(const g of groups){
+  if(g.chapters.length<2)continue;
+  let prevNum=null;
+  for(const c of g.chapters){
+   const n=authorExtractChapterOrderNum(c.title);
+   if(n!==null){
+    if(prevNum!==null&&n<prevNum)return true;
+    prevNum=n;
+   }
+  }
+ }
+ return false;
+}
+async function authorAutoSortChaptersByNumber(){
+ if(state.project.book_status==='complete')return toast('全书已完稿，请先解除完稿锁定');
+ const groups=authorOrderedChapterGroups();
+ const bpVolumes=Array.isArray(authorBlueprint?.volumes)?authorBlueprint.volumes:[];
+ const planOrder=new Map();
+ bpVolumes.forEach((v,vi)=>{
+  (v.chapters||[]).forEach((pc,ci)=>{
+   if(pc?.id)planOrder.set(pc.id,vi*10000+ci);
+   if(pc?.chapter_id)planOrder.set(pc.chapter_id,vi*10000+ci);
+  });
+ });
+ const origIdx=new Map(state.chapters.map((c,i)=>[c.id,i]));
+ const reordered=[];
+ for(const g of groups){
+  const sorted=g.chapters.slice().sort((a,b)=>{
+   const na=authorExtractChapterOrderNum(a.title);
+   const nb=authorExtractChapterOrderNum(b.title);
+   if(na!==null&&nb!==null&&na!==nb)return na-nb;
+   const pa=planOrder.get(a.plan_id)??planOrder.get(a.id)??999999;
+   const pb=planOrder.get(b.plan_id)??planOrder.get(b.id)??999999;
+   if(pa!==pb)return pa-pb;
+   return (origIdx.get(a.id)||0)-(origIdx.get(b.id)||0);
+  });
+  reordered.push(...sorted.map(c=>c.id));
+ }
+ try{
+  if(backendOnline){
+   if(!await syncBackend())throw new Error('请先保存当前草稿');
+   const res=await authorJSON('/api/studio/chapters/reorder',{method:'POST',body:JSON.stringify({chapter_ids:reordered})});
+   if(Array.isArray(res.chapters)){state.chapters=res.chapters;save();render();toast('已按分卷与章号理顺章节顺序');return}
+  }
+  const map=new Map(state.chapters.map(c=>[c.id,c]));
+  state.chapters=reordered.map(id=>map.get(id)).filter(Boolean);
+  save();render();toast('已按分卷与章号理顺章节顺序');
+ }catch(error){toast(`理顺章序失败：${error.message}`)}
+}
+function authorChapterMasterCardHtml(groups=authorOrderedChapterGroups()){
+ const totalWords=words();
+ const goal=Math.max(1,Number(state.project?.goal||50000));
+ const pct=Math.min(100,Math.round(totalWords/goal*100));
+ const totalCh=state.chapters.length;
+ const doneCh=state.chapters.filter(c=>c.status==='完成').length;
+ const namedVols=groups.filter(g=>g.title!=='章节').length;
+ const hasOrderIssue=authorDetectChapterOrderIssue(groups)&&state.project.book_status!=='complete';
+ const collapsed=authorIsTreeCollapsed('ch:master');
+ return `<div class="studio-tree-master ${collapsed?'is-collapsed':''}" data-tree-branch="ch:master">
+  <div class="studio-tree-master-head">
+   <button type="button" class="studio-tree-caret" data-tree-toggle="ch:master" aria-expanded="${!collapsed}" title="${collapsed?'展开正文总览':'折叠正文总览'}">${collapsed?'▸':'▾'}</button>
+   <span class="studio-tree-master-tag">总</span>
+   <strong class="studio-tree-master-title">全书正文总览</strong>
+   <span class="studio-tree-count">${totalCh} 章</span>
+  </div>
+  <div class="studio-tree-master-body" ${collapsed?'hidden':''}>
+   <div class="studio-tree-progress-row"><span>${totalWords.toLocaleString()} / ${goal.toLocaleString()} 字</span><strong>${pct}%</strong></div>
+   <div class="studio-tree-progress-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>
+   <div class="studio-tree-master-meta"><span>${namedVols?`${namedVols} 卷 · `:''}${doneCh}/${totalCh} 已完稿</span>${hasOrderIssue?'<button type="button" class="studio-tree-pill-btn is-warn" data-studio-sort-chapters title="检测到章号顺序倒挂，点击按章号自动理顺">⇅ 理顺章序</button>':''}</div>
+  </div>
+ </div>`;
+}
+function authorChapterList(){
+ const groups=authorOrderedChapterGroups();
  const total=state.chapters.length;
  const locked=state.project.book_status==='complete';
- return [...groups].map(([volume,chapters])=>`<div class="chapter-group"><h3>${esc(volume)}</h3>${chapters.map(c=>{
-  const idx=state.chapters.findIndex(item=>item.id===c.id);
-  const tools=locked?'':`<span class="chapter-row-tools"><button type="button" class="icon-btn chapter-mini-btn" data-chapter-move="${safeId(c.id)}" data-dir="-1" title="上移章节" aria-label="上移章节" ${idx<=0?'disabled':''}>↑</button><button type="button" class="icon-btn chapter-mini-btn" data-chapter-move="${safeId(c.id)}" data-dir="1" title="下移章节" aria-label="下移章节" ${idx>=total-1?'disabled':''}>↓</button><button type="button" class="icon-btn chapter-mini-btn danger-btn" data-chapter-delete="${safeId(c.id)}" title="${total<=1?'至少保留一章':'移入回收站'}" aria-label="删除章节" ${total<=1?'disabled':''}>🗑</button></span>`;
-  return `<div class="chapter-item-row"><button class="chapter-select ${c.id===activeChapter?'active':''}" data-chapter="${safeId(c.id)}">${esc(c.title)}
-  <small>${Array.from(c.body.replace(/\s/g,'')).length} 字 · ${esc(c.status)}</small></button>${tools}</div>`;
- }).join('')}</div>`).join('');
+ return groups.map(g=>{
+  const collapseKey='vol:'+g.title;
+  const collapsed=authorIsTreeCollapsed(collapseKey);
+  const icon=g.title==='章节'?'📂':'📦';
+  return `<div class="chapter-group studio-tree-branch ${collapsed?'is-collapsed':''}" data-tree-branch="${esc(collapseKey)}"><div class="studio-tree-branch-head"><button type="button" class="studio-tree-caret" data-tree-toggle="${esc(collapseKey)}" aria-expanded="${!collapsed}" title="${collapsed?'展开此卷':'折叠此卷'}">${collapsed?'▸':'▾'}</button><span class="studio-tree-icon" aria-hidden="true">${icon}</span><h3>${esc(g.title)}</h3><span class="studio-tree-count" title="共 ${g.chapters.length} 章 · ${g.words.toLocaleString()} 字">${g.chapters.length}</span></div><div class="studio-tree-children" ${collapsed?'hidden':''}>${g.chapters.map(c=>{
+   const idx=state.chapters.findIndex(item=>item.id===c.id);
+   const chWords=Array.from(String(c.body||'').replace(/\s/g,'')).length;
+   const dotCls=c.status==='完成'?'is-done':c.status==='进行中'?'is-doing':'is-draft';
+   const goalSnip=String(c.chapter_goal||'').replace(/\s+/g,' ').trim().slice(0,28);
+   const tools=locked?'':`<span class="chapter-row-tools"><button type="button" class="icon-btn chapter-mini-btn" data-chapter-move="${safeId(c.id)}" data-dir="-1" title="上移章节" aria-label="上移章节" ${idx<=0?'disabled':''}>↑</button><button type="button" class="icon-btn chapter-mini-btn" data-chapter-move="${safeId(c.id)}" data-dir="1" title="下移章节" aria-label="下移章节" ${idx>=total-1?'disabled':''}>↓</button><button type="button" class="icon-btn chapter-mini-btn danger-btn" data-chapter-delete="${safeId(c.id)}" title="${total<=1?'至少保留一章':'移入回收站'}" aria-label="删除章节" ${total<=1?'disabled':''}>🗑</button></span>`;
+   return `<div class="chapter-item-row"><button class="chapter-select ${c.id===activeChapter?'active':''}" data-chapter="${safeId(c.id)}"><span class="studio-ch-title-line"><span class="studio-ch-dot ${dotCls}" aria-hidden="true"></span><span class="studio-ch-title">${esc(c.title)}</span></span><small>${chWords} 字 · ${esc(c.status)}${goalSnip?` · ${esc(goalSnip)}`:''}</small></button>${tools}</div>`;
+  }).join('')}</div></div>`;
+ }).join('');
+}
+function authorFindLinkedChapterForPlan(pc){
+ if(!pc)return null;
+ if(pc.chapter_id){
+  const byId=state.chapters.find(c=>c.id===pc.chapter_id);
+  if(byId)return byId;
+ }
+ const byPlan=pc.id?state.chapters.find(c=>c.plan_id===pc.id):null;
+ if(byPlan)return byPlan;
+ const t=String(pc.title||'').trim();
+ return t?state.chapters.find(c=>String(c.title||'').trim()===t)||null:null;
+}
+function authorOutlineTreeHtml(prefix='ol'){
+ const bp=authorBlueprint||{premise:state.project?.summary||'',genre:state.project?.genre||'',audience:'',tone:'',contract:'',outline:'',volumes:[]};
+ const prof=authorProjectProfile(requestedProject);
+ const volumes=Array.isArray(bp.volumes)?bp.volumes:[];
+ const masterKey=`${prefix}:master`;
+ const masterCollapsed=authorIsTreeCollapsed(masterKey);
+ const premiseText=String(bp.premise||state.project?.summary||'').trim();
+ const outlineText=String(bp.outline||bp.contract||'').trim();
+ const pills=[bp.genre||state.project?.genre,prof.channel,prof.pov].filter(Boolean).slice(0,3);
+ const locked=state.project.book_status==='complete';
+ const masterHtml=`<div class="studio-tree-master ${masterCollapsed?'is-collapsed':''}" data-tree-branch="${esc(masterKey)}">
+  <div class="studio-tree-master-head">
+   <button type="button" class="studio-tree-caret" data-tree-toggle="${esc(masterKey)}" aria-expanded="${!masterCollapsed}">${masterCollapsed?'▸':'▾'}</button>
+   <span class="studio-tree-master-tag">总</span>
+   <strong class="studio-tree-master-title">全书核心总纲</strong>
+   <span class="studio-tree-master-actions">
+    <button type="button" class="studio-tree-mini-btn" data-outline-edit-master title="编辑全书总纲、梗概与创作约定">✎</button>
+    <button type="button" class="studio-tree-mini-btn" data-outline-open-wizard title="打开 AI 故事立项与商业开书工坊">🎯</button>
+   </span>
+  </div>
+  <div class="studio-tree-master-body" ${masterCollapsed?'hidden':''}>
+   ${pills.length?`<div class="studio-tree-pills">${pills.map(p=>`<span>${esc(p)}</span>`).join('')}</div>`:''}
+   <button type="button" class="outline-select studio-outline-master-preview" data-outline-edit-master>
+    <strong>${esc(state.project?.title||'未命名长篇')} · 核心卖点</strong>
+    <small>${esc(premiseText||'尚未填写全书一句话核心梗概，点击即可补充或点 🎯 由 AI 商业立项生成。')}</small>
+    ${outlineText?`<span class="studio-outline-subnote">${esc(outlineText.slice(0,96))}${outlineText.length>96?'…':''}</span>`:''}
+   </button>
+  </div>
+ </div>`;
+ const volumesHtml=volumes.length?volumes.map((v,vi)=>{
+  const vKey=`${prefix}:vol:${v.id||vi}`;
+  const vCollapsed=authorIsTreeCollapsed(vKey);
+  const vChapters=Array.isArray(v.chapters)?v.chapters:[];
+  return `<div class="studio-tree-branch studio-outline-vol-branch ${vCollapsed?'is-collapsed':''}" data-tree-branch="${esc(vKey)}">
+   <div class="studio-tree-branch-head">
+    <button type="button" class="studio-tree-caret" data-tree-toggle="${esc(vKey)}" aria-expanded="${!vCollapsed}">${vCollapsed?'▸':'▾'}</button>
+    <span class="studio-tree-icon" aria-hidden="true">📑</span>
+    <span class="studio-tree-branch-title" title="${esc(v.title||`第 ${vi+1} 卷`)}">${esc(v.title||`第 ${vi+1} 卷`)}</span>
+    <span class="studio-tree-count">${vChapters.length}</span>
+    ${locked?'':`<span class="studio-tree-hover-tools"><button type="button" class="studio-tree-mini-btn" data-outline-edit-vol="${safeId(v.id)}" title="编辑分卷大纲">✎</button><button type="button" class="studio-tree-mini-btn" data-outline-add-ch="${safeId(v.id)}" title="在本卷下新增章节细纲">＋</button></span>`}
+   </div>
+   <div class="studio-tree-children" ${vCollapsed?'hidden':''}>
+    ${v.summary?`<p class="studio-outline-vol-summary" data-outline-edit-vol="${safeId(v.id)}" title="点击编辑本卷主线摘要">${esc(v.summary)}</p>`:''}
+    ${vChapters.length?vChapters.map((pc,ci)=>{
+     const linked=authorFindLinkedChapterForPlan(pc);
+     const scenes=Array.isArray(pc.scenes)?pc.scenes:[];
+     const cKey=`${prefix}:ch:${pc.id||`${vi}-${ci}`}`;
+     const cCollapsed=authorIsTreeCollapsed(cKey);
+     const linkedWords=linked?Array.from(String(linked.body||'').replace(/\s/g,'')).length:0;
+     return `<div class="studio-tree-subbranch ${cCollapsed?'is-collapsed':''}" data-tree-branch="${esc(cKey)}">
+      <div class="studio-outline-ch-row">
+       ${scenes.length?`<button type="button" class="studio-tree-caret is-sub" data-tree-toggle="${esc(cKey)}" aria-expanded="${!cCollapsed}">${cCollapsed?'▸':'▾'}</button>`:'<span class="studio-tree-leaf-dot" aria-hidden="true">•</span>'}
+       <button type="button" class="outline-select studio-outline-ch-btn ${linked&&linked.id===activeChapter?'active':''}" data-outline-chapter-target="${linked?safeId(linked.id):''}" data-outline-vol="${safeId(v.id)}" data-outline-ch="${safeId(pc.id)}" title="${linked?'点击跳转到对应正文章节':'点击编辑此章细纲'}">
+        <span class="studio-outline-ch-head"><strong>${esc(pc.title||`第 ${ci+1} 章`)}</strong><em class="studio-outline-link-pill ${linked?'is-linked':''}">${linked?`${linkedWords}字`:'待建章'}</em></span>
+        <small>${esc((pc.goal||pc.hook||'暂未填写本章目标，点击补充').slice(0,60))}</small>
+       </button>
+       ${locked?'':`<span class="studio-tree-hover-tools"><button type="button" class="studio-tree-mini-btn" data-outline-edit-ch="${safeId(pc.id)}" data-outline-vol="${safeId(v.id)}" title="编辑本章细纲">✎</button><button type="button" class="studio-tree-mini-btn" data-outline-add-scene="${safeId(pc.id)}" data-outline-vol="${safeId(v.id)}" title="新增场景施工图">＋</button></span>`}
+      </div>
+      ${scenes.length?`<div class="studio-tree-children is-level-3" ${cCollapsed?'hidden':''}>${scenes.map((sc,si)=>`<button type="button" class="outline-select studio-scene-leaf" data-outline-edit-scene="${safeId(sc.id)}" data-outline-vol="${safeId(v.id)}" data-outline-ch="${safeId(pc.id)}"><strong>🎬 ${si+1}. ${esc(sc.title||'未命名场景')}</strong><small>${esc([sc.goal,sc.location].filter(Boolean).join(' · ').slice(0,58)||'点击补充场景目标与地点')}</small></button>`).join('')}</div>`:''}
+     </div>`;
+    }).join(''):'<p class="studio-tree-subempty">本卷暂无章纲，点右上角 ＋ 新增章节细纲</p>'}
+   </div>
+  </div>`;
+ }).join(''):`<div class="studio-tree-empty-box"><p>${authorEditorBlueprintRequest?'正在读取故事大纲…':'还没有分卷与章节细纲，可点下方「＋ 新增分卷大纲」或用 AI 故事立项一键生成。'}</p></div>`;
+ return `${masterHtml}<div class="studio-outline-tree-list" id="${prefix==='ol'?'authorOutlineTree':'authorAllOutlineTree'}">${volumesHtml}</div>`;
+}
+function authorIsPlaceholderStarterRecord(r){
+ if(!r)return false;
+ if(typeof MoyuStudioBookWizard!=='undefined'&&MoyuStudioBookWizard.isDefaultPlaceholderRecord?.(r))return true;
+ return ['新人物','新地点'].includes(String(r.name||'').trim());
+}
+function authorClassifyWorldviewRecords(records){
+ const master=[];
+ const chars=[],factions=[],places=[],items=[];
+ for(const r of (Array.isArray(records)?records:[])){
+  const t=String(r.type||'其他').trim();
+  const n=String(r.name||'').trim();
+  const aliases=Array.isArray(r.aliases)?r.aliases.join(' '):'';
+  const isMaster=/^(世界观|规则|体系|金手指|核心设定|总纲)$/.test(t)||/(世界观|总纲|立项档案|叙事铁律|核心铁律|金手指|续命账本|代价铁律)/.test(n)||aliases.includes('开书立项');
+  if(isMaster)master.push(r);
+  else if(/(人物|角色)/.test(t))chars.push(r);
+  else if(/(势力|组织|阵营|门派|家族|机构)/.test(t))factions.push(r);
+  else if(/(地点|场景|地图|疆域|秘境|世界)/.test(t))places.push(r);
+  else items.push(r);
+ }
+ const sortRealFirst=arr=>arr.slice().sort((a,b)=>Number(authorIsPlaceholderStarterRecord(a))-Number(authorIsPlaceholderStarterRecord(b)));
+ return {
+  master:sortRealFirst(master),
+  buckets:[
+   {key:'chars',icon:'👤',label:'人物角色',defaultType:'人物',items:sortRealFirst(chars)},
+   {key:'factions',icon:'🏛',label:'势力与组织',defaultType:'势力',items:sortRealFirst(factions)},
+   {key:'places',icon:'🗺',label:'地点与场景',defaultType:'地点',items:sortRealFirst(places)},
+   {key:'items',icon:'⚔️',label:'物品·功法·其他',defaultType:'物品',items:sortRealFirst(items)}
+  ]
+ };
+}
+function authorCollectActivePlotItems(){
+ const stages=[['setup','埋设'],['develop','推进'],['payoff','回收']];
+ const out=[];
+ for(const [stage,stageLabel] of stages){
+  const list=Array.isArray(state.plot?.[stage])?state.plot[stage]:[];
+  list.forEach((raw,index)=>{
+   const item=typeof raw==='string'?{id:'',stage,text:raw}:raw;
+   if(!item||item.archived)return;
+   const text=String(item.text||'').trim();
+   if(!text)return;
+   out.push({id:item.id||'',stage,stageLabel,index,text});
+  });
+ }
+ return out;
+}
+function authorWorldviewRecordRowHtml(r){
+ const isPlaceholder=authorIsPlaceholderStarterRecord(r);
+ const desc=String(r.description||'').replace(/\s+/g,' ').trim();
+ return `<div class="knowledge-item ${isPlaceholder?'is-placeholder':''}"><button type="button" class="knowledge-select" data-record="${safeId(r.id)}"><strong>${esc(r.name)}${isPlaceholder?'<em class="studio-tree-placeholder-tag">示例</em>':''}</strong><small>${esc(desc||'点击补充详细设定')}</small></button><button type="button" class="icon-btn" data-record-knowledge="${safeId(r.id)}" title="查看关联与原文" aria-label="查看关联与原文">↗</button></div>`;
+}
+function authorWorldviewTreeHtml(prefix='know'){
+ const {master,buckets}=authorClassifyWorldviewRecords(state.records);
+ const plotItems=authorCollectActivePlotItems();
+ const masterKey=`${prefix}:master`;
+ const masterCollapsed=authorIsTreeCollapsed(masterKey);
+ const masterHtml=`<div class="studio-tree-master knowledge-group ${masterCollapsed?'is-collapsed':''}" data-tree-branch="${esc(masterKey)}">
+  <div class="studio-tree-master-head">
+   <button type="button" class="studio-tree-caret" data-tree-toggle="${esc(masterKey)}" aria-expanded="${!masterCollapsed}">${masterCollapsed?'▸':'▾'}</button>
+   <span class="studio-tree-master-tag">总</span>
+   <strong class="studio-tree-master-title">世界观总纲与法则</strong>
+   <span class="studio-tree-count">${master.length}</span>
+   <button type="button" class="studio-tree-mini-btn" data-new-record-type="规则" title="新建世界观总纲 / 核心法则 / 金手指卡" aria-label="新建世界观总纲">＋</button>
+  </div>
+  <div class="studio-tree-children studio-tree-master-list" ${masterCollapsed?'hidden':''}>
+   ${master.length?master.map(authorWorldviewRecordRowHtml).join(''):`<p class="studio-tree-subempty">还没有世界观总纲或金手指核心卡，<button type="button" class="studio-inline-link" data-new-record-type="世界观">点击新建</button></p>`}
+  </div>
+ </div>`;
+ const bucketsHtml=buckets.map(b=>{
+  const key=`${prefix}:${b.key}`;
+  const collapsed=authorIsTreeCollapsed(key);
+  return `<div class="knowledge-group studio-tree-branch ${collapsed?'is-collapsed':''}" data-tree-branch="${esc(key)}">
+   <div class="studio-tree-branch-head">
+    <button type="button" class="studio-tree-caret" data-tree-toggle="${esc(key)}" aria-expanded="${!collapsed}">${collapsed?'▸':'▾'}</button>
+    <span class="studio-tree-icon" aria-hidden="true">${b.icon}</span>
+    <h3>${esc(b.label)} <span>${b.items.length}</span></h3>
+    <button type="button" class="studio-tree-mini-btn studio-tree-add-btn" data-new-record-type="${esc(b.defaultType)}" title="新建${esc(b.label)}卡" aria-label="新建${esc(b.label)}卡">＋</button>
+   </div>
+   <div class="studio-tree-children" ${collapsed?'hidden':''}>
+    ${b.items.length?b.items.map(authorWorldviewRecordRowHtml).join(''):`<p class="studio-tree-subempty">暂无${esc(b.label)}，点右上角 ＋ 新建</p>`}
+   </div>
+  </div>`;
+ }).join('');
+ const plotKey=`${prefix}:plot`;
+ const plotCollapsed=authorIsTreeCollapsed(plotKey);
+ const plotHtml=`<div class="knowledge-group studio-tree-branch ${plotCollapsed?'is-collapsed':''}" data-tree-branch="${esc(plotKey)}">
+  <div class="studio-tree-branch-head">
+   <button type="button" class="studio-tree-caret" data-tree-toggle="${esc(plotKey)}" aria-expanded="${!plotCollapsed}">${plotCollapsed?'▸':'▾'}</button>
+   <span class="studio-tree-icon" aria-hidden="true">🚩</span>
+   <h3>伏笔与暗线 <span>${plotItems.length}</span></h3>
+   <button type="button" class="studio-tree-mini-btn studio-tree-add-btn" data-quick-plot-new title="新增一条伏笔或暗线" aria-label="新增伏笔">＋</button>
+  </div>
+  <div class="studio-tree-children" ${plotCollapsed?'hidden':''}>
+   ${plotItems.length?plotItems.map(p=>`<div class="knowledge-item studio-plot-tree-item"><button type="button" class="knowledge-select studio-plot-tree-btn" data-quick-plot-stage="${esc(p.stage)}" data-quick-plot-index="${p.index}"><strong><span class="studio-plot-stage-dot is-${esc(p.stage)}">${esc(p.stageLabel)}</span>${esc(p.text.slice(0,36))}${p.text.length>36?'…':''}</strong><small>${esc(p.text)}</small></button></div>`).join(''):'<p class="studio-tree-subempty">暂无伏笔脉络，点右上角 ＋ 埋下第一条线索</p>'}
+  </div>
+ </div>`;
+ return `${masterHtml}${bucketsHtml}${plotHtml}`;
+}
+function authorAllTreeHtml(){
+ const groups=authorOrderedChapterGroups();
+ const bpVolumes=Array.isArray(authorBlueprint?.volumes)?authorBlueprint.volumes:[];
+ const planChCount=bpVolumes.reduce((n,v)=>n+(Array.isArray(v.chapters)?v.chapters.length:0),0);
+ const plotCount=authorCollectActivePlotItems().length;
+ const sections=[
+  {key:'all:outline',icon:'🧭',title:'大纲总分',badge:`${bpVolumes.length}卷·${planChCount}章`,body:authorOutlineTreeHtml('allol')},
+  {key:'all:world',icon:'🌍',title:'世界观总分',badge:`${state.records.length}卡·${plotCount}伏笔`,body:authorWorldviewTreeHtml('allknow')},
+  {key:'all:chapters',icon:'📖',title:'章节正文总分',badge:`${state.chapters.length}章`,body:authorChapterMasterCardHtml(groups)+groups.map(g=>{
+   const key='allvol:'+g.title;
+   const collapsed=authorIsTreeCollapsed(key);
+   return `<div class="studio-tree-branch ${collapsed?'is-collapsed':''}" data-tree-branch="${esc(key)}"><div class="studio-tree-branch-head"><button type="button" class="studio-tree-caret" data-tree-toggle="${esc(key)}" aria-expanded="${!collapsed}">${collapsed?'▸':'▾'}</button><span class="studio-tree-icon" aria-hidden="true">${g.title==='章节'?'📂':'📦'}</span><span class="studio-tree-branch-title">${esc(g.title)}</span><span class="studio-tree-count">${g.chapters.length}</span></div><div class="studio-tree-children" ${collapsed?'hidden':''}>${g.chapters.map(c=>{
+    const chWords=Array.from(String(c.body||'').replace(/\s/g,'')).length;
+    const dotCls=c.status==='完成'?'is-done':c.status==='进行中'?'is-doing':'is-draft';
+    return `<div class="chapter-item-row"><button class="chapter-select ${c.id===activeChapter?'active':''}" data-chapter="${safeId(c.id)}"><span class="studio-ch-title-line"><span class="studio-ch-dot ${dotCls}" aria-hidden="true"></span><span class="studio-ch-title">${esc(c.title)}</span></span><small>${chWords} 字 · ${esc(c.status)}</small></button></div>`;
+   }).join('')}</div></div>`;
+  }).join('')}
+ ];
+ return sections.map(sec=>{
+  const collapsed=authorIsTreeCollapsed(sec.key);
+  return `<div class="studio-tree-super-root ${collapsed?'is-collapsed':''}" data-tree-branch="${esc(sec.key)}">
+   <div class="studio-tree-super-head">
+    <button type="button" class="studio-tree-caret" data-tree-toggle="${esc(sec.key)}" aria-expanded="${!collapsed}">${collapsed?'▸':'▾'}</button>
+    <span class="studio-tree-icon" aria-hidden="true">${sec.icon}</span>
+    <strong class="studio-tree-super-title">${esc(sec.title)}</strong>
+    <span class="studio-tree-count">${esc(sec.badge)}</span>
+   </div>
+   <div class="studio-tree-super-body" ${collapsed?'hidden':''}>${sec.body}</div>
+  </div>`;
+ }).join('');
+}
+async function authorEnsureBlueprintReady(){
+ if(authorBlueprint)return authorBlueprint;
+ if(authorEditorBlueprintRequest?.promise){
+  try{await authorEditorBlueprintRequest.promise}catch{}
+ }
+ if(!authorBlueprint&&backendOnline){
+  try{
+   const data=await authorJSON('/api/blueprint',{headers:{'X-Moyu-Project':requestedProject,'X-Moyu-Branch':state.branch_id||'main'}});
+   authorReceiveBlueprint(data);
+  }catch{}
+ }
+ if(!authorBlueprint){
+  authorBlueprint={premise:state.project?.summary||'',genre:state.project?.genre||'',audience:'',tone:'',contract:'',outline:'',volumes:[]};
+ }
+ return authorBlueprint;
+}
+async function authorEditMasterOutlineModal(){
+ if(authorBlueprintLocked())return toast('正在采用完整规划，请稍候');
+ const bp=await authorEnsureBlueprintReady();
+ authorForm('编辑全书总纲与立项核',`
+  <label>一句话核心卖点（总纲核）<textarea id="masterOutlinePremise" rows="3" placeholder="主角是谁、面临什么绝境、金手指与核心爽点是什么">${esc(bp.premise||state.project?.summary||'')}</textarea></label>
+  <div class="settings-fields">
+   <label>题材流派<input id="masterOutlineGenre" value="${esc(bp.genre||state.project?.genre||'')}" placeholder="例如：诸天无限 / 玄幻"></label>
+   <label>基调与节奏<input id="masterOutlineTone" value="${esc(bp.tone||'')}" placeholder="例如：快爽强钩子 / 暗黑悬疑"></label>
+  </div>
+  <label>全书故事总纲<textarea id="masterOutlineBody" rows="5" placeholder="从开篇破局、中盘升级到终局高潮的主线脉络">${esc(typeof bp.outline==='string'?bp.outline:JSON.stringify(bp.outline||'',null,2))}</textarea></label>
+  <label>叙事铁律与创作约定<textarea id="masterOutlineContract" rows="3" placeholder="例如：第三人称限知、不降智、不圣母、每章留硬钩子">${esc(bp.contract||'')}</textarea></label>
+ `,async w=>{
+  if(authorBlueprintLocked())throw new Error('正在采用完整规划，请稍候');
+  authorBlueprint.premise=w.querySelector('#masterOutlinePremise').value.trim();
+  authorBlueprint.genre=w.querySelector('#masterOutlineGenre').value.trim();
+  authorBlueprint.tone=w.querySelector('#masterOutlineTone').value.trim();
+  authorBlueprint.outline=w.querySelector('#masterOutlineBody').value.trim();
+  authorBlueprint.contract=w.querySelector('#masterOutlineContract').value.trim();
+  authorBlueprintDirty=true;authorCacheBlueprint();
+  if(!await authorSaveBlueprint())throw new Error('总纲未保存，草稿已保留');
+  if(view==='editor')authorRefreshWorkbenchLibrary({keepScroll:true});
+  else authorRenderBlueprint();
+ },'保存全书总纲');
+}
+function authorCreateTypedRecord(presetType='人物'){
+ editRecord();
+ const forms=document.querySelectorAll('.author-form');
+ const form=forms[forms.length-1];
+ const typeEl=form?.querySelector('#recordType');
+ if(typeEl){
+  typeEl.value=presetType;
+  typeEl.dispatchEvent(new Event('input',{bubbles:true}));
+ }
+ form?.querySelector('#recordName')?.focus();
+}
+function authorQuickPlotModal(stage='setup',index=null){
+ const stages=[['setup','埋下线索'],['develop','推进中'],['payoff','已回收']];
+ const existing=(index!==null&&Array.isArray(state.plot?.[stage]))?state.plot[stage][index]:null;
+ const item=existing?(typeof existing==='string'?{id:'',stage,text:existing}:existing):null;
+ authorForm(item?'编辑伏笔与暗线':'新增伏笔与暗线',`
+  <label>当前阶段<select id="quickPlotStage">${stages.map(([k,l])=>`<option value="${k}" ${(item?.stage||stage)===k?'selected':''}>${l}</option>`).join('')}</select></label>
+  <label>伏笔内容与回收设想<textarea id="quickPlotText" rows="4" maxlength="10000" required placeholder="记录伏笔埋点、异常痕迹以及预期反转回收方向">${esc(item?.text||'')}</textarea></label>
+ `,async w=>{
+  const nextStage=w.querySelector('#quickPlotStage').value||'setup';
+  const text=w.querySelector('#quickPlotText').value.trim();
+  if(!text)throw new Error('请填写伏笔内容');
+  if(item?.id){
+   await durableOperation(`/api/plot/${encodeURIComponent(item.id)}`,'PATCH',{text,stage:nextStage});
+  }else if(item&&index!==null&&Array.isArray(state.plot?.[stage])){
+   state.plot[stage].splice(index,1);
+   state.plot[nextStage]??=[];
+   state.plot[nextStage].push({...item,id:crypto.randomUUID(),stage:nextStage,text});
+   save();if(!await syncBackend())throw new Error('伏笔未保存');
+  }else{
+   state.plot??={setup:[],develop:[],payoff:[]};
+   state.plot[nextStage]??=[];
+   state.plot[nextStage].push({id:crypto.randomUUID(),stage:nextStage,text});
+   save();if(!await syncBackend())throw new Error('伏笔未保存');
+  }
+  if(view==='editor'&&typeof authorRefreshWorkbenchLibrary==='function')authorRefreshWorkbenchLibrary({keepScroll:true});
+  else render();
+  toast('伏笔与暗线已保存');
+ },'保存伏笔');
 }
 
 function authorWorkbenchLibrary(){
- const records=state.records;
+ const groups=authorOrderedChapterGroups();
+ const tabs=[
+  ['chapters','workbenchChaptersTab','workbenchChapters','章节'],
+  ['outline','workbenchOutlineTab','workbenchOutline','大纲'],
+  ['knowledge','workbenchKnowledgeTab','workbenchKnowledge','世界观'],
+  ['all','workbenchAllTreeTab','workbenchAllTree','总览']
+ ];
+ if(!tabs.some(([k])=>k===authorWorkbenchLibraryTab))authorWorkbenchLibraryTab='chapters';
+ const locked=state.project.book_status==='complete';
  return `<aside class="chapter-sidebar workbench-library" aria-label="章节与设定目录" data-project-id="${esc(requestedProject)}" data-branch-id="${esc(state.branch_id||'main')}">
- <div class="workbench-library-head"><strong>章节目录</strong>${state.project.book_status==='complete'?'':'<button class="icon-btn" data-action="newChapter" title="新建章节" aria-label="新建章节">＋</button>'}</div>
+ <div class="workbench-library-head">
+  <div class="studio-lib-head-title"><strong>创作目录</strong><small>总分结构</small></div>
+  <div class="studio-lib-head-actions">
+   <button type="button" class="icon-btn" data-library-collapse-toggle title="一键折叠或展开全部分支" aria-label="一键折叠或展开全部分支">⇅</button>
+   ${locked?'':'<button class="icon-btn" data-action="newChapter" title="新建章节" aria-label="新建章节">＋</button>'}
+  </div>
+ </div>
  <div class="workbench-library-tabs" role="tablist" aria-label="目录切换">
- <button type="button" role="tab" id="workbenchChaptersTab" aria-controls="workbenchChapters" aria-selected="${authorWorkbenchLibraryTab==='chapters'}" data-library-tab="chapters">章节目录</button>
- <button type="button" role="tab" id="workbenchKnowledgeTab" aria-controls="workbenchKnowledge" aria-selected="${authorWorkbenchLibraryTab==='knowledge'}" data-library-tab="knowledge">速查设定</button></div>
- <input class="workbench-filter" id="workbenchFilter" type="search" aria-label="筛选章节或设定" placeholder="查找章节、人物、设定">
+  ${tabs.map(([key,tabId,panelId,label])=>`<button type="button" role="tab" id="${tabId}" aria-controls="${panelId}" aria-selected="${authorWorkbenchLibraryTab===key}" data-library-tab="${key}">${label}</button>`).join('')}
+ </div>
+ <input class="workbench-filter" id="workbenchFilter" type="search" aria-label="筛选章节、大纲或世界观" placeholder="查找章节、大纲、人物、世界观">
  <section id="workbenchChapters" role="tabpanel" aria-labelledby="workbenchChaptersTab" ${authorWorkbenchLibraryTab==='chapters'?'':'hidden'}>
- <div id="authorChapterTree">${authorChapterList()}</div>
- <button class="workbench-link" type="button" data-studio-recycle-bin>🗑 回收站与恢复</button></section>
+  ${authorChapterMasterCardHtml(groups)}
+  <div id="authorChapterTree">${authorChapterList()}</div>
+  <button class="workbench-link" type="button" data-studio-recycle-bin>🗑 回收站与恢复</button>
+ </section>
+ <section id="workbenchOutline" role="tabpanel" aria-labelledby="workbenchOutlineTab" ${authorWorkbenchLibraryTab==='outline'?'':'hidden'}>
+  ${authorOutlineTreeHtml('ol')}
+  <div class="studio-tree-footer-links">
+   ${locked?'':'<button class="workbench-link" type="button" data-outline-add-volume>＋ 新增分卷大纲</button>'}
+   ${locked?'':'<button class="workbench-link" type="button" data-action="materializePlan">⚡ 同步卷章到正文目录</button>'}
+   <button class="workbench-link" type="button" data-workbench-view="blueprint">↗ 打开完整故事规划页</button>
+  </div>
+ </section>
  <section id="workbenchKnowledge" role="tabpanel" aria-labelledby="workbenchKnowledgeTab" ${authorWorkbenchLibraryTab==='knowledge'?'':'hidden'}>
- ${['人物',...new Set(records.map(r=>r.type).filter(type=>type!=='人物'))].map(type=>{
-  const rows=records.filter(r=>r.type===type);if(!rows.length)return '';
-  return `<div class="knowledge-group"><h3>${esc(type)} <span>${rows.length}</span></h3>${rows.map(r=>
-   `<div class="knowledge-item"><button type="button" class="knowledge-select" data-record="${safeId(r.id)}"><strong>${esc(r.name)}</strong><small>${esc(r.description)}</small></button><button type="button" class="icon-btn" data-record-knowledge="${safeId(r.id)}" title="查看关联与原文" aria-label="查看关联与原文">↗</button></div>`).join('')}</div>`;
- }).join('')||'<p class="workbench-empty">还没有人物或设定，可点下方快捷新建或在顶部「资料与设置」统一管理。</p>'}
- <button class="workbench-link" type="button" data-action="newRecord">＋ 新建人物或设定</button></section>
- <p class="workbench-filter-empty" hidden>没有匹配的章节或资料。</p></aside>`;
+  ${authorWorldviewTreeHtml('know')}
+  <div class="studio-tree-footer-links">
+   <button class="workbench-link" type="button" data-action="newRecord">＋ 新建人物或设定</button>
+   <button class="workbench-link" type="button" data-workbench-view="world">↗ 打开完整设定库</button>
+  </div>
+ </section>
+ <section id="workbenchAllTree" role="tabpanel" aria-labelledby="workbenchAllTreeTab" ${authorWorkbenchLibraryTab==='all'?'':'hidden'}>
+  ${authorAllTreeHtml()}
+  <div class="studio-tree-footer-links">
+   <button class="workbench-link" type="button" data-studio-recycle-bin>🗑 回收站与恢复</button>
+  </div>
+ </section>
+ <p class="workbench-filter-empty" hidden>没有匹配的章节、大纲或世界观卡片。</p></aside>`;
 }
 
 function authorRestoreChapterNavigation(scroll=0){
@@ -555,21 +1011,32 @@ function authorSyncBudgetContinuationRow(){
  return !row.hidden;
 }
 
-function authorRefreshWorkbenchKnowledge(){
+function authorRefreshWorkbenchLibrary({keepScroll=true,restoreActive=false}={}){
  const library=document.querySelector('.workbench-library');if(view!=='editor'||!library)return false;
- const filter=library.querySelector('#workbenchFilter').value,scroll=library.scrollTop;
- const template=document.createElement('template');template.innerHTML=authorWorkbenchLibrary();
- library.querySelector('#workbenchKnowledge').innerHTML=template.content.querySelector('#workbenchKnowledge').innerHTML;
- library.querySelectorAll('[data-record]').forEach(button=>button.onclick=()=>editRecord(button.dataset.record));
- authorBindRecordKnowledgeLinks(library);
- library.querySelectorAll('#workbenchKnowledge [data-action]').forEach(button=>button.onclick=()=>actions[button.dataset.action]?.(button));
- library.querySelectorAll('#workbenchKnowledge [data-workbench-view]').forEach(button=>button.onclick=async()=>{
-  if(authorBlueprintDirty&&!await authorSaveBlueprint())return;
-  view=button.dataset.workbenchView;render();
- });
- library.querySelector('#workbenchFilter').value=filter;
- library.querySelector('#workbenchFilter').dispatchEvent(new Event('input'));library.scrollTop=scroll;
- authorWorkbenchContextStale();return true;
+ const filterVal=library.querySelector('#workbenchFilter')?.value||'';
+ const scroll=keepScroll?library.scrollTop:0;
+ const template=document.createElement('template');
+ template.innerHTML=authorWorkbenchLibrary();
+ const fresh=template.content.querySelector('.workbench-library');
+ if(!fresh)return false;
+ library.dataset.projectId=fresh.dataset.projectId||'';
+ library.dataset.branchId=fresh.dataset.branchId||'';
+ library.innerHTML=fresh.innerHTML;
+ authorBindWorkbenchLibraryOnly(library);
+ const filterInput=library.querySelector('#workbenchFilter');
+ if(filterInput){
+  filterInput.value=filterVal;
+  if(filterVal)filterInput.dispatchEvent(new Event('input'));
+ }
+ if(restoreActive)authorRestoreChapterNavigation(scroll);
+ else if(keepScroll)library.scrollTop=scroll;
+ return true;
+}
+
+function authorRefreshWorkbenchKnowledge(){
+ const ok=authorRefreshWorkbenchLibrary({keepScroll:true});
+ if(ok)authorWorkbenchContextStale();
+ return ok;
 }
 
 async function authorLoadWorkbenchContext(saveFirst=false){
@@ -601,31 +1068,185 @@ async function authorLoadWorkbenchContext(saveFirst=false){
  }catch(error){if(current())host.innerHTML=`<p class="form-error" role="alert">${esc(error.message)}</p><p class="workbench-empty">依据未读取，不能据此判断没有冲突。</p>`}
 }
 
-function authorBindWorkbench(){
- authorBindRecordKnowledgeLinks(document.querySelector('.workbench-library'));
- document.querySelectorAll('.workbench-library [data-chapter]').forEach(button=>button.onclick=()=>{
+function authorLibraryPanelSelector(tab){
+ return ({chapters:'#workbenchChapters',outline:'#workbenchOutline',knowledge:'#workbenchKnowledge',all:'#workbenchAllTree'})[tab]||'#workbenchChapters';
+}
+
+function authorBindWorkbenchLibraryOnly(library){
+ if(!library)return;
+ authorBindRecordKnowledgeLinks(library);
+ library.querySelectorAll('[data-chapter]').forEach(button=>button.onclick=()=>{
   if(activeChapter!==button.dataset.chapter)aiDraft=null;
   activeChapter=button.dataset.chapter;storage.set(cacheKey(':active'),activeChapter);view='editor';render();
  });
- document.querySelectorAll('[data-workbench-view]').forEach(button=>button.onclick=async()=>{
+ library.querySelectorAll('[data-record]').forEach(button=>button.onclick=()=>editRecord(button.dataset.record));
+ library.querySelectorAll('[data-action]').forEach(button=>button.onclick=()=>actions[button.dataset.action]?.(button));
+ library.querySelectorAll('[data-workbench-view]').forEach(button=>button.onclick=async()=>{
   if(authorBlueprintDirty&&!await authorSaveBlueprint())return;
   view=button.dataset.workbenchView;render();
  });
- document.querySelectorAll('[data-library-tab]').forEach(button=>button.onclick=()=>{
-  authorWorkbenchLibraryTab=button.dataset.libraryTab;
-  document.querySelectorAll('[data-library-tab]').forEach(tab=>tab.setAttribute('aria-selected',String(tab===button)));
-  document.querySelector('#workbenchChapters').hidden=authorWorkbenchLibraryTab!=='chapters';
-  document.querySelector('#workbenchKnowledge').hidden=authorWorkbenchLibraryTab!=='knowledge';
-  document.querySelector('#workbenchFilter')?.dispatchEvent(new Event('input'));
+ library.querySelectorAll('[data-chapter-move]').forEach(btn=>btn.onclick=e=>{
+  e.stopPropagation();authorMoveChapterOrder(btn.dataset.chapterMove,Number(btn.dataset.dir));
  });
- const filter=document.querySelector('#workbenchFilter');
+ library.querySelectorAll('[data-chapter-delete]').forEach(btn=>btn.onclick=e=>{
+  e.stopPropagation();authorDeleteChapterToRecycle(btn.dataset.chapterDelete);
+ });
+ library.querySelectorAll('[data-studio-recycle-bin]').forEach(btn=>btn.onclick=()=>authorOpenRecycleBinModal());
+ library.querySelectorAll('[data-studio-sort-chapters]').forEach(btn=>btn.onclick=e=>{
+  e.stopPropagation();authorAutoSortChaptersByNumber();
+ });
+ library.querySelectorAll('[data-tree-toggle]').forEach(btn=>btn.onclick=e=>{
+  e.stopPropagation();
+  const key=btn.dataset.treeToggle;
+  const collapsed=authorToggleTreeCollapsed(key);
+  const branch=btn.closest('[data-tree-branch]');
+  if(branch){
+   branch.classList.toggle('is-collapsed',collapsed);
+   btn.setAttribute('aria-expanded',String(!collapsed));
+   btn.textContent=collapsed?'▸':'▾';
+   const child=[...branch.children].find(el=>el.matches('.studio-tree-children,.studio-tree-master-body,.studio-tree-super-body'));
+   if(child)child.hidden=collapsed;
+  }
+ });
+ library.querySelector('[data-library-collapse-toggle]')?.addEventListener('click',()=>{
+  const panel=library.querySelector(authorLibraryPanelSelector(authorWorkbenchLibraryTab));
+  if(!panel)return;
+  const branches=[...panel.querySelectorAll('[data-tree-branch]')];
+  if(!branches.length)return;
+  const anyExpanded=branches.some(b=>!b.classList.contains('is-collapsed'));
+  const set=authorReadTreeCollapsedSet();
+  branches.forEach(b=>{
+   const key=b.dataset.treeBranch;
+   if(anyExpanded)set.add(key);else set.delete(key);
+   b.classList.toggle('is-collapsed',anyExpanded);
+   const caret=b.querySelector(`:scope > div > [data-tree-toggle="${CSS.escape(key)}"]`);
+   if(caret){caret.setAttribute('aria-expanded',String(!anyExpanded));caret.textContent=anyExpanded?'▸':'▾'}
+   const child=[...b.children].find(el=>el.matches('.studio-tree-children,.studio-tree-master-body,.studio-tree-super-body'));
+   if(child)child.hidden=anyExpanded;
+  });
+  authorWriteTreeCollapsedSet(set);
+ });
+ library.querySelectorAll('[data-outline-edit-master]').forEach(btn=>btn.onclick=e=>{
+  e.stopPropagation();authorEditMasterOutlineModal();
+ });
+ library.querySelectorAll('[data-outline-open-wizard]').forEach(btn=>btn.onclick=e=>{
+  e.stopPropagation();
+  const hasVol=Array.isArray(authorBlueprint?.volumes)&&authorBlueprint.volumes.length>0;
+  authorOpenBookWizard({mode:hasVol?'extend':'new'});
+ });
+ library.querySelectorAll('[data-outline-add-volume]').forEach(btn=>btn.onclick=async e=>{
+  e.stopPropagation();await authorEnsureBlueprintReady();authorVolumeForm();
+ });
+ library.querySelectorAll('[data-outline-edit-vol]').forEach(btn=>btn.onclick=async e=>{
+  e.stopPropagation();await authorEnsureBlueprintReady();
+  const vol=authorBlueprint?.volumes?.find(v=>v.id===btn.dataset.outlineEditVol);
+  if(vol)authorVolumeForm(vol);
+ });
+ library.querySelectorAll('[data-outline-add-ch]').forEach(btn=>btn.onclick=async e=>{
+  e.stopPropagation();await authorEnsureBlueprintReady();
+  authorPlannedChapterForm(btn.dataset.outlineAddCh);
+ });
+ library.querySelectorAll('[data-outline-edit-ch]').forEach(btn=>btn.onclick=async e=>{
+  e.stopPropagation();await authorEnsureBlueprintReady();
+  authorPlannedChapterForm(btn.dataset.outlineVol,btn.dataset.outlineEditCh);
+ });
+ library.querySelectorAll('[data-outline-add-scene]').forEach(btn=>btn.onclick=async e=>{
+  e.stopPropagation();await authorEnsureBlueprintReady();
+  authorSceneForm(btn.dataset.outlineVol,btn.dataset.outlineAddScene);
+ });
+ library.querySelectorAll('[data-outline-edit-scene]').forEach(btn=>btn.onclick=async e=>{
+  e.stopPropagation();await authorEnsureBlueprintReady();
+  authorSceneForm(btn.dataset.outlineVol,btn.dataset.outlineCh,btn.dataset.outlineEditScene);
+ });
+ library.querySelectorAll('[data-outline-chapter-target]').forEach(btn=>btn.onclick=async e=>{
+  e.stopPropagation();
+  const targetId=btn.dataset.outlineChapterTarget;
+  if(targetId&&state.chapters.some(c=>c.id===targetId)){
+   if(activeChapter!==targetId)aiDraft=null;
+   activeChapter=targetId;storage.set(cacheKey(':active'),activeChapter);view='editor';render();
+   return;
+  }
+  await authorEnsureBlueprintReady();
+  authorPlannedChapterForm(btn.dataset.outlineVol,btn.dataset.outlineCh);
+ });
+ library.querySelectorAll('[data-new-record-type]').forEach(btn=>btn.onclick=e=>{
+  e.stopPropagation();authorCreateTypedRecord(btn.dataset.newRecordType||'人物');
+ });
+ library.querySelectorAll('[data-quick-plot-new]').forEach(btn=>btn.onclick=e=>{
+  e.stopPropagation();authorQuickPlotModal('setup',null);
+ });
+ library.querySelectorAll('[data-quick-plot-stage]').forEach(btn=>btn.onclick=e=>{
+  e.stopPropagation();authorQuickPlotModal(btn.dataset.quickPlotStage,Number(btn.dataset.quickPlotIndex));
+ });
+ library.querySelectorAll('[data-library-tab]').forEach(button=>button.onclick=()=>{
+  authorWorkbenchLibraryTab=button.dataset.libraryTab;
+  library.querySelectorAll('[data-library-tab]').forEach(tab=>tab.setAttribute('aria-selected',String(tab===button)));
+  ['chapters','outline','knowledge','all'].forEach(key=>{
+   const panel=library.querySelector(authorLibraryPanelSelector(key));
+   if(panel)panel.hidden=authorWorkbenchLibraryTab!==key;
+  });
+  library.querySelector('#workbenchFilter')?.dispatchEvent(new Event('input'));
+ });
+ const filter=library.querySelector('#workbenchFilter');
  if(filter)filter.oninput=()=>{
-  const term=filter.value.trim().toLocaleLowerCase(),panel=document.querySelector(authorWorkbenchLibraryTab==='chapters'?'#workbenchChapters':'#workbenchKnowledge');
-  panel.querySelectorAll('.chapter-select,.knowledge-select').forEach(button=>button.hidden=!button.textContent.toLocaleLowerCase().includes(term));
-  panel.querySelectorAll('.knowledge-item').forEach(item=>item.hidden=!!item.querySelector('.knowledge-select')?.hidden);
-  panel.querySelectorAll('.chapter-group,.knowledge-group').forEach(group=>group.hidden=![...group.querySelectorAll('.chapter-select,.knowledge-select')].some(button=>!button.hidden));
-  document.querySelector('.workbench-filter-empty').hidden=!term||!!panel.querySelector('.chapter-select:not([hidden]),.knowledge-select:not([hidden])');
+  const term=filter.value.trim().toLocaleLowerCase();
+  const panel=library.querySelector(authorLibraryPanelSelector(authorWorkbenchLibraryTab));
+  if(!panel)return;
+  const leaves=[...panel.querySelectorAll('.chapter-select,.knowledge-select,.outline-select')];
+  leaves.forEach(button=>{
+   const hit=!term||button.textContent.toLocaleLowerCase().includes(term);
+   button.hidden=!hit;
+   const row=button.closest('.chapter-item-row,.knowledge-item,.studio-outline-ch-row');
+   if(row&&row!==button)row.hidden=!hit;
+  });
+  panel.querySelectorAll('.studio-tree-subbranch').forEach(sub=>{
+   const hasHit=[...sub.querySelectorAll('.outline-select')].some(b=>!b.hidden);
+   sub.hidden=!!term&&!hasHit;
+   if(term&&hasHit){
+    const kids=sub.querySelector(':scope > .studio-tree-children');
+    if(kids)kids.hidden=false;
+   }
+  });
+  panel.querySelectorAll('.chapter-group,.knowledge-group,.studio-outline-vol-branch').forEach(group=>{
+   if(group.classList.contains('studio-tree-master'))return;
+   const hasHit=[...group.querySelectorAll('.chapter-select,.knowledge-select,.outline-select')].some(b=>!b.hidden);
+   group.hidden=!!term&&!hasHit;
+   if(term&&hasHit){
+    const kids=group.querySelector(':scope > .studio-tree-children');
+    if(kids)kids.hidden=false;
+   }else if(!term){
+    const key=group.dataset.treeBranch;
+    const kids=group.querySelector(':scope > .studio-tree-children');
+    if(key&&kids)kids.hidden=authorIsTreeCollapsed(key);
+   }
+  });
+  panel.querySelectorAll('.studio-tree-master,.studio-tree-super-root').forEach(root=>{
+   const hasHit=[...root.querySelectorAll('.chapter-select,.knowledge-select,.outline-select')].some(b=>!b.hidden);
+   if(term){
+    root.hidden=!hasHit;
+    const body=[...root.children].find(el=>el.matches('.studio-tree-children,.studio-tree-master-body,.studio-tree-super-body'));
+    if(body&&hasHit)body.hidden=false;
+   }else{
+    root.hidden=false;
+    const key=root.dataset.treeBranch;
+    const body=[...root.children].find(el=>el.matches('.studio-tree-children,.studio-tree-master-body,.studio-tree-super-body'));
+    if(key&&body)body.hidden=authorIsTreeCollapsed(key);
+   }
+  });
+  const emptyEl=library.querySelector('.workbench-filter-empty');
+  if(emptyEl)emptyEl.hidden=!term||leaves.some(b=>!b.hidden);
  };
+}
+
+function authorBindWorkbench(){
+ authorBindWorkbenchLibraryOnly(document.querySelector('.workbench-library'));
+ document.querySelectorAll('[data-workbench-view]').forEach(button=>{
+  if(button.closest('.workbench-library'))return;
+  button.onclick=async()=>{
+   if(authorBlueprintDirty&&!await authorSaveBlueprint())return;
+   view=button.dataset.workbenchView;render();
+  };
+ });
  document.querySelectorAll('[data-rail-section]').forEach(button=>button.onclick=()=>{
   authorRevealWorkbenchSection(button.dataset.railSection,'smooth');
  });
@@ -1155,7 +1776,7 @@ async function authorLoadPage(){
 }
 
 function authorLoadEditorBlueprint(){
- if(authorBlueprint||!backendOnline||!state.chapters.some(c=>c.volume_id&&!c.volume_title))return;
+ if(authorBlueprint||!backendOnline)return;
  const owner=requestedProject,branch=state.branch_id||'main';
  if(authorEditorBlueprintRequest?.owner===owner&&authorEditorBlueprintRequest.branch===branch)return;
  const request={owner,branch};authorEditorBlueprintRequest=request;
@@ -1834,7 +2455,12 @@ actions.beginPlanning=()=>authorForm('新建分阶段规划',`<label>一句话�
 actions.openPlanning=id=>{authorPlanningSelected=id;view='blueprint';render()};
 
 function authorRenderBlueprint(){
- const host=document.querySelector('#blueprintHost');if(!host||!authorBlueprint)return;
+ const host=document.querySelector('#blueprintHost');
+ if(!authorBlueprint)return;
+ if(!host){
+  if(view==='editor'&&typeof authorRefreshWorkbenchLibrary==='function')authorRefreshWorkbenchLibrary({keepScroll:true});
+  return;
+ }
  const b=authorBlueprint;host.innerHTML=`${authorBlueprintConflict?'<p class="form-error">另一处也修改了规划，当前草稿已保留。<button class="ghost-btn" data-blueprint-merge>核对并合并</button></p>':''}<div class="blueprint-fields">
  ${[['premise','一句话故事'],['genre','题材'],['audience','读者'],['tone','风格基调'],['contract','创作约定'],['outline','故事总纲']].map(([key,label])=>
  `<label>${label}${['genre','audience','tone'].includes(key)?`<input data-blueprint-field="${key}" value="${esc(b[key]||'')}">`:
