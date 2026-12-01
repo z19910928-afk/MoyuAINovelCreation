@@ -690,63 +690,37 @@ function authorFormat(kind){
 
 views.editor=authorEditorView;
 views.library=()=>`<div class="studio-hub-shell" data-studio-project-hub>
- <section class="studio-hub-hero" aria-label="墨屿写作项目启动台">
-  <div class="studio-hub-hero-main">
-   <span class="studio-hub-kicker">一级入口 · 写作项目启动台</span>
-   <h2>选择或创建你的写作项目</h2>
-   <p>先在这里挑选一部作品或开启新书；进入项目后，二级工作台将为你展开该书专属的项目管理、蓝图规划、人物设定与多智能体创作台。</p>
-   <div class="studio-hub-steps" aria-label="两步使用路径">
-    <span class="studio-hub-step is-active">① 选择或创建项目</span>
-    <span class="studio-hub-step-arrow" aria-hidden="true">→</span>
-    <span class="studio-hub-step">② 进入二级项目管理与创作</span>
-   </div>
-  </div>
-  <div class="studio-hub-kpis" id="studioHubHeroKpis">
-   <div class="studio-hub-kpi"><small>写作项目</small><strong>${Math.max(authorProjects.length,state?.project?.id?1:0)} 部</strong></div>
-   <div class="studio-hub-kpi"><small>累计创作</small><strong>${words().toLocaleString()} 字</strong></div>
-   <div class="studio-hub-kpi ${authorAIModelConfigured()?'is-ok':'is-warn'}" data-state="${authorAIModelConfigured()?'ready':'missing'}"><small>大模型状态</small><strong>${esc(authorAIModelConfigured()?(aiStatus?.model||'已连接'):'尚未配置')}</strong></div>
-  </div>
- </section>
-
- <section class="studio-hub-section" aria-label="创建新的写作项目">
-  <div class="studio-hub-section-head">
-   <div><h3>开始新创作</h3><p>按你的习惯选择 AI 一条龙开书、手动立项，或把本地书稿直接拆章导入为新项目。</p></div>
-  </div>
+ <section class="studio-hub-section studio-hub-create-section" aria-label="开始新创作">
+  <div class="studio-hub-section-head"><h3>开始新创作</h3></div>
   <div class="studio-hub-create-grid">
    <article class="studio-hub-create-card is-featured">
     <span class="studio-hub-create-icon" aria-hidden="true">✨</span>
-    <h3>AI 一条龙开书向导</h3>
-    <p>输入书名或一句话脑洞，自由设定频道、流派（无限流/系统流/规则怪谈等）、第一/第三人称与预估章数，自动搭建全书骨架并进入项目。</p>
-    <div class="studio-hub-create-actions">
-     <button type="button" class="primary-btn studio-wizard-launch" data-studio-book-wizard>✨ 启动 AI 开书向导</button>
+    <div class="studio-hub-create-copy">
+     <h4>AI 一条龙开书向导</h4>
+     <p>输入书名或一句话脑洞，选定频道、流派与人称，自动搭建大纲进入项目</p>
     </div>
+    <button type="button" class="primary-btn studio-wizard-launch studio-hub-create-btn" data-studio-book-wizard>✨ 启动向导</button>
    </article>
    <article class="studio-hub-create-card">
     <span class="studio-hub-create-icon" aria-hidden="true">📝</span>
-    <h3>手动新建写作项目</h3>
-    <p>自主填写书名、频道流派、叙事视角、核心主角、预估章节与目标总字数，干净创建新书并直接进入二级项目管理中心。</p>
-    <div class="studio-hub-create-actions">
-     <button type="button" class="primary-btn" data-action="createProject">＋ 新建写作项目</button>
+    <div class="studio-hub-create-copy">
+     <h4>手动新建写作项目</h4>
+     <p>自主设定书名、频道流派、叙事视角、主角与目标字数，创建后进入项目管理</p>
     </div>
-   </article>
-   <article class="studio-hub-create-card">
-    <span class="studio-hub-create-icon" aria-hidden="true">📥</span>
-    <h3>导入书稿 / 恢复备份</h3>
-    <p>已有现成书稿或历史归档？支持导入 TXT / MD / EPUB 自动识别分章建项，或从完整 ZIP 备份无损恢复作品。</p>
-    <div class="studio-hub-create-actions">
-     <button type="button" class="ghost-btn" data-action="importBook">📥 导入 TXT / EPUB 拆章</button>
-     <button type="button" class="ghost-btn" data-hub-restore-backup>📦 恢复 ZIP 备份</button>
-    </div>
+    <button type="button" class="ghost-btn studio-hub-create-btn" data-action="createProject">＋ 新建项目</button>
    </article>
   </div>
  </section>
 
- <section class="studio-hub-section" aria-label="选择已有写作项目">
-  <div class="studio-hub-section-head">
-   <div><h3>选择已有写作项目</h3><p>点击任意作品的「进入项目管理」即可打开该书专属的二级写作管理界面。</p></div>
+ <section class="studio-hub-section studio-hub-shelf-section" aria-label="选择已有写作项目">
+  <div class="studio-hub-toolbar">
+   <div class="studio-hub-toolbar-left">
+    <h3>已有写作项目</h3>
+    <span class="studio-hub-count-badge" id="studioHubTotalCount">${Math.max(authorProjects.length,state?.project?.id?1:0)}</span>
+   </div>
    <div class="studio-hub-shelf-controls">
-    <input type="search" id="hubProjectSearch" class="studio-hub-search" value="${esc(authorLibrarySearch)}" placeholder="搜索书名、流派、主角或简介…" aria-label="搜索写作项目" />
-    <div id="studioLibraryFilter" class="studio-filter-bar" role="group" aria-label="按作品状态筛选"></div>
+    <div id="studioLibraryFilter" class="studio-filter-bar studio-hub-segmented" role="group" aria-label="按作品状态筛选"></div>
+    <input type="search" id="hubProjectSearch" class="studio-hub-search" value="${esc(authorLibrarySearch)}" placeholder="搜索书名、流派、主角…" aria-label="搜索写作项目" />
    </div>
   </div>
   <div id="projectList" class="book-list studio-hub-grid"><div class="empty">正在读取写作项目…</div></div>
@@ -1089,27 +1063,13 @@ function authorRenderProjects(){
  const host=document.querySelector('#projectList');if(!host)return;
  const source=authorHubFallbackProjects();
  const filterBar=document.querySelector('#studioLibraryFilter');
- const kpiHost=document.querySelector('#studioHubHeroKpis');
+ const countBadge=document.querySelector('#studioHubTotalCount');
  const activeCount=source.filter(p=>!p.archived&&p.book_status!=='complete').length;
  const completeCount=source.filter(p=>!p.archived&&p.book_status==='complete').length;
  const archivedCount=source.filter(p=>p.archived).length;
- const totalChars=authorHubSummary?.total_characters??source.filter(p=>!p.archived).reduce((n,p)=>n+Number(p.characters||0),0);
- const totalChapters=authorHubSummary?.total_chapters??source.filter(p=>!p.archived).reduce((n,p)=>n+Number(p.chapter_count||0),0);
- const aiReady=authorAIModelConfigured();
- if(kpiHost){
-  kpiHost.innerHTML=`
-   <div class="studio-hub-kpi"><small>写作项目</small><strong>${source.length} 部</strong></div>
-   <div class="studio-hub-kpi"><small>未归档规模</small><strong>${Number(totalChars||0).toLocaleString()} 字 · ${Number(totalChapters||0)} 章</strong></div>
-   <div class="studio-hub-kpi ${aiReady?'is-ok':'is-warn'}" data-state="${aiReady?'ready':'missing'}" data-hub-kpi-model role="button" tabindex="0" title="点击配置大模型连接"><small>大模型连接</small><strong>${esc(aiReady?(aiStatus?.model||'已连接'):'去配置模型')}</strong></div>`;
-  const modelKpi=kpiHost.querySelector('[data-hub-kpi-model]');
-  if(modelKpi){
-   const openModel=()=>authorOpenHubConnections();
-   modelKpi.onclick=openModel;
-   modelKpi.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openModel()}};
-  }
- }
+ if(countBadge)countBadge.textContent=String(source.length);
  if(filterBar){
-  filterBar.innerHTML=[['all','全部项目',source.length],['active','连载中',activeCount],['complete','已完稿',completeCount],['archived','已归档',archivedCount]].map(([k,label,cnt])=>
+  filterBar.innerHTML=[['all','全部',source.length],['active','连载中',activeCount],['complete','已完稿',completeCount],['archived','已归档',archivedCount]].map(([k,label,cnt])=>
    `<button type="button" class="studio-filter-chip" data-library-filter="${k}" aria-pressed="${authorLibraryFilter===k}">${label}<small>${cnt}</small></button>`
   ).join('');
   filterBar.querySelectorAll('[data-library-filter]').forEach(btn=>btn.onclick=()=>{authorLibraryFilter=btn.dataset.libraryFilter;authorRenderProjects()});
@@ -1135,42 +1095,52 @@ function authorRenderProjects(){
   const goal=Number(p.goal||50000);
   const pct=goal>0?Math.min(100,Math.round(chars/goal*100)):0;
   const chapCount=Number(p.chapter_count||0);
-  const doneCount=Number(p.completed_chapters??prof.completed_chapters??0);
   const recCount=Number(p.record_count??prof.record_count??0);
   const isRecent=p.id===requestedProject;
-  const isStarterOnly=source.length===1&&p.id==='default-project'&&p.title==='未命名长篇'&&chars<=60;
   const updatedText=authorFormatHubDate(p.updated_at);
-  const badges=[
+  const coverTheme=prof.cover_theme||'ink';
+  const statusBadges=[
    isRecent?'<span class="studio-hub-pill is-recent">上次创作</span>':'',
-   p.archived?'<span class="studio-hub-pill is-archived">已归档</span>':(p.book_status==='complete'?'<span class="studio-hub-pill is-complete">已完稿</span>':'<span class="studio-hub-pill">连载中</span>'),
+   p.archived?'<span class="studio-hub-pill is-archived">已归档</span>':(p.book_status==='complete'?'<span class="studio-hub-pill is-complete">已完稿</span>':'<span class="studio-hub-pill">连载中</span>')
+  ].filter(Boolean).join('');
+  const specBadges=[
    prof.channel?`<span class="studio-hub-pill is-channel">${esc(prof.channel)}</span>`:'',
    p.genre?`<span class="studio-hub-pill">${esc(p.genre)}</span>`:'',
-   prof.pov?`<span class="studio-hub-pill is-pov">${esc(prof.pov)}</span>`:''
+   prof.pov?`<span class="studio-hub-pill is-pov">${esc(prof.pov)}</span>`:'',
+   prof.protagonist?`<span class="studio-hub-pill">主角 · ${esc(prof.protagonist)}</span>`:''
   ].filter(Boolean).join('');
   const metaParts=[
-   prof.protagonist?`主角：${esc(prof.protagonist)}`:'',
-   `${chapCount}${prof.target_chapters?` / 预计 ${prof.target_chapters}`:''} 章（${doneCount} 完成）`,
-   recCount?`${recCount} 张设定卡`:'',
+   `${chapCount}${prof.target_chapters?`/${prof.target_chapters}`:''} 章`,
+   recCount?`${recCount} 设定卡`:'',
    updatedText?`更新 ${updatedText}`:''
   ].filter(Boolean).join(' · ');
-  return `<article class="book-row studio-hub-card ${isRecent?'current-book':''}${p.archived?' is-archived-book':''}" data-project-card="${safeId(p.id)}">
-   <div class="studio-hub-cover-strip" data-cover="${esc(prof.cover_theme||'ink')}"></div>
+  const summaryText=String(p.summary||'').trim()||'暂未填写故事核心简介，可点右侧「档案」改名与补充设定。';
+  return `<article class="book-row studio-hub-card ${isRecent?'current-book':''}${p.archived?' is-archived-book':''}" data-cover="${esc(coverTheme)}" data-project-card="${safeId(p.id)}">
    <div class="studio-hub-card-body">
-    <div class="studio-hub-badges">${badges}</div>
-    <h3 class="studio-hub-card-title">${esc(p.title)}</h3>
-    <div class="studio-hub-card-meta">${metaParts}</div>
-    <p class="studio-hub-card-summary">${esc(p.summary||'尚未填写一句话故事简介，点击「档案」或进入二级项目管理中心即可补充。')}</p>
-    <div class="studio-hub-progress">
-     <div><span>${chars.toLocaleString()} / ${goal.toLocaleString()} 字</span><strong>${pct}%</strong></div>
+    <div class="studio-hub-card-top">
+     <div class="studio-hub-card-heading">
+      <span class="studio-hub-cover-dot" data-cover="${esc(coverTheme)}" aria-hidden="true"></span>
+      <h3 class="studio-hub-card-title" title="${esc(p.title)}">${esc(p.title)}</h3>
+     </div>
+     <div class="studio-hub-badges">${statusBadges}</div>
+    </div>
+    ${specBadges?`<div class="studio-hub-spec-pills">${specBadges}</div>`:''}
+    <p class="studio-hub-card-summary">${esc(summaryText)}</p>
+    <div class="studio-hub-progress${pct>=100?' is-complete':''}">
+     <div class="studio-hub-progress-head">
+      <span class="studio-hub-meta-inline">${metaParts}</span>
+      <strong class="studio-hub-words-inline">${chars.toLocaleString()} / ${goal.toLocaleString()} 字 · ${pct}%</strong>
+     </div>
      <div class="studio-hub-progress-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>
     </div>
-    ${isStarterOnly?'<p class="studio-hub-starter-tip">这是系统初始空白草稿：你可以直接点「档案」改名开写，或在上方点击「AI 一条龙开书向导」/「新建写作项目」开启正式作品。</p>':''}
     <div class="book-actions">
-     <button type="button" class="primary-btn" data-project-open="${safeId(p.id)}">${isRecent?'继续进入项目 →':'进入项目管理 →'}</button>
-     <button type="button" class="ghost-btn" data-project-hub-edit="${safeId(p.id)}">档案</button>
-     <button type="button" class="ghost-btn" data-project-copy="${safeId(p.id)}">复制</button>
-     <button type="button" class="ghost-btn" data-project-archive="${safeId(p.id)}" data-archived="${p.archived?'1':'0'}">${p.archived?'恢复':'归档'}</button>
-     ${p.archived&&p.id!==requestedProject&&source.length>1?`<button type="button" class="ghost-btn danger-btn" data-project-purge="${safeId(p.id)}">彻底清理</button>`:''}
+     <button type="button" class="primary-btn" data-project-open="${safeId(p.id)}">${isRecent?'继续进入 →':'进入项目 →'}</button>
+     <div class="studio-hub-card-subactions">
+      <button type="button" class="ghost-btn" data-project-hub-edit="${safeId(p.id)}">档案</button>
+      <button type="button" class="ghost-btn" data-project-copy="${safeId(p.id)}">复制</button>
+      <button type="button" class="ghost-btn" data-project-archive="${safeId(p.id)}" data-archived="${p.archived?'1':'0'}">${p.archived?'恢复':'归档'}</button>
+      ${p.archived&&p.id!==requestedProject&&source.length>1?`<button type="button" class="ghost-btn danger-btn" data-project-purge="${safeId(p.id)}">清理</button>`:''}
+     </div>
     </div>
    </div>
   </article>`;
@@ -9372,6 +9342,9 @@ render=function(){
  globalThis.MoyuAgentChat?.sync();
 };
 document.querySelector('#editProjectBtn').onclick=()=>authorOpenProjectProfileModal(requestedProject);
+document.querySelector('#hubImportBookBtn')?.addEventListener('click',()=>{
+ actions.importBook?.();
+});
 document.querySelector('#hubGlobalSettingsBtn')?.addEventListener('click',()=>{
  if(authorIsHubConnectionsMode())authorExitToProjectHub();
  else authorOpenHubConnections();
