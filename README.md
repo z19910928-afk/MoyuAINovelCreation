@@ -93,11 +93,11 @@ curl 'http://127.0.0.1:4173/api/consistency?min_severity=high'
 
 | 电脑 | 安装下载 | 版本 |
 | --- | --- | --- |
-| Mac · Apple 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.6/Moyu-0.1.6-mac-arm64.dmg) | v0.1.6 |
-| Mac · Intel 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.6/Moyu-0.1.6-mac-x64.dmg) | v0.1.6 |
-| Windows · 64 位 | [下载 EXE 安装程序](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.6/Moyu-0.1.6-win-x64.exe) | v0.1.6 |
+| Mac · Apple 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.7/Moyu-0.1.7-mac-arm64.dmg) | v0.1.7 |
+| Mac · Intel 芯片 | [下载 DMG 安装包](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.7/Moyu-0.1.7-mac-x64.dmg) | v0.1.7 |
+| Windows · 64 位 | [下载 EXE 安装程序](https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.7/Moyu-0.1.7-win-x64.exe) | v0.1.7 |
 
-> v0.1.6 在 v0.1.5 旗舰写作台基础上新增**只填书名 AI 一键开书向导**、**正文单按钮全书推进条**与**4 智能体写作编辑部（设定管家 / 策划总编 / 执笔作家 / 毒舌主编协同接力与多模型分工）**；备用 ZIP 和 `SHA256SUMS-*.txt` 校验文件见 [v0.1.6 发布页](https://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.6)。Mac 需要 macOS 15 或更新版本；首次打开提示及安装方法见[桌面安装说明](docs/desktop-packaging.md)。
+> v0.1.7 在 v0.1.6 基础上完整纳入**一键中文小说排版与沉浸禅模式**、**划词浮动 AI 精修与双版本 A/B PK**、**个人文风样本与去 AI 味引擎**、**全书节奏曲线与人物出场热力诊断**、**受控多章连写队列与全书跨章替换**、**回收站与免门禁快速导出（TXT / Word DOCX / 分章 ZIP）**，以及**原生 Anthropic Claude `/v1/messages` 协议直连与思考模型快审兼容**；备用 ZIP 和 `SHA256SUMS-*.txt` 校验文件见 [v0.1.7 发布页](https://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.7)。Mac 需要 macOS 15 或更新版本；首次打开提示及安装方法见[桌面安装说明](docs/desktop-packaging.md)。
 
 ### 从源码运行
 

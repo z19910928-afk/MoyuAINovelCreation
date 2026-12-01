@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-01 · 墨屿 v0.1.7 桌面安装包发布
+
+- 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.7`，新增 [v0.1.7 发布说明](releases/v0.1.7.md)，并更新 `README.md` 与 `docs/desktop-packaging.md` 的安装入口；同时补齐 `1100×760` 窄窗顶栏自适应与章节树悬浮工具防溢出样式（静态资源版本升至 `v9`）。
+- 本次桌面发布完整纳入 `v0.1.6` 之后的全部核心升级：**毒舌主编思考模型快审与截断自动降级兼容**、**纯本机 0 费用全书节奏曲线诊断与人物出场热力矩阵及 5 步原位连写流水线**，以及**三阶段旗舰级全量升级**（一键中文小说排版与禅模式、划词浮动 AI 精修、回收站与废书清理、免门禁快速导出 TXT/DOCX/分章 ZIP、敏感词/听书/起名百宝箱、个人文风样本与 24 条去 AI 味黑名单、双版本 A/B PK、编辑部单轮流式吐字、额度统计与深度思考 `16,000` 一键调优、原生 Anthropic `/v1/messages` 协议、2–5 章受控连写队列、章节批量抽卡、分卷滚动摘要与全书跨章原子替换/角色改名）。
+- 本次发布仍保持单人本机技术预览范围（无账号权限、非公网多租户）；`Q1` 3000 字续写基准仍为 `7/9 = 77.8%`（未达 80% 线），未修改 22 个核心清单文件的当前字节。
+
 ## 2026-11-30 · 三阶段旗舰级全量升级（码字手感、回收站与投稿百宝箱、文风仿写与双版 PK、Anthropic 原生协议与百章长篇工具）
 
 - **后端零表结构扩展与原生 Anthropic 协议兼容**：新增 `backend/moyu_studio_ext.py`（通过根目录 `server.py` 与 `desktop/service_entry.py` 挂载，并纳入 `desktop/backend.spec` 隐藏导入，严格零新增 SQLite 表、零改动 22 个核心锁定文件），提供回收站聚合（`GET /api/studio/recycle-bin`）、章节目录调序（`POST /api/studio/chapters/reorder`）、标准 OOXML Word `.docx` 与分章纯享 TXT 压缩包导出（`POST /api/studio/export/{docx,txt-zip}`）、跨章原子查找替换（`POST /api/studio/replace-across-book`）以及遵循不可变账本契约的已归档废书彻底清理（`DELETE /api/studio/projects/{id}`，配合 `backend/moyu_workspace.py` 过滤 `project.purged` 事件）。同步升级 `backend/moyu_provider.py`、`backend/moyu_settings.py`、`backend/moyu_model_connections.py`、`frontend/model-picker.js` 与 `frontend/agent-settings.js` 支持原生 `anthropic_messages` 协议（含 `/v1/messages` JSON/SSE、`thinking` 块隔离及冻结请求往返一致）并将默认空闲/总超时放宽至 `90s / 300s` 以兼容深度思考模型。
