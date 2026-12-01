@@ -1200,4 +1200,94 @@ assert.equal(repPreview.totalReplacements, 4);
 assert.equal(repPreview.matches[0].count, 3);
 assert.equal(repPreview.matches[1].count, 1);
 
-console.log('studio full fixtures: ok (42 cases)');
+// 43. MoyuStudioBookWizard 专业立项字典与规范化：频道/12大题材/无限流与系统流/5种第一第三人称/全书预计章节计算
+assert.equal(wizard.CHANNELS.length, 5);
+assert.equal(wizard.GENRES.length, 12);
+assert.ok(wizard.TROPES.includes('无限流') && wizard.TROPES.includes('系统流') && wizard.TROPES.includes('规则怪谈'));
+assert.equal(wizard.POVS.length, 5);
+assert.ok(wizard.POVS.some(p => p.id === 'first_person') && wizard.POVS.some(p => p.id === 'third_limited'));
+assert.equal(wizard.TOTAL_SCALES.length, 5);
+const normSpec = wizard.normalizeSpec({
+  channel: 'suspense',
+  genre: '诸天无限',
+  tropes: ['无限流', '系统流', '规则怪谈', '苟道长生', '幕后黑手'],
+  goldenFinger: '每通关一个规则副本可掠夺一条隐藏词条',
+  pov: 'first_person',
+  totalChapters: 360,
+  totalVolumes: 6,
+  wordsPerChapter: 3000,
+  protagonistName: '林烬',
+  archetype: '高智商布局',
+  romance: '无CP搞事业',
+  pacing: '黄金三章快爽强钩子',
+  hint: '开局误入午夜末班地铁',
+});
+assert.equal(normSpec.tropes.length, 4, 'Tropes must cap at 4 unique tags');
+assert.equal(normSpec.totalWords, 1080000);
+assert.equal(normSpec.povLabel, '第一人称主视角');
+assert.ok(wizard.formatBookScaleSummary(normSpec).includes('360 章'));
+assert.ok(wizard.formatBookScaleSummary(normSpec).includes('108 万字'));
+assert.equal(wizard.formatPovLabel('林烬', 'first_person'), '林烬（第一人称「我」）');
+assert.ok(wizard.suggestTitles('诸天无限', ['无限流', '系统流']).length >= 4);
+
+// 44. MoyuStudioBookWizard：立项参数完整注入方向构思、四步规划契约与离线骨架
+const dirPrompt = wizard.buildDirectionPrompt('无限回廊', normSpec);
+assert.ok(dirPrompt.includes('无限流') && dirPrompt.includes('系统流'));
+assert.ok(dirPrompt.includes('第一人称主视角'));
+assert.ok(dirPrompt.includes('360 章') && dirPrompt.includes('林烬'));
+const planInit = wizard.buildPlanningInitial('无限回廊', '主角林烬被拉入规则副本', normSpec, {volumes: 1, chapters_per_volume: 10, scenes_per_chapter: 2});
+assert.ok(planInit.contract.includes('第一人称主视角') && planInit.contract.includes('无限流 + 系统流'));
+assert.ok(planInit.contract.includes('360 章') && planInit.contract.includes('先精细展开开局前 10 章细纲'));
+const specOffDirs = wizard.buildOfflineDirections('无限回廊', normSpec.genre, normSpec.hint, normSpec);
+assert.ok(specOffDirs[0].premise.includes('无限流') && specOffDirs[0].premise.includes('第一人称主视角'));
+assert.equal(specOffDirs[0].protagonist, '林烬');
+const specOffBp = wizard.buildOfflineBlueprint({
+  title: '无限回廊',
+  genre: normSpec.genre,
+  direction: specOffDirs[0],
+  counts: {volumes: 1, chapters_per_volume: 3, scenes_per_chapter: 2},
+  spec: normSpec,
+});
+assert.equal(specOffBp.volumes[0].chapters.length, 3);
+assert.equal(specOffBp.volumes[0].chapters[0].pov, '林烬（第一人称「我」）');
+
+// 45. MoyuStudioBookWizard：自动生成立项规则卡且绝不把“我/你”误抽为人物卡
+const specCards = wizard.extractStarterRecords(
+  {
+    premise: '主角林烬闯关求生',
+    volumes: [{
+      chapters: [{
+        title: '第 1 章 末班车',
+        goal: '活着下车',
+        pov: '我（第一人称）',
+        scenes: [{title: '进站', goal: '读守则', pov: '林烬（第一人称「我」）', location: '零号中转站'}],
+      }],
+    }],
+  },
+  [],
+  specOffDirs[0],
+  {...normSpec, bookTitle: '无限回廊'},
+);
+assert.ok(specCards.some(r => r.type === '人物' && r.name === '林烬'));
+assert.ok(!specCards.some(r => r.name === '我' || r.name === '第一人称'), 'Pronouns must never become character cards');
+assert.ok(specCards.some(r => r.type === '规则' && r.name.includes('立项档案') && r.description.includes('第一人称主视角')));
+
+// 46. MoyuStudioVoiceProfile.buildStyleDirective 自动联动当前作品已保存的开书立项叙事铁律
+const memStore = new Map();
+const linkedLs = {
+  getItem: k => (memStore.has(k) ? memStore.get(k) : null),
+  setItem: (k, v) => memStore.set(k, String(v)),
+};
+const wizLinked = loadEngine('MoyuStudioBookWizard', {localStorage: linkedLs, requestedProject: 'proj-pov-1'});
+wizLinked.api.saveBookSpec('proj-pov-1', normSpec);
+const voiceLinked = loadEngine('MoyuStudioVoiceProfile', {
+  localStorage: linkedLs,
+  requestedProject: 'proj-pov-1',
+  MoyuStudioBookWizard: wizLinked.api,
+});
+const combinedDirective = voiceLinked.api.buildStyleDirective({sampleText: '', styleNote: '短句收尾', antiAiEnabled: true, customBanned: []});
+assert.ok(combinedDirective.includes('【叙事人称铁律】') && combinedDirective.includes('第一人称'), 'Saved POV must inject into writer directive');
+assert.ok(combinedDirective.includes('无限流') && combinedDirective.includes('系统流'), 'Saved tropes must inject into writer directive');
+assert.ok(combinedDirective.length <= 780);
+
+console.log('studio full fixtures: ok (46 cases)');

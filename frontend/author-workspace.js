@@ -4368,62 +4368,282 @@ function authorBindEditorPresets(){
  });
 }
 
-/* ========== Studio 只填书名 · AI 一条龙写书向导与全书推进条 ========== */
+/* ========== Studio 专业长篇开书立项向导与全书推进条 ========== */
 const MoyuStudioBookWizard=(()=>{
- const GENRES=['玄幻修仙','都市异能','悬疑推理','古风言情','科幻末世','历史权谋','轻小说'];
- const SCALES=[
-  {id:'short',label:'短篇试水',desc:'1 卷 · 5 章',volumes:1,chapters_per_volume:5,scenes_per_chapter:2},
-  {id:'standard',label:'标准起步（推荐）',desc:'1 卷 · 10 章',volumes:1,chapters_per_volume:10,scenes_per_chapter:2},
-  {id:'medium',label:'中长篇',desc:'2 卷 · 20 章',volumes:2,chapters_per_volume:10,scenes_per_chapter:2},
-  {id:'long',label:'长篇大卷',desc:'3 卷 · 30 章',volumes:3,chapters_per_volume:10,scenes_per_chapter:2}
+ const SPEC_KEY_PREFIX='moyu.studio.bookspec.';
+ const CHANNELS=[
+  {id:'male',label:'男频连载',desc:'升级打怪 · 爽点强推进'},
+  {id:'female',label:'女频言情',desc:'情感拉扯 · 大女主成长'},
+  {id:'suspense',label:'悬疑脑洞',desc:'规则推理 · 反转强钩子'},
+  {id:'light',label:'轻小说二次元',desc:'人设鲜明 · 轻快吐槽'},
+  {id:'literary',label:'严肃/出版长篇',desc:'人物弧光 · 质感叙事'}
  ];
- const GENERIC_NAMES=new Set(['','未知','主角','第一人称','第三人称','旁白','上帝视角','多视角','全知视角','无','暂无','新人物','新地点','默认']);
+ const GENRES=['玄幻修仙','都市异能','诸天无限','科幻末世','悬疑推理','历史架空','克苏鲁诡异','游戏异界','古言宫斗','现言豪门','年代种田','奇幻西幻'];
+ const TROPES=[
+  '系统流','无限流','面板加点','模拟器/词条','重生/穿越','穿书/反派自救','规则怪谈','苟道长生',
+  '幕后黑手','迪化误解流','宗门/领地基建','直播/国运曝光','退婚/废柴逆袭','马甲掉马','读心/弹幕剧透','追妻/破镜重圆',
+  '硬核智斗权谋','克系序列晋升','日常轻松吐槽','无系统传统'
+ ];
+ const POVS=[
+  {id:'third_limited',label:'第三人称限知',badge:'他/她 · 推荐',desc:'镜头紧跟主角所见所闻，兼顾悬念与爽感，长篇网文最稳妥',
+   rule:'全书严格采用第三人称限知视角（以主角“他/她”为主视角，镜头紧贴主角感知，严禁混用第一人称“我”做旁白，不随意泄露主角此刻不可能知道的秘密）。'},
+  {id:'first_person',label:'第一人称主视角',badge:'「我」· 强代入',desc:'全程以「我」叙事，代入感与临场压迫感拉满，适合无限流/悬疑/知乎体',
+   rule:'全书严格采用第一人称主视角（全程以“我”行文，只描写“我”亲眼所见、亲耳所闻与切身心理，严禁切回第三人称称呼主角或开启上帝视角）。'},
+  {id:'third_multi',label:'第三人称多视角群像',badge:'多线群像',desc:'按章或按场景切换核心阵营人物视角，适合权谋争霸与大群像',
+   rule:'全书采用第三人称多视角群像叙事：单个场景内锁定单一视角人物不跳视角，跨章可切换核心角色展示多阵营博弈。'},
+  {id:'third_omniscient',label:'第三人称全知视角',badge:'宏观俯瞰',desc:'叙述者可纵览全局因果与各方暗棋，适合史诗历史与传统长篇',
+   rule:'全书采用第三人称全知视角，兼具宏观叙事掌控感与细腻人物刻画，保持叙述口吻统一克制。'},
+  {id:'second_person',label:'第二人称实验视角',badge:'「你」· 怪谈',desc:'以「你」直面诡异守则与生死抉择，适合规则怪谈与沉浸跑团风',
+   rule:'全书采用第二人称「你」叙事，营造强烈临场交互与规则压迫感。'}
+ ];
+ const TOTAL_SCALES=[
+  {id:'micro',label:'精品短篇',chapters:20,volumes:1,wordsPerChapter:3000,desc:'约 20 章 · 6 万字'},
+  {id:'novella',label:'轻快中篇',chapters:80,volumes:2,wordsPerChapter:3000,desc:'约 80 章 · 24 万字'},
+  {id:'standard_long',label:'标准长篇（推荐）',chapters:300,volumes:6,wordsPerChapter:3000,desc:'约 300 章 · 90 万字'},
+  {id:'mega',label:'百万大长篇',chapters:600,volumes:10,wordsPerChapter:3000,desc:'约 600 章 · 180 万字'},
+  {id:'epic',label:'超长篇巨制',chapters:1000,volumes:16,wordsPerChapter:3000,desc:'约 1000 章 · 300 万字'}
+ ];
+ const WORDS_PER_CHAPTER_OPTIONS=[2000,3000,4000,5000];
+ const SCALES=[
+  {id:'short',label:'黄金三章试水',desc:'1 卷 · 先建前 3 章细纲',volumes:1,chapters_per_volume:3,scenes_per_chapter:2},
+  {id:'standard',label:'开局十章（推荐）',desc:'1 卷 · 先建前 10 章细纲',volumes:1,chapters_per_volume:10,scenes_per_chapter:2},
+  {id:'medium',label:'首卷二十章',desc:'2 卷 · 先建前 20 章细纲',volumes:2,chapters_per_volume:10,scenes_per_chapter:2},
+  {id:'long',label:'长卷三十章',desc:'3 卷 · 先建前 30 章细纲',volumes:3,chapters_per_volume:10,scenes_per_chapter:2}
+ ];
+ const ARCHETYPES=['杀伐果断','稳健苟道','高智商布局','清冷理智','毒舌腹黑','疯批乐子人','温柔坚韧','凡人求生'];
+ const ROMANCES=['无CP搞事业','单女主纯爱','双强互宠','宿敌变知己','群像羁绊','多女主'];
+ const PACINGS=['黄金三章快爽强钩子','诡谲悬疑层层反转','扎实铺垫慢热厚重','轻松诙谐反套路'];
+ const GENERIC_NAMES=new Set(['','未知','主角','我','你','他','她','第一人称','第二人称','第三人称','第三人称限知','第三人称全知','第三人称群像','旁白','上帝视角','多视角','全知视角','无','暂无','新人物','新地点','默认']);
 
- function buildOfflineDirections(title,genre='',hint=''){
+ function getPovMeta(povId){
+  return POVS.find(item=>item.id===povId)||POVS[0];
+ }
+ function getChannelMeta(channelId){
+  return CHANNELS.find(item=>item.id===channelId||item.label===channelId)||CHANNELS[0];
+ }
+ function normalizeSpec(raw={}){
+  const src=raw&&typeof raw==='object'?raw:{};
+  const channelMeta=getChannelMeta(src.channel);
+  const genre=String(src.genre||'玄幻修仙').trim().slice(0,40)||'玄幻修仙';
+  const tropes=Array.isArray(src.tropes)
+   ?[...new Set(src.tropes.map(x=>String(x||'').trim()).filter(Boolean))].slice(0,4)
+   :[];
+  const povMeta=getPovMeta(src.pov);
+  const totalChapters=Math.max(3,Math.min(5000,Math.round(Number(src.totalChapters)||300)));
+  const defaultVols=Math.max(1,Math.min(60,Math.round(totalChapters/50)||1));
+  const totalVolumes=Math.max(1,Math.min(60,Math.round(Number(src.totalVolumes)||defaultVols)));
+  const wordsPerChapter=Math.max(1000,Math.min(10000,Math.round(Number(src.wordsPerChapter)||3000)));
+  const scaleId=SCALES.some(s=>s.id===src.scaleId)?src.scaleId:'standard';
+  const totalScaleId=TOTAL_SCALES.some(s=>s.id===src.totalScaleId)?src.totalScaleId:'';
+  return {
+   channel:channelMeta.id,
+   channelLabel:channelMeta.label,
+   genre,
+   tropes,
+   goldenFinger:String(src.goldenFinger||'').trim().slice(0,220),
+   pov:povMeta.id,
+   povLabel:povMeta.label,
+   totalScaleId,
+   totalChapters,
+   totalVolumes,
+   wordsPerChapter,
+   totalWords:totalChapters*wordsPerChapter,
+   scaleId,
+   protagonistName:String(src.protagonistName||'').trim().slice(0,24),
+   archetype:String(src.archetype||'高智商布局').trim().slice(0,24)||'高智商布局',
+   romance:String(src.romance||'无CP搞事业').trim().slice(0,24)||'无CP搞事业',
+   pacing:String(src.pacing||'黄金三章快爽强钩子').trim().slice(0,32)||'黄金三章快爽强钩子',
+   hint:String(src.hint||'').trim().slice(0,400),
+   savedAt:Number(src.savedAt||0)
+  };
+ }
+ function loadBookSpec(projectId=typeof requestedProject==='string'?requestedProject:'default'){
+  try{
+   if(typeof localStorage==='undefined')return null;
+   const raw=JSON.parse(localStorage.getItem(SPEC_KEY_PREFIX+projectId)||'null');
+   return raw&&typeof raw==='object'?normalizeSpec(raw):null;
+  }catch{return null}
+ }
+ function saveBookSpec(projectId,spec){
+  const pid=projectId||(typeof requestedProject==='string'?requestedProject:'default');
+  const clean=normalizeSpec({...spec,savedAt:Date.now()});
+  try{if(typeof localStorage!=='undefined')localStorage.setItem(SPEC_KEY_PREFIX+pid,JSON.stringify(clean))}catch{}
+  return clean;
+ }
+ function formatBookScaleSummary(spec){
+  const s=normalizeSpec(spec);
+  const wan=(s.totalWords/10000);
+  const wanText=wan>=10?`${Math.round(wan)} 万字`:`${wan.toFixed(1).replace(/\.0$/,'')} 万字`;
+  return `共 ${s.totalVolumes} 卷 · 预计 ${s.totalChapters} 章 · 单章 ${s.wordsPerChapter.toLocaleString()} 字 · 约 ${wanText}`;
+ }
+ function formatPovLabel(heroName,povId='third_limited'){
+  const hero=cleanEntityName(heroName)||'主角';
+  const meta=getPovMeta(povId);
+  if(meta.id==='first_person')return `${hero}（第一人称「我」）`;
+  if(meta.id==='second_person')return `${hero}（第二人称「你」）`;
+  if(meta.id==='third_multi')return `${hero}（第三人称多视角）`;
+  if(meta.id==='third_omniscient')return `${hero}（第三人称全知）`;
+  return `${hero}（第三人称限知）`;
+ }
+ function suggestTitles(genre='玄幻修仙',tropes=[]){
+  const g=String(genre||'').trim();
+  const t=Array.isArray(tropes)?tropes:[];
+  const pool=[];
+  if(t.includes('无限流'))pool.push('第七号死亡副本','诸天终极试炼场','无限回廊：我能看见隐藏规则','灾厄列车：终站之前');
+  if(t.includes('系统流')||t.includes('面板加点'))pool.push('从凡人面板开始加点长生','我的词条能无限合成','熟练度面板：一剑开天门','觉醒神级系统后我苟成老祖');
+  if(t.includes('规则怪谈'))pool.push('怪谈守则：今晚别回头看镜子','十三号公寓生存手册','雾港怪谈调查局');
+  if(t.includes('苟道长生'))pool.push('修仙：从外门药童苟到纪元终结','长生不死：我躲在藏经阁签到万年');
+  if(t.includes('幕后黑手')||t.includes('迪化误解流'))pool.push('我真没想当幕后黑手','他们都以为我是隐世剑圣');
+  if(t.includes('穿书/反派自救')||t.includes('重生/穿越'))pool.push('穿成反派师尊后我拒绝走剧情','重回灾变前七天');
+  if(t.includes('宗门/领地基建'))pool.push('从破败山门建起万古仙朝','废土领主：从零重建星港');
+  const byGenre={
+   '玄幻修仙':['青云问道录','剑斩长生劫','太虚炼道图','万劫长青'],
+   '都市异能':['雾港异常档案','霓虹之下无凡人','序列零：城市守夜人','超凡复苏从今晚开始'],
+   '诸天无限':['诸天万界打捞人','维度裂隙远征队','无限副本：我靠逻辑通关','星海轮回契约'],
+   '科幻末世':['深空九号幸存者','红月纪元：铁幕方舟','失控星轨','灾变后的第七座城'],
+   '悬疑推理':['雾海诡船','长安十二谜案','第七码头失踪名单','无声证词'],
+   '历史架空':['大明海疆风云','金陵权谋录','山河借兵','寒门宰辅'],
+   '克苏鲁诡异':['旧日灯塔守望录','诡秘序列：不可名状的回响','深渊观测笔记','疯人院里的星象师'],
+   '游戏异界':['我把全服BOSS练成了小弟','异界领主职业面板','第四天灾降临前夜'],
+   '古言宫斗':['朱雀坊谋','凤阙春深','锦衣藏锋','长乐未央计'],
+   '现言豪门':['玫瑰与暗涌','顶峰相见','京港旧梦','失控偏爱'],
+   '年代种田':['八零渔村致富记','山野食肆小掌柜','春风渡田园'],
+   '奇幻西幻':['灰塔魔导书','霜龙与银冠','蒸汽与炼金纪元']
+  }[g]||['长夜燃灯录','风起青萍之末','星海旧约','破晓之城'];
+  return [...new Set([...pool,...byGenre])].slice(0,6);
+ }
+ function buildSpecSummaryLine(spec){
+  const s=normalizeSpec(spec);
+  const tropeText=s.tropes.length?s.tropes.join(' + '):'传统主线';
+  return `${s.channelLabel} · ${s.genre} · ${tropeText} · ${s.povLabel} · ${formatBookScaleSummary(s)}`;
+ }
+ function buildSpecDirective(spec){
+  if(!spec)return '';
+  const s=normalizeSpec(spec);
+  const povMeta=getPovMeta(s.pov);
+  const parts=[`【叙事人称铁律】${povMeta.rule}`];
+  const tags=[s.channelLabel,s.genre,...s.tropes].filter(Boolean).join(' / ');
+  parts.push(`【题材流派与节奏】${tags}；主角底色：${s.archetype}；感情线：${s.romance}；基调：${s.pacing}。`);
+  if(s.goldenFinger)parts.push(`【核心金手指/机制】${s.goldenFinger.slice(0,120)}`);
+  return parts.join('\n').slice(0,300);
+ }
+ function buildDirectionPrompt(bookTitle,spec){
+  const s=normalizeSpec(spec);
+  const povMeta=getPovMeta(s.pov);
+  const tropeText=s.tropes.length?s.tropes.join('、'):'不限（结合题材自然发挥）';
+  const lines=[
+   `作者正在立项一部名为《${bookTitle}》的新书，请严格围绕以下立项设定构思：`,
+   `- 频道定位：${s.channelLabel}｜题材大类：${s.genre}`,
+   `- 核心流派/玩法：${tropeText}${s.goldenFinger?`｜核心金手指或世界规则：${s.goldenFinger}`:''}`,
+   `- 叙事人称与视角：${povMeta.label}（${povMeta.desc}）`,
+   `- 全书预计篇幅：${formatBookScaleSummary(s)}（请按该体量设计足以支撑全书的长线核心冲突与升级/破局路径）`,
+   `- 主角设定：${s.protagonistName?`暂定主角名「${s.protagonistName}」，`:''}性格底色「${s.archetype}」｜感情线「${s.romance}」｜行文节奏「${s.pacing}」`,
+   s.hint?`- 作者补充脑洞：${s.hint}`:'',
+   `请返回严格符合 JSON 契约的 directions 数组（3 个截然不同且紧扣上述流派、人称与体量的高吸引力故事方向），每项必须包含 name（格式「方向名：含主角姓名、核心舞台与一句话高概念卖点」）、cost（核心冲突与必须付出的代价）、surprise（开局黄金三章钩子与反转）、foreshadowing（贯穿全书的关键长线伏笔）。`
+  ];
+  return lines.filter(Boolean).join('\n');
+ }
+ function buildPlanningInitial(bookTitle,premise,spec,counts){
+  const s=normalizeSpec(spec);
+  const povMeta=getPovMeta(s.pov);
+  const tropeText=s.tropes.length?s.tropes.join(' + '):'传统剧情';
+  const batchCh=(counts?.volumes||1)*(counts?.chapters_per_volume||10);
+  const audience=`${s.channelLabel}读者（偏好：${s.genre} / ${tropeText} / ${s.romance}）`;
+  const tone=`${s.genre} · ${tropeText} · ${povMeta.label} · ${s.pacing}`;
+  const contract=[
+   `【全书立项总览】《${bookTitle}》｜${s.channelLabel} · ${s.genre} · 流派：${tropeText}`,
+   `【叙事人称铁律】${povMeta.rule}`,
+   `【全书篇幅与节奏】全书预计 ${formatBookScaleSummary(s)}；本次先精细展开开局前 ${batchCh} 章细纲，必须为后续卷留足地图升级/主线拓展空间，禁止提前把终极底牌写完。`,
+   `【主角与感情线】${s.protagonistName?`主角：${s.protagonistName}；`:''}性格底色：${s.archetype}；感情线：${s.romance}；行文节奏：${s.pacing}。`,
+   s.goldenFinger?`【核心金手指/底层规则】${s.goldenFinger}`:'',
+   `【质量红线】人物动机合理不降智，每章结尾留下追读钩子，伏笔前后呼应。`
+  ].filter(Boolean).join('\n');
+  return {premise,genre:s.genre,audience,tone,contract,counts};
+ }
+ function buildSpecRecord(bookTitle,spec,premise=''){
+  const s=normalizeSpec(spec);
+  const povMeta=getPovMeta(s.pov);
+  const tropeText=s.tropes.length?s.tropes.join('、'):'传统主线';
+  return {
+   type:'规则',
+   name:`《${bookTitle||'本作'}》立项档案与叙事铁律`,
+   aliases:['开书立项','全书规则','叙事视角铁律'],
+   description:[
+    `【频道与题材】${s.channelLabel} · ${s.genre}`,
+    `【核心流派】${tropeText}`,
+    `【叙事人称】${povMeta.label} — ${povMeta.rule}`,
+    `【全书预计规模】${formatBookScaleSummary(s)}`,
+    `【主角与感情线】${s.protagonistName?`${s.protagonistName} · `:''}${s.archetype}｜感情线：${s.romance}｜节奏：${s.pacing}`,
+    s.goldenFinger?`【核心金手指/世界机制】${s.goldenFinger}`:'',
+    premise?`【核心故事主线】${String(premise).slice(0,260)}`:''
+   ].filter(Boolean).join('\n')
+  };
+ }
+
+ function buildOfflineDirections(title,genre='',hint='',spec=null){
   const book=String(title||'未命名长篇').trim()||'未命名长篇';
-  const g=String(genre||'').trim()||'长篇剧情';
-  const extra=String(hint||'').trim();
+  const s=spec?normalizeSpec({...spec,genre:genre||spec.genre,hint:hint||spec.hint}):null;
+  const g=String(genre||s?.genre||'').trim()||'长篇剧情';
+  const extra=String(hint||s?.hint||'').trim();
+  const tropeList=s?.tropes||[];
+  const tropeTag=tropeList.length?tropeList.slice(0,2).join('·'):'';
+  const tropeClause=tropeList.length?`结合「${tropeList.join(' + ')}」核心玩法${s?.goldenFinger?`（${s.goldenFinger.slice(0,60)}）`:''}，`:'';
+  const povClause=s?`采用${getPovMeta(s.pov).label}叙事，`:'';
   const suffix=extra?`（融入灵感：${extra.slice(0,80)}）`:'';
   const leadByGenre={
    '玄幻修仙':['林尘','青云外门','上古残简'],
    '都市异能':['陆沉','雾港旧城','异常收容局'],
+   '诸天无限':['周烬','零号中转站','主神试炼邀请函'],
    '悬疑推理':['沈青','第七码头','失踪案档案'],
    '古风言情':['姜晚','长安朱雀坊','先帝密诏'],
+   '古言宫斗':['谢清辞','长乐宫东阁','前朝玉玺密诏'],
+   '现言豪门':['温知夏','京港云顶大厦','三年前的婚约协议'],
    '科幻末世':['周行','深空九号港','失控核心'],
    '历史权谋':['顾昭','金陵东宫','军饷亏空案'],
+   '历史架空':['顾昭','金陵东宫','军饷亏空案'],
+   '克苏鲁诡异':['陈默','雾都十三号病院','不可名状的旧日手札'],
+   '游戏异界':['苏野','新手村黑铁广场','隐藏职业转职卷轴'],
+   '年代种田':['许念','青溪村老渡口','祖传百草账簿'],
+   '奇幻西幻':['艾伦','灰塔法师学院','禁咒羊皮卷'],
    '轻小说':['白羽','樱川学园','异界契约书']
   }[g]||['林岚','雾港旧城','神秘旧物'];
-  const [hero,place,macguffin]=leadByGenre;
+  const hero=s?.protagonistName||leadByGenre[0];
+  const [,place,macguffin]=leadByGenre;
+  const mechLabel=tropeList.includes('无限流')?'致命规则副本'
+   :tropeList.includes('系统流')?'神秘升级系统'
+   :tropeList.includes('规则怪谈')?'诡异生存守则'
+   :tropeList.includes('面板加点')?'属性熟练度面板'
+   :macguffin;
   return [
    {
-    id:'dir-1',tag:'强冲突 · 逆袭破局',
+    id:'dir-1',tag:`${tropeTag?tropeTag+' · ':''}强冲突逆袭`,
     title:`《${book}》· 绝境反击线`,
-    premise:`在${place}，身处底层的${hero}意外触碰到「${macguffin}」背后的秘密，被多方势力追杀；为了守住唯一在意的人，${hero}必须在步步杀机中借势反杀，揭开整座世界的隐秘真相。${suffix}`,
+    premise:`${povClause}${tropeClause}在${place}，${s?.archetype||'冷静果决'}的${hero}意外激活/触碰到「${mechLabel}」背后的秘密，被多方势力围猎；为了破局自保，${hero}必须在步步杀机中以小博大，揭开整座世界的隐秘规则。${suffix}`,
     protagonist:hero,location:place,
-    conflict:`表面上是生存危机，实则卷入高位势力的百年博弈，每一次出手都必须付出真实代价。`,
-    hook:`第一章结尾，${hero}刚以为脱身，却发现最信任的引路人袖口沾着追兵才有的印记。`
+    conflict:`表面上是生存与升级危机，实则卷入高位势力的长线博弈，每一次破局都伴随真实代价。`,
+    hook:`第一章结尾，${hero}刚借「${mechLabel}」赢下第一局，却收到一条来自更高维度的红色警告。`
    },
    {
-    id:'dir-2',tag:'高悬疑 · 信息差博弈',
-    title:`《${book}》· 迷局追凶线`,
-    premise:`围绕「${book}」的一桩离奇异变打破了${place}的平静。冷静克制的${hero}手握半条关于「${macguffin}」的残缺线索，必须在时限耗尽前识破盟友与对手的层层伪装，揪出幕后执棋者。${suffix}`,
+    id:'dir-2',tag:`${tropeTag?tropeTag+' · ':''}智斗信息差`,
+    title:`《${book}》· 迷局破规线`,
+    premise:`${povClause}${tropeClause}围绕「${book}」的一桩离奇异变打破了${place}的平静。${hero}手握关于「${mechLabel}」的唯一漏洞，必须在倒计时耗尽前利用规则与信息差反将各方势力一军，揪出幕后执棋者。${suffix}`,
     protagonist:hero,location:place,
-    conflict:`每个看似帮忙的人都在隐瞒关键信息，真相越接近，越动摇${hero}原本坚信的立场。`,
-    hook:`刚找到的关键证人留下一句反常嘱托后失踪，线索直指${hero}自己的过往。`
+    conflict:`每个看似帮忙的人都在隐瞒规则真相，线索越深入，越动摇${hero}原本坚信的阵营立场。`,
+    hook:`刚找到的关键证人留下一句违反常识的守则后失踪，矛头直指${hero}自身。`
    },
    {
-    id:'dir-3',tag:'强羁绊 · 双强成长线',
-    title:`《${book}》· 宿命同行线`,
-    premise:`因「${macguffin}」结下危险契约的${hero}与立场相反的宿敌被迫绑定同行。两人从${place}出发，在一次次生死危机与观念碰撞中彼此试探、互相托底，共同改写既定命运。${suffix}`,
+    id:'dir-3',tag:`${tropeTag?tropeTag+' · ':''}成长升级线`,
+    title:`《${book}》· 步步登顶线`,
+    premise:`${povClause}${tropeClause}因「${mechLabel}」被卷入宏大格局的${hero}从${place}底层起步，在一次次副本/险境与阵营较量中攒足底牌、收拢助力，以「${s?.romance||'无CP搞事业'}」的清晰主线一路杀穿旧秩序。${suffix}`,
     protagonist:hero,location:place,
-    conflict:`两人终极目标存在根本冲突，联手越深，未来摊牌时的情感与利益撕裂就越剧烈。`,
-    hook:`第一次携手破局后，宿敌暗中藏起了一枚本该交给${hero}的关键信物。`
+    conflict:`旧有既得利益者绝不容许变数成长，${hero}每升一阶都将面对成倍升级的反扑。`,
+    hook:`首战告捷之际，暗处一只从未露面的黑手悄然改写了下一阶段的入场规则。`
    }
   ];
  }
 
- function parseDirections(raw,title,genre='',hint=''){
-  const fallback=buildOfflineDirections(title,genre,hint);
+ function parseDirections(raw,title,genre='',hint='',spec=null){
+  const fallback=buildOfflineDirections(title,genre,hint,spec);
   const items=[];
   const structured=raw&&typeof raw==='object'?raw.structured:null;
   const rawList=Array.isArray(structured?.directions)?structured.directions:Array.isArray(raw?.directions)?raw.directions:null;
@@ -4449,7 +4669,7 @@ const MoyuStudioBookWizard=(()=>{
       tag:String(entry.tag||entry.style||entry.angle||`AI 推荐方向 ${idx+1}`).trim().slice(0,24),
       title:shortTitle,
       premise:premise.slice(0,600),
-      protagonist:String(entry.protagonist||entry.hero||entry.pov||heroMatch?.[1]||base.protagonist).trim().slice(0,40),
+      protagonist:String(spec?.protagonistName||entry.protagonist||entry.hero||entry.pov||heroMatch?.[1]||base.protagonist).trim().slice(0,40),
       location:String(entry.location||entry.setting||placeMatch?.[1]||base.location).trim().slice(0,40),
       conflict:(cost||base.conflict).slice(0,240),
       hook:(surprise||base.hook).slice(0,240)
@@ -4471,19 +4691,21 @@ const MoyuStudioBookWizard=(()=>{
   return items.slice(0,3);
  }
 
- function buildOfflineBlueprint({title,genre='',direction,counts={volumes:1,chapters_per_volume:10,scenes_per_chapter:2},volumeOffset=0}){
+ function buildOfflineBlueprint({title,genre='',direction,counts={volumes:1,chapters_per_volume:10,scenes_per_chapter:2},volumeOffset=0,spec=null}){
   const book=String(title||'未命名长篇').trim()||'未命名长篇';
-  const g=String(genre||'长篇小说').trim()||'长篇小说';
-  const dir=direction||buildOfflineDirections(book,g,'')[0];
+  const s=spec?normalizeSpec({...spec,genre:genre||spec.genre}):null;
+  const g=String(genre||s?.genre||'长篇小说').trim()||'长篇小说';
+  const dir=direction||buildOfflineDirections(book,g,'',s)[0];
   const volCount=Math.max(1,Math.min(10,Number(counts.volumes)||1));
   const chPerVol=Math.max(1,Math.min(30,Number(counts.chapters_per_volume)||10));
   const scPerCh=Math.max(1,Math.min(5,Number(counts.scenes_per_chapter)||2));
-  const hero=dir.protagonist||'主角';
+  const hero=s?.protagonistName||dir.protagonist||'主角';
+  const povText=s?formatPovLabel(hero,s.pov):hero;
   const place=dir.location||'核心舞台';
   const beatTemplates=[
-   ['风起初遇','打破平静，抛出核心危机与主角目标','危机露头，留下第一个不得不查的疑点'],
-   ['暗流试探','主角初次应对阻力并摸清对手底细','意外发现看似无关的人竟牵涉其中'],
-   ['初尝代价','执行第一次计划，得手同时付出意外代价','新敌人或新规矩骤然浮出水面'],
+   ['风起初遇','打破平静，抛出核心危机、流派机制与主角目标','危机露头，留下第一个不得不查的疑点'],
+   ['暗流试探','主角初次动用底牌应对阻力并摸清对手规则','意外发现看似无关的人竟牵涉其中'],
+   ['初尝代价','执行第一次破局计划，拿到首波爽点同时付出代价','新敌人或更高层规则骤然浮出水面'],
    ['线索交汇','旧线索与新变数交叉，揭开局部真相','背后真正的主导势力第一次露出轮廓'],
    ['局势反转','原本可靠的依仗突然失效，逼主角改弦更张','主角被迫做出一个无法回头的危险选择'],
    ['绝境反击','利用先前埋下的信息差与筹码主动反杀','赢下小局却引来更高层面的反扑'],
@@ -4508,14 +4730,14 @@ const MoyuStudioBookWizard=(()=>{
       title:si===0?`开场：${beat[0]}`:`转折：推进与留钩`,
       goal:si===0?beat[1]:beat[2],
       location:place,
-      pov:hero
+      pov:povText
      });
     }
     chapters.push({
      id:chId,
      title:`第 ${globalCh} 章 ${beat[0]}`,
      goal:beat[1],
-     pov:hero,
+     pov:povText,
      hook:beat[2],
      scenes
     });
@@ -4527,13 +4749,14 @@ const MoyuStudioBookWizard=(()=>{
     chapters
    });
   }
+  const initialMeta=s?buildPlanningInitial(book,dir.premise,s,counts):null;
   return {
    premise:dir.premise,
    genre:g,
-   audience:'中文长篇小说读者',
-   tone:`${g} · 节奏明快、悬念递进`,
-   contract:'人物动机合理不降智，伏笔前后呼应，每章结尾留下追读钩子。',
-   outline:`《${book}》主线：${dir.premise}\n核心冲突：${dir.conflict||''}\n开篇钩子：${dir.hook||''}`.trim(),
+   audience:initialMeta?.audience||'中文长篇小说读者',
+   tone:initialMeta?.tone||`${g} · 节奏明快、悬念递进`,
+   contract:initialMeta?.contract||'人物动机合理不降智，伏笔前后呼应，每章结尾留下追读钩子。',
+   outline:`《${book}》主线：${dir.premise}\n${s?`立项定位：${buildSpecSummaryLine(s)}\n`:''}核心冲突：${dir.conflict||''}\n开篇钩子：${dir.hook||''}`.trim(),
    volumes
   };
  }
@@ -4544,7 +4767,7 @@ const MoyuStudioBookWizard=(()=>{
   return text;
  }
 
- function extractStarterRecords(blueprint,existingRecords=[],direction=null){
+ function extractStarterRecords(blueprint,existingRecords=[],direction=null,spec=null){
   const existing=new Set((Array.isArray(existingRecords)?existingRecords:[]).map(r=>String(r?.name||'').trim().toLocaleLowerCase()));
   const people=new Map();
   const places=new Map();
@@ -4558,11 +4781,13 @@ const MoyuStudioBookWizard=(()=>{
    if(!name||existing.has(name.toLocaleLowerCase())||places.has(name)||places.size>=4)return;
    places.set(name,note);
   };
-  if(direction?.protagonist){
-   addPerson(direction.protagonist,`【身份阵营】核心主角\n【核心欲望】${String(direction.premise||'推进主线目标').slice(0,120)}\n---\n由 AI 开书向导自动建立，可在设定库随时细化。`);
+  const s=spec?normalizeSpec(spec):null;
+  const heroName=s?.protagonistName||direction?.protagonist;
+  if(heroName){
+   addPerson(heroName,`【身份阵营】核心主角${s?`（${s.archetype} · ${getPovMeta(s.pov).label}）`:''}\n【核心欲望】${String(direction?.premise||blueprint?.premise||'推进主线目标').slice(0,120)}${s?.goldenFinger?`\n【金手指/底牌】${s.goldenFinger.slice(0,120)}`:''}\n---\n由专业开书立项向导自动建立，可在设定库随时细化。`);
   }
   if(direction?.location){
-   addPlace(direction.location,`【地理位置】开篇核心舞台\n【视觉与氛围】${String(direction.conflict||'充满张力与暗流').slice(0,120)}\n---\n由 AI 开书向导自动建立。`);
+   addPlace(direction.location,`【地理位置】开篇核心舞台\n【视觉与氛围】${String(direction.conflict||'充满张力与暗流').slice(0,120)}\n---\n由专业开书立项向导自动建立。`);
   }
   (blueprint?.volumes||[]).forEach(vol=>{
    (vol?.chapters||[]).forEach(ch=>{
@@ -4576,6 +4801,10 @@ const MoyuStudioBookWizard=(()=>{
   const records=[];
   people.forEach((description,name)=>records.push({type:'人物',name,aliases:[],description}));
   places.forEach((description,name)=>records.push({type:'地点',name,aliases:[],description}));
+  if(s){
+   const specCard=buildSpecRecord(s.bookTitle||'',s,blueprint?.premise||direction?.premise||'');
+   if(!existing.has(specCard.name.toLocaleLowerCase()))records.push(specCard);
+  }
   return records;
  }
 
@@ -4609,8 +4838,8 @@ const MoyuStudioBookWizard=(()=>{
     secondaryLabel:'＋ AI 续规划下一卷',secondaryAction:'extendPlan'};
   }
   if(!chapter){
-   return {key:'no_chapter',badge:'待开书',progressText,summary:'点右侧向导，只填书名就能自动生成大纲、人物卡和全书章节。',
-    primaryLabel:'✨ 一键 AI 开书向导',primaryAction:'openWizard',primaryDisabled:false,
+   return {key:'no_chapter',badge:'待开书',progressText,summary:'点右侧专业立项向导，定好题材、流派、人称与篇幅即可一键生成大纲与章节。',
+    primaryLabel:'✨ 专业 AI 开书向导',primaryAction:'openWizard',primaryDisabled:false,
     secondaryLabel:'',secondaryAction:''};
   }
   const proseDraft=draft&&(!draft.task||['continue','polish'].includes(draft.task))&&!draft.failed&&!draft.error&&!['failed','canceled','unknown'].includes(draft.status)?draft:null;
@@ -4663,7 +4892,13 @@ const MoyuStudioBookWizard=(()=>{
    secondaryLabel:'＋ AI 续规划下一卷',secondaryAction:'extendPlan'};
  }
 
- return {GENRES,SCALES,buildOfflineDirections,parseDirections,buildOfflineBlueprint,extractStarterRecords,isDefaultPlaceholderChapter,isDefaultPlaceholderRecord,computeChapterStep};
+ return {
+  CHANNELS,GENRES,TROPES,POVS,TOTAL_SCALES,WORDS_PER_CHAPTER_OPTIONS,SCALES,ARCHETYPES,ROMANCES,PACINGS,
+  getPovMeta,getChannelMeta,normalizeSpec,loadBookSpec,saveBookSpec,formatBookScaleSummary,formatPovLabel,
+  suggestTitles,buildSpecSummaryLine,buildSpecDirective,buildDirectionPrompt,buildPlanningInitial,buildSpecRecord,
+  buildOfflineDirections,parseDirections,buildOfflineBlueprint,extractStarterRecords,
+  isDefaultPlaceholderChapter,isDefaultPlaceholderRecord,computeChapterStep
+ };
 })();
 globalThis.MoyuStudioBookWizard=MoyuStudioBookWizard;
 
@@ -4774,9 +5009,13 @@ if(typeof loadAIStatus==='function'){
  };
 }
 
-async function authorFinalizeWizardBook({blueprint,direction,workflowId=null,blueprintVersion=null,isExtend=false}){
+async function authorFinalizeWizardBook({blueprint,direction,spec=null,workflowId=null,blueprintVersion=null,isExtend=false}){
  const owner=requestedProject,branch=state.branch_id||'main';
  const headers={'X-Moyu-Project':owner,'X-Moyu-Branch':branch};
+ const cleanSpec=spec?MoyuStudioBookWizard.saveBookSpec(owner,{...spec,bookTitle:state.project?.title||''}):null;
+ if(cleanSpec&&typeof MoyuStudioTypesetter!=='undefined'){
+  MoyuStudioTypesetter.savePrefs({chapterGoal:cleanSpec.wordsPerChapter});
+ }
  let latestVersion=blueprintVersion;
  let appliedBlueprint=blueprint;
  if(workflowId){
@@ -4799,7 +5038,7 @@ async function authorFinalizeWizardBook({blueprint,direction,workflowId=null,blu
  }
  const beforeChapterIds=new Set(state.chapters.map(c=>c.id));
  await durableOperation('/api/blueprint/materialize','POST',{expected_version:latestVersion});
- const newRecords=MoyuStudioBookWizard.extractStarterRecords(appliedBlueprint,state.records,direction);
+ const newRecords=MoyuStudioBookWizard.extractStarterRecords(appliedBlueprint,state.records,direction,cleanSpec?{...cleanSpec,bookTitle:state.project?.title||''}:null);
  let createdRecords=0;
  for(const rec of newRecords){
   try{
@@ -4828,19 +5067,28 @@ async function authorFinalizeWizardBook({blueprint,direction,workflowId=null,blu
   :(state.chapters.find(c=>c.status!=='完成')||state.chapters[0]);
  if(targetChapter){activeChapter=targetChapter.id;storage.set(cacheKey(':active'),activeChapter)}
  aiDraft=null;storyLoaded=false;view='editor';render();
- toast(`《${state.project.title}》准备就绪！已建立 ${state.chapters.length} 章${createdRecords?`与 ${createdRecords} 张设定卡`:''}，点上方主按钮即可开写`);
+ toast(`《${state.project.title}》立项完成！已建立 ${state.chapters.length} 章${createdRecords?`与 ${createdRecords} 张设定/规则卡`:''}，全书叙事人称与流派铁律已自动生效`);
 }
 
 function authorOpenBookWizard({mode='new'}={}){
  const isExtend=mode==='extend';
  const currentTitle=state.project?.title&&state.project.title!=='未命名长篇'?state.project.title:'';
+ const savedSpec=MoyuStudioBookWizard.loadBookSpec(requestedProject);
  const wrap=document.createElement('div');wrap.className='modal-backdrop';
  let step='title'; // 'title' | 'directions' | 'planning' | 'offline_preview'
  let title=currentTitle;
- let genre=state.project?.genre||'玄幻修仙';
- let scaleId='standard';
- let hint=isExtend?(state.project?.summary||''):'';
+ let spec=MoyuStudioBookWizard.normalizeSpec({
+  ...(savedSpec||{}),
+  genre:savedSpec?.genre||state.project?.genre||'玄幻修仙',
+  totalScaleId:savedSpec?.totalScaleId||'standard_long',
+  totalChapters:savedSpec?.totalChapters||300,
+  totalVolumes:savedSpec?.totalVolumes||6,
+  wordsPerChapter:savedSpec?.wordsPerChapter||3000,
+  scaleId:savedSpec?.scaleId||'standard',
+  hint:isExtend?(state.project?.summary||savedSpec?.hint||''):(savedSpec?.hint||'')
+ });
  let targetMode=isExtend?'current':(isFreshProject()?'current':'new');
+ let showTitleIdeas=false;
  let directions=[];
  let selectedDirIdx=0;
  let editedPremise='';
@@ -4852,19 +5100,20 @@ function authorOpenBookWizard({mode='new'}={}){
  let pollTimer=null;
  const alive=()=>wrap.isConnected;
  const closeWizard=()=>{clearTimeout(pollTimer);wrap.remove()};
+ const currentSpec=()=>MoyuStudioBookWizard.normalizeSpec({...spec,bookTitle:title});
 
- async function fetchDirectionsFromAI(bookTitle,bookGenre,bookHint){
+ async function fetchDirectionsFromAI(bookTitle,activeSpec){
   if(backendOnline&&!authorAIModelConfigured()&&typeof loadAIStatus==='function'){
    try{await loadAIStatus()}catch{}
   }
   const c=chapter()||state.chapters[0];
-  if(!c||!backendOnline||!authorAIModelConfigured())return {list:MoyuStudioBookWizard.buildOfflineDirections(bookTitle,bookGenre,bookHint),source:'offline'};
+  if(!c||!backendOnline||!authorAIModelConfigured())return {list:MoyuStudioBookWizard.buildOfflineDirections(bookTitle,activeSpec.genre,activeSpec.hint,activeSpec),source:'offline'};
   if(!await syncBackend())throw new Error('请先处理当前草稿保存提示后再试');
   const fresh=chapter(c.id)||state.chapters[0];
   const source={project_id:requestedProject,branch_id:state.branch_id||'main',chapter_id:fresh.id,
    source_revision_id:fresh.revision_id,source_body_hash:await sha256(fresh.body||''),
    range:{start:0,end:0,quote:''},mode:'structure'};
-  const instruction=`作者想写一部名为《${bookTitle}》的${bookGenre||'中文长篇'}小说${bookHint?`，补充想法：${bookHint}`:''}。请返回严格符合 JSON 契约的 directions 数组（3 个截然不同的故事核心方向），每项必须包含 name（格式「方向名：含主角姓名、核心舞台与一句话设定」）、cost（核心冲突与必须付出的代价）、surprise（出人意料的反转与开篇钩子）、foreshadowing（关键伏笔线索）。`;
+  const instruction=MoyuStudioBookWizard.buildDirectionPrompt(bookTitle,activeSpec);
   const queued=await durableOperation('/api/ai/queue','POST',{
    task:'brainstorm',chapter_id:fresh.id,instruction,source,
    material_controls:{},retrieval_profile:retrievalProfile(),reference_selections:[],
@@ -4878,7 +5127,7 @@ function authorOpenBookWizard({mode='new'}={}){
     const data=await authorJSON('/api/ai/queue');
     const job=(data.jobs||[]).find(item=>item.id===jobId);
     if(job){
-     if(job.status==='success')return {list:MoyuStudioBookWizard.parseDirections(job.result,bookTitle,bookGenre,bookHint),source:'ai'};
+     if(job.status==='success')return {list:MoyuStudioBookWizard.parseDirections(job.result,bookTitle,activeSpec.genre,activeSpec.hint,activeSpec),source:'ai'};
      if(['failed','canceled','unknown'].includes(job.status))throw new Error(job.error||'AI 构思方向未能完成，可重试或改用离线方向');
     }
     await new Promise(resolve=>{pollTimer=setTimeout(resolve,850)});
@@ -4905,36 +5154,65 @@ function authorOpenBookWizard({mode='new'}={}){
   }
  }
 
+ async function saveSpecOnly(){
+  const activeSpec=currentSpec();
+  if(title.trim())state.project.title=title.trim();
+  state.project.genre=activeSpec.genre;
+  state.project.goal=activeSpec.totalWords;
+  MoyuStudioBookWizard.saveBookSpec(requestedProject,{...activeSpec,bookTitle:state.project.title});
+  if(typeof MoyuStudioTypesetter!=='undefined')MoyuStudioTypesetter.savePrefs({chapterGoal:activeSpec.wordsPerChapter});
+  save();
+  if(backendOnline){
+   try{
+    await syncBackend();
+    const specCard=MoyuStudioBookWizard.buildSpecRecord(state.project.title,activeSpec,state.project.summary||'');
+    const existed=state.records.find(r=>r.name===specCard.name||(r.aliases||[]).includes('开书立项'));
+    if(!existed){
+     await durableOperation('/api/records','POST',{
+      type:specCard.type,name:specCard.name,aliases:specCard.aliases,description:specCard.description,
+      knowledge_scope:{known_by:[],private:false,epistemic_mode:'world_truth',available_from:'',valid_start:'',valid_end:''},
+      known_by:[],private:false,epistemic_mode:'world_truth',available_from:'',valid_start:'',valid_end:''
+     });
+    }
+   }catch{}
+  }
+  closeWizard();render();
+  toast(`立项设定已保存：${activeSpec.povLabel} · ${activeSpec.genre}${activeSpec.tropes.length?`（${activeSpec.tropes.join('+')}）`:''}，后续 AI 写作将自动遵循`);
+ }
+
  async function startPlanningFlow(useOffline=false){
+  const activeSpec=currentSpec();
   const dir=directions[selectedDirIdx]||directions[0];
-  const scale=MoyuStudioBookWizard.SCALES.find(s=>s.id===scaleId)||MoyuStudioBookWizard.SCALES[1];
+  const scale=MoyuStudioBookWizard.SCALES.find(s=>s.id===activeSpec.scaleId)||MoyuStudioBookWizard.SCALES[1];
   const premise=(editedPremise||dir?.premise||'').trim();
   if(!premise){errorText='请先选择或填写一个故事方向';renderWizard();return}
   errorText='';busyText='正在准备作品并建立全书规划…';renderWizard();
   try{
    if(!backendOnline)throw new Error('本机服务未连接，请恢复连接后再开书');
-   const goalWords=scale.volumes*scale.chapters_per_volume*3000;
+   const goalWords=activeSpec.totalWords;
    if(targetMode==='new'&&!isExtend){
     let created=null;
-    await durableOperation('/api/projects','POST',{title,summary:premise,genre,goal:goalWords},null,data=>{
+    await durableOperation('/api/projects','POST',{title,summary:premise,genre:activeSpec.genre,goal:goalWords},null,data=>{
      created=authorRememberProject(data.project||data.state?.project);
     });
     if(!created)throw new Error('新作品创建失败');
     await authorSwitchProject(created.id);
    }else{
-    state.project.title=title;state.project.genre=genre;state.project.summary=premise;
-    state.project.goal=Math.max(Number(state.project.goal||0),goalWords);
+    state.project.title=title;state.project.genre=activeSpec.genre;state.project.summary=premise;
+    state.project.goal=goalWords;
     state.project.book_status='writing';
     save();
     if(!await syncBackend())throw new Error('当前作品保存未完成，请先处理保存提示');
    }
+   MoyuStudioBookWizard.saveBookSpec(requestedProject,{...activeSpec,bookTitle:title});
+   if(typeof MoyuStudioTypesetter!=='undefined')MoyuStudioTypesetter.savePrefs({chapterGoal:activeSpec.wordsPerChapter});
    if(!alive())return;
    const counts={volumes:scale.volumes,chapters_per_volume:scale.chapters_per_volume,scenes_per_chapter:scale.scenes_per_chapter};
    if(backendOnline&&!authorAIModelConfigured()&&typeof loadAIStatus==='function'){try{await loadAIStatus()}catch{}}
    if(useOffline||!authorAIModelConfigured()){
     const currentBp=await authorJSON('/api/blueprint').catch(()=>({blueprint:{volumes:[]}}));
     const volOffset=isExtend?(currentBp.blueprint?.volumes?.length||0):0;
-    offlineBlueprint=MoyuStudioBookWizard.buildOfflineBlueprint({title,genre,direction:{...dir,premise},counts,volumeOffset:volOffset});
+    offlineBlueprint=MoyuStudioBookWizard.buildOfflineBlueprint({title,genre:activeSpec.genre,direction:{...dir,premise},counts,volumeOffset:volOffset,spec:activeSpec});
     busyText='';step='offline_preview';renderWizard();
     return;
    }
@@ -4942,9 +5220,10 @@ function authorOpenBookWizard({mode='new'}={}){
    for(const active of (existingList.workflows||[]).filter(row=>row.status==='active')){
     await authorJSON(`/api/planning-workflows/${encodeURIComponent(active.id)}/cancel`,{method:'POST',body:JSON.stringify({})}).catch(()=>{});
    }
+   const initialPayload=MoyuStudioBookWizard.buildPlanningInitial(title,premise,activeSpec,counts);
    const createdWf=await authorJSON('/api/planning-workflows',{
     method:'POST',
-    body:JSON.stringify({initial:{premise,genre,audience:'中文长篇小说读者',tone:`${genre||'长篇'} · 节奏明快、悬念递进`,contract:'人物动机合理，伏笔前后照应，每章结尾留钩子。',counts}})
+    body:JSON.stringify({initial:initialPayload})
    });
    workflow=createdWf;step='planning';
    busyText='AI 正在生成第 1 阶段：故事总纲…';renderWizard();
@@ -4958,43 +5237,122 @@ function authorOpenBookWizard({mode='new'}={}){
   }
  }
 
+ function syncInputsFromDom(){
+  const titleEl=wrap.querySelector('#wizBookTitle');
+  if(titleEl)title=titleEl.value;
+  const customGenreEl=wrap.querySelector('#wizCustomGenre');
+  if(customGenreEl&&customGenreEl.value.trim())spec.genre=customGenreEl.value.trim().slice(0,40);
+  const gfEl=wrap.querySelector('#wizGoldenFinger');
+  if(gfEl)spec.goldenFinger=gfEl.value;
+  const chEl=wrap.querySelector('#wizTotalChapters');
+  if(chEl&&Number(chEl.value)>=3)spec.totalChapters=Math.max(3,Math.min(5000,Math.round(Number(chEl.value))));
+  const volEl=wrap.querySelector('#wizTotalVolumes');
+  if(volEl&&Number(volEl.value)>=1)spec.totalVolumes=Math.max(1,Math.min(60,Math.round(Number(volEl.value))));
+  const heroEl=wrap.querySelector('#wizProtagonist');
+  if(heroEl)spec.protagonistName=heroEl.value;
+  const hintEl=wrap.querySelector('#wizHint');
+  if(hintEl)spec.hint=hintEl.value;
+ }
+
  function renderWizard(){
   const configured=authorAIModelConfigured();
-  const stepOrder=[['title','1. 写书名定规模'],['directions','2. 三选一方向'],['planning','3. 四步大纲建章']];
+  const s=currentSpec();
+  const stepOrder=[['title','1. 立项设定与规模'],['directions','2. 三选一故事方向'],['planning','3. 四步大纲建章']];
   const activeStepIdx=step==='title'?0:step==='directions'?1:2;
   const stepperHtml=`<ol class="studio-wiz-stepper">${stepOrder.map(([,label],idx)=>`<li class="${idx<activeStepIdx?'is-done':idx===activeStepIdx?'is-active':''}">${esc(label)}</li>`).join('')}</ol>`;
   let bodyHtml='';
   let actionsHtml='';
   if(step==='title'){
-   bodyHtml=`${!configured?`<div class="studio-wiz-notice"><div><strong>尚未连接 AI 模型</strong><p>连接模型后可由真实大模型构思方向、生成大纲并逐章写出 3,000 字长章；现在也可以先用「离线快速骨架」体验整套一键开书流程。</p></div><button type="button" class="ghost-btn" data-wiz-open-settings>去配置模型</button></div>`:''}
-   <label class="studio-wiz-field"><span>第一步：只需输入你的书名</span><input id="wizBookTitle" maxlength="100" value="${esc(title)}" placeholder="例如：雾海诡船 / 凡人问道录 / 长安十二案" required></label>
-   ${!isExtend&&!isFreshProject()?`<div class="studio-wiz-target"><label><input type="radio" name="wizTarget" value="new" ${targetMode==='new'?'checked':''}> 新建一本独立新书（不影响当前作品）</label><label><input type="radio" name="wizTarget" value="current" ${targetMode==='current'?'checked':''}> 直接在当前作品《${esc(state.project.title)}》上生成</label></div>`:''}
-   <div class="studio-wiz-group"><span class="studio-wiz-label">点选题材风格</span><div class="studio-wiz-pills">${MoyuStudioBookWizard.GENRES.map(g=>`<button type="button" class="studio-tpl-pill" data-wiz-genre="${esc(g)}" aria-pressed="${genre===g}">${esc(g)}</button>`).join('')}</div></div>
-   <div class="studio-wiz-group"><span class="studio-wiz-label">点选开书规模（写完后随时可续写下一卷）</span><div class="studio-wiz-scales">${MoyuStudioBookWizard.SCALES.map(s=>`<button type="button" class="studio-wiz-scale" data-wiz-scale="${esc(s.id)}" aria-pressed="${scaleId===s.id}"><strong>${esc(s.label)}</strong><small>${esc(s.desc)}</small></button>`).join('')}</div></div>
-   <label class="studio-wiz-field"><span>补充灵感（可选，不填也没关系）</span><input id="wizHint" maxlength="300" value="${esc(hint)}" placeholder="例如：主角表面是船夫、其实能听见海底回声…"></label>
+   const titleIdeas=showTitleIdeas?MoyuStudioBookWizard.suggestTitles(s.genre,s.tropes):[];
+   const isCustomGenre=!MoyuStudioBookWizard.GENRES.includes(s.genre);
+   const openingScale=MoyuStudioBookWizard.SCALES.find(item=>item.id===s.scaleId)||MoyuStudioBookWizard.SCALES[1];
+   bodyHtml=`${!configured?`<div class="studio-wiz-notice"><div><strong>尚未连接 AI 模型（当前可先离线完整体验立项流程）</strong><p>连接模型后，你的题材、无限流/系统流玩法、第一/第三人称与全书章节规划都会直喂给大模型生成大纲并逐章续写。</p></div><button type="button" class="ghost-btn" data-wiz-open-settings>去配置模型</button></div>`:''}
+
+   <section class="studio-wiz-section">
+    <div class="studio-wiz-sec-head"><h4>📖 1. 书名与频道定位</h4><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-title-ideas>🎲 ${showTitleIdeas?'换一批书名灵感':'随机书名灵感'}</button></div>
+    <div class="studio-wiz-field"><input id="wizBookTitle" maxlength="100" value="${esc(title)}" placeholder="输入你的书名（例如：雾海诡船 / 无限回廊：我能看见隐藏规则 / 从凡人面板开始长生）" required></div>
+    ${showTitleIdeas?`<div class="studio-wiz-title-chips">${titleIdeas.map(item=>`<button type="button" class="studio-tpl-pill" data-wiz-pick-title="${esc(item)}">《${esc(item)}》</button>`).join('')}</div>`:''}
+    ${!isExtend&&!isFreshProject()?`<div class="studio-wiz-target"><label><input type="radio" name="wizTarget" value="new" ${targetMode==='new'?'checked':''}> 新建一本独立新书（不影响当前作品）</label><label><input type="radio" name="wizTarget" value="current" ${targetMode==='current'?'checked':''}> 直接在当前作品《${esc(state.project.title)}》上立项</label></div>`:''}
+    <div class="studio-wiz-group"><span class="studio-wiz-label">目标频道与读者定位</span><div class="studio-wiz-pills">${MoyuStudioBookWizard.CHANNELS.map(ch=>`<button type="button" class="studio-tpl-pill" data-wiz-channel="${esc(ch.id)}" aria-pressed="${s.channel===ch.id}" title="${esc(ch.desc)}">${esc(ch.label)}</button>`).join('')}</div></div>
+   </section>
+
+   <section class="studio-wiz-section">
+    <div class="studio-wiz-sec-head"><h4>🏷️ 2. 小说题材大类 & 核心流派玩法</h4><span class="studio-wiz-count">流派可多选（已选 ${s.tropes.length}/4）</span></div>
+    <div class="studio-wiz-group">
+     <span class="studio-wiz-label">题材大类（点选或手填自定义）</span>
+     <div class="studio-wiz-pills">${MoyuStudioBookWizard.GENRES.map(g=>`<button type="button" class="studio-tpl-pill" data-wiz-genre="${esc(g)}" aria-pressed="${s.genre===g}">${esc(g)}</button>`).join('')}</div>
+     <input id="wizCustomGenre" class="studio-wiz-compact-input" maxlength="40" value="${isCustomGenre?esc(s.genre):''}" placeholder="没找到你的细分类型？可直接在这里自定义（如：民国志怪 / 赛博仙侠 / 群像体育）">
+    </div>
+    <div class="studio-wiz-group">
+     <span class="studio-wiz-label">核心流派 / 卖点标签（例如：无限流 + 规则怪谈、系统流 + 苟道长生、无系统传统）</span>
+     <div class="studio-wiz-pills">${MoyuStudioBookWizard.TROPES.map(t=>`<button type="button" class="studio-tpl-pill" data-wiz-trope="${esc(t)}" aria-pressed="${s.tropes.includes(t)}">${esc(t)}</button>`).join('')}</div>
+    </div>
+    <label class="studio-wiz-field"><span>核心金手指 / 外挂 / 副本机制（可选，不填则由 AI 为你设计 3 套）</span><input id="wizGoldenFinger" maxlength="220" value="${esc(s.goldenFinger)}" placeholder="例如：每七天强制拉入规则怪谈副本，通关可抽取并合成隐藏词条；或：死后回档 24 小时但保留记忆"></label>
+   </section>
+
+   <section class="studio-wiz-section">
+    <div class="studio-wiz-sec-head"><h4>👁️ 3. 叙事人称与视角（硬性写入全书铁律）</h4><span class="studio-wiz-count">当前：${esc(s.povLabel)}</span></div>
+    <div class="studio-wiz-pov-grid">${MoyuStudioBookWizard.POVS.map(p=>`<button type="button" class="studio-wiz-pov-card" data-wiz-pov="${esc(p.id)}" aria-pressed="${s.pov===p.id}">
+     <div class="studio-wiz-pov-top"><strong>${esc(p.label)}</strong><span>${esc(p.badge)}</span></div>
+     <small>${esc(p.desc)}</small>
+    </button>`).join('')}</div>
+   </section>
+
+   <section class="studio-wiz-section">
+    <div class="studio-wiz-sec-head"><h4>📏 4. 全书预计章节篇幅 & 首批开局细纲</h4></div>
+    <div class="studio-wiz-group">
+     <span class="studio-wiz-label">全书预计总篇幅（点选预设，下方数字可任意微调）</span>
+     <div class="studio-wiz-total-grid">${MoyuStudioBookWizard.TOTAL_SCALES.map(ts=>`<button type="button" class="studio-wiz-scale" data-wiz-total-scale="${esc(ts.id)}" aria-pressed="${s.totalScaleId===ts.id}"><strong>${esc(ts.label)}</strong><small>${esc(ts.desc)}</small></button>`).join('')}</div>
+    </div>
+    <div class="studio-wiz-custom-scale">
+     <label><span>预计全书总章数</span><input id="wizTotalChapters" type="number" min="3" max="5000" step="10" value="${s.totalChapters}"></label>
+     <label><span>预计总卷数</span><input id="wizTotalVolumes" type="number" min="1" max="60" step="1" value="${s.totalVolumes}"></label>
+     <div class="studio-wiz-wpc-box"><span>单章目标字数</span><div class="studio-wiz-pills">${MoyuStudioBookWizard.WORDS_PER_CHAPTER_OPTIONS.map(w=>`<button type="button" class="studio-tpl-pill" data-wiz-wpc="${w}" aria-pressed="${s.wordsPerChapter===w}">${w.toLocaleString()} 字</button>`).join('')}</div></div>
+    </div>
+    <div class="studio-wiz-summary-banner" id="wizScaleSummary">📊 全书目标：<strong>${esc(MoyuStudioBookWizard.formatBookScaleSummary(s))}</strong> · 本次先精细落地 <strong>${openingScale.volumes*openingScale.chapters_per_volume} 章</strong>开局细纲</div>
+    <div class="studio-wiz-group">
+     <span class="studio-wiz-label">本次先落地的开局细纲批次（先建好开局扎实开写，后续写完随时点「续规划下一卷」）</span>
+     <div class="studio-wiz-scales">${MoyuStudioBookWizard.SCALES.map(sc=>`<button type="button" class="studio-wiz-scale" data-wiz-scale="${esc(sc.id)}" aria-pressed="${s.scaleId===sc.id}"><strong>${esc(sc.label)}</strong><small>${esc(sc.desc)}</small></button>`).join('')}</div>
+    </div>
+   </section>
+
+   <section class="studio-wiz-section">
+    <div class="studio-wiz-sec-head"><h4>🎭 5. 主角人设、感情线与开篇节奏</h4></div>
+    <div class="studio-wiz-two-col">
+     <label class="studio-wiz-field"><span>主角姓名（可选，留空由 AI 起名）</span><input id="wizProtagonist" maxlength="24" value="${esc(s.protagonistName)}" placeholder="例如：林尘 / 沈听澜 / 陆沉"></label>
+     <label class="studio-wiz-field"><span>补充脑洞 / 开篇场景想法（可选）</span><input id="wizHint" maxlength="400" value="${esc(s.hint)}" placeholder="例如：开局在末班地铁收到匿名规则短信…"></label>
+    </div>
+    <div class="studio-wiz-group"><span class="studio-wiz-label">主角性格底色</span><div class="studio-wiz-pills">${MoyuStudioBookWizard.ARCHETYPES.map(a=>`<button type="button" class="studio-tpl-pill" data-wiz-archetype="${esc(a)}" aria-pressed="${s.archetype===a}">${esc(a)}</button>`).join('')}</div></div>
+    <div class="studio-wiz-group"><span class="studio-wiz-label">感情线设定</span><div class="studio-wiz-pills">${MoyuStudioBookWizard.ROMANCES.map(r=>`<button type="button" class="studio-tpl-pill" data-wiz-romance="${esc(r)}" aria-pressed="${s.romance===r}">${esc(r)}</button>`).join('')}</div></div>
+    <div class="studio-wiz-group"><span class="studio-wiz-label">开篇节奏与基调</span><div class="studio-wiz-pills">${MoyuStudioBookWizard.PACINGS.map(pc=>`<button type="button" class="studio-tpl-pill" data-wiz-pacing="${esc(pc)}" aria-pressed="${s.pacing===pc}">${esc(pc)}</button>`).join('')}</div></div>
+   </section>
    ${busyText?`<p class="studio-wiz-status" role="status">${esc(busyText)}</p>`:''}
    ${errorText?`<p class="form-error" role="alert">${esc(errorText)}</p>`:''}`;
-   actionsHtml=`<button type="button" class="ghost-btn" data-wiz-close>取消</button><button type="button" class="primary-btn" data-wiz-gen-directions ${busyText?'disabled':''}>${configured?'✦ AI 生成 3 个故事方向':'✦ 生成 3 个开书方向（离线体验）'}</button>`;
+   actionsHtml=`<button type="button" class="ghost-btn" data-wiz-close>取消</button>
+    ${!isFreshProject()?`<button type="button" class="ghost-btn" data-wiz-save-spec-only ${busyText?'disabled':''}>💾 仅保存立项设定</button>`:''}
+    <button type="button" class="primary-btn" data-wiz-gen-directions ${busyText?'disabled':''}>${configured?'✦ 按立项生成 3 个故事方向':'✦ 按立项生成 3 个开书方向（离线体验）'}</button>`;
   }else if(step==='directions'){
    const dirCards=directions.map((d,i)=>`<button type="button" class="studio-wiz-dir-card" data-wiz-pick="${i}" aria-pressed="${selectedDirIdx===i}">
     <div class="studio-wiz-dir-head"><strong>${esc(d.title)}</strong><span class="record-tag">${esc(d.tag)}</span></div>
     <p>${esc(d.premise)}</p>
-    <small>主角：${esc(d.protagonist||'主角')} · 舞台：${esc(d.location||'主场景')}</small>
+    <small>主角：${esc(d.protagonist||'主角')} · 视角：${esc(s.povLabel)} · 舞台：${esc(d.location||'主场景')}</small>
    </button>`).join('');
-   bodyHtml=`<p class="modal-help">${directionSource==='ai'?'以下是 AI 根据书名构思的 3 个方向，点选最合胃口的一张即可进入下一步：':'当前未连模型，先展示 3 个本地构思模板供体验（配好模型后会由真实大模型生成）：'}</p>
+   bodyHtml=`<div class="studio-wiz-summary-banner">📋 当前立项：<strong>${esc(MoyuStudioBookWizard.buildSpecSummaryLine(s))}</strong></div>
+   <p class="modal-help">${directionSource==='ai'?'以下是 AI 严格依据你的题材、流派、叙事人称与篇幅构思的 3 个方向，点选一张即可生成大纲：':'当前未连模型，先展示 3 个已融入你立项参数的本地构思模板供体验（配好模型后由真实大模型生成）：'}</p>
    <div class="studio-wiz-dir-list">${dirCards}</div>
-   <label class="studio-wiz-field"><span>已选故事核心（可微调，也可直接点下一步）</span><textarea id="wizSelectedPremise" rows="2">${esc(editedPremise)}</textarea></label>
+   <label class="studio-wiz-field"><span>已选故事核心（可微调，也可直接点下一步）</span><textarea id="wizSelectedPremise" rows="3">${esc(editedPremise)}</textarea></label>
    ${busyText?`<p class="studio-wiz-status" role="status">${esc(busyText)}</p>`:''}
    ${errorText?`<p class="form-error" role="alert">${esc(errorText)}</p>`:''}`;
-   actionsHtml=`<button type="button" class="ghost-btn" data-wiz-back-title ${busyText?'disabled':''}>← 改书名</button>
-    <button type="button" class="ghost-btn" data-wiz-regen ${busyText?'disabled':''}>↻ 换一批</button>
-    <button type="button" class="primary-btn" data-wiz-start-plan ${busyText?'disabled':''}>${configured?'→ 选定方向，AI 生成全书大纲':'→ 选定方向，生成开书骨架'}</button>`;
+   actionsHtml=`<button type="button" class="ghost-btn" data-wiz-back-title ${busyText?'disabled':''}>← 修改立项设定</button>
+    <button type="button" class="ghost-btn" data-wiz-regen ${busyText?'disabled':''}>↻ 换一批方向</button>
+    <button type="button" class="primary-btn" data-wiz-start-plan ${busyText?'disabled':''}>${configured?'→ 选定方向，AI 生成大纲':'→ 选定方向，生成开书骨架'}</button>`;
   }else if(step==='offline_preview'){
    const bp=offlineBlueprint;
    const totalCh=(bp?.volumes||[]).reduce((n,v)=>n+(v.chapters?.length||0),0);
-   const starterCards=MoyuStudioBookWizard.extractStarterRecords(bp,state.records,directions[selectedDirIdx]);
-   bodyHtml=`<p class="modal-help">已为《${esc(title)}》生成 <strong>${bp?.volumes?.length||1} 卷 · ${totalCh} 章</strong> 开书骨架，并将自动创建 <strong>${starterCards.length} 张</strong>人物与地点设定卡（同步清理默认占位假章）。</p>
-   <div class="studio-wiz-preview">${(bp?.volumes||[]).map(v=>`<div class="studio-wiz-preview-vol"><h4>${esc(v.title)}</h4><p>${esc(v.summary)}</p><ol>${(v.chapters||[]).map(c=>`<li><strong>${esc(c.title)}</strong> — ${esc(c.goal)}</li>`).join('')}</ol></div>`).join('')}</div>
+   const starterCards=MoyuStudioBookWizard.extractStarterRecords(bp,state.records,directions[selectedDirIdx],{...s,bookTitle:title});
+   bodyHtml=`<div class="studio-wiz-summary-banner">📋 立项生效：<strong>${esc(MoyuStudioBookWizard.buildSpecSummaryLine(s))}</strong></div>
+   <p class="modal-help">已为《${esc(title)}》生成开局 <strong>${bp?.volumes?.length||1} 卷 · ${totalCh} 章</strong>细纲骨架，并将自动创建 <strong>${starterCards.length} 张</strong>人物、地点与全书叙事铁律设定卡（同步写入目标总字数并清理占位假章）。</p>
+   <div class="studio-wiz-preview">${(bp?.volumes||[]).map(v=>`<div class="studio-wiz-preview-vol"><h4>${esc(v.title)}</h4><p>${esc(v.summary)}</p><ol>${(v.chapters||[]).map(c=>`<li><strong>${esc(c.title)}</strong>（${esc(c.pov||'主角')}）— ${esc(c.goal)}</li>`).join('')}</ol></div>`).join('')}</div>
    ${busyText?`<p class="studio-wiz-status" role="status">${esc(busyText)}</p>`:''}
    ${errorText?`<p class="form-error" role="alert">${esc(errorText)}</p>`:''}`;
    actionsHtml=`<button type="button" class="ghost-btn" data-wiz-back-dir ${busyText?'disabled':''}>← 返回重选方向</button>
@@ -5009,18 +5367,19 @@ function authorOpenBookWizard({mode='new'}={}){
    const previewHtml=workflow.status==='completed'
     ?authorPlanningStages.map(([st,lb])=>`<h4>${lb}</h4>${authorPlanningPreview(st,workflow.blueprint,workflow.blueprint)}`).join('')
     :(attempt?.candidate?authorPlanningPreview(workflow.stage,attempt.candidate,workflow.blueprint):'<div class="empty">正在等待 AI 生成本阶段大纲…</div>');
-   bodyHtml=`<ol class="planning-steps">${authorPlanningStages.map(([key,label],index)=>`<li class="${index<workflow.stage_index?'confirmed':key===workflow.stage&&workflow.status!=='completed'?'current':''}">${index+1}. ${label}</li>`).join('')}</ol>
+   bodyHtml=`<div class="studio-wiz-summary-banner">📋 当前立项：<strong>${esc(MoyuStudioBookWizard.buildSpecSummaryLine(s))}</strong></div>
+   <ol class="planning-steps">${authorPlanningStages.map(([key,label],index)=>`<li class="${index<workflow.stage_index?'confirmed':key===workflow.stage&&workflow.status!=='completed'?'current':''}">${index+1}. ${label}</li>`).join('')}</ol>
    <div class="studio-wiz-preview">${previewHtml}</div>
    ${busyText||running?`<p class="studio-wiz-status" role="status">${esc(busyText||`AI 正在生成「${stageMeta[1]}」，请稍候…`)}</p>`:''}
    ${attempt?.error?`<p class="form-error" role="alert">${esc(attempt.error)}</p>`:''}
    ${errorText?`<p class="form-error" role="alert">${esc(errorText)}</p>`:''}`;
    actionsHtml=`<button type="button" class="ghost-btn" data-wiz-close>后台保留，稍后继续</button>
     ${failed?`<button type="button" class="ghost-btn" data-wiz-retry-stage ${busyText?'disabled':''}>↻ 重试本阶段</button>`:''}
-    ${ready?`<button type="button" class="primary-btn" data-wiz-confirm-stage ${busyText?'disabled':''}>${nextStageMeta?`✓ 确认${stageMeta[1]}，生成${nextStageMeta[1]}`:'🚀 确认场景，自动建章并建人物卡'}</button>`:''}
+    ${ready?`<button type="button" class="primary-btn" data-wiz-confirm-stage ${busyText?'disabled':''}>${nextStageMeta?`✓ 确认${stageMeta[1]}，生成${nextStageMeta[1]}`:'🚀 确认场景，自动建章并写入立项规则卡'}</button>`:''}
     ${workflow.status==='completed'?`<button type="button" class="primary-btn" data-wiz-apply-ai ${busyText?'disabled':''}>🚀 采用规划，自动建章并进入第 1 章</button>`:''}`;
   }
   wrap.innerHTML=`<div class="modal studio-wiz-modal">
-   <div class="studio-wiz-head"><div><h3>${isExtend?'✨ AI 续规划下一卷':'✨ 一键 AI 开书向导'}</h3><p class="modal-help">只写书名，后面一路点点点完成大纲、建章、建设定卡并直接开写。</p></div><button type="button" class="icon-btn" data-wiz-close aria-label="关闭向导">×</button></div>
+   <div class="studio-wiz-head"><div><h3>${isExtend?'✨ AI 续规划下一卷':'✨ 专业长篇开书立项向导'}</h3><p class="modal-help">先定题材、无限流/系统流玩法、第一/第三人称与全书章节体量，再一键生成大纲、自动建章并锁入后续写作铁律。</p></div><button type="button" class="icon-btn" data-wiz-close aria-label="关闭向导">×</button></div>
    ${stepperHtml}<div class="studio-wiz-body">${bodyHtml}</div><div class="modal-actions">${actionsHtml}</div></div>`;
 
   wrap.querySelectorAll('[data-wiz-close]').forEach(btn=>btn.onclick=closeWizard);
@@ -5029,17 +5388,65 @@ function authorOpenBookWizard({mode='new'}={}){
   wrap.querySelector('#wizBookTitle')?.addEventListener('keydown',e=>{
    if(e.key==='Enter'&&!e.isComposing){e.preventDefault();wrap.querySelector('[data-wiz-gen-directions]')?.click()}
   });
-  wrap.querySelector('#wizHint')?.addEventListener('input',e=>{hint=e.target.value});
+  wrap.querySelector('[data-wiz-title-ideas]')?.addEventListener('click',()=>{syncInputsFromDom();showTitleIdeas=true;renderWizard()});
+  wrap.querySelectorAll('[data-wiz-pick-title]').forEach(btn=>btn.onclick=()=>{syncInputsFromDom();title=btn.dataset.wizPickTitle;renderWizard()});
+  wrap.querySelector('#wizCustomGenre')?.addEventListener('input',e=>{
+   const val=e.target.value.trim();
+   if(val)spec.genre=val.slice(0,40);
+  });
+  wrap.querySelector('#wizGoldenFinger')?.addEventListener('input',e=>{spec.goldenFinger=e.target.value});
+  wrap.querySelector('#wizProtagonist')?.addEventListener('input',e=>{spec.protagonistName=e.target.value});
+  wrap.querySelector('#wizHint')?.addEventListener('input',e=>{spec.hint=e.target.value});
+  const refreshSummaryBanner=()=>{
+   const banner=wrap.querySelector('#wizScaleSummary');
+   if(!banner)return;
+   const latest=currentSpec();
+   const openSc=MoyuStudioBookWizard.SCALES.find(item=>item.id===latest.scaleId)||MoyuStudioBookWizard.SCALES[1];
+   banner.innerHTML=`📊 全书目标：<strong>${esc(MoyuStudioBookWizard.formatBookScaleSummary(latest))}</strong> · 本次先精细落地 <strong>${openSc.volumes*openSc.chapters_per_volume} 章</strong>开局细纲`;
+  };
+  wrap.querySelector('#wizTotalChapters')?.addEventListener('input',e=>{
+   const num=Number(e.target.value);
+   if(num>=3){spec.totalChapters=Math.min(5000,Math.round(num));spec.totalScaleId='';refreshSummaryBanner()}
+  });
+  wrap.querySelector('#wizTotalVolumes')?.addEventListener('input',e=>{
+   const num=Number(e.target.value);
+   if(num>=1){spec.totalVolumes=Math.min(60,Math.round(num));spec.totalScaleId='';refreshSummaryBanner()}
+  });
   wrap.querySelectorAll('[name="wizTarget"]').forEach(r=>r.onchange=()=>{if(r.checked)targetMode=r.value});
-  wrap.querySelectorAll('[data-wiz-genre]').forEach(btn=>btn.onclick=()=>{genre=btn.dataset.wizGenre;renderWizard()});
-  wrap.querySelectorAll('[data-wiz-scale]').forEach(btn=>btn.onclick=()=>{scaleId=btn.dataset.wizScale;renderWizard()});
+  wrap.querySelectorAll('[data-wiz-channel]').forEach(btn=>btn.onclick=()=>{syncInputsFromDom();spec.channel=btn.dataset.wizChannel;renderWizard()});
+  wrap.querySelectorAll('[data-wiz-genre]').forEach(btn=>btn.onclick=()=>{syncInputsFromDom();spec.genre=btn.dataset.wizGenre;renderWizard()});
+  wrap.querySelectorAll('[data-wiz-trope]').forEach(btn=>btn.onclick=()=>{
+   syncInputsFromDom();
+   const val=btn.dataset.wizTrope;
+   if(spec.tropes.includes(val)){spec.tropes=spec.tropes.filter(x=>x!==val)}
+   else{
+    if(spec.tropes.length>=4){toast('核心流派最多同时勾选 4 个，避免风格打架');return}
+    spec.tropes=[...spec.tropes,val];
+   }
+   renderWizard();
+  });
+  wrap.querySelectorAll('[data-wiz-pov]').forEach(btn=>btn.onclick=()=>{syncInputsFromDom();spec.pov=btn.dataset.wizPov;renderWizard()});
+  wrap.querySelectorAll('[data-wiz-total-scale]').forEach(btn=>btn.onclick=()=>{
+   syncInputsFromDom();
+   const picked=MoyuStudioBookWizard.TOTAL_SCALES.find(x=>x.id===btn.dataset.wizTotalScale);
+   if(picked){spec.totalScaleId=picked.id;spec.totalChapters=picked.chapters;spec.totalVolumes=picked.volumes}
+   renderWizard();
+  });
+  wrap.querySelectorAll('[data-wiz-wpc]').forEach(btn=>btn.onclick=()=>{syncInputsFromDom();spec.wordsPerChapter=Number(btn.dataset.wizWpc)||3000;renderWizard()});
+  wrap.querySelectorAll('[data-wiz-scale]').forEach(btn=>btn.onclick=()=>{syncInputsFromDom();spec.scaleId=btn.dataset.wizScale;renderWizard()});
+  wrap.querySelectorAll('[data-wiz-archetype]').forEach(btn=>btn.onclick=()=>{syncInputsFromDom();spec.archetype=btn.dataset.wizArchetype;renderWizard()});
+  wrap.querySelectorAll('[data-wiz-romance]').forEach(btn=>btn.onclick=()=>{syncInputsFromDom();spec.romance=btn.dataset.wizRomance;renderWizard()});
+  wrap.querySelectorAll('[data-wiz-pacing]').forEach(btn=>btn.onclick=()=>{syncInputsFromDom();spec.pacing=btn.dataset.wizPacing;renderWizard()});
+  wrap.querySelector('[data-wiz-save-spec-only]')?.addEventListener('click',()=>{syncInputsFromDom();saveSpecOnly()});
+
   wrap.querySelector('[data-wiz-gen-directions]')?.addEventListener('click',async()=>{
-   title=String(wrap.querySelector('#wizBookTitle')?.value||title).trim();
-   hint=String(wrap.querySelector('#wizHint')?.value||hint).trim();
-   if(!title){errorText='请先填一个书名（哪怕暂定名也行）';renderWizard();wrap.querySelector('#wizBookTitle')?.focus();return}
-   errorText='';busyText=aiStatus?.configured?'AI 正在根据书名构思 3 个高吸引力故事方向…':'正在生成 3 个本地构思方向…';renderWizard();
+   syncInputsFromDom();
+   title=String(title||'').trim();
+   if(!title){errorText='请先填一个书名（或点右上角「随机书名灵感」挑一个）';renderWizard();wrap.querySelector('#wizBookTitle')?.focus();return}
+   const activeSpec=currentSpec();
+   errorText='';busyText=aiStatus?.configured?'AI 正在按你的题材、流派与人称构思 3 个高吸引力故事方向…':'正在按立项参数生成 3 个本地构思方向…';renderWizard();
    try{
-    const res=await fetchDirectionsFromAI(title,genre,hint);
+    const res=await fetchDirectionsFromAI(title,activeSpec);
     if(!res||!alive())return;
     directions=res.list;directionSource=res.source;selectedDirIdx=0;editedPremise=directions[0]?.premise||'';
     busyText='';step='directions';renderWizard();
@@ -5056,9 +5463,10 @@ function authorOpenBookWizard({mode='new'}={}){
   wrap.querySelector('[data-wiz-back-title]')?.addEventListener('click',()=>{errorText='';step='title';renderWizard()});
   wrap.querySelector('[data-wiz-back-dir]')?.addEventListener('click',()=>{errorText='';step='directions';renderWizard()});
   wrap.querySelector('[data-wiz-regen]')?.addEventListener('click',async()=>{
-   errorText='';busyText='正在重新构思 3 个新方向…';renderWizard();
+   const activeSpec=currentSpec();
+   errorText='';busyText='正在重新构思 3 个全新方向…';renderWizard();
    try{
-    const res=await fetchDirectionsFromAI(title,genre,hint+'（请换三个完全不同的新角度）');
+    const res=await fetchDirectionsFromAI(title,{...activeSpec,hint:`${activeSpec.hint}（请换三个完全不同的新脑洞角度）`});
     if(!res||!alive())return;
     directions=res.list;directionSource=res.source;selectedDirIdx=0;editedPremise=directions[0]?.premise||'';
     busyText='';renderWizard();
@@ -5067,9 +5475,9 @@ function authorOpenBookWizard({mode='new'}={}){
   wrap.querySelector('[data-wiz-start-plan]')?.addEventListener('click',()=>startPlanningFlow(false));
   wrap.querySelector('[data-wiz-apply-offline]')?.addEventListener('click',async()=>{
    if(!offlineBlueprint)return;
-   errorText='';busyText='正在建立全部章节、自动提炼人物与地点设定卡…';renderWizard();
+   errorText='';busyText='正在建立全部章节、写入立项铁律与人物设定卡…';renderWizard();
    try{
-    await authorFinalizeWizardBook({blueprint:offlineBlueprint,direction:directions[selectedDirIdx],isExtend});
+    await authorFinalizeWizardBook({blueprint:offlineBlueprint,direction:directions[selectedDirIdx],spec:currentSpec(),isExtend});
     closeWizard();
    }catch(error){if(alive()){busyText='';errorText=error.message;renderWizard()}}
   });
@@ -5092,8 +5500,8 @@ function authorOpenBookWizard({mode='new'}={}){
     });
     workflow=confirmed;
     if(confirmed.status==='completed'){
-     busyText='正在采用全书规划、自动建章并生成人物与地点设定卡…';renderWizard();
-     await authorFinalizeWizardBook({blueprint:confirmed.blueprint,direction:directions[selectedDirIdx],workflowId:confirmed.id,blueprintVersion:confirmed.source_version,isExtend});
+     busyText='正在采用全书规划、自动建章并写入立项规则卡…';renderWizard();
+     await authorFinalizeWizardBook({blueprint:confirmed.blueprint,direction:directions[selectedDirIdx],spec:currentSpec(),workflowId:confirmed.id,blueprintVersion:confirmed.source_version,isExtend});
      closeWizard();
      return;
     }
@@ -5105,9 +5513,9 @@ function authorOpenBookWizard({mode='new'}={}){
   });
   wrap.querySelector('[data-wiz-apply-ai]')?.addEventListener('click',async()=>{
    if(!workflow)return;
-   errorText='';busyText='正在采用全书规划、自动建章并生成设定卡…';renderWizard();
+   errorText='';busyText='正在采用全书规划、自动建章并写入立项规则卡…';renderWizard();
    try{
-    await authorFinalizeWizardBook({blueprint:workflow.blueprint,direction:directions[selectedDirIdx],workflowId:workflow.id,blueprintVersion:workflow.source_version,isExtend});
+    await authorFinalizeWizardBook({blueprint:workflow.blueprint,direction:directions[selectedDirIdx],spec:currentSpec(),workflowId:workflow.id,blueprintVersion:workflow.source_version,isExtend});
     closeWizard();
    }catch(error){if(alive()){busyText='';errorText=error.message;renderWizard()}}
   });
@@ -7113,17 +7521,24 @@ const MoyuStudioVoiceProfile=(()=>{
  }
  function buildStyleDirective(profile=loadProfile()){
   const parts=[];
+  if(typeof MoyuStudioBookWizard!=='undefined'&&typeof MoyuStudioBookWizard.loadBookSpec==='function'){
+   const savedSpec=MoyuStudioBookWizard.loadBookSpec();
+   if(savedSpec&&savedSpec.savedAt){
+    const specLine=MoyuStudioBookWizard.buildSpecDirective(savedSpec);
+    if(specLine)parts.push(specLine);
+   }
+  }
   const sample=String(profile?.sampleText||'').trim();
   if(sample){
    const stats=analyzeStyleSample(sample);
-   parts.push(`【个人文风样本锚定】模仿以下样本的句式节奏（均值 ${stats.avgSentenceLen} 字/句、对话约 ${stats.dialogueRatio}%、${stats.tags.join('/')}）与叙事质感，严禁照抄原句内容：\n「${sample.slice(0,260)}」`);
+   parts.push(`【个人文风样本锚定】模仿以下样本的句式节奏（均值 ${stats.avgSentenceLen} 字/句、对话约 ${stats.dialogueRatio}%、${stats.tags.join('/')}）与叙事质感，严禁照抄原句内容：\n「${sample.slice(0,220)}」`);
   }
-  if(profile?.styleNote)parts.push(`【笔法铁律】${profile.styleNote.slice(0,140)}`);
+  if(profile?.styleNote)parts.push(`【笔法铁律】${profile.styleNote.slice(0,120)}`);
   if(profile?.antiAiEnabled){
    const banned=[...DEFAULT_BANNED_CLICHES.slice(0,12),...(profile?.customBanned||[]).slice(0,8)];
    parts.push(`【去AI味禁词】严禁使用以下套话：${banned.join('、')}；少做旁白心理总结，多用具体动作、对话留白与细节表现情绪。`);
   }
-  return parts.join('\n').slice(0,650);
+  return parts.join('\n').slice(0,780);
  }
  return {DEFAULT_BANNED_CLICHES,loadProfile,saveProfile,analyzeStyleSample,scanCliches,buildStyleDirective};
 })();
