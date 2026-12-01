@@ -5,24 +5,24 @@
 .agent-chat-icon{display:grid;place-items:center;flex:0 0 30px;width:30px;height:30px;min-height:30px;border:0;border-radius:5px;padding:6px;background:transparent;color:var(--chat-muted)}
 .agent-chat-icon:hover{background:#edf3f4;color:#243840}
 .agent-chat svg{display:block;width:17px;height:17px;flex-shrink:0}
-.agent-chat-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;padding:15px 14px 10px}
+.agent-chat-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;padding:8px 12px 6px}
 .agent-chat-heading{display:flex;align-items:center;gap:8px;min-width:0}
 .agent-chat-heading>svg{color:#176b65}
 .agent-chat-heading>div{min-width:0}
 .agent-chat-heading strong{font-size:14px;font-weight:600}
 .agent-chat-heading small{display:block;color:var(--chat-muted);font-size:10px;max-width:180px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-top:3px}
 .agent-chat-head-actions{display:flex;gap:1px}
-.agent-chat-scope{display:flex;align-items:center;gap:7px;padding:0 16px 11px;color:var(--chat-muted);font-size:11px;line-height:1.6;min-width:0;border-bottom:1px solid var(--chat-border)}
+.agent-chat-scope{display:flex;align-items:center;gap:7px;padding:0 12px 6px;color:var(--chat-muted);font-size:11px;line-height:1.5;min-width:0;border-bottom:1px solid var(--chat-border)}
 .agent-chat-scope>span:first-child{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .agent-chat-branch{flex-shrink:0;color:#536c9b;background:#eef2f9;border-radius:3px;padding:0 5px;font-size:10px;max-width:95px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .agent-chat-connection{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;background:#fff8e9;border-bottom:1px solid #f0dfba;font-size:11px;line-height:1.7;color:#765725}
 .agent-chat-connection>span{min-width:0}
 .agent-chat-connection button{flex-shrink:0;border:1px solid #d9c293;border-radius:4px;background:#fffdf8;padding:5px 8px;min-height:28px;color:#765725;font-size:11px}
 .agent-chat-context-summary{flex-shrink:0;padding:7px 15px;border-bottom:1px solid #edf0f2;color:#75838b;font-size:10px;line-height:1.7;overflow-wrap:anywhere;max-height:52px;overflow-y:auto}
-.agent-chat-results{display:flex;gap:2px;flex-shrink:0;padding:5px 11px;border-bottom:1px solid #edf0f2;background:#fbfcfd}
-.agent-chat-results button{border:0;background:transparent;border-radius:4px;min-height:28px;font-size:11px;padding:5px 10px;color:#586f79}
+.agent-chat-results{display:flex;gap:2px;flex-shrink:0;padding:3px 10px;border-bottom:1px solid #edf0f2;background:#fbfcfd}
+.agent-chat-results button{border:0;background:transparent;border-radius:4px;min-height:24px;font-size:11px;padding:2px 8px;color:#586f79}
 .agent-chat-results button:hover{background:#eaf0f3;color:#184f63}
-.agent-chat-feed{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:18px 16px 12px;scrollbar-gutter:stable}
+.agent-chat-feed{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:12px 14px 10px;scrollbar-gutter:stable}
 .agent-chat-empty{min-height:100%;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:9px;color:var(--chat-muted);padding:0 9px 28px;line-height:1.8}
 .agent-chat-empty>svg{width:25px;height:25px;color:#688784;margin-bottom:2px}
 .agent-chat-empty strong{color:#42545e;font-size:13px;font-weight:500}
@@ -100,7 +100,7 @@
 .agent-chat-action-buttons [data-chat-task-refresh]{padding-inline:1px;border-color:transparent;background:transparent;color:#72858b}
 .agent-chat-running{display:flex;align-items:flex-start;gap:8px;font-size:11px;line-height:1.8;color:#687c83;padding:2px 0 14px}
 .agent-chat-running>span:first-child{width:7px;height:7px;flex-shrink:0;border-radius:50%;background:#367b72;margin-top:7px;animation:agent-chat-pulse 1.3s ease-in-out infinite}
-.agent-chat-composer{flex-shrink:0;padding:11px 13px 12px;border-top:1px solid var(--chat-border);background:#fff}
+.agent-chat-composer{flex-shrink:0;padding:8px 11px 9px;border-top:1px solid var(--chat-border);background:#fff}
 .agent-chat-materials{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:8px;font-size:10px;line-height:1.6;color:#7b898f}
 .agent-chat-materials strong{font-size:10px;font-weight:500;color:#4f7468}
 .agent-chat-context{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;margin-bottom:9px}
@@ -114,10 +114,10 @@
 .agent-chat-reference>button:first-child{flex:1;min-width:0;border:0;background:transparent;min-height:24px;padding:0;text-align:left;font-size:10px;color:#42675c;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .agent-chat-reference .agent-chat-icon{width:23px;height:23px;min-height:23px;flex-basis:23px;padding:4px}
 .agent-chat-reference .agent-chat-icon svg{width:13px;height:13px}
-.agent-chat-composer textarea{display:block;resize:vertical;width:100%;height:100px;min-height:74px;max-height:170px;border:1px solid #d9e1e5;border-radius:6px;padding:10px 11px;background:#fcfdfd;color:#2c3d45;outline:0;line-height:1.8;font-size:12px}
+.agent-chat-composer textarea{display:block;resize:vertical;width:100%;height:76px;min-height:62px;max-height:160px;border:1px solid #d9e1e5;border-radius:6px;padding:8px 10px;background:#fcfdfd;color:#2c3d45;outline:0;line-height:1.7;font-size:12px}
 .agent-chat-composer textarea:focus{border-color:#6c9c91;box-shadow:0 0 0 2px #e7f2ee}
 .agent-chat-composer textarea::placeholder{color:#8a969c}
-.agent-chat-send-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding-top:8px;min-height:38px}
+.agent-chat-send-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding-top:6px;min-height:32px}
 .agent-chat-save-state{font-size:10px;color:#7b8a91;line-height:1.6;min-width:0;overflow-wrap:anywhere}
 .agent-chat-send{display:grid;place-items:center;flex-shrink:0;border:0;border-radius:5px;width:34px;height:32px;min-height:32px;padding:8px;background:#176b65;color:#fff!important}
 .agent-chat-send:hover{background:#12564f}

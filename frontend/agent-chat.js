@@ -60,7 +60,7 @@
   <div class="agent-chat-send-row"><span id="agentChatSaveState" class="agent-chat-save-state">正在连接本机…</span><button class="agent-chat-send" id="agentChatSend" type="submit" title="发送消息" aria-label="发送消息">${icon('send')}</button></div></form>`;
  const $=selector=>host.querySelector(selector),feed=$('#agentChatFeed'),input=$('#agentChatInput');
  let observed='',observedScope=null,epoch=0,sessionEpoch=0,session=null,sessions=[],messages=[],activeRun=null,settings=null,contextSummary=null;
- let timer=null,loading=false,sendOperation=null,actionOperation=null,creating=false,polling=false,bundleRevision=0;
+ let timer=null,loading=false,sessionsLoadedForScope=false,sendOperation=null,actionOperation=null,creating=false,polling=false,bundleRevision=0;
  let references=[],draftRevision=0,pendingSend=null,pendingCreation=null,historyOpen=false,messageSignature='',notice='',loadError='',disclosureState=new Map();
  const writingTasks=new Map(),actionErrors=new Map();
  const starters=[
@@ -419,26 +419,36 @@
   renderMessages();schedule();return true;
  }
  function schedule(delay){
+  clearTimeout(timer);timer=null;
+  if(!session||!backendOnline||document.hidden)return;
   if(delay===undefined){
-   delay=running()?850:3500;
+   let nextDelay=running()?850:Infinity;
    for(const action of allActions()){
-    const entry=taskEntry(action);if(entry&&!entry.pending)delay=Math.min(delay,Math.max(100,entry.nextRead-Date.now()));
+    const entry=taskEntry(action);
+    if(entry&&!entry.pending&&Number.isFinite(entry.nextRead)){
+     nextDelay=Math.min(nextDelay,Math.max(250,entry.nextRead-Date.now()));
+    }
    }
+   if(!Number.isFinite(nextDelay))return;
+   delay=nextDelay;
   }
-  clearTimeout(timer);timer=setTimeout(poll,delay);
+  timer=setTimeout(poll,delay);
  }
  async function poll(){
-  if(polling||!session||!backendOnline||sendOperation||actionOperation)return schedule(850);
+  if(polling||!session||!backendOnline||document.hidden)return;
+  if(sendOperation||actionOperation)return schedule(850);
   const captured=capture(),previous=activeRun?.id;polling=true;
   try{
-   const path=running()?'/runs/'+encodeURIComponent(activeRun.id):'/sessions/'+encodeURIComponent(session.id);
-   const data=await request(path,{},captured);
-   if(applyBundle(data,captured)&&previous&&!running())loadSessions(false);
+   if(running()){
+    const path='/runs/'+encodeURIComponent(activeRun.id);
+    const data=await request(path,{},captured);
+    if(applyBundle(data,captured)&&previous&&!running())loadSessions(false);
+   }
    if(current(captured)&&captured.bundleRevision===bundleRevision&&!actionOperation){
     const due=new Map();
     for(const action of allActions()){
      const entry=taskEntry(action);
-     if(entry&&!entry.pending&&entry.nextRead<=Date.now())due.set(action.result.writing_session_id,action);
+     if(entry&&!entry.pending&&Number.isFinite(entry.nextRead)&&entry.nextRead<=Date.now())due.set(action.result.writing_session_id,action);
     }
     await Promise.all([...due.values()].map(action=>readWritingTask(action,{captured})));
    }
@@ -450,6 +460,7 @@
   const captured=capture();
   try{
    const data=await request('/sessions',{},captured);if(!current(captured))return;
+   sessionsLoadedForScope=true;
    sessions=Array.isArray(data.sessions)?data.sessions:[];settings=data.settings||settings;loadError='';
    renderHistory();
    if(selectLast&&!session){
@@ -802,11 +813,11 @@
   const next=scopeKey();
   if(next!==observed){
    if(observed)rememberDraft();
-   observed=next;observedScope={...scope()};++epoch;++sessionEpoch;clearTimeout(timer);session=null;sessions=[];messages=[];activeRun=null;settings=null;contextSummary=null;
+   observed=next;observedScope={...scope()};++epoch;++sessionEpoch;clearTimeout(timer);timer=null;session=null;sessions=[];sessionsLoadedForScope=false;messages=[];activeRun=null;settings=null;contextSummary=null;
    writingTasks.clear();actionErrors.clear();++bundleRevision;
    loading=backendOnline;loadError='';sendOperation=null;actionOperation=null;creating=false;references=[];mentionController?.clear();pendingSend=null;pendingCreation=null;
    historyOpen=false;$('.agent-chat-history').hidden=true;notify('');restoreDraft();renderMessages(true);loadSessions(true);
-  }else if(backendOnline&&!session&&!loading&&!sessions.length){loading=true;loadSessions(true)}
+  }else if(backendOnline&&!sessionsLoadedForScope&&!loading){loading=true;loadSessions(true)}
   $('#agentChatProject').textContent=state.project.title;
   $('#agentChatProject').title=state.project.title;
   $('#agentChatBranch').textContent=scope().branch==='main'?'主线':scope().branch;
@@ -840,6 +851,7 @@
  });
  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&historyOpen){historyOpen=false;$('.agent-chat-history').hidden=true;$('[data-chat-history]').focus()}});
  window.addEventListener('moyu:agent-settings-changed',()=>{notify('');loadSessions(false)});
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session&&backendOnline)schedule()});
  window.addEventListener('pagehide',rememberDraft);
  globalThis.MoyuAgentChat={sync,quoteSelection,selectionChanged:updateControls,focus:()=>input.focus(),refresh:()=>loadSessions(false),fillDraft};
  sync();

@@ -1512,6 +1512,137 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             mock_srv.shutdown()
             mock_srv.server_close()
 
+    def test_v32_deep_continuity_audit_voice_profile_and_review_sync(self):
+        """v32 回归：文风持久化禁词、长章保真切片、审稿签发零 409 同步、自动摘要与沙盒零污染。"""
+        import sqlite3
+
+        # 1. 文风样本与自定义禁词持久化 + 审稿自动检测（无需前端透传 banned_cliches）
+        st_vp_set, vp_set = self.api("POST", "/api/studio/voice-profile", {
+            "sample_text": "冷雨敲打铁皮棚，陈墨反手扣住锈刀柄，一言不发地盯紧门外阴影。",
+            "banned_words": ["星辰大海", "嘴角微扬"],
+            "style_preset": "cold-hard",
+        })
+        self.assertEqual(st_vp_set, 200, f"保存文风失败: {vp_set!r}")
+        self.assertTrue(vp_set.get("ok"))
+        self.assertEqual(vp_set["voice_profile"]["banned_words"], ["星辰大海", "嘴角微扬"])
+
+        st_vp_get, vp_get = self.api("GET", "/api/studio/voice-profile")
+        self.assertEqual(st_vp_get, 200)
+        self.assertEqual(vp_get["voice_profile"]["style_preset"], "cold-hard")
+        self.assertIn("陈墨反手扣住锈刀柄", vp_get["voice_profile"]["sample_text"])
+        self.assertEqual(vp_get["voice_profile"]["banned_words"], ["星辰大海", "嘴角微扬"])
+
+        st_ban_aud, ban_aud = self.api("POST", "/api/studio/editorial-audit", {
+            "text": "他推开铁窗望向远方，口中喃喃道我们的征途是星辰大海，随后提刀转身走入暴雨。",
+            "task": "continue",
+            "use_ai_models": False,
+        })
+        self.assertEqual(st_ban_aud, 200)
+        hit_phrases = {h["phrase"] for h in ban_aud["audit"]["junior_editor"]["cliche_hits"]}
+        self.assertIn("星辰大海", hit_phrases, f"持久化禁词应被审稿自动检出: {hit_phrases!r}")
+
+        # 2. 长章保真切片：<=8000 字原样送审，>8500 字保留首段 + 中段 + 尾段断章钩子
+        short_doc = "短章测试文本" * 200
+        self.assertEqual(moyu_studio_ext._sample_audit_excerpt(short_doc), short_doc)
+
+        long_doc = (
+            "HEAD_ANCHOR_V32"
+            + ("甲" * 4200)
+            + "MID_CONFLICT_V32"
+            + ("乙" * 4400)
+            + "TAIL_CLIFFHANGER_HOOK_V32"
+        )
+        self.assertGreater(len(long_doc), 8500)
+        sampled = moyu_studio_ext._sample_audit_excerpt(long_doc)
+        self.assertLess(len(sampled), len(long_doc))
+        self.assertIn("HEAD_ANCHOR_V32", sampled)
+        self.assertIn("MID_CONFLICT_V32", sampled)
+        self.assertIn("TAIL_CLIFFHANGER_HOOK_V32", sampled)
+
+        # 3. 审稿签发同步 app_chapter_meta.review_status='passed'，不递增 state.version（零 409），且沙盒零污染
+        st_rr, _ = self.api("POST", "/api/studio/role-routing", {
+            "pass_score": 65,
+            "ai_audit_enabled": False,
+        })
+        self.assertEqual(st_rr, 200)
+
+        st_state, state = self.api("GET", "/api/state")
+        self.assertEqual(st_state, 200)
+        ch = state["chapters"][0]
+        ch_id = ch["id"]
+        strong_body = (
+            "铁门“哐”地一声被踹开，冷风卷着煤渣扑在周临渊脸上。\n\n"
+            "他反手扣住桌沿的铜镇纸，指节泛白，眼睛死死锁住门口那双沾满泥浆的军靴。“谁让你进来的？”\n\n"
+            "来人提着一盏昏黄马灯，把一张折成三角形的黄纸拍在案头，纸角还渗着暗红蜡油。“三号井口塌了，上面点名要你今夜下井验尸。”\n\n"
+            "周临渊没去碰那张纸，只盯着对方左手缺掉的小指冷笑一声：“三年前死在井底的张麻子，也是这副手相。你究竟替谁传话？”\n\n"
+            "来人呼吸骤然一滞，马灯火苗猛地晃了一下，墙上影子拉长成扭曲兽形。\n\n"
+            "门外骤雨劈啪砸落瓦片，黑暗里忽然响起三下极轻的敲窗声——那张黄纸背后，究竟写着谁的名字？"
+        )
+        st_put, put_res = self.api("PUT", "/api/state", {
+            **state,
+            "chapters": [{
+                **ch,
+                "body": strong_body,
+                "chapter_goal": "",
+                "scene_plan": "",
+                "pov": "",
+                "recap": "",
+                "hook": "",
+                "next_brief": "",
+            }, *state["chapters"][1:]],
+        })
+        self.assertEqual(st_put, 200, f"写入章节正文失败: {put_res!r}")
+        fresh_state = put_res.get("state") if isinstance(put_res.get("state"), dict) else put_res
+        version_before = fresh_state["version"]
+
+        db_file = self.temp / "studio.sqlite3"
+        with sqlite3.connect(db_file) as raw_conn:
+            assertions_before = raw_conn.execute("SELECT COUNT(*) FROM assertion").fetchone()[0]
+            states_before = raw_conn.execute("SELECT COUNT(*) FROM character_state").fetchone()[0]
+
+        st_pass, pass_res = self.api("POST", "/api/studio/editorial-audit", {
+            "text": strong_body,
+            "task": "continue",
+            "chapter_id": ch_id,
+            "selection_mode": False,
+            "use_ai_models": False,
+        })
+        self.assertEqual(st_pass, 200, f"全文审稿失败: {pass_res!r}")
+        audit_pass = pass_res["audit"]
+        self.assertEqual(
+            audit_pass["executive_editor"]["verdict"],
+            "approve",
+            f"优质正文在 pass_score=65 下应签发通过: score={audit_pass.get('total_score')}, audit={audit_pass!r}",
+        )
+        self.assertEqual(
+            (pass_res.get("chapter_review") or {}).get("review_status"),
+            "passed",
+            f"全文签发应返回 chapter_review.review_status='passed': {pass_res!r}",
+        )
+
+        # 确认零 state.version 递增 & GET /api/state 读出 review_status=='passed'
+        st_after, after_state = self.api("GET", "/api/state")
+        self.assertEqual(st_after, 200)
+        self.assertEqual(after_state["version"], version_before, "审稿通过同步不得递增 state.version，避免引发 409")
+        self.assertEqual(after_state["chapters"][0]["review_status"], "passed")
+
+        # 确认 SAVEPOINT 沙盒未污染 assertion / character_state 表
+        with sqlite3.connect(db_file) as raw_conn:
+            assertions_after = raw_conn.execute("SELECT COUNT(*) FROM assertion").fetchone()[0]
+            states_after = raw_conn.execute("SELECT COUNT(*) FROM character_state").fetchone()[0]
+        self.assertEqual(assertions_after, assertions_before, "沙盒一致性预检不得污染 assertion 表")
+        self.assertEqual(states_after, states_before, "沙盒一致性预检不得污染 character_state 表")
+
+        # 4. 完章自动摘要接口补齐 6 项核心字段
+        st_dig, dig_res = self.api("POST", "/api/studio/chapter-auto-digest", {
+            "chapter_id": ch_id,
+        })
+        self.assertEqual(st_dig, 200, f"自动摘要失败: {dig_res!r}")
+        self.assertTrue(dig_res.get("ok"))
+        digest = dig_res.get("digest") or {}
+        for field in ("chapter_goal", "scene_plan", "pov", "recap", "hook", "next_brief"):
+            self.assertTrue(isinstance(digest.get(field), str) and digest[field].strip(), f"自动摘要字段 {field} 不应为空: {digest!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

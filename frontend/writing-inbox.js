@@ -36,6 +36,8 @@ function showWritingInboxCount(value,error=false){
  if(label)label.textContent=value===null?'…':String(value);
  if(button){
   button.toggleAttribute('data-unavailable',error);
+  const hideEmpty=!error&&value===0&&view!=='inbox';
+  button.hidden=hideEmpty;
   button.title=error?'全书待办暂未读到':value===null?'正在读取全书待办':`全书待办 · ${value} 项`;
   button.setAttribute('aria-label',button.title);
   button.querySelector('small').textContent=value===null?'…':value>99?'99+':String(value);

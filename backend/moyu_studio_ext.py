@@ -3,17 +3,24 @@ from __future__ import annotations
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import io
 import json
 import os
 import re
 import sqlite3
+import threading
 import uuid
 import zipfile
 from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlparse
 from xml.sax.saxutils import escape as xml_escape
+
+
+_INITIALIZED_DBS: set[str] = set()
+_INIT_DB_LOCK = threading.Lock()
+_KNOWN_LOCAL_AI_PORTS = frozenset({11434, 1234, 8000, 8080, 3000, 3001, 5000, 7860, 8888})
 
 
 _XML_INVALID_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
@@ -284,6 +291,7 @@ def evaluate_editorial_audit(
     source_chars: int | None = None,
     selection_mode: bool = False,
     pass_line: int = 80,
+    consistency_findings: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """按主流商业小说标准执行「编辑初审 + 主编六维打分 + 总编终审裁决」（零外部模型调用，毫秒出分）。"""
     raw = str(text or "").strip()
@@ -638,6 +646,40 @@ def evaluate_editorial_audit(
                 "status": "pass",
                 "summary": f"严守选区边界（原 {valid_src_chars} 字 → 精修 {net_chars} 字），未越界续写",
             })
+
+    # 6) 确定性一致性账本预检（联动 moyu_consistency 沙盒扫描结果）
+    cx_list = [dict(f) for f in (consistency_findings or []) if isinstance(f, Mapping)]
+    cx_severe = [f for f in cx_list if str(f.get("severity") or "").lower() in {"blocker", "high"}]
+    cx_medium = [f for f in cx_list if str(f.get("severity") or "").lower() == "medium"]
+    if cx_severe:
+        top_titles = "；".join(str(f.get("title") or f.get("category_label") or "设定矛盾")[:36] for f in cx_severe[:2])
+        junior_checks.append({
+            "key": "consistency_ledger",
+            "label": "全书设定与时间线账本",
+            "status": "fail",
+            "summary": f"硬冲突拦截！一致性引擎查出 {len(cx_severe)} 项高危矛盾（{top_titles}），不修必吃书！",
+        })
+        for idx_cx, f_item in enumerate(cx_severe[:2]):
+            f_title = str(f_item.get("title") or "全书设定/状态矛盾")[:48]
+            f_detail = str(f_item.get("detail") or "")[:160]
+            f_sugg = str(f_item.get("suggestion") or f_detail or f_title)[:200]
+            junior_issues.append({
+                "id": f"je-consistency-{idx_cx}",
+                "role": "编辑",
+                "category": "吃书拦截",
+                "severity": "high",
+                "title": f_title,
+                "detail": f_detail or f_title,
+                "quote": "",
+                "rewrite_directive": f"立刻消除与既有设定/人物状态的硬冲突：{f_sugg}",
+            })
+    elif cx_medium:
+        junior_checks.append({
+            "key": "consistency_ledger",
+            "label": "全书设定与时间线账本",
+            "status": "warn",
+            "summary": f"一致性账本提醒 {len(cx_medium)} 项潜在衔接隐患，请核对人物状态与伏笔进度",
+        })
 
     je_fail_count = sum(1 for c in junior_checks if c["status"] == "fail")
     je_warn_count = sum(1 for c in junior_checks if c["status"] == "warn")
@@ -1260,6 +1302,286 @@ def _ensure_editorial_policy_schema(conn: sqlite3.Connection) -> None:
     )
 
 
+def _ensure_voice_profile_schema(conn: sqlite3.Connection) -> None:
+    """幂等创建作者个人文风样本与禁词表（使后端审稿与自动返修共享文风约束）。"""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS app_studio_voice_profile(
+          project_id TEXT PRIMARY KEY REFERENCES project(id),
+          sample_text TEXT NOT NULL DEFAULT '',
+          banned_words_json TEXT NOT NULL DEFAULT '[]',
+          style_preset TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+
+
+def _ensure_studio_db_ready(service: Any, conn: sqlite3.Connection) -> None:
+    """按 DB_PATH 缓存单次初始化：开启 SQLite WAL 模式、创建扩展表及热查询索引，消除请求期重复 DDL。"""
+    db_key = str(getattr(service, "DB_PATH", "") or "")
+    if db_key and db_key in _INITIALIZED_DBS:
+        return
+    with _INIT_DB_LOCK:
+        if db_key and db_key in _INITIALIZED_DBS:
+            return
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+        except sqlite3.DatabaseError:
+            pass
+        _ensure_project_profile_schema(conn)
+        _ensure_role_routing_schema(conn)
+        _ensure_editorial_policy_schema(conn)
+        _ensure_voice_profile_schema(conn)
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_studio_event_proj_type ON event_log(project_id, event_type)")
+        except sqlite3.DatabaseError:
+            pass
+        if db_key:
+            _INITIALIZED_DBS.add(db_key)
+
+
+@contextlib.contextmanager
+def _db_session(service: Any):
+    """安全管理 SQLite 连接生命周期：退出块时必执行 conn.close()，彻底根治句柄泄漏。"""
+    conn = service.connect()
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def _read_voice_profile(conn: sqlite3.Connection, project_id: str) -> dict[str, Any]:
+    _ensure_voice_profile_schema(conn)
+    row = conn.execute(
+        "SELECT sample_text, banned_words_json, style_preset, updated_at "
+        "FROM app_studio_voice_profile WHERE project_id = ?",
+        (project_id,),
+    ).fetchone()
+    if row is None:
+        return {"sample_text": "", "banned_words": [], "style_preset": "", "updated_at": ""}
+    try:
+        raw_words = json.loads(row["banned_words_json"] or "[]")
+    except json.JSONDecodeError:
+        raw_words = []
+    banned = [str(w).strip()[:40] for w in raw_words if isinstance(w, str) and w.strip()][:80] if isinstance(raw_words, list) else []
+    return {
+        "sample_text": str(row["sample_text"] or "")[:4000],
+        "banned_words": banned,
+        "style_preset": str(row["style_preset"] or "")[:80],
+        "updated_at": str(row["updated_at"] or ""),
+    }
+
+
+def _decode_rev_blob(raw_val: Any) -> str:
+    if isinstance(raw_val, (bytes, bytearray)):
+        return bytes(raw_val).decode("utf-8", errors="replace")
+    return str(raw_val or "")
+
+
+def _single_chapter_bundle(
+    conn: sqlite3.Connection,
+    service: Any,
+    project_id: str,
+    branch_id: str,
+    chapter_id: str | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, int, int]:
+    """轻量读取单章与上一章（仅解码目标 1–2 章 BLOB，避免全书 chapter_rows N+1 扫描）。"""
+    ordered = conn.execute(
+        "SELECT id, title, ordinal FROM document_node "
+        "WHERE project_id = ? AND branch_id = ? AND kind = 'chapter' "
+        "AND NOT EXISTS (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id = document_node.id) "
+        "ORDER BY ordinal ASC, rowid ASC",
+        (project_id, branch_id),
+    ).fetchall()
+    total = len(ordered)
+    if not ordered:
+        return None, None, 0, 0
+    target_idx = -1
+    want = str(chapter_id or "").strip()
+    if want:
+        for i, row in enumerate(ordered):
+            if row["id"] == want:
+                target_idx = i
+                break
+        if target_idx < 0:
+            return None, None, 0, total
+    else:
+        target_idx = total - 1
+
+    def _load_one(node_row: sqlite3.Row) -> dict[str, Any]:
+        cid = node_row["id"]
+        rev = conn.execute(
+            "SELECT id, content_hash, canonical_text FROM document_revision "
+            "WHERE document_node_id = ? AND branch_id = ? ORDER BY rowid DESC LIMIT 1",
+            (cid, branch_id),
+        ).fetchone()
+        meta = conn.execute(
+            "SELECT status, chapter_goal, scene_plan, pov, foreshadowing_op, hook, recap, next_brief, "
+            "review_status, updated_at FROM app_chapter_meta WHERE chapter_id = ?",
+            (cid,),
+        ).fetchone()
+        body = _decode_rev_blob(rev["canonical_text"]) if rev is not None else ""
+        body_hash = str(rev["content_hash"]) if rev is not None and rev["content_hash"] else service.hash_text(body)
+        return {
+            "id": cid,
+            "title": str(node_row["title"] or ""),
+            "ordinal": int(node_row["ordinal"] or 0),
+            "revision_id": str(rev["id"]) if rev is not None else "",
+            "body": body,
+            "body_hash": body_hash,
+            "status": str(meta["status"] or "草稿") if meta is not None else "草稿",
+            "chapter_goal": str(meta["chapter_goal"] or "") if meta is not None else "",
+            "scene_plan": str(meta["scene_plan"] or "") if meta is not None else "",
+            "pov": str(meta["pov"] or "") if meta is not None else "",
+            "foreshadowing_op": str(meta["foreshadowing_op"] or "") if meta is not None else "",
+            "hook": str(meta["hook"] or "") if meta is not None else "",
+            "recap": str(meta["recap"] or "") if meta is not None else "",
+            "next_brief": str(meta["next_brief"] or "") if meta is not None else "",
+            "review_status": str(meta["review_status"] or "unreviewed") if meta is not None else "unreviewed",
+        }
+
+    cur_ch = _load_one(ordered[target_idx])
+    prev_ch = _load_one(ordered[target_idx - 1]) if target_idx > 0 else None
+    return cur_ch, prev_ch, target_idx + 1, total
+
+
+def _sample_audit_excerpt(text: str) -> str:
+    """保真送审切片：8000 字内完整送审，超长章保留开头 + 中段 + 完整结尾钩子，绝不切掉断章钩子。"""
+    raw = str(text or "").strip()
+    if len(raw) <= 8000:
+        return raw
+    mid = max(2800, (len(raw) - 1800) // 2)
+    return (
+        f"{raw[:2800]}\n\n"
+        "【…中段略，以下为中段关键冲突推进…】\n\n"
+        f"{raw[mid:mid + 1800]}\n\n"
+        "【…以下为章末完整收束与断章钩子…】\n\n"
+        f"{raw[-2600:]}"
+    )
+
+
+def _sandbox_consistency_precheck(
+    conn: sqlite3.Connection,
+    service: Any,
+    moyu_consistency: Any,
+    moyu_extract: Any,
+    *,
+    project_id: str,
+    branch_id: str,
+    chapter_dict: Mapping[str, Any] | None,
+    candidate_text: str,
+    task_name: str,
+    selection_mode: bool,
+) -> dict[str, Any]:
+    """在 SQLite SAVEPOINT 沙盒内运行确定性一致性预检，并读取人物实时状态与未回收伏笔（零数据库污染）。"""
+    result: dict[str, Any] = {
+        "score": 100.0,
+        "findings": [],
+        "active_states": [],
+        "open_plots": [],
+    }
+    try:
+        try:
+            states = service.character_state_rows(conn) or []
+            result["active_states"] = [dict(s) for s in states[:16] if isinstance(s, Mapping)]
+        except Exception:
+            result["active_states"] = []
+        try:
+            plot_rows = conn.execute(
+                "SELECT id, stage, text FROM app_plot_item "
+                "WHERE project_id = ? AND branch_id = ? AND archived = 0 AND stage IN ('setup', 'develop') "
+                "ORDER BY rowid DESC LIMIT 10",
+                (project_id, branch_id),
+            ).fetchall()
+            result["open_plots"] = [
+                {"id": r["id"], "stage": r["stage"], "text": str(r["text"] or "")[:120]}
+                for r in plot_rows
+            ]
+        except Exception:
+            result["open_plots"] = []
+
+        sp_name = "studio_cx_" + uuid.uuid4().hex[:12]
+        conn.execute(f"SAVEPOINT {sp_name}")
+        try:
+            cid = str((chapter_dict or {}).get("id") or "")
+            rev_id = str((chapter_dict or {}).get("revision_id") or "")
+            if cid and rev_id and candidate_text.strip() and not selection_mode:
+                try:
+                    ext = moyu_extract.extract_chapter_report(
+                        candidate_text[:12000],
+                        chapter_id=cid,
+                        provider="dry-run",
+                    )
+                    ent_rows = conn.execute(
+                        "SELECT id, kind, canonical_name, aliases_json FROM entity "
+                        "WHERE project_id = ? AND status = 'active' LIMIT 120",
+                        (project_id,),
+                    ).fetchall()
+                    name_to_ent: dict[str, tuple[str, str]] = {}
+                    for er in ent_rows:
+                        nm = str(er["canonical_name"] or "").strip()
+                        if nm:
+                            name_to_ent[nm] = (er["id"], er["kind"])
+                        for al in _decode_tags_json(er["aliases_json"]):
+                            if al and al not in name_to_ent:
+                                name_to_ent[al] = (er["id"], er["kind"])
+                    ts = service.now()
+                    raw_states = (ext.get("character_states") if isinstance(ext, Mapping) else None) or []
+                    for st in raw_states[:8]:
+                        if not isinstance(st, Mapping):
+                            continue
+                        en = str(st.get("entity_name") or st.get("character") or "").strip()
+                        attr = str(st.get("attribute") or "").strip()[:60]
+                        val = st.get("value")
+                        if not en or not attr or val is None or en not in name_to_ent:
+                            continue
+                        eid, ekind = name_to_ent[en]
+                        if ekind != "人物":
+                            continue
+                        aid = "tmp_ast_" + uuid.uuid4().hex[:12]
+                        csid = "tmp_cs_" + uuid.uuid4().hex[:12]
+                        ev_json = json.dumps([{"chapter_id": cid, "source": "draft_sandbox"}], ensure_ascii=False)
+                        conn.execute(
+                            "INSERT INTO assertion(id,project_id,branch_id,subject_entity_id,predicate,"
+                            "object_json,epistemic_mode,state,valid_start,valid_end,confidence,"
+                            "supersedes_id,evidence_json,reviewed_by,reviewed_at) "
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (
+                                aid, project_id, branch_id, eid, "has_attribute",
+                                json.dumps({"attribute": attr, "value": val}, ensure_ascii=False),
+                                "world_truth", "canon", None, None, 0.9, None, ev_json, "sandbox", ts,
+                            ),
+                        )
+                        conn.execute(
+                            "INSERT INTO character_state(id,project_id,branch_id,entity_id,attribute,"
+                            "value_json,event_id,valid_start,valid_end,knowledge_scope_json,source_assertion_id) "
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                            (
+                                csid, project_id, branch_id, eid, attr,
+                                json.dumps(val, ensure_ascii=False), None, None, None, "{}", aid,
+                            ),
+                        )
+                except Exception:
+                    pass
+            cx_report = moyu_consistency.analyze(conn, project_id, branch_id)
+            if isinstance(cx_report, Mapping):
+                result["score"] = float(cx_report.get("score", 100.0))
+                raw_findings = cx_report.get("findings") if isinstance(cx_report.get("findings"), list) else []
+                result["findings"] = [dict(f) for f in raw_findings[:10] if isinstance(f, Mapping)]
+        finally:
+            try:
+                conn.execute(f"ROLLBACK TO {sp_name}")
+                conn.execute(f"RELEASE {sp_name}")
+            except sqlite3.DatabaseError:
+                pass
+    except Exception:
+        pass
+    return result
+
+
 def _read_role_routing(conn: sqlite3.Connection, project_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
     _ensure_role_routing_schema(conn)
     _ensure_editorial_policy_schema(conn)
@@ -1307,7 +1629,13 @@ def _read_role_routing(conn: sqlite3.Connection, project_id: str, payload: Mappi
 
 
 def _strip_think_and_parse_json(raw_text: str) -> dict[str, Any] | None:
-    cleaned = re.sub(r"<\s*(?:think|analysis|reasoning)\s*>[\s\S]*?<\s*/\s*(?:think|analysis|reasoning)\s*>", "", str(raw_text or ""), flags=re.IGNORECASE).strip()
+    text_str = str(raw_text or "")
+    cleaned = re.sub(r"<\s*(?:think|analysis|reasoning)\s*>[\s\S]*?<\s*/\s*(?:think|analysis|reasoning)\s*>", "", text_str, flags=re.IGNORECASE).strip()
+    unclosed = re.search(r"<\s*(?:think|analysis|reasoning)\s*>", cleaned, flags=re.IGNORECASE)
+    if unclosed is not None:
+        tail_after_tag = cleaned[unclosed.end():]
+        m_json = re.search(r"\{\s*\"(?:junior_editor|chief_editor|executive_editor|summary|comment|dimensions)\"", tail_after_tag)
+        cleaned = tail_after_tag[m_json.start():].strip() if m_json is not None else tail_after_tag.strip()
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
         cleaned = re.sub(r"\s*```$", "", cleaned)
@@ -1320,7 +1648,6 @@ def _strip_think_and_parse_json(raw_text: str) -> dict[str, Any] | None:
         parsed = json.loads(snippet)
         return parsed if isinstance(parsed, dict) else None
     except json.JSONDecodeError:
-        # 容忍尾逗号
         fixed = re.sub(r",\s*([}\]])", r"\1", snippet)
         try:
             parsed = json.loads(fixed)
@@ -1329,23 +1656,37 @@ def _strip_think_and_parse_json(raw_text: str) -> dict[str, Any] | None:
             return None
 
 
-def _is_synthetic_test_config(cfg: Mapping[str, Any] | None) -> bool:
+def _is_synthetic_test_config(cfg: Mapping[str, Any] | None, *, has_saved_settings: bool = False) -> bool:
     if not isinstance(cfg, Mapping):
         return True
     model = str(cfg.get("model") or "").strip().lower()
     base_url = str(cfg.get("base_url") or "").strip()
     if not model or not base_url:
         return True
-    if any(tok in model for tok in ("fixture", "mock", "synthetic", "test-only")):
+    if (
+        any(tok in model for tok in ("fixture", "mock", "synthetic", "test-only", "audit-model"))
+        or model.endswith("-local")
+    ):
         return True
+    try:
+        parsed_url = urlparse(base_url)
+        host = (parsed_url.hostname or "").lower()
+        port = parsed_url.port
+    except ValueError:
+        return True
+    if host in {"127.0.0.1", "localhost", "::1"} and port in {1, 9}:
+        return True
+    if cfg.get("id") or cfg.get("connection_id") or has_saved_settings:
+        return False
     env_url = str(os.environ.get("MOYU_AI_BASE_URL") or "").strip()
-    if env_url and base_url.rstrip("/") == env_url.rstrip("/"):
-        try:
-            host = (urlparse(base_url).hostname or "").lower()
-            if host in {"127.0.0.1", "localhost", "::1"}:
-                return True
-        except ValueError:
-            pass
+    if (
+        env_url
+        and base_url.rstrip("/") == env_url.rstrip("/")
+        and host in {"127.0.0.1", "localhost", "::1"}
+        and not str(cfg.get("api_key") or "").strip()
+        and port not in _KNOWN_LOCAL_AI_PORTS
+    ):
+        return True
     return False
 
 
@@ -1449,6 +1790,13 @@ def _fuse_ai_editorial_audit(
     source_chars: int | None = None,
     selection_mode: bool = False,
     pass_score: int = 80,
+    prev_chapter_context: str = "",
+    current_prefix: str = "",
+    chapter_position_tag: str = "",
+    active_states_text: str = "",
+    open_plots_text: str = "",
+    consistency_text: str = "",
+    voice_guidance: str = "",
 ) -> dict[str, Any]:
     """调用真实配置的编辑模型 + 主编模型 + 总编模型执行 AI 编辑部三级真审，并产出《总编退稿施工单》。"""
     if not je_cfg and not ce_cfg and not eic_cfg:
@@ -1460,11 +1808,11 @@ def _fuse_ai_editorial_audit(
     pass_line = max(60, min(95, int(pass_score)))
 
     tone_rule = (
-        "风格要求【毒舌严苛】：写得平庸、拖沓、塑料 AI 味、人称错乱、物理/空间穿帮、擅自编造假设定、冲突挠痒痒或收尾泄气时，必须毫不留情地毒舌吐槽、拍桌骂醒作者，绝不客套和稀泥！但每句批评后必须附带【问题原句定位 + 可立刻动刀的靶向改法】。"
+        "风格要求【毒舌严苛】：写得平庸、拖沓、塑料 AI 味、人称错乱、物理/空间穿帮、跨章衔接断片、擅自编造假设定、冲突挠痒痒或收尾泄气时，必须毫不留情地毒舌吐槽、拍桌骂醒作者，绝不客套和稀泥！但每句批评后必须附带【问题原句定位 + 可立刻动刀的靶向改法】。"
         if harshness == "savage"
-        else "风格要求【严谨专业】：以资深网文主编的客观犀利视角直指逻辑/设定/节奏痛点，不敷衍客套，每条意见附带问题原句与精准改法。"
+        else "风格要求【严谨专业】：以资深网文主编的客观犀利视角直指逻辑/设定/跨章衔接/节奏痛点，不敷衍客套，每条意见附带问题原句与精准改法。"
     )
-    excerpt = str(text or "").strip()[:3800]
+    excerpt = _sample_audit_excerpt(text)
     pov_label = str((chapter or {}).get("pov") or (project_profile or {}).get("pov") or "未限定")
     goal_label = str((chapter or {}).get("chapter_goal") or (chapter or {}).get("scene_plan") or "未填")[:180]
     protagonist = str((project_profile or {}).get("protagonist") or "")
@@ -1485,9 +1833,26 @@ def _fuse_ai_editorial_audit(
             "严禁要求续写后续剧情或强加章末断章大悬念！如果 AI 作者擅自扩写超出原选区范围或私自编造原设定没有的新系统规则，必须严厉扣分并责令砍回原选区！"
         )
     bp_line = f"\n全书总纲与铁律：{blueprint_summary[:320]}" if blueprint_summary else ""
+    extra_anchors: list[str] = []
+    if chapter_position_tag and not is_sel:
+        extra_anchors.append(f"【章节商业定位标尺】{chapter_position_tag}")
+    if prev_chapter_context and not is_sel:
+        extra_anchors.append(f"【上一章末尾与交接（严查跨章位置/伤势/时间/动作是否断片）】\n{prev_chapter_context[:900]}")
+    if current_prefix and not is_sel:
+        extra_anchors.append(f"【本章续写点前文末尾（严查章内衔接重复或矛盾）】\n{current_prefix[:650]}")
+    if active_states_text:
+        extra_anchors.append(f"【人物实时状态账本（伤势/筹码/位置/状态不可吃书）】\n{active_states_text[:700]}")
+    if open_plots_text:
+        extra_anchors.append(f"【全书未回收伏笔账本】\n{open_plots_text[:500]}")
+    if consistency_text:
+        extra_anchors.append(f"【确定性一致性引擎已查出的硬冲突（必须核查并严厉点名）】\n{consistency_text[:700]}")
+    if voice_guidance:
+        extra_anchors.append(f"【作者个人文风与禁用词约束】\n{voice_guidance[:400]}")
+    anchors_block = ("\n" + "\n".join(extra_anchors) + "\n") if extra_anchors else "\n"
     context_head = (
         f"书目视角：{pov_label}｜主角：{protagonist or '未定'}｜本章目标：{goal_label}{bp_line}\n"
-        f"核心设定与世界观铁律（严禁违背或私自编造未登记的系统规则）：\n{canon_block}\n"
+        f"核心设定与世界观铁律（严禁违背或私自编造未登记的系统规则）：\n{canon_block}"
+        f"{anchors_block}"
         f"本机初筛参考分：{base_audit['total_score']}/100（命中套话 {base_audit['metrics']['cliche_count']} 处）。{scope_notice}\n"
         f"待审稿件：\n<<<\n{excerpt}\n>>>"
     )
@@ -1526,6 +1891,8 @@ def _fuse_ai_editorial_audit(
                 je_ai = parsed.get("junior_editor") if isinstance(parsed.get("junior_editor"), dict) else None
                 ce_ai = parsed.get("chief_editor") if isinstance(parsed.get("chief_editor"), dict) else None
                 eic_ai = parsed.get("executive_editor") if isinstance(parsed.get("executive_editor"), dict) else None
+            else:
+                fallback_notes.append("AI 编辑部模型未返回可解析 JSON，已回退本机规则打分")
         except Exception as exc:
             fallback_notes.append(f"AI 编辑部审稿调用回退：{str(exc)[:80]}")
     else:
@@ -1542,13 +1909,15 @@ def _fuse_ai_editorial_audit(
 
         def run_je() -> tuple[dict[str, Any] | None, str]:
             try:
-                return _call_single_editorial_llm(moyu_provider, je_active, sys_je, context_head), ""
+                res = _call_single_editorial_llm(moyu_provider, je_active, sys_je, context_head)
+                return (res, "") if isinstance(res, dict) else (None, "编辑模型输出非合法 JSON")
             except Exception as exc:
                 return None, f"编辑模型回退：{str(exc)[:60]}"
 
         def run_ce() -> tuple[dict[str, Any] | None, str]:
             try:
-                return _call_single_editorial_llm(moyu_provider, ce_active, sys_ce, context_head), ""
+                res = _call_single_editorial_llm(moyu_provider, ce_active, sys_ce, context_head)
+                return (res, "") if isinstance(res, dict) else (None, "主编模型输出非合法 JSON")
             except Exception as exc:
                 return None, f"主编模型回退：{str(exc)[:60]}"
 
@@ -3360,7 +3729,7 @@ def _normalize_conception_bible(
 
 def install(service: Any) -> None:
     """以幂等方式把 /api/studio/* 路由挂载到 service.Handler，并同步放开全量上下文配额上限。"""
-    from . import moyu_context, moyu_model_connections, moyu_prompt_templates, moyu_provider, moyu_settings, moyu_workspace
+    from . import moyu_analysis, moyu_consistency, moyu_context, moyu_extract, moyu_model_connections, moyu_prompt_templates, moyu_provider, moyu_settings, moyu_workspace
 
     if isinstance(getattr(service, "CONTEXT_PROFILE_LIMITS", None), dict):
         service.CONTEXT_PROFILE_LIMITS.update(moyu_context.PROFILE_LIMITS)
@@ -3376,11 +3745,20 @@ def install(service: Any) -> None:
     @service.scoped_request
     def _handle_studio_get(self: Any) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/studio/voice-profile":
+            try:
+                with _db_session(service) as conn:
+                    self._transaction_conn = conn
+                    _ensure_studio_db_ready(service, conn)
+                    pid = service.project_id()
+                    return self.send_json(200, {"ok": True, "voice_profile": _read_voice_profile(conn, pid)})
+            except Exception as exc:
+                return self.send_json(500, {"error": str(exc)})
         if parsed.path == "/api/studio/role-routing":
             try:
-                with service.connect() as conn:
+                with _db_session(service) as conn:
                     self._transaction_conn = conn
-                    service.ensure_seed(conn)
+                    _ensure_studio_db_ready(service, conn)
                     pid = service.project_id()
                     payload = moyu_model_connections._payload(conn, pid)
                     pub = moyu_settings.public_settings(conn, pid)
@@ -3407,9 +3785,9 @@ def install(service: Any) -> None:
                 return self.send_json(500, {"error": str(exc)})
         if parsed.path == "/api/studio/model-capabilities":
             try:
-                with service.connect() as conn:
+                with _db_session(service) as conn:
                     self._transaction_conn = conn
-                    service.ensure_seed(conn)
+                    _ensure_studio_db_ready(service, conn)
                     pid = service.project_id()
                     pub = moyu_settings.public_settings(conn, pid)
                     return self.send_json(200, {
@@ -3424,9 +3802,9 @@ def install(service: Any) -> None:
                 return self.send_json(500, {"error": str(exc)})
         if parsed.path == "/api/studio/conception/catalog":
             try:
-                with service.connect() as conn:
+                with _db_session(service) as conn:
                     self._transaction_conn = conn
-                    service.ensure_seed(conn)
+                    _ensure_studio_db_ready(service, conn)
                     pid = service.project_id()
                     payload = moyu_model_connections._payload(conn, pid)
                     role_routing = _read_role_routing(conn, pid, payload)
@@ -3465,24 +3843,25 @@ def install(service: Any) -> None:
                 return self.send_json(500, {"error": str(exc)})
         if parsed.path == "/api/studio/prompt-workshop/catalog":
             try:
-                with service.connect() as conn:
+                with _db_session(service) as conn:
                     self._transaction_conn = conn
-                    service.ensure_seed(conn)
+                    _ensure_studio_db_ready(service, conn)
                     return self.send_json(200, moyu_prompt_templates.prompt_workshop_catalog(conn))
             except Exception as exc:
                 return self.send_json(500, {"error": str(exc)})
         if parsed.path == "/api/studio/prompt-workshop/export":
             try:
-                with service.connect() as conn:
+                with _db_session(service) as conn:
                     self._transaction_conn = conn
-                    service.ensure_seed(conn)
+                    _ensure_studio_db_ready(service, conn)
                     return self.send_json(200, moyu_prompt_templates.export_custom_pack(conn))
             except Exception as exc:
                 return self.send_json(500, {"error": str(exc)})
         if parsed.path == "/api/studio/projects/hub":
             try:
-                with service.connect() as conn:
+                with _db_session(service) as conn:
                     self._transaction_conn = conn
+                    _ensure_studio_db_ready(service, conn)
                     service.ensure_seed(conn)
                     projects = _enriched_project_rows(conn, service)
                     summary = _build_projects_hub_summary(projects)
@@ -3495,9 +3874,9 @@ def install(service: Any) -> None:
         if parsed.path != "/api/studio/recycle-bin":
             return self.send_json(404, {"error": "studio endpoint not found"})
         try:
-            with service.connect() as conn:
+            with _db_session(service) as conn:
                 self._transaction_conn = conn
-                service.ensure_seed(conn)
+                _ensure_studio_db_ready(service, conn)
                 pid = service.project_id()
                 bid = service.branch_id()
                 deleted_rows = conn.execute(
@@ -3560,11 +3939,110 @@ def install(service: Any) -> None:
             return self.send_json(400, {"error": str(exc)})
 
         try:
-            with service.connect() as conn:
+            with _db_session(service) as conn:
                 self._transaction_conn = conn
+                _ensure_studio_db_ready(service, conn)
                 service.ensure_seed(conn)
                 pid = service.project_id()
                 bid = service.branch_id()
+
+                if parsed.path == "/api/studio/voice-profile":
+                    if not isinstance(data, dict):
+                        raise ValueError("文风配置必须为 JSON 对象")
+                    sample_text = str(data.get("sample_text") or "").strip()[:4000]
+                    raw_banned = data.get("banned_words")
+                    if raw_banned is None:
+                        banned_words: list[str] = []
+                    elif isinstance(raw_banned, list):
+                        banned_words = [str(w).strip()[:40] for w in raw_banned if isinstance(w, str) and w.strip()][:80]
+                    elif isinstance(raw_banned, str):
+                        banned_words = [w.strip()[:40] for w in _TAG_SPLIT_RE.split(raw_banned) if w.strip()][:80]
+                    else:
+                        raise ValueError("禁用词列表格式无效")
+                    style_preset = str(data.get("style_preset") or "").strip()[:80]
+                    now_ts = service.now()
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.execute(
+                        "INSERT INTO app_studio_voice_profile(project_id, sample_text, banned_words_json, style_preset, updated_at) "
+                        "VALUES(?, ?, ?, ?, ?) "
+                        "ON CONFLICT(project_id) DO UPDATE SET "
+                        "sample_text = excluded.sample_text, banned_words_json = excluded.banned_words_json, "
+                        "style_preset = excluded.style_preset, updated_at = excluded.updated_at",
+                        (pid, sample_text, json.dumps(banned_words, ensure_ascii=False), style_preset, now_ts),
+                    )
+                    vp = _read_voice_profile(conn, pid)
+                    conn.commit()
+                    return self.send_json(200, {"ok": True, "voice_profile": vp})
+
+                if parsed.path == "/api/studio/chapter-auto-digest":
+                    if not isinstance(data, dict):
+                        raise ValueError("参数必须为 JSON 对象")
+                    target_cid = str(data.get("chapter_id") or "").strip() or None
+                    cur_ch, prev_ch, ord_num, total_chs = _single_chapter_bundle(conn, service, pid, bid, target_cid)
+                    if cur_ch is None:
+                        raise ValueError("目标章节不存在或已删除")
+                    body_val = str(data.get("body") if data.get("body") is not None else cur_ch.get("body") or "").strip()
+                    paras = [p.strip() for p in body_val.replace("\r\n", "\n").split("\n") if p.strip()]
+                    first_p = paras[0][:90] if paras else ""
+                    last_p = paras[-1][-110:] if paras else ""
+                    bp_goal = ""
+                    bp_pov = ""
+                    bp_row = conn.execute(
+                        "SELECT payload_json FROM app_blueprint WHERE project_id = ? AND branch_id = ?",
+                        (pid, bid),
+                    ).fetchone()
+                    if bp_row and bp_row["payload_json"]:
+                        try:
+                            bp_obj = json.loads(bp_row["payload_json"])
+                            for vol in (bp_obj.get("volumes") or []):
+                                for bch in (vol.get("chapters") or []):
+                                    if str(bch.get("title") or "").strip() == cur_ch["title"].strip():
+                                        bp_goal = str(bch.get("goal") or bch.get("summary") or "").strip()[:240]
+                                        bp_pov = str(bch.get("pov") or "").strip()[:80]
+                                        break
+                                if bp_goal:
+                                    break
+                        except (TypeError, json.JSONDecodeError):
+                            pass
+                    prof_row = conn.execute(
+                        "SELECT pov, protagonist FROM app_studio_project_profile WHERE project_id = ?",
+                        (pid,),
+                    ).fetchone()
+                    auto_pov = (
+                        cur_ch["pov"].strip()
+                        or bp_pov
+                        or (prev_ch["pov"].strip() if prev_ch else "")
+                        or (str(prof_row["pov"] or "").strip() if prof_row else "")
+                        or (f"{str(prof_row['protagonist']).strip()}（第三人称限知）" if prof_row and prof_row["protagonist"] else "第三人称限知")
+                    )
+                    auto_goal = (
+                        cur_ch["chapter_goal"].strip()
+                        or bp_goal
+                        or (prev_ch["next_brief"].strip()[:180] if prev_ch and prev_ch.get("next_brief") else "")
+                        or (f"推进《{cur_ch['title']}》主线：{first_p}" if first_p else f"完成《{cur_ch['title']}》核心剧情推进")
+                    )
+                    auto_scene = (
+                        cur_ch["scene_plan"].strip()
+                        or (f"开场：{first_p[:56]} → 收束：{last_p[:56]}" if first_p and last_p and first_p != last_p else auto_goal)
+                    )
+                    auto_recap = cur_ch["recap"].strip() or (f"{first_p[:70]}……{last_p[-70:]}" if len(body_val) > 160 else body_val[:140])
+                    auto_hook = cur_ch["hook"].strip() or last_p[:110]
+                    auto_next = cur_ch["next_brief"].strip() or (f"承接《{cur_ch['title']}》尾段悬念（{last_p[-60:]}）继续推进。" if last_p else "")
+                    return self.send_json(200, {
+                        "ok": True,
+                        "chapter_id": cur_ch["id"],
+                        "ordinal": ord_num,
+                        "total_chapters": total_chs,
+                        "digest": {
+                            "chapter_goal": auto_goal[:400],
+                            "scene_plan": auto_scene[:400],
+                            "pov": auto_pov[:120],
+                            "recap": auto_recap[:360],
+                            "hook": auto_hook[:220],
+                            "next_brief": auto_next[:300],
+                        },
+                    })
 
                 if parsed.path == "/api/studio/model-capabilities/sync":
                     force = bool(data.get("force", False))
@@ -4064,12 +4542,16 @@ def install(service: Any) -> None:
                         "genre": meta_row["genre"] if meta_row else "",
                         "summary": meta_row["summary"] if meta_row else "",
                     }
-                    chapter_dict: dict[str, Any] | None = None
-                    if isinstance(chapter_id, str) and chapter_id.strip():
-                        for ch in service.chapter_rows(conn):
-                            if ch["id"] == chapter_id.strip():
-                                chapter_dict = ch
-                                break
+                    chapter_dict, prev_chapter_dict, ch_ord, total_chs = (
+                        _single_chapter_bundle(conn, service, pid, bid, chapter_id.strip())
+                        if isinstance(chapter_id, str) and chapter_id.strip()
+                        else (None, None, 0, 0)
+                    )
+                    voice_prof = _read_voice_profile(conn, pid)
+                    merged_banned: list[str] = list(banned_cliches or [])
+                    for vw in voice_prof.get("banned_words") or []:
+                        if vw not in merged_banned:
+                            merged_banned.append(vw)
                     rec_rows = conn.execute(
                         "SELECT e.kind, e.canonical_name, e.aliases_json, COALESCE(m.description, '') AS description "
                         "FROM entity e LEFT JOIN app_entity_meta m ON m.entity_id = e.id "
@@ -4086,7 +4568,7 @@ def install(service: Any) -> None:
                         })
                     bp_row = conn.execute(
                         "SELECT payload_json FROM app_blueprint WHERE project_id = ? AND branch_id = ?",
-                        (pid, service.branch_id()),
+                        (pid, bid),
                     ).fetchone()
                     blueprint_summary = ""
                     if bp_row and bp_row["payload_json"]:
@@ -4099,7 +4581,60 @@ def install(service: Any) -> None:
                             blueprint_summary = "｜".join(p for p in bp_parts if p)
                         except (TypeError, json.JSONDecodeError):
                             blueprint_summary = ""
+
+                    cx_pre = _sandbox_consistency_precheck(
+                        conn, service, moyu_consistency, moyu_extract,
+                        project_id=pid, branch_id=bid,
+                        chapter_dict=chapter_dict, candidate_text=text,
+                        task_name=task_name, selection_mode=selection_mode,
+                    )
+                    prev_chapter_ctx = ""
+                    if prev_chapter_dict is not None:
+                        prev_tail = str(prev_chapter_dict.get("body") or "").strip()[-600:]
+                        prev_parts = [f"上一章《{prev_chapter_dict.get('title') or ''}》"]
+                        if prev_chapter_dict.get("recap"):
+                            prev_parts.append(f"回顾：{str(prev_chapter_dict['recap'])[:160]}")
+                        if prev_chapter_dict.get("next_brief"):
+                            prev_parts.append(f"交接：{str(prev_chapter_dict['next_brief'])[:160]}")
+                        if prev_tail:
+                            prev_parts.append(f"末尾原文：…{prev_tail}")
+                        prev_chapter_ctx = "\n".join(prev_parts)
+                    current_prefix_txt = ""
+                    if task_name == "continue" and chapter_dict is not None and not selection_mode:
+                        ch_body_existing = str(chapter_dict.get("body") or "").strip()
+                        if ch_body_existing and service.hash_text(text) != chapter_dict.get("body_hash"):
+                            current_prefix_txt = ch_body_existing[-600:]
+                    ch_pos_tag = ""
+                    if ch_ord > 0:
+                        if ch_ord <= 3:
+                            ch_pos_tag = f"🔥 黄金三章第 {ch_ord} 章（生死留存严审：首 300 字必须爆发具体矛盾、核心设定与硬代价清晰自洽、章末必须留强悬念断章钩子）"
+                        elif ch_ord % 10 == 0:
+                            ch_pos_tag = f"阶段小高潮卡点章（第 {ch_ord}/{total_chs} 章：需兑现前期铺垫与爽点并开启下阶段危机）"
+                        else:
+                            ch_pos_tag = f"常规连载第 {ch_ord}/{total_chs} 章（紧承上章悬念推进主线，严禁注水拖沓）"
+                    active_states_txt = "\n".join(
+                        f"- {s.get('entity_name') or s.get('name') or '角色'}｜{s.get('attribute') or ''}：{s.get('value') if s.get('value') is not None else ''}"
+                        for s in (cx_pre.get("active_states") or [])[:14]
+                    )
+                    open_plots_txt = "\n".join(
+                        f"- [{'埋设' if p.get('stage') == 'setup' else '推进中'}] {p.get('text') or ''}"
+                        for p in (cx_pre.get("open_plots") or [])[:10]
+                    )
+                    cx_findings_txt = "\n".join(
+                        f"- [{str(f.get('severity') or '').upper()}·{f.get('category_label') or '一致性'}] {f.get('title') or ''}：{str(f.get('detail') or '')[:110]}"
+                        for f in (cx_pre.get("findings") or [])[:6]
+                    )
+                    voice_guide_txt = ""
+                    if voice_prof.get("sample_text") or voice_prof.get("banned_words"):
+                        vp_parts = []
+                        if voice_prof.get("banned_words"):
+                            vp_parts.append("作者禁用词：" + "、".join(voice_prof["banned_words"][:20]))
+                        if voice_prof.get("sample_text"):
+                            vp_parts.append("作者文风样本节选：" + " ".join(voice_prof["sample_text"].split())[:260])
+                        voice_guide_txt = "\n".join(vp_parts)
+
                     settings_payload = moyu_model_connections._payload(conn, pid)
+                    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("model"))
                     role_routing = _read_role_routing(conn, pid, settings_payload)
                     pass_line = int(role_routing.get("pass_score", 80))
                     je_cfg = None
@@ -4123,11 +4658,11 @@ def install(service: Any) -> None:
                                 "semantic_review", moyu_model_connections,
                             )
                         if not force_ai_audit:
-                            if _is_synthetic_test_config(je_cfg):
+                            if _is_synthetic_test_config(je_cfg, has_saved_settings=has_saved_cfg):
                                 je_cfg = None
-                            if _is_synthetic_test_config(ce_cfg):
+                            if _is_synthetic_test_config(ce_cfg, has_saved_settings=has_saved_cfg):
                                 ce_cfg = None
-                            if _is_synthetic_test_config(eic_cfg):
+                            if _is_synthetic_test_config(eic_cfg, has_saved_settings=has_saved_cfg):
                                 eic_cfg = None
                     audit = evaluate_editorial_audit(
                         text,
@@ -4135,14 +4670,17 @@ def install(service: Any) -> None:
                         chapter=chapter_dict,
                         project_profile=profile_dict,
                         records=records_list,
-                        banned_cliches=banned_cliches,
+                        banned_cliches=merged_banned,
                         previous_score=previous_score,
                         source_chars=source_chars,
                         selection_mode=selection_mode,
                         pass_line=pass_line,
+                        consistency_findings=cx_pre.get("findings") or [],
                     )
                     audit["harshness"] = role_routing.get("harshness", "savage")
                     audit["ai_powered"] = False
+                    audit["consistency_score"] = cx_pre.get("score", 100.0)
+                    audit["chapter_position"] = ch_pos_tag
                     # 释放 SQLite 事务后再发外部模型审稿，防止持锁阻塞
                     conn.commit()
                     if je_cfg or ce_cfg or eic_cfg:
@@ -4161,8 +4699,66 @@ def install(service: Any) -> None:
                             source_chars=source_chars,
                             selection_mode=selection_mode,
                             pass_score=pass_line,
+                            prev_chapter_context=prev_chapter_ctx,
+                            current_prefix=current_prefix_txt,
+                            chapter_position_tag=ch_pos_tag,
+                            active_states_text=active_states_txt,
+                            open_plots_text=open_plots_txt,
+                            consistency_text=cx_findings_txt,
+                            voice_guidance=voice_guide_txt,
                         )
-                    return self.send_json(200, {"ok": True, "audit": audit})
+                    # 安全打通：现稿全文通过总编签发且无未决人工语义审稿阻断时，同步点亮底栏「审稿：已通过」（不递增 state.version，零 409 风险）
+                    chapter_review_sync = None
+                    if (
+                        not selection_mode
+                        and chapter_dict is not None
+                        and chapter_dict.get("id")
+                        and service.hash_text(text) == chapter_dict.get("body_hash")
+                        and int((audit.get("metrics") or {}).get("net_chars") or 0) >= 60
+                        and (audit.get("executive_editor") or {}).get("verdict") == "approve"
+                        and not audit.get("recommend_rewrite")
+                    ):
+                        try:
+                            cid_sync = str(chapter_dict["id"])
+                            sem_gate = moyu_analysis.review_publication_gate(conn, {"project_id": pid, "branch_id": bid}, cid_sync)
+                            if not (sem_gate.get("issues") or []):
+                                checked_at = service.now()
+                                fp_now = service.review_fingerprint(conn, cid_sync)
+                                rev_payload = {
+                                    "chapter_id": cid_sync,
+                                    "status": "passed",
+                                    "score": int(audit["total_score"]),
+                                    "grade": str(audit.get("grade") or "A"),
+                                    "blocking": [],
+                                    "warnings": [],
+                                    "checked_at": checked_at,
+                                    "source_hash": chapter_dict["body_hash"],
+                                    "fingerprint": fp_now,
+                                    "review_kind": "studio_editorial_eic",
+                                    "verdict_headline": str(audit.get("verdict_headline") or ""),
+                                    "checks": {
+                                        "characters": int((audit.get("metrics") or {}).get("net_chars") or 0),
+                                        "semantic_review_issues": 0,
+                                    },
+                                }
+                                conn.execute(
+                                    "UPDATE app_chapter_meta SET review_status = ?, review_json = ?, reviewed_at = ?, updated_at = ? "
+                                    "WHERE chapter_id = ?",
+                                    ("passed", service.json_text(rev_payload), checked_at, checked_at, cid_sync),
+                                )
+                                conn.commit()
+                                chapter_review_sync = {
+                                    "chapter_id": cid_sync,
+                                    "review_status": "passed",
+                                    "reviewed_at": checked_at,
+                                    "review": rev_payload,
+                                }
+                        except Exception:
+                            chapter_review_sync = None
+                    resp_payload: dict[str, Any] = {"ok": True, "audit": audit}
+                    if chapter_review_sync is not None:
+                        resp_payload["chapter_review"] = chapter_review_sync
+                    return self.send_json(200, resp_payload)
 
                 if parsed.path == "/api/studio/editorial-rewrite":
                     if not isinstance(data, dict):
@@ -4171,15 +4767,12 @@ def install(service: Any) -> None:
                     if task_name not in {"continue", "polish"}:
                         raise ValueError("靶向返修仅支持正文续写（continue）或局部润色（polish）")
                     chapter_id = data.get("chapter_id")
-                    chapters = service.chapter_rows(conn)
-                    if not chapter_id:
-                        chapter_id = chapters[-1]["id"] if chapters else None
-                    if not chapter_id:
-                        raise ValueError("请先创建章节后再执行返修")
-                    chapter_id = service.checked_id(chapter_id, "chapter id")
-                    chapter_obj = next((item for item in chapters if item["id"] == chapter_id), None)
+                    if chapter_id:
+                        chapter_id = service.checked_id(chapter_id, "chapter id")
+                    chapter_obj, prev_ch_rw, _, _ = _single_chapter_bundle(conn, service, pid, bid, chapter_id)
                     if chapter_obj is None:
-                        raise ValueError("目标章节不存在或已删除")
+                        raise ValueError("请先创建章节后再执行返修" if not chapter_id else "目标章节不存在或已删除")
+                    chapter_id = chapter_obj["id"]
 
                     rejected_text = str(data.get("rejected_text") or "").strip()
                     notes = str(data.get("notes") or "").strip()
@@ -4289,6 +4882,7 @@ def install(service: Any) -> None:
                     )
 
                     chapter_tail = str(chapter_obj.get("body") or "")[-1400:]
+                    voice_rw = _read_voice_profile(conn, pid)
                     user_parts = [
                         f"【当前章节】《{chapter_obj.get('title') or ''}》",
                         f"【本章目标】{str(chapter_obj.get('chapter_goal') or '紧承上文自然推进')[:260]}",
@@ -4296,6 +4890,33 @@ def install(service: Any) -> None:
                     if bp_brief:
                         user_parts.append(bp_brief)
                     user_parts.append(f"【已确认世界观与人物设定】\n{canon_str}")
+                    prev_ctx_lines: list[str] = []
+                    for pch in (context.get("previous_chapters") or [])[-2:]:
+                        if isinstance(pch, Mapping):
+                            pt = str(pch.get("title") or "").strip()
+                            pe = " ".join(str(pch.get("excerpt") or pch.get("body") or "").split())[-420:]
+                            if pt or pe:
+                                prev_ctx_lines.append(f"- 《{pt}》：{pe}")
+                    if not prev_ctx_lines and prev_ch_rw is not None and prev_ch_rw.get("body"):
+                        prev_ctx_lines.append(f"- 《{prev_ch_rw.get('title') or ''}》末尾：…{str(prev_ch_rw['body'])[-420:]}")
+                    if prev_ctx_lines:
+                        user_parts.append("【前文与近章衔接（返修严禁与前章事件/状态矛盾）】\n" + "\n".join(prev_ctx_lines))
+                    mem_lines: list[str] = []
+                    for cm in (context.get("confirmed_memory") or [])[:10]:
+                        if isinstance(cm, Mapping):
+                            mn = str(cm.get("name") or cm.get("entity_name") or "").strip()
+                            mt = str(cm.get("note") or cm.get("text") or cm.get("summary") or "").strip()[:120]
+                            if mn or mt:
+                                mem_lines.append(f"- {mn}：{mt}" if mn else f"- {mt}")
+                    if mem_lines:
+                        user_parts.append("【已确认正典记忆与人物状态】\n" + "\n".join(mem_lines))
+                    if voice_rw.get("sample_text") or voice_rw.get("banned_words"):
+                        vp_rw_parts: list[str] = []
+                        if voice_rw.get("banned_words"):
+                            vp_rw_parts.append("严禁出现以下作者黑名单禁用词：" + "、".join(voice_rw["banned_words"][:24]))
+                        if voice_rw.get("sample_text"):
+                            vp_rw_parts.append("贴合以下作者代表作笔法节奏：\n" + voice_rw["sample_text"][:500])
+                        user_parts.append("【作者个人文风与禁词铁律】\n" + "\n".join(vp_rw_parts))
                     if is_replace and sel_quote:
                         user_parts.append(f"【必须原地替换的选区原文（约 {sel_chars} 字）】\n<<<\n{sel_quote}\n>>>")
                     elif chapter_tail:
@@ -4513,8 +5134,9 @@ def install(service: Any) -> None:
             data = self.read_json()
             if data.get("confirm_delete") is not True:
                 raise ValueError("请显式确认后再彻底清理已归档作品")
-            with service.connect() as conn:
+            with _db_session(service) as conn:
                 self._transaction_conn = conn
+                _ensure_studio_db_ready(service, conn)
                 service.ensure_seed(conn)
                 if pid == service.project_id():
                     raise ValueError("当前正在打开的作品不能清理，请先切换并归档该作品")

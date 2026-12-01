@@ -3682,14 +3682,13 @@ dialog[open]{
 .studio-subpage-nav{
   display:flex;
   align-items:center;
-  gap:10px;
+  flex-wrap:wrap;
+  gap:8px 10px;
   margin:0 0 14px;
   padding:8px 10px;
   border-radius:11px;
   border:1px solid var(--studio-border);
   background:var(--studio-surface);
-  overflow-x:auto;
-  scrollbar-width:none;
 }
 .studio-subnav-back{
   flex:0 0 auto;
@@ -3715,7 +3714,7 @@ dialog[open]{
   display:flex;
   align-items:center;
   gap:4px;
-  flex-wrap:nowrap;
+  flex-wrap:wrap;
   min-width:0;
 }
 .studio-subnav-pill{
@@ -3908,7 +3907,19 @@ dialog[open]{
   display:none;
 }
 #workbenchResults .workbench-results-head [data-workbench-results-close]{
-  display:none !important;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:28px;
+  height:28px;
+  min-height:28px;
+  border-radius:6px;
+  font-size:18px;
+  color:var(--muted);
+}
+#workbenchResults .workbench-results-head [data-workbench-results-close]:hover{
+  background:var(--studio-hover);
+  color:var(--ink);
 }
 .studio-right-reopen-pill.is-busy{
   background:var(--accent-soft);
@@ -6268,4 +6279,409 @@ html[data-theme="dark"] .studio-eic-prio.is-p1{color:#fcd34d}
   color:var(--studio-accent) !important;
   font-size:10.5px;
   margin:1px 0;
+}
+
+/* ==================== v32 极简瘦身、渐进披露、浮窗划词与设置折叠样式 ==================== */
+.studio-ed-head-compact{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  margin-bottom:8px;
+}
+.studio-ed-head-left{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  min-width:0;
+}
+.studio-ed-head-left h3{
+  margin:0;
+  font-size:14px;
+  font-weight:650;
+  white-space:nowrap;
+}
+.studio-ed-head-right{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  flex-wrap:wrap;
+}
+.studio-ed-head-right .studio-ed-audit-current-btn{
+  height:26px;
+  min-height:26px;
+  padding:0 8px;
+  font-size:11.5px;
+  border-radius:6px;
+}
+.studio-ed-head-right .studio-ed-auto-select select{
+  height:26px;
+  min-height:26px;
+  padding:0 6px;
+  font-size:11px;
+  border-radius:6px;
+  border:1px solid var(--studio-border);
+  background:var(--studio-surface);
+  color:var(--ink);
+}
+.studio-ed-head-right .studio-ed-mini-link{
+  width:26px;
+  height:26px;
+  min-height:26px;
+  padding:0;
+  display:inline-grid;
+  place-items:center;
+  border:1px solid var(--studio-border);
+  border-radius:6px;
+  background:var(--studio-surface);
+  color:var(--muted);
+  cursor:pointer;
+}
+.studio-ed-head-right .studio-ed-mini-link:hover{
+  border-color:var(--studio-accent);
+  color:var(--studio-accent);
+}
+#aiOutput.is-empty{
+  min-height:74px !important;
+  height:74px;
+}
+.studio-preset-strip.is-compact{
+  margin:6px 0 4px;
+  display:flex;
+  align-items:center;
+  gap:6px;
+}
+.studio-preset-strip.is-compact button{
+  height:26px;
+  min-height:26px;
+  padding:0 9px;
+  font-size:11.5px;
+}
+
+/* 渐进披露式编辑部评分卡 */
+.studio-editorial-top.is-compact{
+  display:flex;
+  align-items:flex-start;
+  gap:10px;
+  margin-bottom:6px;
+}
+.studio-editorial-actions.is-compact{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+  margin:8px 0 6px;
+}
+.studio-editorial-actions.is-compact button{
+  min-height:30px;
+  padding:4px 10px;
+  font-size:12px;
+}
+.studio-ed-details{
+  margin-top:6px;
+  border-top:1px dashed var(--studio-border);
+  padding-top:6px;
+}
+.studio-ed-details>summary{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  cursor:pointer;
+  list-style:none;
+  padding:4px 2px;
+  font-size:11.5px;
+  font-weight:600;
+  color:var(--studio-accent);
+  user-select:none;
+}
+.studio-ed-details>summary::-webkit-details-marker{display:none}
+.studio-ed-details>summary::before{
+  content:"▸";
+  display:inline-block;
+  margin-right:4px;
+  transition:transform .14s ease;
+}
+.studio-ed-details[open]>summary::before{
+  transform:rotate(90deg);
+}
+.studio-ed-details>summary small{
+  margin-left:auto;
+  font-size:10.5px;
+  font-weight:500;
+  color:var(--muted);
+}
+.studio-ed-details-body{
+  display:grid;
+  gap:8px;
+  padding-top:8px;
+}
+
+/* 右栏单行紧凑自动驾驶状态条 */
+.studio-right-ai-dock{
+  padding:6px 10px !important;
+  border-bottom:1px solid var(--studio-border);
+  background:var(--studio-subtle);
+}
+.studio-autopilot-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:5px 6px;
+  min-width:0;
+}
+.studio-autopilot-main{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  min-width:0;
+  flex:1;
+  overflow:hidden;
+}
+.studio-autopilot-progress{
+  font-size:11px;
+  color:var(--muted);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  min-width:0;
+}
+.studio-autopilot-toggle{
+  display:inline-flex;
+  align-items:center;
+  gap:3px;
+  flex-shrink:0;
+  font-size:10.5px;
+  color:var(--muted);
+  white-space:nowrap;
+}
+.studio-autopilot-toggle input{
+  width:12px;
+  height:12px;
+  margin:0;
+}
+.studio-autopilot-actions{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  flex-shrink:0;
+}
+.studio-autopilot-actions .studio-autopilot-pri,
+.studio-autopilot-actions .studio-autopilot-sec{
+  height:26px;
+  min-height:26px;
+  padding:0 9px;
+  font-size:11.5px;
+  border-radius:6px;
+  white-space:nowrap;
+}
+
+/* 正文就近划词悬浮工具栏 + 原位流式预览卡 */
+.studio-selection-menu.is-floating{
+  position:fixed;
+  z-index:48;
+  margin:0;
+  padding:6px 8px;
+  width:max-content;
+  max-width:min(560px,calc(100vw - 20px));
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  gap:6px;
+  border-radius:12px;
+  border:1px solid color-mix(in srgb,var(--studio-accent) 42%,var(--studio-border-strong));
+  background:var(--studio-surface);
+  box-shadow:0 12px 32px rgba(15,23,42,.18),0 2px 8px rgba(15,23,42,.08);
+  backdrop-filter:blur(8px);
+}
+html[data-theme="dark"] .studio-selection-menu.is-floating{
+  box-shadow:0 14px 36px rgba(0,0,0,.48);
+}
+.studio-sel-bar-row{
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:4px;
+}
+.studio-selection-menu.is-floating .studio-sel-badge{
+  font-size:11px;
+  font-weight:650;
+  color:var(--studio-accent);
+  padding:2px 6px;
+  border-radius:6px;
+  background:var(--accent-soft);
+  white-space:nowrap;
+}
+.studio-selection-menu.is-floating .ghost-btn{
+  height:26px;
+  min-height:26px;
+  padding:0 7px;
+  font-size:11.5px;
+  border-radius:6px;
+}
+.studio-sel-status{
+  font-size:11px;
+  color:var(--muted);
+  margin-left:2px;
+  white-space:nowrap;
+}
+.studio-inline-sel-preview{
+  border-top:1px solid var(--studio-border);
+  padding-top:7px;
+  display:grid;
+  gap:6px;
+  min-width:min(360px,calc(100vw - 40px));
+}
+.studio-inline-sel-preview[hidden]{display:none !important}
+.studio-inline-sel-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  font-size:11.5px;
+  color:var(--ink);
+}
+.studio-inline-sel-head .icon-btn{
+  width:22px;
+  height:22px;
+  min-height:22px;
+  padding:0;
+  font-size:15px;
+}
+.studio-inline-sel-text{
+  max-height:190px;
+  overflow-y:auto;
+  padding:8px 10px;
+  border-radius:8px;
+  border:1px solid var(--studio-border);
+  background:var(--studio-subtle);
+  color:var(--ink);
+  font-size:12.5px;
+  line-height:1.7;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
+.studio-inline-sel-actions{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+}
+.studio-inline-sel-actions button{
+  height:28px;
+  min-height:28px;
+  padding:0 10px;
+  font-size:11.5px;
+}
+
+/* 设置页极简配额条 + 进阶折叠抽屉 */
+.studio-quota-card.is-compact-strip{
+  margin:10px 0 12px;
+  padding:8px 12px;
+  border-radius:10px;
+  border:1px solid var(--studio-border);
+  background:var(--studio-subtle);
+}
+.studio-quota-strip-row{
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:8px 14px;
+  font-size:12px;
+  color:var(--ink);
+}
+.studio-quota-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  color:var(--muted);
+}
+.studio-quota-pill strong{
+  color:var(--ink);
+  font-weight:600;
+}
+.studio-quota-strip-actions{
+  margin-left:auto;
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  flex-wrap:wrap;
+}
+.studio-quota-strip-actions .ghost-btn{
+  height:26px;
+  min-height:26px;
+  padding:0 8px;
+  font-size:11px;
+}
+.studio-settings-drawer{
+  margin:12px 0;
+  border:1px solid var(--studio-border);
+  border-radius:12px;
+  background:var(--studio-surface);
+  overflow:hidden;
+}
+.studio-settings-drawer>summary{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:11px 14px;
+  cursor:pointer;
+  list-style:none;
+  font-size:13px;
+  font-weight:650;
+  color:var(--ink);
+  background:var(--studio-subtle);
+  user-select:none;
+}
+.studio-settings-drawer>summary::-webkit-details-marker{display:none}
+.studio-settings-drawer>summary>span::before{
+  content:"▸ ";
+  display:inline-block;
+  color:var(--studio-accent);
+  transition:transform .14s ease;
+}
+.studio-settings-drawer[open]>summary>span::before{
+  content:"▾ ";
+}
+.studio-settings-drawer>summary small{
+  font-size:11.5px;
+  font-weight:500;
+  color:var(--muted);
+  text-align:right;
+}
+.studio-settings-drawer[open]>summary{
+  border-bottom:1px solid var(--studio-border);
+}
+.studio-settings-drawer>.studio-role-routing-card,
+.studio-settings-drawer>.studio-voice-card{
+  margin:0;
+  border:0;
+  border-radius:0;
+  box-shadow:none;
+}
+
+/* 完章一键确认记忆列表 */
+.studio-finish-mem-list{
+  margin:8px 0 12px;
+  padding:8px 12px 8px 24px;
+  border-radius:8px;
+  border:1px solid var(--studio-border);
+  background:var(--studio-subtle);
+  max-height:180px;
+  overflow-y:auto;
+  font-size:12px;
+  line-height:1.6;
+  color:var(--ink);
+}
+.studio-finish-mem-list li{
+  margin:3px 0;
+}
+
+/* 左侧目录 hover/focus 渐显快捷工具 */
+.chapter-row:hover .chapter-row-tools,
+.chapter-row:focus-within .chapter-row-tools{
+  opacity:1;
 }

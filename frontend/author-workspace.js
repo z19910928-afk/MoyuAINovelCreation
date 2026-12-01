@@ -882,8 +882,7 @@ function authorWorkbenchLibrary(){
  const tabs=[
   ['chapters','workbenchChaptersTab','workbenchChapters','章节'],
   ['outline','workbenchOutlineTab','workbenchOutline','大纲'],
-  ['knowledge','workbenchKnowledgeTab','workbenchKnowledge','世界观'],
-  ['all','workbenchAllTreeTab','workbenchAllTree','总览']
+  ['knowledge','workbenchKnowledgeTab','workbenchKnowledge','世界观']
  ];
  if(!tabs.some(([k])=>k===authorWorkbenchLibraryTab))authorWorkbenchLibraryTab='chapters';
  const locked=state.project.book_status==='complete';
@@ -919,12 +918,6 @@ function authorWorkbenchLibrary(){
    <button class="workbench-link" type="button" data-workbench-view="world">↗ 打开完整设定库</button>
   </div>
  </section>
- <section id="workbenchAllTree" role="tabpanel" aria-labelledby="workbenchAllTreeTab" ${authorWorkbenchLibraryTab==='all'?'':'hidden'}>
-  ${authorAllTreeHtml()}
-  <div class="studio-tree-footer-links">
-   <button class="workbench-link" type="button" data-studio-recycle-bin>🗑 回收站与恢复</button>
-  </div>
- </section>
  <p class="workbench-filter-empty" hidden>没有匹配的章节、大纲或世界观卡片。</p></aside>`;
 }
 
@@ -958,6 +951,7 @@ function authorRevealWorkbenchSection(id,behavior='auto'){
  panel.querySelectorAll('.workbench-rail-section').forEach(item=>item.hidden=item!==section);
  panel.querySelectorAll('[data-rail-section]').forEach(button=>button.setAttribute('aria-selected',String(button.dataset.railSection===id)));
  panel.querySelector('.workbench-rail-scroll')?.scrollTo({top:0,behavior});
+ if(id==='workbenchAgentSection'&&typeof authorLoadAgent==='function')authorLoadAgent();
 }
 
 function authorWorkbenchRail(){
@@ -977,31 +971,28 @@ function authorWorkbenchRail(){
  <div class="workbench-rail-scroll">
  <section id="workbenchAgentSection" class="workbench-rail-section" ${authorWorkbenchResultsSection==='workbenchAgentSection'?'':'hidden'}><div class="workbench-section-title"><h3>本章任务</h3><button type="button" class="workbench-link" data-workbench-view="assistant">全部任务</button></div>
  <div id="agentSessions" aria-live="polite"><p class="workbench-empty">正在读取本章进度…</p></div></section>
- <section id="workbenchCandidateSection" class="ai-copilot workbench-rail-section" ${authorWorkbenchResultsSection==='workbenchCandidateSection'?'':'hidden'}><div class="ai-copilot-head"><h3>🏛 AI 编辑部</h3><span class="ai-badge" id="aiBadge">${aiStatus.configured?'已配置':'未配置模型'}</span></div>
- <div class="studio-ed-newsroom-bar" id="studioEditorialNewsroomBar">
-  <div class="studio-ed-lineup">
-   <span class="studio-ed-chip">✍️ 作者</span><span class="studio-ed-arrow">→</span><span class="studio-ed-chip">👩‍💻 编辑</span><span class="studio-ed-arrow">→</span><span class="studio-ed-chip">👨‍⚖️ 主编</span><span class="studio-ed-arrow">→</span><span class="studio-ed-chip is-eic">🏛 总编</span>
-   <button type="button" class="studio-ed-mini-link" data-workbench-view="settings" title="前往「模型与风格」为 AI 作者、编辑、主编、总编分配独立模型">⚙️ 分工</button>
-  </div>
-  <div class="studio-ed-controls-row">
-   <button type="button" class="ghost-btn studio-ed-audit-current-btn" data-editorial-audit-current title="将当前章节正文（或你划选的段落）送交编辑、主编、总编做四级审校，并可一键打回让 AI 作者按总编施工单重写">🔍 审校当前正文/选区</button>
-   <label class="studio-ed-auto-select" title="AI 作者完稿后若未达总编签发分数线或触发编辑红灯，编辑部自动内部退回重修">
-    <span>自动返修</span>
+ <section id="workbenchCandidateSection" class="ai-copilot workbench-rail-section" ${authorWorkbenchResultsSection==='workbenchCandidateSection'?'':'hidden'}>
+ <div class="ai-copilot-head studio-ed-head-compact">
+  <div class="studio-ed-head-left"><h3>🏛 AI 编辑部</h3><span class="ai-badge" id="aiBadge">${aiStatus.configured?'已配置':'未配置模型'}</span></div>
+  <div class="studio-ed-head-right" id="studioEditorialNewsroomBar">
+   <button type="button" class="ghost-btn studio-ed-audit-current-btn" data-editorial-audit-current title="审校当前章节正文或已划选段落，输出总编终审裁决与必改军令">🔍 审现稿</button>
+   <label class="studio-ed-auto-select" title="AI 作者完稿未达签发线时，编辑部自动内部打回重修">
     <select id="studioAutoReviseSelect" aria-label="未过线自动打回重修轮数">
-     <option value="0" ${autoRounds===0?'selected':''}>关闭</option>
-     <option value="1" ${autoRounds===1?'selected':''}>自动 1 轮</option>
-     <option value="2" ${autoRounds===2?'selected':''}>自动 2 轮</option>
+     <option value="0" ${autoRounds===0?'selected':''}>不自动返修</option>
+     <option value="1" ${autoRounds===1?'selected':''}>自动返修 1 轮</option>
+     <option value="2" ${autoRounds===2?'selected':''}>自动返修 2 轮</option>
     </select>
    </label>
+   <button type="button" class="studio-ed-mini-link" data-workbench-view="settings" title="配置 AI 作者、毒舌编辑、商业主编、终审总编的独立模型">⚙️</button>
   </div>
  </div>
  <div class="ai-controls"><select id="aiTask" aria-label="AI 任务">
  <option value="continue">续写</option><option value="polish">润色所选文字</option><option value="scene">本章场景计划</option>
  <option value="outline">故事总纲</option><option value="brainstorm">创意方向</option><option value="summary">回顾与交接</option>
  <option value="check">连续性检查</option></select><input id="aiInstruction" maxlength="2000" aria-label="补充要求" placeholder="给 AI 作者下达创作或修改指令">
- <button class="primary-btn" id="aiGenerate">AI 作者执笔</button></div><div class="studio-preset-strip" id="studioEditorPresets" aria-label="快捷写作指令"></div><label class="ai-budget-toggle" id="aiBudgetRow" hidden><input type="checkbox" id="aiBudgetContinuation"> 按字数预算多轮续写（约 3,000 字）</label><div class="ai-reference-row" id="aiReferenceTools" aria-live="polite"></div><p class="ai-status" id="aiStatus"></p>
+ <button class="primary-btn" id="aiGenerate">AI 作者执笔</button></div><div class="studio-preset-strip is-compact" id="studioEditorPresets" aria-label="快捷写作指令"></div><label class="ai-budget-toggle" id="aiBudgetRow" hidden><input type="checkbox" id="aiBudgetContinuation"> 按字数预算多轮续写（约 3,000 字）</label><div class="ai-reference-row" id="aiReferenceTools" aria-live="polite"></div><p class="ai-status" id="aiStatus"></p>
  <div id="studioLiveTheater" class="studio-live-theater" hidden aria-live="polite"></div>
- <textarea class="ai-output" id="aiOutput" aria-label="AI 编辑部稿件输出">${esc(aiDraft?.text||'')}</textarea>
+ <textarea class="ai-output${aiDraft?.text?'':' is-empty'}" id="aiOutput" aria-label="AI 编辑部稿件输出">${esc(aiDraft?.text||'')}</textarea>
  <div id="studioCandidateAuditHost" class="studio-candidate-audit-host" aria-live="polite"></div>
  <div class="ai-result-meta"><span>${esc(aiStatus.model||'未配置模型')}</span><div class="ai-actions">
  <button class="ghost-btn" id="aiCopy" ${aiDraft?'':'disabled'}>复制</button><button class="ghost-btn" id="aiClear">拒绝 / 停止</button>
@@ -1622,7 +1613,18 @@ async function authorLoadAgent(){
   authorAgentRows=data.sessions||[];if(!authorAgentBusy)authorRenderAgent(scope,host);
  }catch(error){if(sequence===authorAgentSequence&&authorAgentCurrent(scope,host)){
   let alert=host.querySelector('[data-agent-error]');if(!alert){alert=document.createElement('p');alert.dataset.agentError='';alert.className='form-error';alert.setAttribute('role','alert');host.prepend(alert)}alert.textContent=error.message;
- }}finally{if(sequence===authorAgentSequence&&authorAgentCurrent(scope,host))authorAgentTimer=setTimeout(authorLoadAgent,2500)}
+ }}finally{
+  if(sequence===authorAgentSequence&&authorAgentCurrent(scope,host)&&!document.hidden){
+   const hasRunning=authorAgentRows.some(row=>row&&row.status==='awaiting_job');
+   const panelVisible=view==='assistant'||(view==='editor'&&authorWorkbenchResultsOpen&&authorWorkbenchResultsSection==='workbenchAgentSection');
+   const hasPending=authorAgentRows.some(row=>row&&['awaiting_authorization','awaiting_adoption','awaiting_memory','awaiting_plan_confirmation','awaiting_plan_application'].includes(row.status));
+   if(hasRunning)authorAgentTimer=setTimeout(authorLoadAgent,2000);
+   else if(panelVisible&&hasPending)authorAgentTimer=setTimeout(authorLoadAgent,15000);
+   else authorAgentTimer=null;
+  }else{
+   authorAgentTimer=null;
+  }
+ }
 }
 
 function authorRenderAgent(scope,host){
@@ -4154,11 +4156,47 @@ actions.finishChapter=async(opts={})=>{
   if(!finish||finish.source!==source){finish={source,nextId:null,done:false};authorChapterFinishes.set(key,finish)}
   const sourceCurrent=()=>sameBook()&&activeChapter===c.id&&authorFinishSource(chapter(c.id))===finish.source;
   const pending=state.memory.filter(m=>m.source_chapter_id===c.id&&!['accepted','已确认','rejected','已拒绝','retracted','已撤回'].includes(m.status));
-  if(pending.length){actions.chapterAnalysis();return toast('本章还有待决定的记忆，请先确认或拒绝')}
+  if(pending.length){
+   const wrap=document.createElement('div');wrap.className='modal-backdrop';
+   wrap.innerHTML=`<div class="modal"><div class="studio-wiz-head"><div><h3>🧠 本章有 ${pending.length} 条新线索待入库</h3><p class="modal-help">你可以一键全部确认并继续完成本章，或逐条核对。</p></div><button type="button" class="icon-btn" data-close aria-label="关闭">×</button></div>
+    <ul class="studio-finish-mem-list">${pending.slice(0,8).map(m=>`<li><strong>${esc(m.name||m.type||'记忆')}</strong>：${esc(String(m.note||'').slice(0,90))}</li>`).join('')}</ul>
+    <div class="modal-actions"><button type="button" class="ghost-btn" data-review-each>去逐条核对</button><button type="button" class="primary-btn" data-confirm-all>✓ 一键全部确认并完章</button></div></div>`;
+   document.body.append(wrap);
+   wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
+   wrap.querySelector('[data-review-each]').onclick=()=>{wrap.remove();actions.chapterAnalysis()};
+   wrap.querySelector('[data-confirm-all]').onclick=async()=>{
+    wrap.remove();
+    pending.forEach(m=>{m.status='已确认'});
+    save();
+    if(await syncBackend())actions.finishChapter(opts);
+   };
+   return {ok:false,pendingMemory:pending.length};
+  }
   if(!currentChapter.chapter_goal.trim()||!currentChapter.scene_plan.trim()||!currentChapter.pov.trim()){
-   document.querySelector('.chapter-plan')?.setAttribute('open','');
-   document.querySelector(!currentChapter.chapter_goal.trim()?'#chapterGoal':!currentChapter.scene_plan.trim()?'#chapterScenePlan':'#chapterPov')?.focus();
-   throw new Error('请先填好本章目标、场景计划和视角，再归档本章');
+   let digest=null;
+   if(backendOnline){
+    try{
+     const dResp=await authorJSON('/api/studio/chapter-auto-digest',{
+      method:'POST',
+      headers:{'X-Moyu-Project':owner,'X-Moyu-Branch':branch},
+      body:JSON.stringify({chapter_id:c.id,body:currentChapter.body})
+     });
+     digest=dResp?.digest||null;
+    }catch{}
+   }
+   const paras=String(currentChapter.body||'').replace(/\r\n/g,'\n').split('\n').map(s=>s.trim()).filter(Boolean);
+   const firstP=(paras[0]||'').slice(0,80),lastP=(paras[paras.length-1]||'').slice(-90);
+   const curIdx=state.chapters.findIndex(item=>item.id===c.id);
+   const prevCh=curIdx>0?state.chapters[curIdx-1]:null;
+   if(!currentChapter.chapter_goal.trim())currentChapter.chapter_goal=digest?.chapter_goal||prevCh?.next_brief?.trim()||(firstP?`推进《${currentChapter.title}》主线：${firstP}`:`完成《${currentChapter.title}》核心剧情推进`);
+   if(!currentChapter.scene_plan.trim())currentChapter.scene_plan=digest?.scene_plan||(firstP&&lastP&&firstP!==lastP?`开场：${firstP.slice(0,50)} → 收束：${lastP.slice(0,50)}`:currentChapter.chapter_goal);
+   if(!currentChapter.pov.trim())currentChapter.pov=digest?.pov||prevCh?.pov?.trim()||'第三人称限知';
+   if(!currentChapter.recap.trim()&&digest?.recap)currentChapter.recap=digest.recap;
+   if(!currentChapter.hook.trim()&&digest?.hook)currentChapter.hook=digest.hook;
+   if(!currentChapter.next_brief.trim()&&digest?.next_brief)currentChapter.next_brief=digest.next_brief;
+   save();
+   if(!await syncBackend())throw new Error('自动补全本章交接摘要后尚未保存，请稍后重试');
+   finish.source=authorFinishSource(chapter(c.id));
   }
   for(const stage of ['prewrite','precommit','postcommit']){
    if(!sourceCurrent())throw new Error('本章或交接内容已经变化，请回到本章重新核对');
@@ -5795,18 +5833,13 @@ function authorBindEditorPresets(){
  const host=document.querySelector('#studioEditorPresets');
  const input=document.querySelector('#aiInstruction');
  if(!host||!input)return;
- const quick=MoyuStudioPromptPresets.listAll().slice(0,4);
  const applyToInput=(promptText,item)=>{
   input.value=promptText;
   input.dispatchEvent(new Event('input',{bubbles:true}));
   input.focus();
   toast(item?`已填入指令「${item.title}」`:'已填入快捷指令');
  };
- host.innerHTML=`<span class="studio-preset-label">⚡ 快捷指令</span>${quick.map(item=>`<button type="button" class="studio-preset-chip" data-editor-preset="${esc(item.id)}" title="${esc(item.prompt)}">${esc(item.title)}</button>`).join('')}<button type="button" class="studio-preset-chip studio-preset-more" data-editor-preset-all>全部指令…</button>`;
- host.querySelectorAll('[data-editor-preset]').forEach(btn=>btn.onclick=()=>{
-  const found=MoyuStudioPromptPresets.listAll().find(x=>x.id===btn.dataset.editorPreset);
-  if(found)applyToInput(found.prompt,found);
- });
+ host.innerHTML=`<button type="button" class="studio-preset-chip studio-preset-more" data-editor-preset-all>⚡ 常用写作指令库…</button>`;
  host.querySelector('[data-editor-preset-all]')?.addEventListener('click',()=>{
   authorOpenPromptPresetModal(applyToInput,{targetLabel:'补充要求'});
  });
@@ -6514,8 +6547,8 @@ const MoyuStudioBookWizard=(()=>{
   if(proseDraft&&proseDraft.complete&&proseDraft.decision==='pending'&&!proseDraft.truncated){
    const draftChars=Array.from(String(proseDraft.text||'').replace(/\s/g,'')).length;
    return {key:'adopt_ready',badge:'候选待采纳',progressText,summary:`AI 已产出 ${draftChars.toLocaleString()} 字正文候选，审阅确认后即可写入本章。`,
-    primaryLabel:'✓ 审阅并采纳本章正文',primaryAction:'adopt',primaryDisabled:false,
-    secondaryLabel:'查看候选详情',secondaryAction:'showCandidate'};
+    primaryLabel:'✓ 审阅采纳',primaryAction:'adopt',primaryDisabled:false,
+    secondaryLabel:'详情',secondaryAction:'showCandidate'};
   }
   if(chapter.status==='完成'&&unfinishedRemaining===0&&total>0){
    return {key:'all_chapters_done',badge:'全部章节已完成',progressText,summary:`全书 ${total} 章已全部完成！可以立即做终稿体检并导出整本小说，或继续规划下一卷。`,
@@ -6668,28 +6701,24 @@ function authorRefreshAutopilotBar(){
   bookStatus:state.project?.book_status||'writing'
  });
  const showBudgetToggle=step.key==='write_chapter'&&configured;
+ const nextSig=JSON.stringify([step.key,step.badge,step.progressText,step.primaryLabel,step.primaryDisabled,step.secondaryLabel,showBudgetToggle,authorAutopilotLongChapter]);
+ if(host.dataset.autopilotSig===nextSig&&host.firstElementChild)return;
+ host.dataset.autopilotSig=nextSig;
  host.dataset.autopilotStep=step.key;
- host.innerHTML=`<div class="studio-autopilot-main">
-  <span class="studio-autopilot-badge">${esc(step.badge)}</span>
-  <span class="studio-autopilot-progress">${esc(step.progressText)}</span>
-  ${showBudgetToggle?`<label class="studio-autopilot-toggle" title="开启后自动分多轮续写，目标约 3,000 字"><input type="checkbox" id="studioAutopilotBudget" ${authorAutopilotLongChapter?'checked':''}><span>约3000字</span></label>`:''}
- </div>
- <div class="studio-autopilot-actions">
-  <button type="button" class="primary-btn studio-autopilot-pri" data-autopilot-primary="${esc(step.primaryAction)}" ${step.primaryDisabled?'disabled':''}>${esc(step.primaryLabel)}</button>
-  ${step.secondaryLabel?`<button type="button" class="ghost-btn studio-autopilot-sec" data-autopilot-action="${esc(step.secondaryAction)}">${esc(step.secondaryLabel)}</button>`:''}
- </div>
- <div class="studio-autopilot-quick-tools">
-  <button type="button" class="ghost-btn" data-action="reviewChapter" title="让主编全面审查本章一致性与节奏">🔍 本章审稿</button>
-  <button type="button" class="ghost-btn" data-action="chapterAnalysis" title="从本章正文自动提炼新人物、设定与记忆事实">🧠 章后记忆</button>
-  <button type="button" class="ghost-btn" data-agent-chat-quote title="把正文中选中的段落带入灵感助手对话">💬 引用选区</button>
+ host.innerHTML=`<div class="studio-autopilot-row">
+  <div class="studio-autopilot-main">
+   <span class="studio-autopilot-badge">${esc(step.badge)}</span>
+   <span class="studio-autopilot-progress" title="${esc(step.progressText)}">${esc(step.progressText)}</span>
+   ${showBudgetToggle?`<label class="studio-autopilot-toggle" title="开启后自动分多轮续写，目标约 3,000 字"><input type="checkbox" id="studioAutopilotBudget" ${authorAutopilotLongChapter?'checked':''}><span>3千字</span></label>`:''}
+  </div>
+  <div class="studio-autopilot-actions">
+   <button type="button" class="primary-btn studio-autopilot-pri" data-autopilot-primary="${esc(step.primaryAction)}" ${step.primaryDisabled?'disabled':''}>${esc(step.primaryLabel)}</button>
+   ${step.secondaryLabel?`<button type="button" class="ghost-btn studio-autopilot-sec" data-autopilot-action="${esc(step.secondaryAction)}">${esc(step.secondaryLabel)}</button>`:''}
+  </div>
  </div>`;
  const budgetBox=host.querySelector('#studioAutopilotBudget');
  if(budgetBox)budgetBox.onchange=()=>{authorAutopilotLongChapter=budgetBox.checked};
  host.querySelectorAll('[data-action]').forEach(btn=>btn.onclick=()=>actions[btn.dataset.action]?.(btn));
- host.querySelector('[data-agent-chat-quote]')?.addEventListener('click',()=>{
-  if(typeof authorSetRightPaneMode==='function')authorSetRightPaneMode('chat',{uncollapse:true});
-  globalThis.MoyuAgentChat?.quoteSelection?.();
- });
  const runAction=async actionName=>{
   if(actionName==='openWizard')return authorOpenBookWizard({mode:'new'});
   if(actionName==='extendPlan')return authorOpenBookWizard({mode:'extend'});
@@ -9920,21 +9949,85 @@ function authorOpenToolkitModal(defaultTab='sensitive'){
  wrap.querySelectorAll('[data-tk-tab]').forEach(btn=>btn.onclick=()=>{activeTab=btn.dataset.tkTab;renderTab()});
  renderTab();
 }
+function authorEnsureFloatingSelectionMenu(){
+ let selMenu=document.querySelector('#studioSelectionMenu');
+ if(!selMenu){
+  selMenu=document.createElement('div');
+  selMenu.id='studioSelectionMenu';
+  selMenu.className='studio-selection-menu is-floating';
+  selMenu.setAttribute('role','toolbar');
+  selMenu.setAttribute('aria-label','划词 AI 快捷精修');
+  selMenu.hidden=true;
+  selMenu.innerHTML=`<div class="studio-sel-bar-row">
+   <span class="studio-sel-badge" id="studioSelBadge">✂️ 已选 0 字</span>
+   <button type="button" class="ghost-btn" data-sel-ai="expand">✨ 扩写</button>
+   <button type="button" class="ghost-btn" data-sel-ai="condense">✂️ 精简</button>
+   <button type="button" class="ghost-btn" data-sel-ai="intensify">🔥 冲突</button>
+   <button type="button" class="ghost-btn" data-sel-ai="subtext">🎭 潜台词</button>
+   <button type="button" class="ghost-btn" data-sel-ai="humanize">🧹 去AI味</button>
+   <button type="button" class="ghost-btn" data-sel-ai="ab">🎲 PK</button>
+   <button type="button" class="ghost-btn" data-sel-ai="quote">💬 对话</button>
+   <span class="studio-sel-status" id="studioSelStatus"></span>
+  </div>
+  <div id="studioInlineSelectionPreview" class="studio-inline-sel-preview" hidden></div>`;
+  selMenu.addEventListener('mousedown',e=>{
+   if(e.target.closest('button'))e.preventDefault();
+  });
+  document.body.append(selMenu);
+ }
+ return selMenu;
+}
+function authorMeasureTextareaSelectionRect(textarea,start,end){
+ let mirror=document.querySelector('#studioTextareaCaretMirror');
+ if(!mirror){
+  mirror=document.createElement('div');
+  mirror.id='studioTextareaCaretMirror';
+  mirror.setAttribute('aria-hidden','true');
+  mirror.style.cssText='position:fixed;top:-9999px;left:-9999px;visibility:hidden;pointer-events:none;white-space:pre-wrap;word-wrap:break-word;overflow-wrap:break-word;';
+  document.body.append(mirror);
+ }
+ const cs=getComputedStyle(textarea);
+ mirror.style.boxSizing=cs.boxSizing;
+ mirror.style.width=`${textarea.clientWidth}px`;
+ mirror.style.padding=cs.padding;
+ mirror.style.borderWidth=cs.borderWidth;
+ mirror.style.fontFamily=cs.fontFamily;
+ mirror.style.fontSize=cs.fontSize;
+ mirror.style.fontWeight=cs.fontWeight;
+ mirror.style.lineHeight=cs.lineHeight;
+ mirror.style.letterSpacing=cs.letterSpacing;
+ mirror.style.textIndent=cs.textIndent;
+ const val=textarea.value||'';
+ mirror.innerHTML=`${esc(val.slice(0,start))}<span data-sel-s>\u200b</span>${esc(val.slice(start,end))}<span data-sel-e>\u200b</span>`;
+ const rect=textarea.getBoundingClientRect();
+ const sSpan=mirror.querySelector('[data-sel-s]'),eSpan=mirror.querySelector('[data-sel-e]');
+ const selTop=rect.top+(sSpan?sSpan.offsetTop:0)-textarea.scrollTop;
+ const selBottom=rect.top+(eSpan?eSpan.offsetTop+eSpan.offsetHeight:24)-textarea.scrollTop;
+ const midLeft=sSpan&&eSpan?(sSpan.offsetLeft+eSpan.offsetLeft)/2:(textarea.clientWidth/2);
+ const selCenterX=rect.left+Math.min(Math.max(24,midLeft),Math.max(24,textarea.clientWidth-24));
+ return {rect,selTop,selBottom,selCenterX};
+}
 async function authorRunSelectionAiAction(actionKey,selRange){
  const c=chapter();if(!c)return;
- const statusEl=document.querySelector('#studioSelStatus');
+ const selMenu=authorEnsureFloatingSelectionMenu();
+ const statusEl=selMenu.querySelector('#studioSelStatus');
+ const previewBox=selMenu.querySelector('#studioInlineSelectionPreview');
  const setStatus=msg=>{if(statusEl)statusEl.textContent=msg};
  if(actionKey==='quote'){
+  if(typeof authorSetRightPaneMode==='function')authorSetRightPaneMode('chat',{uncollapse:true});
   globalThis.MoyuAgentChat?.quoteSelection?.();
+  selMenu.hidden=true;
   return;
  }
  if(actionKey==='ab'){
+  selMenu.hidden=true;
   if(typeof authorOpenABCompareModal==='function')authorOpenABCompareModal({mode:'selection',range:selRange});
   return;
  }
  if(!backendOnline)return toast('请先连接本机服务后再使用划词 AI 精修');
+ const actionLabels={expand:'✨ 扩写',condense:'✂️ 精简',intensify:'🔥 强化冲突',subtext:'🎭 潜台词',humanize:'🧹 去AI味'};
  const actionMap={
-  expand:'对所选文字进行五感沉浸扩写：补充环境细节、动作微表情与节奏张力，字数扩充约 1.6 倍，保持人物口吻与剧情走向不变。',
+  expand:'对所选文字进行五感沉浸扩写：补充环境细节、动作微表情与节奏张力，保持人物口吻与剧情走向不变，严禁往后续写新场景。',
   condense:'对所选文字进行精简凝练：砍掉冗余废话与重复抒情，保留核心动作、潜台词与情绪冲击力，让节奏更紧绷。',
   intensify:'加强所选文字的戏剧冲突与压迫感：强化对抗、犹豫或突发细节，提升读者代入感，不擅自改变既有设定事实。',
   subtext:'把所选文字改写为克制、有潜台词的表达：少直白解释心情，多用动作、停顿、反问和细节暗示人物内心。',
@@ -9951,10 +10044,11 @@ async function authorRunSelectionAiAction(actionKey,selRange){
    source_revision_id:fresh.revision_id,source_body_hash:await sha256(bodyText),
    range:{start:selRange.start,end:selRange.end,quote:selRange.quote},mode:'replace'
   };
-  setStatus('正在流式精修中…');
-  if(typeof authorRevealWorkbenchSection==='function')authorRevealWorkbenchSection('workbenchCandidateSection');
-  if(typeof authorBeginLiveTheaterStream==='function'){
-   authorBeginLiveTheaterStream({task:'polish',label:`划词精修 · ${actionKey}`,model:aiStatus.model||'创作助手',selectionRange:selRange});
+  setStatus('精修中…');
+  if(previewBox){
+   previewBox.hidden=false;
+   previewBox.dataset.forStart=String(selRange.start);
+   previewBox.innerHTML=`<div class="studio-inline-sel-head"><strong>${actionLabels[actionKey]||'划词精修'} · 原位预览</strong><span data-inline-sel-meta>正在流式生成…</span></div><div class="studio-inline-sel-text" data-inline-sel-text></div>`;
   }
   const queued=await durableOperation('/api/ai/queue','POST',{
    task:'polish',chapter_id:fresh.id,instruction:instruction.slice(0,2000),source,
@@ -9964,6 +10058,7 @@ async function authorRunSelectionAiAction(actionKey,selRange){
   const job=queued.job||queued;
   if(!job?.id)throw new Error('未返回任务编号');
   const runId=job.ai_run_id;
+  if(runId&&typeof authorLiveSessionRunIds!=='undefined')authorLiveSessionRunIds.add(runId);
   if(runId){
    try{
     const ctrl=new AbortController();
@@ -9984,11 +10079,11 @@ async function authorRunSelectionAiAction(actionKey,selRange){
         if(typeof ev.text==='string'){
          streamText+=ev.text;
          liveChars=Array.from(streamText.replace(/\s/g,'')).length;
-         setStatus(`流式精修中… 已生成 ${liveChars} 字`);
-         if(typeof authorUpdateLiveTheaterStream==='function'){
-          authorUpdateLiveTheaterStream(streamText,{task:'polish',chars:liveChars,jobId:job.id,runId});
-         }
-         const outEl=document.querySelector('#aiOutput');if(outEl)outEl.value=streamText;
+         setStatus(`${liveChars}字`);
+         const txtEl=previewBox?.querySelector('[data-inline-sel-text]');
+         const metaEl=previewBox?.querySelector('[data-inline-sel-meta]');
+         if(txtEl)txtEl.textContent=streamText;
+         if(metaEl)metaEl.textContent=`已写 ${liveChars} 字…`;
         }
        }catch{}
       }
@@ -9998,7 +10093,7 @@ async function authorRunSelectionAiAction(actionKey,selRange){
   }
   let finishedJob=null;
   for(let i=0;i<180;i++){
-   const q=await authorJSON('/api/ai/queue');
+   const q=await authorJSON('/api/ai/queue?limit=30');
    const found=(q.jobs||[]).find(j=>j.id===job.id);
    if(found&&found.status==='success'){finishedJob=found;break}
    if(found&&['failed','canceled','unknown'].includes(found.status))throw new Error(found.error||`精修任务未完成（${found.status}）`);
@@ -10007,10 +10102,10 @@ async function authorRunSelectionAiAction(actionKey,selRange){
   if(!finishedJob)throw new Error('等待超时，请到「生成任务」查看');
   setStatus('');
   if(typeof jobSources!=='undefined')jobSources.set(finishedJob.id,source);
+  const finalText=String(finishedJob.result?.structured?.content||finishedJob.result?.text||'').trim();
   const draft=(typeof receiveCandidateJob==='function'?receiveCandidateJob(finishedJob):null)||{
    ...(finishedJob.result||{}),task:'polish',
-   text:String(finishedJob.result?.structured?.content||finishedJob.result?.text||'').trim(),
-   originalText:String(finishedJob.result?.structured?.content||finishedJob.result?.text||'').trim(),
+   text:finalText,originalText:finalText,
    model:finishedJob.model||aiStatus.model,ai_run_id:finishedJob.ai_run_id,job_id:finishedJob.id,
    source:finishedJob.source||source,complete:true,decision:'pending',last_seq:1
   };
@@ -10019,11 +10114,57 @@ async function authorRunSelectionAiAction(actionKey,selRange){
   aiDraft=draft;aiRunId=draft.ai_run_id;
   if(typeof rememberCandidateView==='function')rememberCandidateView(draft);
   displayCandidate(draft);
-  if(typeof authorRevealWorkbenchSection==='function')authorRevealWorkbenchSection('workbenchCandidateSection');
-  toast('划词精修已完稿并通过小编+主编双审，请在上方直播舱查看打分后决定采纳或打回重修');
+  if(previewBox){
+   const netOut=MoyuStudioTypesetter.countNetChars(finalText);
+   previewBox.hidden=false;
+   previewBox.innerHTML=`<div class="studio-inline-sel-head"><strong>${actionLabels[actionKey]||'划词精修'}完成（${netOut} 字）</strong><button type="button" class="icon-btn" data-inline-sel-close aria-label="关闭预览">×</button></div>
+    <div class="studio-inline-sel-text">${esc(finalText)}</div>
+    <div class="studio-inline-sel-actions">
+     <button type="button" class="primary-btn" data-inline-sel-apply>✓ 原位替换选区</button>
+     <button type="button" class="ghost-btn" data-inline-sel-diff>⇄ 红绿对比</button>
+     <button type="button" class="ghost-btn" data-inline-sel-desk>🏛 去编辑部看审稿</button>
+    </div>`;
+   previewBox.querySelector('[data-inline-sel-close]')?.addEventListener('click',()=>{previewBox.hidden=true;selMenu.hidden=true});
+   previewBox.querySelector('[data-inline-sel-diff]')?.addEventListener('click',()=>{
+    previewBox.hidden=true;selMenu.hidden=true;
+    if(typeof showCandidateDifference==='function')showCandidateDifference(draft,{onApplied:()=>toast('精修稿已替换原文')});
+   });
+   previewBox.querySelector('[data-inline-sel-desk]')?.addEventListener('click',()=>{
+    previewBox.hidden=true;selMenu.hidden=true;
+    if(typeof authorRevealWorkbenchSection==='function')authorRevealWorkbenchSection('workbenchCandidateSection');
+   });
+   previewBox.querySelector('[data-inline-sel-apply]')?.addEventListener('click',async e=>{
+    const btn=e.currentTarget;btn.disabled=true;
+    try{
+     const curCh=chapter(fresh.id)||fresh;
+     const curBody=String(curCh.body||'');
+     const charsArr=Array.from(curBody);
+     const before=charsArr.slice(0,selRange.start).join('');
+     const after=charsArr.slice(selRange.end).join('');
+     const candHash=await sha256(finalText);
+     const appResp=await durableOperation(`/api/ai/runs/${encodeURIComponent(draft.ai_run_id)}/apply`,'POST',{
+      ...source,start:selRange.start,end:selRange.end,replacement:finalText,
+      candidate_hash:candHash,decision:'accepted',expected_head:state.head_revision,reason:'原位划词精修一键替换'
+     });
+     if(appResp?.chapter){
+      curCh.body=appResp.chapter.body??(before+finalText+after);
+      curCh.revision_id=appResp.chapter.revision_id||curCh.revision_id;
+     }else{
+      curCh.body=before+finalText+after;
+     }
+     draft.decision='accepted';persistCandidates();
+     if(typeof hydrate==='function')await hydrate();else render();
+     previewBox.hidden=true;selMenu.hidden=true;
+     toast('已原位替换所选段落 ✓');
+    }catch(err){
+     btn.disabled=false;
+     toast(`替换失败：${err.message}`);
+    }
+   });
+  }
  }catch(error){
   setStatus('');
-  if(typeof authorEndLiveTheaterStreamError==='function')authorEndLiveTheaterStreamError(error.message);
+  if(previewBox)previewBox.hidden=true;
   toast(`划词精修失败：${error.message}`);
  }
 }
@@ -10073,19 +10214,36 @@ function authorBindPhase1Craft(){
  });
  if(body){
   let activeRange=null;
+  let isDraggingSelection=false;
+  const selMenu=authorEnsureFloatingSelectionMenu();
   const bindSelectionButtons=menuEl=>{
-   menuEl?.querySelectorAll('[data-sel-ai]').forEach(btn=>{
+   if(!menuEl||menuEl.dataset.selBound==='1')return;
+   menuEl.dataset.selBound='1';
+   menuEl.querySelectorAll('[data-sel-ai]').forEach(btn=>{
     btn.onclick=()=>{
-     if(!activeRange)return toast('请先在正文中划选至少 2 个字');
-     authorRunSelectionAiAction(btn.dataset.selAi,activeRange);
+     const range=menuEl._activeRange;
+     if(!range)return toast('请先在正文中划选至少 2 个字');
+     authorRunSelectionAiAction(btn.dataset.selAi,range);
     };
    });
   };
+  bindSelectionButtons(selMenu);
+  const positionSelectionMenu=(start,end)=>{
+   const {rect,selTop,selBottom,selCenterX}=authorMeasureTextareaSelectionRect(body,start,end);
+   if(selBottom<rect.top+8||selTop>rect.bottom-8){
+    selMenu.hidden=true;return;
+   }
+   selMenu.hidden=false;
+   const mw=selMenu.offsetWidth||430,mh=selMenu.offsetHeight||38;
+   const top=(selTop-rect.top<mh+16)?Math.min(window.innerHeight-mh-12,selBottom+8):Math.max(58,selTop-mh-8);
+   const left=Math.max(10,Math.min(window.innerWidth-mw-10,selCenterX-mw/2));
+   selMenu.style.top=`${Math.round(top)}px`;
+   selMenu.style.left=`${Math.round(left)}px`;
+  };
   const syncSelectionMenu=()=>{
-   const selMenu=document.querySelector('#studioSelectionMenu');
-   const selBadge=document.querySelector('#studioSelBadge');
-   if(!selMenu||!body.isConnected)return;
-   bindSelectionButtons(selMenu);
+   if(isDraggingSelection||!body.isConnected)return;
+   const selBadge=selMenu.querySelector('#studioSelBadge');
+   const previewBox=selMenu.querySelector('#studioInlineSelectionPreview');
    const start=body.selectionStart,end=body.selectionEnd;
    const quote=body.value.slice(start,end);
    const net=MoyuStudioTypesetter.countNetChars(quote);
@@ -10093,17 +10251,42 @@ function authorBindPhase1Craft(){
     const cpStart=Array.from(body.value.slice(0,start)).length;
     const cpEnd=cpStart+Array.from(quote).length;
     activeRange={start:cpStart,end:cpEnd,quote};
-    if(selBadge)selBadge.textContent=`✂️ 已选正文 ${net} 字`;
-    selMenu.hidden=false;
+    selMenu._activeRange=activeRange;
+    if(selBadge)selBadge.textContent=`✂️ ${net}字`;
+    if(previewBox&&!previewBox.hidden&&previewBox.dataset.forStart!==String(cpStart))previewBox.hidden=true;
+    positionSelectionMenu(start,end);
    }else{
-    activeRange=null;
+    activeRange=null;selMenu._activeRange=null;
+    if(previewBox)previewBox.hidden=true;
     selMenu.hidden=true;
    }
   };
-  body.addEventListener('mouseup',syncSelectionMenu);
-  body.addEventListener('keyup',syncSelectionMenu);
-  body.addEventListener('select',syncSelectionMenu);
-  bindSelectionButtons(document.querySelector('#studioSelectionMenu'));
+  body.addEventListener('pointerdown',()=>{isDraggingSelection=true});
+  body.addEventListener('pointerup',()=>{isDraggingSelection=false;requestAnimationFrame(syncSelectionMenu)});
+  body.addEventListener('mouseup',()=>{isDraggingSelection=false;requestAnimationFrame(syncSelectionMenu)});
+  body.addEventListener('keyup',e=>{if(e.key==='Escape')return;requestAnimationFrame(syncSelectionMenu)});
+  body.addEventListener('scroll',()=>{if(!selMenu.hidden&&activeRange)requestAnimationFrame(syncSelectionMenu)});
+  if(!document._studioSelDismissBound){
+   document._studioSelDismissBound=true;
+   document.addEventListener('pointerdown',e=>{
+    const menu=document.querySelector('#studioSelectionMenu');
+    if(menu&&!menu.hidden&&!menu.contains(e.target)&&e.target.id!=='chapterBody'){
+     const pv=menu.querySelector('#studioInlineSelectionPreview');
+     if(pv)pv.hidden=true;
+     menu.hidden=true;
+    }
+   });
+   document.addEventListener('keydown',e=>{
+    if(e.key==='Escape'){
+     const menu=document.querySelector('#studioSelectionMenu');
+     if(menu&&!menu.hidden){
+      const pv=menu.querySelector('#studioInlineSelectionPreview');
+      if(pv)pv.hidden=true;
+      menu.hidden=true;
+     }
+    }
+   });
+  }
   body.addEventListener('keydown',event=>{
    if(event.key==='Enter'&&!event.isComposing&&!event.shiftKey&&!event.metaKey&&!event.ctrlKey&&!event.altKey){
     if(MoyuStudioTypesetter.readPrefs().autoIndent){
@@ -10232,9 +10415,9 @@ function authorRenderVoiceProfileInto(host,{compact=false,onSaved=null}={}){
  const stats=MoyuStudioVoiceProfile.analyzeStyleSample(prof.sampleText);
  const curChapter=chapter();
  const scan=MoyuStudioVoiceProfile.scanCliches(curChapter?.body||'',prof);
- host.innerHTML=`<section class="studio-voice-card${compact?' is-compact':''}" id="studioVoiceProfileCard">
+ const innerCard=`<section class="studio-voice-card${compact?' is-compact':''}" id="studioVoiceProfileCard">
   <div class="studio-voice-head">
-   <div><h3>🎨 个人文风仿写与去 AI 味规范</h3><p class="modal-help">粘贴 500–3,000 字你最满意的片段作为常驻文风样本，执笔作家、大纲推进和划词润色都会自动模仿你的节奏并拦截 AI 套话。</p></div>
+   <div><h3>🎨 个人文风仿写与去 AI 味规范</h3><p class="modal-help">粘贴 500–3,000 字你最满意的片段作为常驻文风样本，执笔作家、编辑部审校与靶向返修都会自动同步你的节奏并拦截禁词。</p></div>
    <span class="studio-voice-badge ${scan.total?'is-warn':'is-ok'}">${curChapter?`本章 AI 套话：${scan.total} 处`:'已就绪'}</span>
   </div>
   <label class="studio-voice-field"><span>个人代表作文风样本（已录入 ${stats.chars.toLocaleString()} / 3,000 字）</span>
@@ -10242,7 +10425,7 @@ function authorRenderVoiceProfileInto(host,{compact=false,onSaved=null}={}){
   </label>
   ${stats.chars?`<div class="studio-voice-metrics"><span>句均 ${stats.avgSentenceLen} 字</span><span>段均 ${stats.avgParagraphLen} 字</span><span>对话 ${stats.dialogueRatio}%</span>${stats.tags.map(t=>`<span class="studio-voice-tag">${esc(t)}</span>`).join('')}</div>`:''}
   <div class="studio-voice-row">
-   <label class="studio-autopilot-toggle"><input type="checkbox" id="voiceAntiAiToggle" ${prof.antiAiEnabled?'checked':''}><span>启用内置 24 条网文去 AI 味套话黑名单（如“嘴角勾起一抹”“眼神微眯”“空气仿佛凝固”）</span></label>
+   <label class="studio-autopilot-toggle"><input type="checkbox" id="voiceAntiAiToggle" ${prof.antiAiEnabled?'checked':''}><span>启用内置 24 条网文去 AI 味套话黑名单</span></label>
   </div>
   <div class="settings-fields">
    <label>额外笔法要求（可选）<input id="voiceStyleNote" maxlength="300" value="${esc(prof.styleNote)}" placeholder="例如：克制冷峻、多用短句动词、严禁大段心理独白"></label>
@@ -10250,19 +10433,33 @@ function authorRenderVoiceProfileInto(host,{compact=false,onSaved=null}={}){
   </div>
   ${scan.hits.length?`<div class="studio-voice-scan"><strong>当前章命中套话：</strong>${scan.hits.slice(0,8).map(h=>`<span>${esc(h.phrase)} ×${h.count}</span>`).join('')}</div>`:''}
   <div class="studio-voice-actions">
-   <button type="button" class="primary-btn" data-voice-save>保存文风与去 AI 味设置</button>
+   <button type="button" class="primary-btn" data-voice-save>保存并同步到 AI 编辑部</button>
    ${curChapter?`<button type="button" class="ghost-btn" data-voice-scan-ch>🔍 扫描本章套话</button>`:''}
   </div>
  </section>`;
- host.querySelector('[data-voice-save]')?.addEventListener('click',()=>{
+ host.innerHTML=compact
+  ?innerCard
+  :`<details class="studio-settings-drawer"><summary><span>🎨 进阶：个人代表作文风仿写与去 AI 味禁词库</span><small>${stats.chars?`已录 ${stats.chars} 字样本`:'未录入样本'} · ${prof.customBanned.length} 个自定禁词</small></summary>${innerCard}</details>`;
+ host.querySelector('[data-voice-save]')?.addEventListener('click',async()=>{
+  const customBanned=host.querySelector('#voiceCustomBanned').value.split(/[\n,，、;；]+/).map(s=>s.trim()).filter(Boolean);
   const next=MoyuStudioVoiceProfile.saveProfile({
    sampleText:host.querySelector('#voiceSampleText').value,
    antiAiEnabled:host.querySelector('#voiceAntiAiToggle').checked,
    styleNote:host.querySelector('#voiceStyleNote').value,
-   customBanned:host.querySelector('#voiceCustomBanned').value.split(/[\n,，、;；]+/).map(s=>s.trim()).filter(Boolean)
+   customBanned
   });
+  if(backendOnline&&location.protocol!=='file:'){
+   try{
+    await authorJSON('/api/studio/voice-profile',{
+     method:'POST',
+     headers:{'X-Moyu-Project':requestedProject,'X-Moyu-Branch':state.branch_id||'main'},
+     body:JSON.stringify({sample_text:next.sampleText,banned_words:next.customBanned,style_preset:next.styleNote})
+    });
+   }catch{}
+  }
   authorRenderVoiceProfileInto(host,{compact,onSaved});
-  toast(`文风配置已保存（样本 ${MoyuStudioTypesetter.countNetChars(next.sampleText)} 字）`);
+  if(!compact)host.querySelector('details.studio-settings-drawer')?.setAttribute('open','');
+  toast(`文风已保存并同步至 AI 编辑部（样本 ${MoyuStudioTypesetter.countNetChars(next.sampleText)} 字）`);
   if(typeof onSaved==='function')onSaved(next);
  });
  host.querySelector('[data-voice-scan-ch]')?.addEventListener('click',()=>{
@@ -10300,20 +10497,13 @@ async function authorMountQuotaCard(host,{withThinkingPreset=false}={}){
   :'标准分层';
  const sourceNote=caps.source==='provider_api'?'接口实时读取':caps.source==='author_override'?'作者自定义容量':caps.source==='model_catalog'?'模型能力库自动匹配':'可在下方指定容量';
  const needSync=withThinkingPreset&&caps.known&&curMaxTokens<targetOut;
- host.innerHTML=`<section class="studio-quota-card" id="studioQuotaCard">
-  <div class="studio-quota-metrics">
-   <div class="studio-quota-kpi"><small>模型上下文窗口 · ${esc(sourceNote)}</small><strong>${esc(ctxText)}</strong></div>
-   <div class="studio-quota-kpi"><small>创作自动装载上下文</small><strong>${esc(loadText)}</strong></div>
-   <div class="studio-quota-kpi"><small>当前单次输出上限</small><strong>${curMaxTokens.toLocaleString()}</strong></div>
-   <div class="studio-quota-kpi"><small>今日调用 / Token 用量</small><strong>${q?Number(q.used_runs||0):0}${q?.daily_runs?` / ${Number(q.daily_runs)}`:' 次'} · ${q?Number(q.used_tokens||q.reported_tokens_lower_bound||0).toLocaleString():'—'}</strong></div>
+ host.innerHTML=`<section class="studio-quota-card is-compact-strip" id="studioQuotaCard">
+  <div class="studio-quota-strip-row">
+   <span class="studio-quota-pill"><strong>窗口</strong> ${esc(ctxText)}</span>
+   <span class="studio-quota-pill"><strong>输出上限</strong> ${curMaxTokens.toLocaleString()}</span>
+   <span class="studio-quota-pill"><strong>今日用量</strong> ${q?Number(q.used_runs||0):0} 次 · ${q?Number(q.used_tokens||q.reported_tokens_lower_bound||0).toLocaleString():'—'}</span>
+   ${withThinkingPreset?`<div class="studio-quota-strip-actions"><button type="button" class="ghost-btn" data-cap-sync-max title="按模型最大能力自动拉满上下文与输出上限">🚀 拉满能力</button><button type="button" class="ghost-btn" data-cap-custom-ctx="1000000">1M</button><button type="button" class="ghost-btn" data-cap-custom-ctx="256000">256K</button></div>`:''}
   </div>
-  ${withThinkingPreset?`<div class="studio-quota-tuning">
-   <span class="studio-quota-tip">${caps.known?(needSync?`🚀 已识别 ${esc(curModel)} 支持 ${esc(caps.contextLabel)} 上下文与 ${targetOut.toLocaleString()} 最大输出，当前输出上限仍偏低，建议一键按模型最大能力拉满：`:`✨ 已接入 ${esc(curModel)}（${esc(caps.contextLabel)} 上下文 / 最大输出 ${targetOut.toLocaleString()}），当前已按模型最大能力自动装载整章与连续近章上下文，不限思考、不压字数。`):'💡 若你接入了私有或中转 1M 长上下文模型，可在右侧直接指定上下文窗口并一键按最大能力拉满：'}</span>
-   <button type="button" class="primary-btn" data-cap-sync-max>🚀 按模型最大能力一键拉满（${targetOut.toLocaleString()}）</button>
-   <button type="button" class="ghost-btn" data-cap-custom-ctx="1000000">设为 1M 上下文</button>
-   <button type="button" class="ghost-btn" data-cap-custom-ctx="256000">256K</button>
-   <button type="button" class="ghost-btn" data-cap-custom-ctx="128000">128K</button>
-  </div>`:''}
  </section>`;
  host.querySelector('[data-cap-sync-max]')?.addEventListener('click',async()=>{
   try{
@@ -11108,6 +11298,13 @@ const MoyuStudioEditorialAudit=(()=>{
  const auditCache=new Map();
  const serverInFlight=new Set();
  const scoreHistory=new Map();
+ const autoServerAuditedRuns=new Set();
+ const editorialUiState=new Map();
+ function getUiState(runId){
+  const k=String(runId||'default');
+  if(!editorialUiState.has(k))editorialUiState.set(k,{detailsOpen:false,checkedIds:null,authorNote:''});
+  return editorialUiState.get(k);
+ }
 
  function netLen(s){return String(s||'').replace(/\s+/g,'').length}
  function countSubstr(hay,needle){
@@ -11629,6 +11826,22 @@ const MoyuStudioEditorialAudit=(()=>{
   return serverInFlight.has(cacheKey(candidate));
  }
 
+ function syncChapterReviewStatus(chapterReview){
+  if(!chapterReview?.chapter_id||chapterReview.review_status!=='passed')return;
+  const targetCh=chapter(chapterReview.chapter_id);
+  if(targetCh){
+   targetCh.review_status='passed';
+   if(chapterReview.review)targetCh.review=chapterReview.review;
+  }
+  if(chapter()?.id===chapterReview.chapter_id){
+   const pill=document.querySelector('.editor-footer .review-pill');
+   if(pill){
+    pill.textContent='审稿：已通过';
+    pill.className='review-pill review-passed';
+   }
+  }
+ }
+
  async function refreshFromServer(candidate,ctx={}){
   if(!backendOnline||!candidate||!String(candidate.text||'').trim())return null;
   const key=cacheKey(candidate);
@@ -11654,6 +11867,7 @@ const MoyuStudioEditorialAudit=(()=>{
      force_ai_audit:ctx.forceAiAudit!==false
     })
    });
+   if(resp?.chapter_review)syncChapterReviewStatus(resp.chapter_review);
    const srv=resp?.audit;
    if(!srv||typeof srv.total_score!=='number')return null;
    const cur=auditCache.get(key);
@@ -11672,9 +11886,16 @@ const MoyuStudioEditorialAudit=(()=>{
 
  function enrichFromServer(candidate,ctx={},onUpdated=null){
   if(!backendOnline||!candidate||!String(candidate.text||'').trim())return;
+  if(['accepted','rejected'].includes(candidate.decision))return;
+  // 手工编辑 #aiOutput 候选正文时禁止自动触发后台 3 模型真审，彻底堵死按键扣费漏洞（可随时点手动按钮复审）
+  if(typeof candidate.originalText==='string'&&candidate.originalText&&candidate.text!==candidate.originalText)return;
+  const runId=String(candidate.ai_run_id||'');
+  const isFreshLive=Boolean(runId&&typeof authorLiveSessionRunIds!=='undefined'&&authorLiveSessionRunIds.has(runId));
+  if(!isFreshLive||autoServerAuditedRuns.has(runId))return;
   const key=cacheKey(candidate);
   const existing=auditCache.get(key);
   if(existing?.source==='server'||serverInFlight.has(key))return;
+  autoServerAuditedRuns.add(runId);
   serverInFlight.add(key);
   const ch=ctx.chapter||chapter(candidate.source?.chapter_id)||chapter();
   const {selectionMode,sourceChars}=candidateSelectionMeta(candidate);
@@ -11696,6 +11917,7 @@ const MoyuStudioEditorialAudit=(()=>{
     use_ai_models:authorStudioRoleRouting?.ai_audit_enabled!==false
    })
   }).then(resp=>{
+   if(resp?.chapter_review)syncChapterReviewStatus(resp.chapter_review);
    const srv=resp?.audit;
    if(!srv||typeof srv.total_score!=='number')return;
    const cur=auditCache.get(key);
@@ -11765,84 +11987,103 @@ const MoyuStudioEditorialAudit=(()=>{
    :'';
   const eicModelTag=eic.model_used?`<span class="studio-role-model-pill is-savage-ai">🏛 ${esc(eic.model_used)}</span>`:`<span class="studio-role-model-pill">签发线 ${eic.pass_score||80} 分</span>`;
   const checklist=audit.combined_checklist||[];
+  const uiKey=activeRunId||opts.snapshotId||'default';
+  const uiState=getUiState(uiKey);
+  if(uiState.checkedIds===null){
+   uiState.checkedIds=new Set(checklist.filter(i=>i.default_checked).map(i=>i.id));
+  }
+  const checkedCount=checklist.filter(i=>uiState.checkedIds.has(i.id)).length;
   const checklistHtml=checklist.map(item=>`<label class="studio-editorial-check-item" data-severity="${esc(item.severity||'medium')}">
-   <input type="checkbox" data-editorial-check="${esc(item.id)}" ${item.default_checked?'checked':''}>
+   <input type="checkbox" data-editorial-check="${esc(item.id)}" ${uiState.checkedIds.has(item.id)?'checked':''}>
    <div><span class="studio-editorial-check-badge">${esc(item.badge)}</span><strong>${esc(item.title)}</strong>${item.quote?`<small class="studio-check-quote">原句：「${esc(item.quote)}」</small>`:''}<small>${esc(item.directive)}</small></div>
   </label>`).join('');
-  const prefillNote=opts.authorNote??(typeof authorLiveScratchNote==='string'?authorLiveScratchNote:'');
+  const prefillNote=uiState.authorNote||(opts.authorNote??(typeof authorLiveScratchNote==='string'?authorLiveScratchNote:''));
   const rewriteBtnLabel=opts.inspectionOnly
-   ?'↩️ 让 AI 作者按总编施工单重写'
-   :(audit.recommend_rewrite?'↩️ 总编督办 · 打回重修':'✨ 按总编施工单再精修');
+   ?'↩️ 按总编施工单重写'
+   :(audit.recommend_rewrite?'↩️ 总编督办 · 打回重修':'✨ 按施工单再精修');
   const rewriteBtnCls=(audit.recommend_rewrite||opts.inspectionOnly)?'primary-btn studio-editorial-rewrite-btn is-urgent':'ghost-btn studio-editorial-rewrite-btn';
   const canLLM=typeof authorAIModelConfigured==='function'?authorAIModelConfigured():false;
-  const adoptLabel=opts.selectionOrigin?'✓ 比较并替换选区':'✓ 仍保留并比较采纳';
   const jeModelUsed=String(audit.junior_editor?.model_used||'').trim();
   const ceModelUsed=String(audit.chief_editor?.model_used||'').trim();
   const jeBadgeHtml=opts.aiAuditing&&!jeModelUsed
-   ?'<span class="studio-role-model-pill is-auditing">🤖 编辑 AI 毒舌校审中…</span>'
+   ?'<span class="studio-role-model-pill is-auditing">🤖 编辑校审中…</span>'
    :jeModelUsed
-    ?`<span class="studio-role-model-pill is-savage-ai" title="已调用独立配置的编辑 AI 模型真审">🤖 AI真审 · ${esc(jeModelUsed)}</span>`
-    :`<span>${audit.metrics?.net_chars||0} 字 · ${audit.metrics?.paragraphs||0} 段 · 对话 ${Math.round((audit.metrics?.dialogue_ratio||0)*100)}%</span>`;
+    ?`<span class="studio-role-model-pill is-savage-ai">🤖 ${esc(jeModelUsed)}</span>`
+    :`<span>${audit.metrics?.net_chars||0} 字 · ${audit.metrics?.paragraphs||0} 段</span>`;
   const ceBadgeHtml=opts.aiAuditing&&!ceModelUsed
-   ?'<span class="studio-role-model-pill is-auditing">🤖 主编 AI 拍桌打分中…</span>'
+   ?'<span class="studio-role-model-pill is-auditing">🤖 主编打分中…</span>'
    :ceModelUsed
-    ?`<span class="studio-role-model-pill is-savage-ai" title="已调用独立配置的主编 AI 模型毒舌打分">🤖 AI真审 · ${esc(ceModelUsed)}</span>`
-    :`<span>${audit.source==='server'?'已联动全书设定与总纲':'本机实时评定'}</span>`;
-  return `<div class="studio-editorial-card ${stateCls}" data-editorial-scorecard data-score="${audit.total_score}" data-grade="${esc(audit.grade)}" data-ai-powered="${audit.ai_powered?'1':'0'}">
+    ?`<span class="studio-role-model-pill is-savage-ai">🤖 ${esc(ceModelUsed)}</span>`
+    :`<span>${audit.source==='server'?'联动全书设定':'本机初筛'}</span>`;
+  const topOrdersHtml=(eic.must_fix_orders||[]).length
+   ?`<ol class="studio-eic-orders">${eic.must_fix_orders.slice(0,3).map(od=>`<li><span class="studio-eic-prio is-${esc(String(od.priority||'P1').toLowerCase())}">${esc(od.priority||'P1')}</span><div><strong>${esc(od.order)}</strong>${od.target_quote?`<small>原句：「${esc(od.target_quote)}」</small>`:''}</div></li>`).join('')}</ol>`
+   :'';
+  return `<div class="studio-editorial-card ${stateCls}" data-editorial-scorecard data-ui-key="${esc(uiKey)}" data-score="${audit.total_score}" data-grade="${esc(audit.grade)}" data-ai-powered="${audit.ai_powered?'1':'0'}">
    ${roundsBarHtml}
-   <div class="studio-editorial-top">
+   <div class="studio-editorial-top is-compact">
     <div class="studio-score-badge grade-${esc(audit.grade)}" aria-label="编辑部综合评分 ${audit.total_score} 分">
-     <strong>${audit.total_score}</strong><span>${esc(audit.grade)}级 · 满分100</span>
+     <strong>${audit.total_score}</strong><span>${esc(audit.grade)}级</span>
     </div>
     <div class="studio-editorial-headline">
-     <h4>${esc(audit.verdict_headline)}</h4>
-     <p>${esc(audit.chief_editor?.comment||'')}</p>
+     <div class="studio-eic-head">
+      <div class="studio-eic-title"><strong>🏛 总编裁决</strong><span class="studio-eic-stamp ${eicApprove?'is-approve':'is-reject'}">${eicApprove?'✅ 准予签发':'🚨 退回重修'}</span></div>
+      ${eicModelTag}
+     </div>
+     <p class="studio-eic-summary">${esc(eic.summary||audit.chief_editor?.comment||'')}</p>
      ${deltaHtml}
     </div>
    </div>
-   <div class="studio-eic-box ${eicApprove?'is-approve':'is-reject'}">
-    <div class="studio-eic-head">
-     <div class="studio-eic-title"><strong>🏛 总编终审裁决</strong><span class="studio-eic-stamp ${eicApprove?'is-approve':'is-reject'}">${eicApprove?'✅ 准予签发':'🚨 退回重修'}</span></div>
-     ${eicModelTag}
-    </div>
-    <p class="studio-eic-summary">${esc(eic.summary)}</p>
-    ${eic.word_budget_rule?`<div class="studio-eic-rule">📐 ${esc(eic.word_budget_rule)}</div>`:''}
-    ${eicKeepHtml}
-    ${eicOrdersHtml}
-   </div>
-   <div class="studio-editorial-decision-banner ${bannerCls}">
-    <div><strong>${audit.recommend_rewrite?'📣 AI 编辑部督办提示：':'✅ 编辑部放行提示：'}</strong>${esc(audit.decision_prompt)}</div>
-   </div>
-   <div class="studio-editorial-roles">
-    <div class="studio-role-box">
-     <div class="studio-role-box-head"><span>👩‍💻 毒舌编辑初审 · 设定/逻辑/去AI味/边界</span>${jeBadgeHtml}</div>
-     <p class="studio-role-summary">${esc(audit.junior_editor?.summary||'')}</p>
-     <div class="studio-je-checks">${jeChecksHtml}</div>
-     ${clicheHtml}
-    </div>
-    <div class="studio-role-box">
-     <div class="studio-role-box-head"><span>👨‍⚖️ 商业主编复审 · 六维打分（签发线 ${audit.pass_line||80} 分）</span>${ceBadgeHtml}</div>
-     <div class="studio-editorial-dims">${dimsHtml}</div>
-    </div>
-   </div>
-   <div class="studio-editorial-checklist" role="group" aria-label="编辑部审核整改清单">${checklistHtml}</div>
-   <div class="studio-editorial-author-note">
-    <label>✍️ 作者钦定修改意见（最高优先，与总编军令一并交 AI 作者靶向重写）：</label>
-    <input type="text" data-editorial-author-note maxlength="400" value="${esc(prefillNote)}" placeholder="例如：保留血池对话，删掉虚假阵眼提示，把最后一句台词写得更冷硬">
-   </div>
-   <div class="studio-editorial-actions">
+   ${eicKeepHtml}
+   ${topOrdersHtml}
+   <div class="studio-editorial-actions is-compact">
     <button type="button" class="${rewriteBtnCls}" data-editorial-rewrite>${rewriteBtnLabel}</button>
-    ${opts.canAdopt?`<button type="button" class="${audit.recommend_rewrite?'ghost-btn':'primary-btn'}" data-editorial-adopt>${adoptLabel}</button>`:''}
-    ${canLLM?`<button type="button" class="ghost-btn" data-editorial-llm-review title="立即调用「模型与风格」中配置的编辑 + 主编 + 总编 AI 模型做一轮真实会审">🧠 召唤编辑+主编+总编 AI 真审</button>`:''}
+    ${canLLM?`<button type="button" class="ghost-btn" data-editorial-llm-review title="立即调用编辑 + 主编 + 总编 AI 模型重新会审">🧠 AI 三级真审</button>`:''}
    </div>
+   <details class="studio-ed-details" data-editorial-details ${uiState.detailsOpen?'open':''}>
+    <summary><span>展开四审详情与自定批注</span><small>6维打分 · 已选 ${checkedCount}/${checklist.length} 项</small></summary>
+    <div class="studio-ed-details-body">
+     ${eic.word_budget_rule?`<div class="studio-eic-rule">📐 ${esc(eic.word_budget_rule)}</div>`:''}
+     <div class="studio-editorial-roles">
+      <div class="studio-role-box">
+       <div class="studio-role-box-head"><span>👩‍💻 毒舌编辑初审</span>${jeBadgeHtml}</div>
+       <p class="studio-role-summary">${esc(audit.junior_editor?.summary||'')}</p>
+       <div class="studio-je-checks">${jeChecksHtml}</div>
+       ${clicheHtml}
+      </div>
+      <div class="studio-role-box">
+       <div class="studio-role-box-head"><span>👨‍⚖️ 商业主编六维（签发线 ${audit.pass_line||80}）</span>${ceBadgeHtml}</div>
+       <div class="studio-editorial-dims">${dimsHtml}</div>
+      </div>
+     </div>
+     <div class="studio-editorial-checklist" role="group" aria-label="编辑部审核整改清单">${checklistHtml}</div>
+     <div class="studio-editorial-author-note">
+      <label>✍️ 作者钦定修改意见（最高优先）：</label>
+      <input type="text" data-editorial-author-note maxlength="400" value="${esc(prefillNote)}" placeholder="例如：保留血池对话，删掉虚假规则，把结尾写冷硬">
+     </div>
+    </div>
+   </details>
   </div>`;
  }
 
  function bindScorecardEvents(host,audit,{context='editor',onRewrite,onDeepLLM,onAdopt,onSwitchRound}={}){
   if(!host||!audit)return;
+  const card=host.querySelector('[data-editorial-scorecard]');
+  const uiState=getUiState(card?.dataset.uiKey||'default');
+  const detailsEl=host.querySelector('[data-editorial-details]');
+  if(detailsEl){
+   detailsEl.addEventListener('toggle',()=>{uiState.detailsOpen=detailsEl.open});
+  }
+  host.querySelectorAll('[data-editorial-check]').forEach(cb=>{
+   cb.addEventListener('change',()=>{
+    if(!uiState.checkedIds)uiState.checkedIds=new Set();
+    if(cb.checked)uiState.checkedIds.add(cb.dataset.editorialCheck);
+    else uiState.checkedIds.delete(cb.dataset.editorialCheck);
+   });
+  });
   const noteInput=host.querySelector('[data-editorial-author-note]');
   if(noteInput){
    noteInput.addEventListener('input',()=>{
+    uiState.authorNote=noteInput.value;
     authorLiveScratchNote=noteInput.value;
     document.querySelectorAll('[data-editorial-author-note],[data-theater-author-note]').forEach(el=>{
      if(el!==noteInput&&el.value!==noteInput.value)el.value=noteInput.value;
@@ -12468,38 +12709,19 @@ function authorSyncLiveTheaterAndAudit(candidate){
  };
 
  if(railHost){
-  railHost.innerHTML=cardHtml;
-  wireCard(railHost);
+  const renderSig=JSON.stringify([candidate.ai_run_id||'',audit.source||'',audit.total_score,audit.grade,(audit.combined_checklist||[]).length,aiAuditingNow,canAdoptNow,rounds.length,audit.ai_powered?'1':'0',audit.executive_editor?.verdict||'']);
+  const userEditingInside=railHost.contains(document.activeElement);
+  if(!userEditingInside&&(railHost.dataset.renderSig!==renderSig||!railHost.querySelector('[data-editorial-scorecard]'))){
+   railHost.dataset.renderSig=renderSig;
+   railHost.innerHTML=cardHtml;
+   wireCard(railHost);
+  }
  }
+ const outBox=document.querySelector('#aiOutput');
+ if(outBox)outBox.classList.toggle('is-empty',!text);
  if(typeof authorSyncRightReopenStatus==='function')authorSyncRightReopenStatus(decided?'idle':'audited',audit.total_score);
  if(theater){
-  if(decided){
-   theater.hidden=true;
-  }else{
-   const tState=audit.severe_low_score?'severe':audit.low_score?'low':'passed';
-   const jeStepState=audit.junior_editor?.status==='needs_fix'?'fail':audit.junior_editor?.status==='warning'?'warn':'done';
-   const ceStepState=audit.severe_low_score?'fail':audit.low_score?'warn':'done';
-   const eicApprove=audit.executive_editor?.verdict==='approve';
-   const taskTitle=AI_TASK_NAMES[candidate.task]||'AI 内容';
-   const roundTag=candidate._editorialRound>1?`第 ${candidate._editorialRound} 稿 · `:'';
-   theater.hidden=false;
-   theater.dataset.theaterMode='audited';
-   theater.dataset.theaterState=tState;
-   theater.innerHTML=`<div class="studio-theater-head">
-    <div class="studio-theater-title">
-     <span class="studio-theater-live-dot" aria-hidden="true"></span>
-     <strong>🏛 ${roundTag}${esc(taskTitle)} · 编辑部 ${audit.total_score} 分（${esc(audit.grade)}级）</strong>
-     <span class="studio-theater-meta-pill">${(audit.metrics?.net_chars||0).toLocaleString()} 字</span>
-     ${aiAuditingNow?'<span class="studio-role-model-pill is-auditing">🤖 编辑+主编+总编会审中…</span>':audit.ai_powered?'<span class="studio-role-model-pill is-savage-ai">🏛 AI 三级会审出分</span>':''}
-    </div>
-   </div>
-   <div class="studio-theater-stepper" aria-label="AI 编辑部四级审校进度">
-    <span class="studio-theater-step" data-step-state="done"><b>✓</b><span>✍️ AI作者交稿</span></span>
-    <span class="studio-theater-step" data-step-state="${jeStepState}"><b>2</b><span>👩‍💻 编辑校审</span></span>
-    <span class="studio-theater-step" data-step-state="${ceStepState}"><b>3</b><span>👨‍⚖️ 主编 ${audit.total_score}分</span></span>
-    <span class="studio-theater-step" data-step-state="${eicApprove?'done':'fail'}"><b>4</b><span>🏛 ${eicApprove?'总编签发':'总编退修'}</span></span>
-   </div>`;
-  }
+  theater.hidden=true;
  }
 
  // 自动闭环运转：未过总编签发线时，由编辑部内部自动退回 AI 作者靶向重修（严格按 ai_run_id 去重防死循环）
@@ -12754,21 +12976,14 @@ function authorEnsureRightPaneChrome(){
    aiDock=document.createElement('div');
    aiDock.id='studioRightAiDock';
    aiDock.className='studio-right-ai-dock';
-   aiDock.innerHTML=`<div id="studioAutopilotBar" class="studio-autopilot-bar" aria-live="polite"></div>
-    <div id="studioSelectionMenu" class="studio-selection-menu" role="toolbar" aria-label="划词 AI 快捷精修" hidden>
-     <span class="studio-sel-badge" id="studioSelBadge">✂️ 已选 0 字</span>
-     <button type="button" class="ghost-btn" data-sel-ai="expand">✨ 扩写</button>
-     <button type="button" class="ghost-btn" data-sel-ai="condense">✂️ 精简</button>
-     <button type="button" class="ghost-btn" data-sel-ai="intensify">🔥 冲突</button>
-     <button type="button" class="ghost-btn" data-sel-ai="subtext">🎭 潜台词</button>
-     <button type="button" class="ghost-btn" data-sel-ai="humanize">🧹 去AI味</button>
-     <button type="button" class="ghost-btn" data-sel-ai="ab">🎲 双版PK</button>
-     <button type="button" class="ghost-btn" data-sel-ai="quote">💬 送对话</button>
-     <span class="studio-sel-status" id="studioSelStatus"></span>
-    </div>`;
+   aiDock.innerHTML=`<div id="studioAutopilotBar" class="studio-autopilot-bar" aria-live="polite"></div>`;
    const modeBar=chatHost.querySelector('[data-right-mode-bar]');
    if(modeBar)modeBar.after(aiDock);
    else chatHost.prepend(aiDock);
+  }
+  if(view!=='editor'){
+   const floatSel=document.querySelector('#studioSelectionMenu');
+   if(floatSel)floatSel.hidden=true;
   }
   aiDock.hidden=view!=='editor'||!chapter();
   const headActions=chatHost.querySelector('.agent-chat-head-actions');
@@ -13160,56 +13375,57 @@ async function authorMountRoleRoutingCard(host){
   };
 
   const roles=[
-   {key:'writer_connection_id',id:'studioRoleWriter',title:'✍️ AI 作者（正文执笔与靶向返修）',desc:'负责章节续写、划词润色与接收《总编返修施工单》后逐条动刀重写，建议选文笔最强的大模型。',val:routing.writer_connection_id||'',savage:false},
-   {key:'junior_editor_connection_id',id:'studioRoleJunior',title:'👩‍💻 毒舌编辑（设定/逻辑/去AI味/选区校审）',desc:'逐句核对设定穿帮、物理空间漏洞、AI 塑料套话、视角串台与选区越界扩写（推荐快模型）。',val:routing.junior_editor_connection_id||'',savage:true},
-   {key:'chief_editor_connection_id',id:'studioRoleChief',title:'👨‍⚖️ 商业主编（节奏爽点与六维打分）',desc:'按商业连载标尺六维毒舌打分，专抓开篇慢热、冲突乏力、对话水化与断章泄气（推荐强推理模型）。',val:routing.chief_editor_connection_id||'',savage:true},
-   {key:'executive_editor_connection_id',id:'studioRoleExecutive',title:'🏛 终审总编（拍板签发与返修军令）',desc:'综合编辑与主编意见，消除冲突建议、定夺准予签发或强制退回，并下发靶向《总编返修施工单》。',val:routing.executive_editor_connection_id||'',savage:true},
-   {key:'editor_connection_id',id:'studioRoleEditor',title:'📋 策划编辑（大纲与商业立项）',desc:'负责分卷规划、开书内投三方案、场景节拍与长线伏笔架构拆解，适合结构清晰的大模型。',val:routing.editor_connection_id||'',savage:false},
-   {key:'inspiration_assistant',id:'studioRoleInspiration',title:'💡 灵感助手（右侧实时对话搭档）',desc:'创作台右侧随时陪你聊脑洞、磨人物、改伏笔的创作搭档，可自由指定独立模型。',val:agentSelectedVal,savage:false,allowIndependent:true}
+   {key:'writer_connection_id',id:'studioRoleWriter',title:'✍️ AI 作者（执笔与返修）',desc:'负责章节续写、划词润色与落实《总编返修施工单》，建议选文笔最强的大模型。',val:routing.writer_connection_id||'',savage:false},
+   {key:'junior_editor_connection_id',id:'studioRoleJunior',title:'👩‍💻 毒舌编辑（设定/逻辑/去AI味）',desc:'专抓设定穿帮、跨章断片、AI 塑料套话与选区越界（推荐快模型）。',val:routing.junior_editor_connection_id||'',savage:true},
+   {key:'chief_editor_connection_id',id:'studioRoleChief',title:'👨‍⚖️ 商业主编（节奏爽点与打分）',desc:'按黄金三章与商业连载标尺六维严苛打分（推荐强推理模型）。',val:routing.chief_editor_connection_id||'',savage:true},
+   {key:'executive_editor_connection_id',id:'studioRoleExecutive',title:'🏛 终审总编（拍板与返修军令）',desc:'综合双审意见，定夺签发或强制退回并开具靶向施工单。',val:routing.executive_editor_connection_id||'',savage:true},
+   {key:'editor_connection_id',id:'studioRoleEditor',title:'📋 策划编辑（大纲与商业立项）',desc:'负责分卷规划、开书内投三方案与伏笔架构拆解。',val:routing.editor_connection_id||'',savage:false}
   ];
 
   const aiAuditOn=routing.ai_audit_enabled!==false;
   const harshness=routing.harshness==='strict'?'strict':'savage';
   const autoRounds=Math.max(0,Math.min(2,Number(routing.auto_revise_rounds??1)));
   const passScore=Math.max(60,Math.min(95,Number(routing.pass_score??80)));
-  host.innerHTML=`<section class="studio-role-routing-card" id="studioRoleRoutingCard" aria-labelledby="studioRoleRoutingTitle">
+  const dedicatedCount=roles.filter(r=>Boolean(r.val)).length;
+  host.innerHTML=`<details class="studio-settings-drawer"><summary><span>🏛 进阶：AI 编辑部五工位独立模型分工与签发制度</span><small>${dedicatedCount?`已自定义 ${dedicatedCount} 个席位`:'全部沿用主写作模型'} · 签发线 ${passScore} 分 · 自动返修 ${autoRounds} 轮</small></summary>
+  <section class="studio-role-routing-card" id="studioRoleRoutingCard" aria-labelledby="studioRoleRoutingTitle">
    <div class="studio-role-routing-head">
     <div>
-     <h3 id="studioRoleRoutingTitle">🏛 AI 编辑部与灵感助手 · 六工位模型分工与签发制度</h3>
-     <p>支持为「AI 作者、毒舌编辑、商业主编、终审总编、策划编辑、灵感助手」分别指定不同大模型，并配置总编签发分数线与未达标自动打回重修轮数。</p>
+     <h3 id="studioRoleRoutingTitle">🏛 AI 编辑部 · 五工位模型分工与签发制度</h3>
+     <p>支持为 AI 作者、毒舌编辑、商业主编、终审总编、策划编辑分别指定不同模型（灵感对话助手请在下方「灵感助手」卡片配置）。</p>
     </div>
-    <span class="studio-role-routing-badge">已验证可用模型：${conns.length} 个</span>
+    <span class="studio-role-routing-badge">已验证模型：${conns.length} 个</span>
    </div>
-   ${conns.length?'':'<p class="studio-role-routing-status">提示：下方「模型配置」中尚未登记已验证的模型连接，先新增并测试至少 1 个模型后即可在此自由分配各角色。</p>'}
+   ${conns.length?'':'<p class="studio-role-routing-status">提示：先在上方「模型配置」测试并保存至少 1 个模型连接，即可在此自由分工。</p>'}
    <div class="studio-role-routing-grid">
     ${roles.map(r=>`<div class="studio-role-slot ${r.savage?'is-savage':''}">
      <div class="studio-role-slot-top"><strong>${r.title}</strong><span class="studio-role-slot-tag ${r.val?'is-dedicated':''}">${r.val?'专用模型':'跟随默认'}</span></div>
      <p>${r.desc}</p>
-     <select id="${r.id}" data-role-routing-select="${r.key}" aria-label="${esc(r.title)}">${makeOptions(r.val,{allowIndependent:!!r.allowIndependent})}</select>
+     <select id="${r.id}" data-role-routing-select="${r.key}" aria-label="${esc(r.title)}">${makeOptions(r.val)}</select>
     </div>`).join('')}
    </div>
    <div class="studio-role-routing-controls">
     <div class="studio-role-routing-options">
-     <label><input type="checkbox" id="studioRoleAiAuditToggle" ${aiAuditOn?'checked':''}><span>完稿后自动调用【编辑 + 主编 + 总编】AI 真审会诊</span></label>
+     <label><input type="checkbox" id="studioRoleAiAuditToggle" ${aiAuditOn?'checked':''}><span>完稿后自动调用【编辑 + 主编 + 总编】AI 真审</span></label>
      <label><span>审稿辛辣度</span><select id="studioRoleHarshness" aria-label="审稿辛辣度">
-      <option value="savage" ${harshness==='savage'?'selected':''}>🌶️ 毒舌严苛（写不好直接骂醒）</option>
-      <option value="strict" ${harshness==='strict'?'selected':''}>⚖️ 严肃专业（客观直率不和稀泥）</option>
+      <option value="savage" ${harshness==='savage'?'selected':''}>🌶️ 毒舌严苛</option>
+      <option value="strict" ${harshness==='strict'?'selected':''}>⚖️ 严肃专业</option>
      </select></label>
      <label><span>总编签发线</span><select id="studioRolePassScore" aria-label="总编签发及格线">
       ${[70,75,80,85,90].map(s=>`<option value="${s}" ${passScore===s?'selected':''}>${s} 分及格</option>`).join('')}
      </select></label>
      <label><span>未过线自动返修</span><select id="studioRoleAutoRevise" aria-label="未过线自动打回重修轮数">
-      <option value="0" ${autoRounds===0?'selected':''}>关闭（仅提示手动打回）</option>
-      <option value="1" ${autoRounds===1?'selected':''}>自动退回重修 1 轮（推荐）</option>
-      <option value="2" ${autoRounds===2?'selected':''}>自动退回重修 2 轮（严控精品）</option>
+      <option value="0" ${autoRounds===0?'selected':''}>关闭</option>
+      <option value="1" ${autoRounds===1?'selected':''}>自动 1 轮（推荐）</option>
+      <option value="2" ${autoRounds===2?'selected':''}>自动 2 轮</option>
      </select></label>
     </div>
     <div class="studio-role-routing-actions">
      <p id="studioRoleRoutingStatus" class="studio-role-routing-status" role="status"></p>
-     <button type="button" class="primary-btn" id="studioRoleRoutingSave">💾 保存 AI 编辑部分工</button>
+     <button type="button" class="primary-btn" id="studioRoleRoutingSave">💾 保存分工</button>
     </div>
    </div>
-  </section>`;
+  </section></details>`;
 
   host.querySelectorAll('[data-role-routing-select]').forEach(sel=>{
    sel.addEventListener('change',()=>{
