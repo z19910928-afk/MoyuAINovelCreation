@@ -44,8 +44,19 @@ function authorExitToProjectHub(){
  view='library';
  render();
 }
+function authorOpenHubConnections(){
+ if(location.protocol==='file:'){view='settings';render();return}
+ authorHubActive=true;
+ authorHubReturnSettings=true;
+ try{sessionStorage.removeItem(AUTHOR_HUB_SESSION_KEY)}catch{}
+ view='settings';
+ render();
+}
+function authorIsHubConnectionsMode(){
+ return location.protocol!=='file:'&&authorHubActive&&view==='settings'&&authorHubReturnSettings;
+}
 function authorIsHubMode(){
- return location.protocol!=='file:'&&authorHubActive&&view==='library';
+ return location.protocol!=='file:'&&authorHubActive&&(view==='library'||authorIsHubConnectionsMode());
 }
 function authorProjectProfile(pid=requestedProject){
  const key=String(pid||requestedProject||state?.project?.id||'default-project');
@@ -94,8 +105,10 @@ async function authorRefreshHubProfile(pid=requestedProject){
 }
 const MoyuStudioProjectHub={
  isHubMode:authorIsHubMode,
+ isHubConnectionsMode:authorIsHubConnectionsMode,
  enterProject:id=>authorSwitchProject(id),
  exitToHub:authorExitToProjectHub,
+ openConnections:authorOpenHubConnections,
  profileOf:authorProjectProfile,
  saveProfile:authorSaveProjectProfile,
  refreshHub:authorRefreshHubProfile
@@ -746,8 +759,13 @@ views.blueprint=()=>`${authorPageHead('创作规划','<button type="button" clas
  <section class="planning-workflow"><div class="planning-heading"><h3>分阶段规划</h3><button class="ghost-btn" data-action="beginPlanning">新规划</button></div>
  <div id="planningWorkflowHost"><div class="empty">正在读取阶段…</div></div></section>
  <div id="blueprintHost"><div class="empty">正在读取规划…</div></div>`;
-views.settings=()=>`${authorHubReturnSettings?'<div class="studio-hub-return-banner" data-hub-settings-banner><div><strong>正在从项目启动大厅配置全局模型连接</strong><small>配置完成并测试通过后，返回项目大厅选择或创建写作项目即可立即使用。</small></div><button type="button" class="primary-btn" data-hub-return>← 返回项目大厅</button></div>':''}${authorPageHead('模型与风格')}<div id="studioSettingsQuotaHost"></div><div id="studioVoiceHost"></div><div id="settingsHost"><div class="empty">正在读取设置…</div></div>
+views.settings=()=>{
+ if(authorIsHubConnectionsMode()){
+  return `<div class="studio-hub-return-banner" data-hub-settings-banner><div><strong>全局模型连接管理</strong><small>在此新增、测试并保存你的大模型服务商与 API 密钥（所有写作项目共用本机模型库）；单本书的文风与智能体分工请在进入具体项目后调整。</small></div><button type="button" class="primary-btn" data-hub-return>← 返回项目启动大厅</button></div><div id="settingsHost"><div class="empty">正在读取模型连接…</div></div>`;
+ }
+ return `${authorPageHead('模型与风格')}<div id="studioSettingsQuotaHost"></div><div id="studioVoiceHost"></div><div id="settingsHost"><div class="empty">正在读取设置…</div></div>
  <section id="agentSettingsHost" class="agent-settings-section"></section>`;
+};
 views.backups=()=>`${authorPageHead('备份中心','<button class="ghost-btn" data-action="importBackup">从电脑恢复 ZIP</button><button class="primary-btn" data-action="createBackup">＋ 完整备份</button>')}
  <div class="backup-scope"><strong>完整作品备份</strong><p>包含正文、历史版本、设定、记忆证据、人物关系、时间线、任务和审计记录。</p>
  <button class="ghost-btn" data-action="exportManuscript">导出稿件 JSON</button><button class="ghost-btn" data-action="importManuscript">导入稿件 JSON</button></div>
@@ -1085,7 +1103,7 @@ function authorRenderProjects(){
    <div class="studio-hub-kpi ${aiReady?'is-ok':'is-warn'}" data-state="${aiReady?'ready':'missing'}" data-hub-kpi-model role="button" tabindex="0" title="点击配置大模型连接"><small>大模型连接</small><strong>${esc(aiReady?(aiStatus?.model||'已连接'):'去配置模型')}</strong></div>`;
   const modelKpi=kpiHost.querySelector('[data-hub-kpi-model]');
   if(modelKpi){
-   const openModel=()=>{authorHubReturnSettings=true;authorHubActive=false;view='settings';render()};
+   const openModel=()=>authorOpenHubConnections();
    modelKpi.onclick=openModel;
    modelKpi.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openModel()}};
   }
@@ -1712,7 +1730,7 @@ function authorRenderSettings(){
    verified.map(item=>`<option value="${esc(item.id)}" ${selected===item.id?'selected':''}>${esc(item.name||item.model)} · ${esc(item.model)}${connectionIdentity(item)==='unreported'?' · 模型名称未回传':''}</option>`).join('');
  };
  host.innerHTML=`<section class="settings-connection-section" aria-labelledby="modelConnectionHeading">
- <div class="settings-section-heading"><h3 id="modelConnectionHeading">模型配置</h3><div class="settings-library-tools"><span id="modelConnectionCount"></span>
+ <div class="settings-section-heading"><h3 id="modelConnectionHeading">${authorIsHubConnectionsMode()?'模型连接':'模型配置'}</h3><div class="settings-library-tools"><span id="modelConnectionCount"></span>
  <button type="button" class="primary-btn" id="connectionAdd">新增模型</button></div></div>
  ${legacy?'<p class="settings-legacy-note">现有连接继续保留，完成测试登记后可选择用途。<button type="button" class="ghost-btn" id="connectionRegisterLegacy">登记现有模型</button></p>':''}
  <div id="modelConnectionList" class="settings-connection-list"></div>
@@ -2542,7 +2560,7 @@ function authorImportPreview(filename,preview){
  const wrap=document.createElement('div');wrap.className='modal-backdrop';
  wrap.innerHTML=`<div class="modal candidate-modal"><h3>分章预览</h3><p class="modal-help">${esc(filename)} · ${chapters.length} 章 · ${esc(preview.metadata?.encoding||'')}</p>
  <label>名称<input id="importBookTitle" value="${esc(preview.metadata?.suggested_title||filename.replace(/\.[^.]+$/,''))}"></label>
- <label>放到哪里<select id="importBookMode"><option value="manuscript">建立独立作品</option><option value="reference">当前作品的参考来源</option></select></label>
+ ${authorHubActive?'<label>导入方式<select id="importBookMode"><option value="manuscript">建立独立写作项目</option></select></label>':'<label>放到哪里<select id="importBookMode"><option value="manuscript">建立独立作品</option><option value="reference">当前作品的参考来源</option></select></label>'}
  ${(preview.warnings||[]).map(item=>`<p class="modal-help check-bad">${esc(typeof item==='string'?item:item.message||JSON.stringify(item))}</p>`).join('')}
  <div class="import-chapters"></div>
  <p class="form-error" role="alert"></p><div class="modal-actions"><button class="ghost-btn" data-close>取消</button><button class="primary-btn" data-import-confirm>确认导入所见章节</button></div></div>`;
@@ -3283,7 +3301,7 @@ function authorBind(){
    authorReleasePortablePreviews().then(authorRenderPortablePending).catch(()=>authorRenderPortablePending());
  }
  if(view==='assistant')authorBindAssistant();
- if(view==='settings')globalThis.MoyuAgentSettings?.mount(document.querySelector('#agentSettingsHost'));
+ if(view==='settings'&&!authorIsHubConnectionsMode())globalThis.MoyuAgentSettings?.mount(document.querySelector('#agentSettingsHost'));
  if(view==='editor'){
   authorBindWorkbench();
   const body=document.querySelector('#chapterBody');
@@ -6186,7 +6204,7 @@ function authorOpenBookWizard({mode='new'}={}){
     <div class="studio-wiz-sec-head"><h4>📖 1. 书名与频道定位</h4><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-title-ideas>🎲 ${showTitleIdeas?'换一批书名灵感':'随机书名灵感'}</button></div>
     <div class="studio-wiz-field"><input id="wizBookTitle" maxlength="100" value="${esc(title)}" placeholder="输入你的书名（例如：雾海诡船 / 无限回廊：我能看见隐藏规则 / 从凡人面板开始长生）" required></div>
     ${showTitleIdeas?`<div class="studio-wiz-title-chips">${titleIdeas.map(item=>`<button type="button" class="studio-tpl-pill" data-wiz-pick-title="${esc(item)}">《${esc(item)}》</button>`).join('')}</div>`:''}
-    ${!isExtend&&!isFreshProject()?`<div class="studio-wiz-target"><label><input type="radio" name="wizTarget" value="new" ${targetMode==='new'?'checked':''}> 新建一本独立新书（不影响当前作品）</label><label><input type="radio" name="wizTarget" value="current" ${targetMode==='current'?'checked':''}> 直接在当前作品《${esc(state.project.title)}》上立项</label></div>`:''}
+    ${!authorHubActive&&!isExtend&&!isFreshProject()?`<div class="studio-wiz-target"><label><input type="radio" name="wizTarget" value="new" ${targetMode==='new'?'checked':''}> 新建一本独立新书（不影响当前作品）</label><label><input type="radio" name="wizTarget" value="current" ${targetMode==='current'?'checked':''}> 直接在当前作品《${esc(state.project.title)}》上立项</label></div>`:''}
     <div class="studio-wiz-group"><span class="studio-wiz-label">目标频道与读者定位</span><div class="studio-wiz-pills">${MoyuStudioBookWizard.CHANNELS.map(ch=>`<button type="button" class="studio-tpl-pill" data-wiz-channel="${esc(ch.id)}" aria-pressed="${s.channel===ch.id}" title="${esc(ch.desc)}">${esc(ch.label)}</button>`).join('')}</div></div>
    </section>
 
@@ -6243,7 +6261,7 @@ function authorOpenBookWizard({mode='new'}={}){
    ${busyText?`<p class="studio-wiz-status" role="status">${esc(busyText)}</p>`:''}
    ${errorText?`<p class="form-error" role="alert">${esc(errorText)}</p>`:''}`;
    actionsHtml=`<button type="button" class="ghost-btn" data-wiz-close>取消</button>
-    ${!isFreshProject()?`<button type="button" class="ghost-btn" data-wiz-save-spec-only ${busyText?'disabled':''}>💾 仅保存立项设定</button>`:''}
+    ${!authorHubActive&&!isFreshProject()?`<button type="button" class="ghost-btn" data-wiz-save-spec-only ${busyText?'disabled':''}>💾 仅保存立项设定</button>`:''}
     <button type="button" class="primary-btn" data-wiz-gen-directions ${busyText?'disabled':''}>${configured?'✦ 按立项生成 3 个故事方向':'✦ 按立项生成 3 个开书方向（离线体验）'}</button>`;
   }else if(step==='directions'){
    const dirCards=directions.map((d,i)=>`<button type="button" class="studio-wiz-dir-card" data-wiz-pick="${i}" aria-pressed="${selectedDirIdx===i}">
@@ -6299,7 +6317,12 @@ function authorOpenBookWizard({mode='new'}={}){
    ${stepperHtml}<div class="studio-wiz-body">${bodyHtml}</div><div class="modal-actions">${actionsHtml}</div></div>`;
 
   wrap.querySelectorAll('[data-wiz-close]').forEach(btn=>btn.onclick=closeWizard);
-  wrap.querySelector('[data-wiz-open-settings]')?.addEventListener('click',()=>{closeWizard();view='settings';render()});
+  wrap.querySelector('[data-wiz-open-settings]')?.addEventListener('click',()=>{
+   const fromHub=authorHubActive;
+   closeWizard();
+   if(fromHub)authorOpenHubConnections();
+   else{view='settings';render()}
+  });
   wrap.querySelector('#wizBookTitle')?.addEventListener('input',e=>{title=e.target.value});
   wrap.querySelector('#wizBookTitle')?.addEventListener('keydown',e=>{
    if(e.key==='Enter'&&!e.isComposing){e.preventDefault();wrap.querySelector('[data-wiz-gen-directions]')?.click()}
@@ -8573,6 +8596,7 @@ async function authorMountQuotaCard(host,{withThinkingPreset=false}={}){
  });
 }
 function authorMountSettingsEnhancements(){
+ if(authorIsHubConnectionsMode())return;
  authorMountQuotaCard(document.querySelector('#studioSettingsQuotaHost'),{withThinkingPreset:true});
  authorRenderVoiceProfileInto(document.querySelector('#studioVoiceHost'));
 }
@@ -9305,11 +9329,19 @@ render=function(){
  authorWorkbenchContextSequence++;
  if(view==='library'&&location.protocol!=='file:'){
   authorHubActive=true;
+  authorHubReturnSettings=false;
   try{sessionStorage.removeItem(AUTHOR_HUB_SESSION_KEY)}catch{}
  }
  if(view!=='library'&&view!=='settings')authorHubReturnSettings=false;
+ const inHubConn=authorIsHubConnectionsMode();
  const inHub=authorIsHubMode();
  document.body.classList.toggle('is-project-hub',inHub);
+ document.body.classList.toggle('is-hub-connections',inHubConn);
+ const hubModelBtn=document.querySelector('#hubGlobalSettingsBtn');
+ if(hubModelBtn){
+  hubModelBtn.textContent=inHubConn?'← 返回项目大厅':'⚙️ 模型连接';
+  hubModelBtn.title=inHubConn?'返回一级项目启动大厅':'配置全局大模型 API 连接';
+ }
  document.body.classList.toggle('is-writing-workbench',view==='editor');
  if(view!=='editor'){authorFocusModeActive=false;authorZenModeActive=false}
  document.body.classList.toggle('workbench-focus',view==='editor'&&(authorFocusModeActive||authorZenModeActive));
@@ -9341,7 +9373,8 @@ render=function(){
 };
 document.querySelector('#editProjectBtn').onclick=()=>authorOpenProjectProfileModal(requestedProject);
 document.querySelector('#hubGlobalSettingsBtn')?.addEventListener('click',()=>{
- authorHubReturnSettings=true;authorHubActive=false;view='settings';render();
+ if(authorIsHubConnectionsMode())authorExitToProjectHub();
+ else authorOpenHubConnections();
 });
 document.querySelector('#hubRestoreBackupBtn')?.addEventListener('click',()=>{
  document.querySelector('#backupFileInput')?.click();

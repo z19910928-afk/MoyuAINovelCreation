@@ -1161,6 +1161,24 @@ body.is-project-hub #main{
   margin:0 auto;
   padding:28px 28px 56px;
 }
+body.is-hub-connections #main{
+  max-width:920px;
+}
+body.is-hub-connections #main>.view-head,
+body.is-hub-connections #modelSettings,
+body.is-hub-connections #studioSettingsQuotaHost,
+body.is-hub-connections #studioVoiceHost,
+body.is-hub-connections #agentSettingsHost{
+  display:none !important;
+}
+body.is-hub-connections .settings-connection-section{
+  margin:0;
+  padding:20px 22px;
+  border-radius:14px;
+  border:1px solid var(--studio-border);
+  background:var(--studio-surface);
+  box-shadow:var(--studio-shadow-sm);
+}
 
 /* --- 18.2 一级「选择或创建写作项目」启动大厅（.studio-hub-*） --- */
 .studio-hub-shell{

@@ -644,6 +644,30 @@ async function main() {
       assert.equal(await page.locator('#agentChat').isVisible(), false);
       assert.equal(await page.locator('[data-studio-project-hub]').isVisible(), true);
 
+      // 一级大厅进入「模型连接」必须严格保持一级隔离，仅展示模型连接管理，不得露出二级全量界面或单书风格/总管设置
+      await page.locator('#hubGlobalSettingsBtn').click();
+      await page.waitForFunction(
+        () => document.body.classList.contains('is-project-hub') &&
+          document.body.classList.contains('is-hub-connections') &&
+          !!document.querySelector('#connectionAdd'),
+        null,
+        {timeout: 15000},
+      );
+      assert.equal(await page.locator('.sidebar').isVisible(), false);
+      assert.equal(await page.locator('#agentChat').isVisible(), false);
+      assert.equal(await page.locator('#connectionAdd').isVisible(), true);
+      assert.equal(await page.locator('#modelSettings').isVisible(), false);
+      assert.equal(await page.locator('#studioVoiceHost').count(), 0);
+      assert.equal(await page.locator('#agentSettingsHost').count(), 0);
+      await page.locator('[data-hub-return]').click();
+      await page.waitForFunction(
+        () => document.body.classList.contains('is-project-hub') &&
+          !document.body.classList.contains('is-hub-connections') &&
+          view === 'library',
+        null,
+        {timeout: 15000},
+      );
+
       const openDefault = page.locator('#projectList [data-project-open="default-project"]');
       await openDefault.waitFor({timeout: 15000});
       await openDefault.click();
