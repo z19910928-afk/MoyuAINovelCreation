@@ -1,6 +1,6 @@
 /* 墨屿提示词工坊面板 —— 原生 CSS，无构建，完整适配浅白 / 暖雅宣纸 / 护眼暗夜三主题。 */
 
-.prompt-workshop{display:grid;gap:14px;min-width:0}
+.prompt-workshop{display:grid;gap:14px;min-width:0;container-type:inline-size}
 .prompt-workshop code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;background:var(--studio-subtle,#f2f5f6);color:var(--ink);border-radius:4px;padding:1px 5px;overflow-wrap:anywhere}
 
 /* 顶部 GitHub 大师创作提示词套装舱 */
@@ -137,6 +137,10 @@
 
 @keyframes prompt-spin{to{transform:rotate(360deg)}}
 
+@container (max-width:780px){
+ .prompt-layout,.prompt-compare-grid{grid-template-columns:minmax(0,1fr)}
+ .prompt-list{max-height:320px}
+}
 @media(max-width:900px){
  .prompt-layout,.prompt-compare-grid{grid-template-columns:minmax(0,1fr)}
  .prompt-list{max-height:340px}

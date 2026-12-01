@@ -404,8 +404,34 @@ async function authorJSON(path,options={}){
  return value;
 }
 
+const AUTHOR_SUBNAV_GROUPS=[
+ [
+  ['world','📚 设定库'],['memory','🧠 记忆中枢'],['blueprint','🧭 故事规划'],
+  ['plot','🚩 情节与伏笔'],['story','🕸 故事结构'],['search','🔎 全文搜索']
+ ],
+ [
+  ['assistant','✨ 编辑部'],['consistency','🛡 一致性'],['prompts','⚡ 提示词工坊'],
+  ['inbox','📥 全书待办'],['tasks','⏳ 生成任务'],['backups','💾 备份中心'],
+  ['references','📖 旧书参考'],['dashboard','📊 项目概览'],['settings','⚙️ 模型与风格']
+ ]
+];
+function authorBuildSubpageNavHtml(){
+ if(view==='library'||view==='editor'||authorIsHubConnectionsMode())return '';
+ const group=AUTHOR_SUBNAV_GROUPS.find(g=>g.some(([k])=>k===view))||AUTHOR_SUBNAV_GROUPS[1];
+ return `<nav class="studio-subpage-nav" aria-label="模块快捷切换">
+  <button type="button" class="studio-subnav-back" data-subpage-back-editor>← 返回创作台</button>
+  <div class="studio-subnav-pills">${group.map(([k,label])=>`<button type="button" class="studio-subnav-pill${k===view?' is-active':''}" data-subpage-view="${k}" aria-current="${k===view?'page':'false'}">${label}</button>`).join('')}</div>
+ </nav>`;
+}
+function authorEnsureSubpageNav(){
+ if(view==='library'||view==='editor'||authorIsHubConnectionsMode())return;
+ const mainEl=document.querySelector('#main');
+ if(!mainEl||mainEl.querySelector('.studio-subpage-nav'))return;
+ const html=authorBuildSubpageNavHtml();
+ if(html)mainEl.insertAdjacentHTML('afterbegin',html);
+}
 function authorPageHead(title,actions=''){
- return `<div class="view-head"><div><h2>${title}</h2></div><div class="view-head-actions">${actions}</div></div>`;
+ return `${authorBuildSubpageNavHtml()}<div class="view-head"><div><h2>${title}</h2></div><div class="view-head-actions">${actions}</div></div>`;
 }
 
 function authorChapterList(){
@@ -620,7 +646,8 @@ function authorBindWorkbench(){
  authorSyncLibraryCollapsed(authorReadLibraryCollapsed());
  document.querySelector('[data-workbench-right-toggle]')?.addEventListener('click',()=>{
   if(typeof authorSetRightCollapsed==='function'){
-   authorSetRightCollapsed(!authorReadRightCollapsed());
+   const next=!document.body.classList.contains('studio-right-collapsed');
+   authorSetRightCollapsed(next,{persist:true,userAction:true});
    if(typeof authorSyncPaneWidthsToViewport==='function')authorSyncPaneWidthsToViewport();
   }
  });
@@ -645,7 +672,8 @@ function authorBindWorkbench(){
  if(typeof authorBindEditorPresets==='function')authorBindEditorPresets();
  if(typeof authorRefreshAutopilotBar==='function')authorRefreshAutopilotBar();
  if(typeof authorBindPhase1Craft==='function')authorBindPhase1Craft();
- if(aiDraft)authorRevealWorkbenchSection('workbenchCandidateSection');
+ const hasReadyDraft=Boolean(aiDraft&&String(aiDraft.text||'').trim()&&!(typeof terminalCandidateFailure==='function'&&terminalCandidateFailure(aiDraft))&&!['accepted','rejected'].includes(aiDraft.decision));
+ if(hasReadyDraft&&window.innerWidth>=1100)authorRevealWorkbenchSection('workbenchCandidateSection');
  else if(typeof authorSetRightPaneMode==='function')authorSetRightPaneMode('chat',{uncollapse:false});
  if(typeof authorSyncLiveTheaterAndAudit==='function')authorSyncLiveTheaterAndAudit(aiDraft);
 }
@@ -670,27 +698,49 @@ function authorSyncLibraryCollapsed(collapsed){
   button.setAttribute('aria-pressed',String(active));
   button.textContent=active?'展开目录栏':'收起目录栏';
  }
+ const leftReopen=document.querySelector('[data-left-pane-reopen]');
+ if(leftReopen){
+  leftReopen.hidden=!active||view!=='editor'||authorFocusModeActive||authorZenModeActive;
+ }
+}
+function authorFormatBranchLabel(branchId){
+ const raw=String(branchId||'main').trim();
+ if(!raw||raw==='main')return '主线';
+ if(/^branch_[a-f0-9-]{8,}$/i.test(raw))return '分支草稿';
+ return raw.length>14?raw.slice(0,12)+'…':raw;
 }
 
 function authorEditorView(){
  const c=chapter();
  const previous=c?state.chapters[state.chapters.findIndex(item=>item.id===c.id)-1]:null;
  const reviewLabel={passed:'已通过',needs_revision:'需修改',stale:'已过期',pending:'未完成',failed:'失败'}[c?.review_status]||'未审稿';
- return `<div class="workbench-path"><div><span title="${esc(state.project.title)}">${esc(state.project.title)}</span><button type="button" class="workbench-project-edit" data-workbench-project title="编辑作品档案" aria-label="编辑作品档案">⚙</button><span class="workbench-path-divider">/</span><strong>${esc(c?.title||'章节写作')}</strong></div><span class="workbench-branch" title="当前作品版本">${esc((state.branch_id||'main')==='main'?'主线':state.branch_id)}</span><button type="button" class="ghost-btn" data-workbench-library-toggle aria-pressed="false">收起目录栏</button><button type="button" class="ghost-btn" data-workbench-right-toggle aria-pressed="false">收起右侧栏</button><button type="button" class="ghost-btn" data-workbench-focus aria-pressed="false">专注写作</button></div>
- <div class="editor-layout desktop-workbench">${authorWorkbenchLibrary()}<div class="studio-pane-resizer is-left" data-pane-resizer="left" role="separator" aria-orientation="vertical" tabindex="0" title="左右拖动调整目录栏宽度（双击恢复默认）" aria-label="调整目录栏宽度"></div><section class="editor-card workbench-manuscript" aria-label="章节编辑区">
+ const rawBranch=state.branch_id||'main';
+ return `<div class="workbench-path"><div><strong>${esc(c?.title||'章节写作')}</strong><button type="button" class="workbench-project-edit" data-workbench-project title="编辑作品档案" aria-label="编辑作品档案">⚙</button></div><span class="workbench-branch" title="当前分支：${esc(rawBranch)}">${esc(authorFormatBranchLabel(rawBranch))}</span><button type="button" class="ghost-btn" data-workbench-library-toggle aria-pressed="false">收起目录栏</button><button type="button" class="ghost-btn" data-workbench-right-toggle aria-pressed="false">收起右侧栏</button><button type="button" class="ghost-btn" data-workbench-focus aria-pressed="false">专注写作</button></div>
+ <div class="editor-layout desktop-workbench">${authorWorkbenchLibrary()}<div class="studio-pane-resizer is-left" data-pane-resizer="left" role="separator" aria-orientation="vertical" tabindex="0" title="左右拖动调整目录栏宽度（拖到底自动收起，双击恢复默认）" aria-label="调整目录栏宽度"></div><section class="editor-card workbench-manuscript" aria-label="章节编辑区">
  ${c?`<div id="studioAutopilotBar" class="studio-autopilot-bar" aria-live="polite"></div><div class="editor-toolbar">
  <button data-editor-undo title="撤销最近修改" aria-label="撤销最近修改">↶</button><button data-editor-redo title="重做最近修改" aria-label="重做最近修改">↷</button>
- <button data-format="bold" title="粗体" aria-label="粗体"><b>B</b></button><button data-format="quote" title="引用" aria-label="引用">❞</button>
- <button data-format="scene" title="场景分隔" aria-label="场景分隔">***</button>
- <button class="ghost-btn" data-action="reviewChapter">本章审稿</button><button class="ghost-btn" data-action="chapterAnalysis">章后记忆</button>
- <button class="ghost-btn" data-action="revisionHistory">历史</button><button class="ghost-btn" data-agent-chat-quote title="将所选原文加入灵感助手">引用选区</button>
- <button class="ghost-btn" data-workbench-results-open>候选与双审</button>
- <button type="button" class="ghost-btn" data-studio-find aria-pressed="false" title="文内查找与替换（⌘/Ctrl+F）">查找</button>
- <button type="button" class="ghost-btn" data-studio-outline aria-pressed="false" title="本章段落速跳">段纲</button>
  <button type="button" class="ghost-btn" data-studio-typeset title="一键中文小说排版：段首空两格、清理多余空行、规整弯引号">🧹 排版</button>
- <button type="button" class="ghost-btn" data-studio-copy-platform title="一键复制网文平台纯享投稿格式（去除格式符号、段首空两格）">📋 投稿复制</button>
- <button type="button" class="ghost-btn" data-studio-toolkit title="敏感词预检 / 朗读听书 / 灵感起名器">🛠 百宝箱</button>
- <button type="button" class="ghost-btn" data-studio-voice-btn title="个人文风样本与去AI味黑名单">🎨 文风</button>${authorEditorPreferenceControls()}<span class="editor-meta" id="selectionState">未选文字</span></div>
+ <button type="button" class="ghost-btn" data-studio-find aria-pressed="false" title="文内查找与替换（⌘/Ctrl+F）">查找</button>
+ <button class="ghost-btn" data-action="reviewChapter">本章审稿</button>
+ <button class="ghost-btn" data-workbench-results-open>候选与双审</button>
+ <details class="studio-toolbar-more">
+  <summary title="展开更多排版、百宝箱、文风与历史工具">🛠 更多工具 ▾</summary>
+  <div class="studio-toolbar-more-panel" role="menu">
+   <div class="studio-toolbar-more-row">
+    <button data-format="bold" title="粗体" aria-label="粗体"><b>B</b> 粗体</button>
+    <button data-format="quote" title="引用" aria-label="引用">❞ 引用</button>
+    <button data-format="scene" title="场景分隔" aria-label="场景分隔">*** 分隔</button>
+   </div>
+   <button type="button" class="ghost-btn" data-studio-outline aria-pressed="false" title="本章段落速跳">📑 本章段纲速跳</button>
+   <button type="button" class="ghost-btn" data-studio-toolkit title="敏感词预检 / 朗读听书 / 灵感起名器">🛠 码字百宝箱（敏感词/听书/起名）</button>
+   <button type="button" class="ghost-btn" data-studio-voice-btn title="个人文风样本与去AI味黑名单">🎨 本书文风与去AI味</button>
+   <button type="button" class="ghost-btn" data-studio-copy-platform title="一键复制网文平台纯享投稿格式（去除格式符号、段首空两格）">📋 网文平台投稿复制</button>
+   <button class="ghost-btn" data-action="chapterAnalysis">🧠 章后记忆提炼</button>
+   <button class="ghost-btn" data-action="revisionHistory">🕒 本章修改历史</button>
+   <button class="ghost-btn" data-agent-chat-quote title="将所选原文加入灵感助手">💬 引用选区给灵感助手</button>
+  </div>
+ </details>
+ ${authorEditorPreferenceControls()}<span class="editor-meta" id="selectionState">未选文字</span></div>
  <div id="studioZenHud" class="studio-zen-hud" hidden>
   <span id="studioZenCount">0 字</span>
   <label class="studio-zen-toggle"><input type="checkbox" id="studioTypewriterToggle">打字机居中</label>
@@ -726,7 +776,7 @@ function authorEditorView(){
  <select id="chapterStatus" aria-label="章节状态">${['草稿','进行中','完成'].map(label=>`<option ${c.status===label?'selected':''}>${label}</option>`).join('')}</select>
  <span class="review-pill">审稿：${reviewLabel}</span>
  ${state.project.book_status==='complete'?'':`<button class="ghost-btn" data-action="finishChapter" ${authorFinishing?'disabled':''}>完成本章，写下一章</button>`}</div>
- <details class="chapter-plan" ${c.body?'':'open'}><summary>本章任务与回顾</summary>
+ <details class="chapter-plan"><summary>本章任务与回顾${c.chapter_goal?`（${esc(String(c.chapter_goal).slice(0,28))}）`:''}</summary>
  ${previous?.next_brief?`<label>上章交接<textarea id="previousChapterHandoff" readonly>${esc(previous.next_brief)}</textarea></label>
  ${state.project.book_status!=='complete'&&c.status!=='完成'?'<div class="plan-actions"><button type="button" class="ghost-btn" data-action="prepareChapterHandoff">承接上章，准备本章</button></div>':''}`:''}<div class="plan-grid">
  ${[['chapterGoal','chapter_goal','本章目标'],['chapterPov','pov','视角'],['chapterScenePlan','scene_plan','场景计划'],
@@ -842,8 +892,7 @@ views.settings=()=>{
   const currentTitle=String(state?.project?.title||'当前作品').trim()||'当前作品';
   return `<div class="studio-hub-return-banner" data-hub-settings-banner><div><strong>全局模型连接管理</strong><small>在此新增、测试并保存你的大模型服务商与 API 密钥（所有写作项目共用本机模型库）；如需配置主笔/策划/毒舌小编/主编/灵感助手五角色分工与作品文风，请点右侧按钮直接进入完整「模型与风格」页。</small></div><div class="studio-hub-banner-actions"><button type="button" class="ghost-btn" data-hub-open-full-settings>⚙️ 进入《${esc(currentTitle)}》配置五角色与文风 →</button><button type="button" class="primary-btn" data-hub-return>← 返回项目启动大厅</button></div></div><div id="settingsHost"><div class="empty">正在读取模型连接…</div></div>`;
  }
- return `${authorPageHead('模型与风格')}<div id="studioRoleRoutingHost"></div><div id="studioSettingsQuotaHost"></div><div id="studioVoiceHost"></div><div id="settingsHost"><div class="empty">正在读取设置…</div></div>
- <section id="agentSettingsHost" class="agent-settings-section"></section>`;
+ return `${authorPageHead('模型与风格')}<div class="studio-settings-stack"><div id="studioSettingsQuotaHost"></div><div id="settingsHost"><div class="empty">正在读取设置…</div></div><div id="studioRoleRoutingHost"></div><section id="agentSettingsHost" class="agent-settings-section"></section><div id="studioVoiceHost"></div></div>`;
 };
 views.backups=()=>`${authorPageHead('备份中心','<button class="ghost-btn" data-action="importBackup">从电脑恢复 ZIP</button><button class="primary-btn" data-action="createBackup">＋ 完整备份</button>')}
  <div class="backup-scope"><strong>完整作品备份</strong><p>包含正文、历史版本、设定、记忆证据、人物关系、时间线、任务和审计记录。</p>
@@ -2055,7 +2104,7 @@ function authorRenderSettings(){
  <label>模型思考程度<select id="modelReasoning">${reasoningSelect(parameters,'服务默认')}</select></label>
  <label>每日生成上限<input id="modelDailyLimit" type="number" min="0" max="100000" value="${s.daily_limit??50}"></label></div></details>
  <p id="modelProtocolWarning" class="settings-protocol-warning" role="status" hidden></p>
- <details class="settings-task-section" id="modelTaskSettings"><summary id="modelTaskHeading">按用途选择模型与参数</summary>
+ <details class="settings-task-section" id="modelTaskSettings"><summary id="modelTaskHeading">高级：按 9 类细分任务单独微调参数（日常直接用下方「五角色分工」即可）</summary>
  <div class="settings-task-table" role="table" aria-label="用途模型与参数"><div class="settings-task-header" role="row">
  <span role="columnheader">用途</span><span role="columnheader">模型</span><span role="columnheader">变化程度</span>
  <span role="columnheader">输出上限</span><span role="columnheader">思考程度</span><span role="columnheader" aria-label="清除用途参数"></span></div>
@@ -6188,8 +6237,12 @@ async function authorFinalizeWizardBook({
   }catch{}
  }
  if(!isExtend&&state.chapters.length>1){
-  const dummyChapter=state.chapters.find(c=>MoyuStudioBookWizard.isDefaultPlaceholderChapter(c));
-  if(dummyChapter){
+  const dummyChapters=state.chapters.filter(c=>
+   MoyuStudioBookWizard.isDefaultPlaceholderChapter(c)
+   ||(String(c?.title||'').trim()==='第一章'&&!String(c?.body||'').trim()&&!c?.volume_id)
+  );
+  for(const dummyChapter of dummyChapters){
+   if(state.chapters.length<=1)break;
    try{await durableOperation(`/api/chapters/${encodeURIComponent(dummyChapter.id)}`,'DELETE',{reason:'replaced by AI book wizard'})}catch{}
   }
  }
@@ -9014,7 +9067,11 @@ async function authorOpenRecycleBinModal(){
   <div id="studioRecycleBody"><div class="empty">正在读取回收站…</div></div>
  </div>`;
  document.body.append(wrap);
- wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
+ const onModalEsc=e=>{if(e.key==='Escape')closeModal()};
+ const closeModal=()=>{document.removeEventListener('keydown',onModalEsc);wrap.remove()};
+ document.addEventListener('keydown',onModalEsc);
+ wrap.addEventListener('click',e=>{if(e.target===wrap)closeModal()});
+ wrap.querySelector('[data-close]').onclick=closeModal;
  async function loadBin(){
   const body=wrap.querySelector('#studioRecycleBody');
   let serverData={deleted_chapters:[],archived_records:[]};
@@ -9079,7 +9136,11 @@ function authorOpenQuickExportModal(){
   <div class="studio-export-list">${chChecks||'<p class="workbench-empty">当前作品还没有章节</p>'}</div>
  </div>`;
  document.body.append(wrap);
- wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
+ const onModalEsc=e=>{if(e.key==='Escape')closeModal()};
+ const closeModal=()=>{document.removeEventListener('keydown',onModalEsc);wrap.remove()};
+ document.addEventListener('keydown',onModalEsc);
+ wrap.addEventListener('click',e=>{if(e.target===wrap)closeModal()});
+ wrap.querySelector('[data-close]').onclick=closeModal;
  wrap.querySelectorAll('[data-qexp-all]').forEach(btn=>btn.onclick=()=>{
   const checked=btn.dataset.qexpAll==='1';
   wrap.querySelectorAll('[data-export-ch]').forEach(cb=>{cb.checked=checked});
@@ -9137,7 +9198,10 @@ function authorOpenToolkitModal(defaultTab='sensitive'){
   <div id="studioToolkitHost"></div>
  </div>`;
  document.body.append(wrap);
- const close=()=>{MoyuStudioTTS.stop();wrap.remove()};
+ const onKeyDown=e=>{if(e.key==='Escape')close()};
+ const close=()=>{MoyuStudioTTS.stop();document.removeEventListener('keydown',onKeyDown);wrap.remove()};
+ document.addEventListener('keydown',onKeyDown);
+ wrap.addEventListener('click',e=>{if(e.target===wrap)close()});
  wrap.querySelector('[data-close]').onclick=close;
  function renderTab(){
   wrap.querySelectorAll('[data-tk-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tkTab===activeTab)));
@@ -9568,7 +9632,11 @@ function authorOpenVoiceProfileModal(){
  const wrap=document.createElement('div');wrap.className='modal-backdrop';
  wrap.innerHTML=`<div class="modal studio-voice-modal"><div class="studio-wiz-head"><div><h3>🎨 本书文风样本与去 AI 味规则</h3></div><button type="button" class="icon-btn" data-close aria-label="关闭文风设置">×</button></div><div data-voice-modal-host></div></div>`;
  document.body.append(wrap);
- wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
+ const onModalEsc=e=>{if(e.key==='Escape')closeModal()};
+ const closeModal=()=>{document.removeEventListener('keydown',onModalEsc);wrap.remove()};
+ document.addEventListener('keydown',onModalEsc);
+ wrap.addEventListener('click',e=>{if(e.target===wrap)closeModal()});
+ wrap.querySelector('[data-close]').onclick=closeModal;
  authorRenderVoiceProfileInto(wrap.querySelector('[data-voice-modal-host]'),{compact:true});
 }
 
@@ -10442,8 +10510,11 @@ const MoyuStudioEditorialAudit=(()=>{
  function activeBannedCliches(){
   try{
    if(typeof MoyuStudioVoiceProfile!=='undefined'){
-    const prof=MoyuStudioVoiceProfile.load();
-    if(Array.isArray(prof?.bannedCliches))return prof.bannedCliches.filter(Boolean);
+    const prof=typeof MoyuStudioVoiceProfile.loadProfile==='function'
+     ?MoyuStudioVoiceProfile.loadProfile()
+     :MoyuStudioVoiceProfile.load?.();
+    const list=Array.isArray(prof?.customBanned)?prof.customBanned:(Array.isArray(prof?.bannedCliches)?prof.bannedCliches:[]);
+    if(list.length)return list.filter(Boolean);
    }
   }catch{}
   return [];
@@ -10865,7 +10936,7 @@ const MoyuStudioEditorialAudit=(()=>{
     chapter_id:ch?.id||'',
     banned_cliches:activeBannedCliches(),
     previous_score:baseline?.score??null,
-    use_ai_models:true
+    use_ai_models:authorStudioRoleRouting?.ai_audit_enabled!==false
    })
   }).then(resp=>{
    const srv=resp?.audit;
@@ -11042,10 +11113,11 @@ const MoyuStudioEditorialAudit=(()=>{
 })();
 
 let authorLiveScratchNote='';
-let authorTheaterCollapsed=false;
+let authorTheaterCollapsed=true;
 let authorTheaterTimer=null;
 let authorTheaterStartedAt=0;
 let authorTheaterManualStream=null;
+const authorDismissedFailedRuns=new Set();
 
 function authorStopTheaterTimer(){
  if(authorTheaterTimer){clearInterval(authorTheaterTimer);authorTheaterTimer=null}
@@ -11223,12 +11295,20 @@ async function authorExecuteEditorialRewrite(candidate,{notes,audit}){
  const prevExcerpt=String(candidate.text||'').replace(/\s+/g,' ').slice(0,220);
  const fullInstr=`${notes}\n【上稿片段参考（仅作反面纠偏，禁止照抄问题句）】${prevExcerpt}`.slice(0,1950);
  const instrEl=document.querySelector('#aiInstruction');
+ const savedAuthorInstr=instrEl?instrEl.value:'';
  if(instrEl){
   instrEl.value=fullInstr;
   instrEl.dispatchEvent(new Event('input',{bubbles:true}));
  }
  toast(`已将小编+主编审核意见填入重修指令，正在重新生成（上稿 ${audit.total_score} 分）…`);
- await generateAI();
+ try{
+  await generateAI();
+ }finally{
+  if(instrEl&&instrEl.isConnected&&instrEl.value===fullInstr){
+   instrEl.value=savedAuthorInstr;
+   instrEl.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+ }
 }
 
 async function authorRunDeepLLMChiefReview(candidate){
@@ -11292,15 +11372,37 @@ function authorSyncLiveTheaterAndAudit(candidate){
 
  if(incomplete){
   if(railHost)railHost.innerHTML='';
+  const failKey=String(candidate.ai_run_id||candidate.job_id||'incomplete');
+  if(authorDismissedFailedRuns.has(failKey)){
+   if(theater)theater.hidden=true;
+   return;
+  }
+  const hasPartial=Boolean(String(candidate.text||'').trim());
+  const rawReason=String(candidate.error||candidate.failure_reason||candidate.stop_reason||'').trim();
+  const reasonText=rawReason||'模型回复超过长度上限或连接中断';
   if(theater){
    theater.hidden=false;
    theater.dataset.theaterMode='failed';
    theater.dataset.theaterState='severe';
    theater.innerHTML=`<div class="studio-theater-head">
-    <div class="studio-theater-title"><span class="studio-theater-live-dot"></span><strong>⚠️ 本次生成未完整结束（已保留片段仅供阅读与复制）</strong></div>
-    <div class="studio-theater-head-actions"><button type="button" class="ghost-btn" data-theater-hide>收起</button></div>
+    <div class="studio-theater-title"><span class="studio-theater-live-dot"></span><strong>⚠️ ${hasPartial?'本次生成未完整结束（已保留部分片段）':'上次生成未完成'}：${esc(reasonText)}</strong></div>
+    <div class="studio-theater-head-actions">
+     ${hasPartial?'<button type="button" class="ghost-btn" data-theater-view-partial>查看保留片段</button>':''}
+     <button type="button" class="ghost-btn" data-theater-retry>↻ 重新生成</button>
+     <button type="button" class="ghost-btn" data-theater-hide>× 关闭提示</button>
+    </div>
    </div>`;
-   theater.querySelector('[data-theater-hide]')?.addEventListener('click',()=>{theater.hidden=true});
+   theater.querySelector('[data-theater-view-partial]')?.addEventListener('click',()=>authorRevealWorkbenchSection('workbenchCandidateSection','smooth'));
+   theater.querySelector('[data-theater-retry]')?.addEventListener('click',()=>{
+    authorDismissedFailedRuns.add(failKey);
+    theater.hidden=true;
+    if(typeof generateAI==='function')generateAI();
+   });
+   theater.querySelector('[data-theater-hide]')?.addEventListener('click',()=>{
+    authorDismissedFailedRuns.add(failKey);
+    theater.hidden=true;
+    if(!hasPartial&&aiDraft===candidate){aiDraft=null}
+   });
   }
   return;
  }
@@ -11362,33 +11464,39 @@ function authorSyncLiveTheaterAndAudit(candidate){
    theater.hidden=false;
    theater.dataset.theaterMode='audited';
    theater.dataset.theaterState=tState;
+   const ceShort=String(audit.chief_editor?.summary||audit.verdict_summary||'').trim();
    theater.innerHTML=`<div class="studio-theater-head">
     <div class="studio-theater-title">
      <span class="studio-theater-live-dot" aria-hidden="true"></span>
-     <strong>📋 ${esc(taskTitle)}已完稿 · 毒舌小编+主编双审：${audit.total_score} 分（${esc(audit.grade)}级）</strong>
-     <span class="studio-theater-meta-pill">${esc(candidate.model||aiStatus?.model||'创作助手')}</span>
+     <strong>📋 ${esc(taskTitle)}已完稿 · 毒舌双审 ${audit.total_score} 分（${esc(audit.grade)}级）</strong>
      <span class="studio-theater-meta-pill">${(audit.metrics?.net_chars||0).toLocaleString()} 字</span>
-     ${aiAuditingNow?'<span class="studio-role-model-pill is-auditing">🤖 小编/主编 AI 正在毒舌真审…</span>':audit.ai_powered?'<span class="studio-role-model-pill is-savage-ai">🤖 AI 双审已出分</span>':''}
+     ${aiAuditingNow?'<span class="studio-role-model-pill is-auditing">🤖 AI 正在毒舌真审…</span>':audit.ai_powered?'<span class="studio-role-model-pill is-savage-ai">🤖 AI 双审已出分</span>':''}
     </div>
     <div class="studio-theater-head-actions">
-     <button type="button" class="ghost-btn" data-theater-open-rail>查看完整候选正文</button>
-     <button type="button" class="ghost-btn" data-theater-toggle>${authorTheaterCollapsed?'展开审稿单':'收起审稿单'}</button>
+     <button type="button" class="ghost-btn" data-theater-open-rail>📋 查看详细审稿与候选</button>
+     ${canAdoptNow?'<button type="button" class="primary-btn studio-theater-quick-adopt" data-theater-quick-adopt>✓ 比较并采纳</button>':''}
+     <button type="button" class="ghost-btn" data-theater-toggle>${authorTheaterCollapsed?'▾ 展开本页审稿单':'▴ 收起本页审稿单'}</button>
     </div>
    </div>
-   <div class="studio-theater-stepper" aria-label="AI创作与双审进度">
-    <span class="studio-theater-step" data-step-state="done"><b>✓</b><span>✍️ 主笔已交稿</span></span>
-    <span class="studio-theater-step" data-step-state="${jeStepState}"><b>2</b><span>👩‍💻 小编已初审</span></span>
-    <span class="studio-theater-step" data-step-state="${ceStepState}"><b>3</b><span>👨‍⚖️ 主编 ${audit.total_score} 分</span></span>
-    <span class="studio-theater-step" data-step-state="${audit.recommend_rewrite?'warn':'active'}"><b>4</b><span>🎯 ${audit.recommend_rewrite?'待作者决定是否打回':'待作者拍板采纳'}</span></span>
-   </div>
+   ${ceShort&&authorTheaterCollapsed?`<p class="studio-theater-summary-line">${esc(ceShort.slice(0,110))}${ceShort.length>110?'…':''}</p>`:''}
    <div class="studio-theater-audit-body" ${authorTheaterCollapsed?'hidden':''}>${cardHtml}</div>`;
    theater.querySelector('[data-theater-open-rail]')?.addEventListener('click',()=>authorRevealWorkbenchSection('workbenchCandidateSection','smooth'));
+   theater.querySelector('[data-theater-quick-adopt]')?.addEventListener('click',()=>{
+    if(candidate._selectionOrigin&&typeof showCandidateDifference==='function'){
+     showCandidateDifference(candidate,{onApplied:()=>toast('划词精修已精准替换原文')});
+     return;
+    }
+    authorRevealWorkbenchSection('workbenchCandidateSection');
+    document.querySelector('#aiAdopt')?.click();
+   });
    theater.querySelector('[data-theater-toggle]')?.addEventListener('click',()=>{
     authorTheaterCollapsed=!authorTheaterCollapsed;
     const body=theater.querySelector('.studio-theater-audit-body');
     if(body)body.hidden=authorTheaterCollapsed;
+    const sumLine=theater.querySelector('.studio-theater-summary-line');
+    if(sumLine)sumLine.hidden=!authorTheaterCollapsed;
     const btn=theater.querySelector('[data-theater-toggle]');
-    if(btn)btn.textContent=authorTheaterCollapsed?'展开审稿单':'收起审稿单';
+    if(btn)btn.textContent=authorTheaterCollapsed?'▾ 展开本页审稿单':'▴ 收起本页审稿单';
    });
    wireCard(theater);
   }
@@ -11400,6 +11508,8 @@ const AUTHOR_PANE_WIDTHS_KEY='moyu.studio.paneWidths';
 const AUTHOR_RIGHT_COLLAPSED_KEY='moyu.workbench.rightCollapsed';
 const AUTHOR_DEFAULT_PANE_WIDTHS={left:228,right:360,nav:222};
 let authorRightPaneMode='chat';
+let authorRightUserIntent=null;
+const AUTHOR_WIDE_SUBPAGE_VIEWS=new Set(['settings','prompts','plot','world','blueprint','consistency','dashboard','story','memory']);
 let authorPaneResizeGlobalsBound=false;
 let authorTopbarChromeBound=false;
 let authorStudioRoleRouting=null;
@@ -11424,9 +11534,22 @@ function authorHideResizeHud(){
 function authorReadRightCollapsed(){
  try{return localStorage.getItem(AUTHOR_RIGHT_COLLAPSED_KEY)==='1'}catch{return false}
 }
-function authorSetRightCollapsed(collapsed){
+function authorShouldRightBeCollapsed(){
+ if(authorIsHubMode())return false;
+ if(authorRightUserIntent==='open')return false;
+ if(authorRightUserIntent==='closed')return true;
+ if(authorReadRightCollapsed())return true;
+ const vw=window.innerWidth||document.documentElement.clientWidth||1280;
+ if(view==='editor'&&vw<1100)return true;
+ if(AUTHOR_WIDE_SUBPAGE_VIEWS.has(view)&&vw<1360)return true;
+ return false;
+}
+function authorSetRightCollapsed(collapsed,{persist=true,userAction=false}={}){
  const flag=!!collapsed;
- try{localStorage.setItem(AUTHOR_RIGHT_COLLAPSED_KEY,flag?'1':'0')}catch{}
+ if(userAction)authorRightUserIntent=flag?'closed':'open';
+ if(persist){
+  try{localStorage.setItem(AUTHOR_RIGHT_COLLAPSED_KEY,flag?'1':'0')}catch{}
+ }
  const active=!authorIsHubMode()&&flag;
  document.body.classList.toggle('studio-right-collapsed',active);
  const btn=document.querySelector('[data-workbench-right-toggle]');
@@ -11465,7 +11588,7 @@ function authorClampPaneWidths(left,right,nav){
  let n=Math.round(Math.max(minNav,Math.min(maxNav,Number(nav)||AUTHOR_DEFAULT_PANE_WIDTHS.nav)));
  if(view==='editor'){
   const leftVisible=!authorReadLibraryCollapsed()&&!authorFocusModeActive&&!authorZenModeActive;
-  const rightVisible=!authorReadRightCollapsed()&&!authorFocusModeActive&&!authorZenModeActive;
+  const rightVisible=!document.body.classList.contains('studio-right-collapsed')&&!authorFocusModeActive&&!authorZenModeActive;
   const used=(leftVisible?l:0)+(rightVisible?r:0);
   if(vw-used<minCenter){
    let excess=minCenter-(vw-used);
@@ -11479,19 +11602,11 @@ function authorClampPaneWidths(left,right,nav){
    }
   }
  }else if(!authorIsHubMode()){
-  const navVisible=vw>=700;
-  const rightVisible=!authorReadRightCollapsed();
-  const used=(navVisible?n:0)+(rightVisible?r:0);
-  if(vw-used<minCenter){
-   let excess=minCenter-(vw-used);
-   if(rightVisible){
-    const shrinkR=Math.min(excess,Math.max(0,r-minRight));
-    r-=shrinkR;excess-=shrinkR;
-   }
-   if(excess>0&&navVisible){
-    const shrinkN=Math.min(excess,Math.max(0,n-minNav));
-    n-=shrinkN;
-   }
+  const rightVisible=!document.body.classList.contains('studio-right-collapsed');
+  const used=rightVisible?r:0;
+  if(vw-used<minCenter&&rightVisible){
+   const excess=minCenter-(vw-used);
+   r-=Math.min(excess,Math.max(0,r-minRight));
   }
  }
  return {left:l,right:r,nav:n};
@@ -11532,7 +11647,7 @@ function authorSyncPaneWidthsToViewport(){
 }
 function authorSetRightPaneMode(mode,{uncollapse=true}={}){
  authorRightPaneMode=mode==='results'?'results':'chat';
- if(uncollapse)authorSetRightCollapsed(false);
+ if(uncollapse)authorSetRightCollapsed(false,{persist:true,userAction:true});
  const isResults=view==='editor'&&authorRightPaneMode==='results';
  authorWorkbenchResultsOpen=isResults;
  const panel=document.querySelector('#workbenchResults');
@@ -11617,6 +11732,17 @@ function authorEnsureRightPaneChrome(){
   reopen.hidden=true;
   workspace.append(reopen);
  }
+ if(workspace&&!workspace.querySelector('[data-left-pane-reopen]')){
+  const leftReopen=document.createElement('button');
+  leftReopen.type='button';
+  leftReopen.className='studio-left-reopen-pill';
+  leftReopen.dataset.leftPaneReopen='';
+  leftReopen.title='展开章节目录栏';
+  leftReopen.setAttribute('aria-label','展开章节目录栏');
+  leftReopen.textContent='📑 目录';
+  leftReopen.hidden=true;
+  workspace.append(leftReopen);
+ }
  document.querySelectorAll('[data-right-pane-tab]').forEach(btn=>{
   btn.onclick=()=>{
    if(btn.dataset.rightPaneTab==='results'){
@@ -11628,20 +11754,28 @@ function authorEnsureRightPaneChrome(){
  });
  document.querySelectorAll('[data-right-pane-collapse]').forEach(btn=>{
   btn.onclick=()=>{
-   authorSetRightCollapsed(true);
+   authorSetRightCollapsed(true,{persist:true,userAction:true});
    authorSyncPaneWidthsToViewport();
   };
  });
  document.querySelectorAll('[data-right-pane-reopen]').forEach(btn=>{
   btn.onclick=()=>{
-   authorSetRightCollapsed(false);
+   authorSetRightCollapsed(false,{persist:true,userAction:true});
+   authorSyncPaneWidthsToViewport();
+  };
+ });
+ document.querySelectorAll('[data-left-pane-reopen]').forEach(btn=>{
+  btn.onclick=()=>{
+   try{localStorage.setItem(AUTHOR_LIBRARY_COLLAPSED_KEY,'0')}catch{}
+   authorSyncLibraryCollapsed(false);
    authorSyncPaneWidthsToViewport();
   };
  });
  if(view==='editor'){
   authorSetRightPaneMode(authorWorkbenchResultsOpen?'results':'chat',{uncollapse:false});
+  authorSyncLibraryCollapsed(authorReadLibraryCollapsed());
  }
- authorSetRightCollapsed(authorReadRightCollapsed());
+ authorSetRightCollapsed(authorShouldRightBeCollapsed(),{persist:false,userAction:false});
  if(aiDraft?._editorialAudit)authorSyncRightPaneAuditBadge(aiDraft._editorialAudit);
 }
 function authorBindPaneResizers(){
@@ -11694,6 +11828,7 @@ function authorBindPaneResizers(){
    const startWidths=authorMeasureLivePaneWidths();
    let latest=startWidths;
    let latestSheetW=startSheetW;
+   let snapCollapseSide='';
    handle.classList.add('is-dragging');
    document.body.classList.add('is-resizing-panes');
    try{handle.setPointerCapture(event.pointerId)}catch{}
@@ -11708,6 +11843,17 @@ function authorBindPaneResizers(){
      if(dx*sign>0)authorAutoMakeRoomForSheet(authorEditorPreferences.content_width,{persist:false});
      authorApplyEditorPreferences();
      authorShowResizeHud(`写作区宽度：${authorEditorPreferences.content_width} px`);
+     return;
+    }
+    snapCollapseSide='';
+    if(side==='left'&&startWidths.left+dx<96){
+     snapCollapseSide='left';
+     authorShowResizeHud('松手自动收起目录栏');
+     return;
+    }
+    if(side==='right'&&startWidths.right-dx<165){
+     snapCollapseSide='right';
+     authorShowResizeHud('松手自动收起灵感助手');
      return;
     }
     const target=side==='left'
@@ -11729,6 +11875,15 @@ function authorBindPaneResizers(){
     if(isSheet){
      authorAutoMakeRoomForSheet(authorEditorPreferences.content_width,{persist:true});
      authorSaveEditorPreferences();
+    }else if(snapCollapseSide==='left'){
+     try{localStorage.setItem(AUTHOR_LIBRARY_COLLAPSED_KEY,'1')}catch{}
+     authorSyncLibraryCollapsed(true);
+     authorSyncPaneWidthsToViewport();
+     toast('已收起目录栏，点击左边缘「📑 目录」可随时展开');
+    }else if(snapCollapseSide==='right'){
+     authorSetRightCollapsed(true,{persist:true,userAction:true});
+     authorSyncPaneWidthsToViewport();
+     toast('已收起右侧栏，点击右边缘「💡 灵感助手」可随时展开');
     }else{
      authorApplyPaneWidths(latest,true);
     }
@@ -11741,7 +11896,10 @@ function authorBindPaneResizers(){
  if(!authorPaneResizeGlobalsBound){
   authorPaneResizeGlobalsBound=true;
   window.addEventListener('resize',()=>{
-   if(!authorIsHubMode())authorSyncPaneWidthsToViewport();
+   if(!authorIsHubMode()){
+    authorSetRightCollapsed(authorShouldRightBeCollapsed(),{persist:false,userAction:false});
+    authorSyncPaneWidthsToViewport();
+   }
   });
  }
 }
@@ -11756,6 +11914,11 @@ function authorWrapAgentChatSwitch(){
    if(!authorIsHubMode()){
     authorEnsureRightPaneChrome();
     authorBindPaneResizers();
+    const chatBranch=document.querySelector('#agentChatBranch');
+    if(chatBranch&&/^branch_[a-f0-9-]{8,}$/i.test(chatBranch.textContent.trim())){
+     chatBranch.title=`当前分支：${chatBranch.textContent.trim()}`;
+     chatBranch.textContent='分支草稿';
+    }
    }
    return res;
   };
@@ -11806,6 +11969,10 @@ function authorSyncTopbarState(){
 function authorInitTopbarChrome(){
  if(authorTopbarChromeBound)return;
  authorTopbarChromeBound=true;
+ document.querySelector('#topBookTitlePill')?.addEventListener('click',()=>{
+  authorCloseTopbarMenus();
+  authorOpenProjectProfileModal(requestedProject);
+ });
  document.querySelector('#topBackHubBtn')?.addEventListener('click',async()=>{
   authorCloseTopbarMenus();
   if(!await authorCanLeaveCurrentView('library'))return;
@@ -11843,6 +12010,35 @@ function authorInitTopbarChrome(){
    if(target==='settings'){authorOpenWorkspaceSettings();return}
    authorMarkProjectEntered(requestedProject);
    view=target;render();
+  });
+ });
+ document.addEventListener('click',async event=>{
+  const backEd=event.target?.closest?.('[data-subpage-back-editor]');
+  if(backEd){
+   if(!await authorCanLeaveCurrentView('editor'))return;
+   authorMarkProjectEntered(requestedProject);
+   view='editor';render();
+   return;
+  }
+  const subBtn=event.target?.closest?.('[data-subpage-view]');
+  if(subBtn){
+   const target=subBtn.dataset.subpageView;
+   if(!target||target===view)return;
+   if(!await authorCanLeaveCurrentView(target))return;
+   if(target==='settings'){authorOpenWorkspaceSettings();return}
+   authorMarkProjectEntered(requestedProject);
+   view=target;render();
+   return;
+  }
+  const morePanelBtn=event.target?.closest?.('.studio-toolbar-more-panel button');
+  if(morePanelBtn){
+   const det=morePanelBtn.closest('details.studio-toolbar-more');
+   if(det)setTimeout(()=>{det.open=false},0);
+  }
+ });
+ document.addEventListener('pointerdown',event=>{
+  document.querySelectorAll('details.studio-toolbar-more[open]').forEach(det=>{
+   if(!det.contains(event.target))det.open=false;
   });
  });
  document.addEventListener('click',event=>{
@@ -11983,6 +12179,12 @@ async function authorMountRoleRoutingCard(host){
     }
     if(authorSettings&&saved.task_connections){
      authorSettings.task_connections=saved.task_connections;
+     document.querySelectorAll('#modelSettings [data-task-model]').forEach(sel=>{
+      const tk=sel.dataset.taskModel;
+      if(tk&&Object.prototype.hasOwnProperty.call(saved.task_connections,tk)){
+       sel.value=saved.task_connections[tk]||'';
+      }
+     });
     }
     if(statusEl){
      statusEl.className='studio-role-routing-status is-ok';
@@ -12072,6 +12274,7 @@ render=function(){
   document.body.classList.remove('studio-right-results');
  }
  if(!inHub){
+  authorEnsureSubpageNav();
   authorEnsureRightPaneChrome();authorBindPaneResizers();authorSyncPaneWidthsToViewport();
  }else{
   document.body.classList.remove('studio-right-results','studio-right-collapsed');
