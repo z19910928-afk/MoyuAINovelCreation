@@ -420,7 +420,7 @@ function authorBindWorkbench(){
  authorSyncLibraryCollapsed(authorReadLibraryCollapsed());
  document.querySelector('[data-workbench-focus]')?.addEventListener('click',()=>{
   const next=!document.body.classList.contains('workbench-focus');
-  authorSetZenMode(next);
+  authorSetFocusMode(next);
  });
  authorSyncZenUi();
  document.querySelector('[data-workbench-project]')?.addEventListener('click',()=>document.querySelector('#editProjectBtn').click());
@@ -6533,20 +6533,27 @@ const MoyuStudioRecycleCache=(()=>{
 })();
 globalThis.MoyuStudioRecycleCache=MoyuStudioRecycleCache;
 
+let authorFocusModeActive=false;
 let authorZenModeActive=false;
+function authorSetFocusMode(active){
+ authorFocusModeActive=view==='editor'&&!!active;
+ if(!authorFocusModeActive)authorZenModeActive=false;
+ authorSyncZenUi();
+}
 function authorSetZenMode(active){
  authorZenModeActive=view==='editor'&&!!active;
  MoyuStudioTypesetter.savePrefs({zenMode:authorZenModeActive});
  authorSyncZenUi();
 }
 function authorSyncZenUi(){
- const active=view==='editor'&&authorZenModeActive;
- document.body.classList.toggle('workbench-focus',active);
- document.body.classList.toggle('studio-zen-mode',active);
+ const zen=view==='editor'&&authorZenModeActive;
+ const focus=view==='editor'&&(authorFocusModeActive||authorZenModeActive);
+ document.body.classList.toggle('workbench-focus',focus);
+ document.body.classList.toggle('studio-zen-mode',zen);
  const btn=document.querySelector('[data-workbench-focus]');
- if(btn){btn.setAttribute('aria-pressed',String(active));btn.textContent=active?'退出专注':'专注写作'}
+ if(btn){btn.setAttribute('aria-pressed',String(focus));btn.textContent=focus?'退出专注':'专注写作'}
  const hud=document.querySelector('#studioZenHud');
- if(hud)hud.hidden=!active;
+ if(hud)hud.hidden=!zen;
  const tw=document.querySelector('#studioTypewriterToggle');
  if(tw)tw.checked=!!MoyuStudioTypesetter.readPrefs().typewriterScroll;
  authorSyncChapterGoalBar();
@@ -7941,8 +7948,8 @@ render=function(){
  clearTimeout(authorAgentTimer);authorAgentSequence++;
  authorWorkbenchContextSequence++;
  document.body.classList.toggle('is-writing-workbench',view==='editor');
- if(view!=='editor')authorZenModeActive=false;
- document.body.classList.toggle('workbench-focus',view==='editor'&&authorZenModeActive);
+ if(view!=='editor'){authorFocusModeActive=false;authorZenModeActive=false}
+ document.body.classList.toggle('workbench-focus',view==='editor'&&(authorFocusModeActive||authorZenModeActive));
  document.body.classList.toggle('studio-zen-mode',view==='editor'&&authorZenModeActive);
  document.body.classList.toggle('workbench-library-collapsed',view==='editor'&&authorReadLibraryCollapsed());
  authorOriginalRender();authorBind();
