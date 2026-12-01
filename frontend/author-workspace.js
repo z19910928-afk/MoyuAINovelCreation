@@ -4976,7 +4976,12 @@ function authorIsWizardInternalBrainstorm(candidate){
  const runIds=authorLoadWizardRunIds();
  if(candidate.ai_run_id&&runIds.has(candidate.ai_run_id))return true;
  const instr=String(candidate.instruction||'');
- return instr.includes('【开书立项构思】')||instr.includes('正在立项一部名为《')||instr.includes('想写一部名为《');
+ if(instr.includes('【开书立项构思】')||instr.includes('正在立项一部名为《')||instr.includes('想写一部名为《'))return true;
+ const text=String(candidate.text||candidate.result?.text||'');
+ if(candidate.response_format==='json'||/"directions"\s*:\s*\[/.test(text)){
+  if(candidate.source?.mode==='structure'||text.includes('"foreshadowing"')||text.includes('方向一'))return true;
+ }
+ return false;
 }
 function authorPruneWizardBrainstormCandidates(){
  if(typeof candidateStore==='undefined'||!(candidateStore instanceof Map))return;
@@ -5093,6 +5098,13 @@ function authorRefreshAutopilotBar(){
 if(typeof displayCandidate==='function'){
  const authorOriginalDisplayCandidate=displayCandidate;
  displayCandidate=function(candidate){
+  if(candidate&&authorIsWizardInternalBrainstorm(candidate)){
+   authorPruneWizardBrainstormCandidates();
+   const cleanNext=typeof activeCandidate==='function'?activeCandidate():null;
+   const res=authorOriginalDisplayCandidate(cleanNext&&!authorIsWizardInternalBrainstorm(cleanNext)?cleanNext:null);
+   authorRefreshAutopilotBar();
+   return res;
+  }
   const result=authorOriginalDisplayCandidate(candidate);
   authorRefreshAutopilotBar();
   return result;
