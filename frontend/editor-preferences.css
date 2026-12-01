@@ -1128,6 +1128,7 @@ body.is-project-hub .sidebar,
 body.is-project-hub #agentChat{
   display:none !important;
 }
+body.is-project-hub .topbar #writingInboxBtn,
 body.is-project-hub .topbar #finalCheckBtn,
 body.is-project-hub .topbar #studioQuickExportBtn,
 body.is-project-hub .topbar #markdownExportBtn,
@@ -2399,6 +2400,20 @@ html[data-theme="dark"] .studio-hub-return-banner{
   width:100%;
   min-width:0;
   max-width:100%;
+}
+.modal:has(.studio-project-form-grid){
+  max-height:min(88dvh,780px);
+  overflow-y:auto;
+  overscroll-behavior:contain;
+}
+.modal:has(.studio-project-form-grid) .modal-actions{
+  position:sticky;
+  bottom:-18px;
+  z-index:2;
+  background:var(--studio-surface,var(--card));
+  margin-top:12px;
+  padding:12px 0 4px;
+  border-top:1px solid var(--studio-border);
 }
 
 /* --- 18.4 响应式与无障碍适配 --- */
