@@ -93,13 +93,15 @@ async function openProject(project, viewport = {width: 1440, height: 1000}) {
   await page.goto(base);
   await page.waitForFunction(() => backendOnline, null, {timeout: 15000});
   if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
-    await page.locator('[data-view="library"]').click();
+    await page.locator('#topBackHubBtn').click();
   }
   await page.locator(`[data-project-open="${project.id}"]`).waitFor({timeout: 15000});
   await page.locator(`[data-project-open="${project.id}"]`).click();
   await page.waitForFunction(id => requestedProject === id && backendOnline &&
     !document.body.classList.contains('is-project-hub'), project.id, {timeout: 15000});
-  await page.locator('[data-view="editor"]').click();
+  if (await page.evaluate(() => view !== 'editor')) {
+    await page.locator('#topWriteBtn').click();
+  }
   await waitSaved(page);
   return {context, page, errors};
 }
@@ -167,14 +169,14 @@ async function savedOpenRecovery(operation, failureMode) {
   });
   if (operation === 'new') {
     if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
-      await page.locator('[data-view="library"]').click();
+      await page.locator('#topBackHubBtn').click();
     }
     await page.locator('[data-action="createProject"]').click();
     await page.locator('#newBookTitle').fill(`${operation}-${failureMode}-新作品`);
     await page.locator('.author-form [type="submit"]').click();
   } else if (operation === 'copy') {
     if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
-      await page.locator('[data-view="library"]').click();
+      await page.locator('#topBackHubBtn').click();
     }
     await page.locator(`[data-project-copy="${owner.id}"]`).click();
     await page.locator('.author-form [type="submit"]').click();
@@ -545,7 +547,7 @@ async function main() {
     const workspace = await openProject(project);
     const {page} = workspace;
     if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
-      await page.locator('[data-view="library"]').click();
+      await page.locator('#topBackHubBtn').click();
     }
     await page.locator('[data-action="createProject"]').click();
     let posts = 0;
@@ -672,17 +674,27 @@ async function main() {
       await openDefault.waitFor({timeout: 15000});
       await openDefault.click();
       await page.waitForFunction(
-        () => !document.body.classList.contains('is-project-hub') && view === 'dashboard',
+        () => !document.body.classList.contains('is-project-hub') && view === 'editor',
         null,
         {timeout: 15000},
       );
       assert.equal(await page.evaluate(() => document.body.classList.contains('is-project-hub')), false);
-      assert.equal(await page.evaluate(() => view), 'dashboard');
+      assert.equal(await page.evaluate(() => view), 'editor');
+      assert.equal(await page.locator('.sidebar').isVisible(), false);
+      assert.equal(await page.locator('.workbench-library').isVisible(), true);
+      assert.equal(await page.locator('#chapterBody').isVisible(), true);
+      assert.equal(await page.locator('#agentChat').isVisible(), true);
+      assert.equal(await page.locator('[data-pane-resizer="left"]').isVisible(), true);
+      assert.equal(await page.locator('[data-pane-resizer="right"]').isVisible(), true);
+
+      await page.locator('#topModulesBtn').click();
+      await page.locator('#topModulesMenu [data-top-view="dashboard"]').click();
+      await page.waitForFunction(() => view === 'dashboard', null, {timeout: 15000});
       assert.equal(await page.locator('.studio-pm-profile-card').isVisible(), true);
       assert.equal(await page.locator('.studio-pm-modules-grid').isVisible(), true);
       assert.equal(await page.locator('.sidebar').isVisible(), true);
 
-      await page.locator('.sidebar [data-view="library"]').click();
+      await page.locator('#topBackHubBtn').click();
       await page.waitForFunction(() => document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
       assert.equal(await page.evaluate(() => document.body.classList.contains('is-project-hub')), true);
       assert.equal(await page.locator('.sidebar').isVisible(), false);

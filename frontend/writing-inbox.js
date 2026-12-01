@@ -1,6 +1,6 @@
 'use strict';
 
-const writingInboxKinds={all:'全部',agent:'写作总管',queue:'生成结果',analysis:'记忆确认',review:'故事审稿'};
+const writingInboxKinds={all:'全部',agent:'灵感助手',queue:'生成结果',analysis:'记忆确认',review:'故事审稿'};
 let writingInboxKind='all';
 let writingInboxOffset=0;
 let writingInboxSequence=0;

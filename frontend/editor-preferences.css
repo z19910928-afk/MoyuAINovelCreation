@@ -1271,6 +1271,7 @@ body.is-hub-connections #main{
 body.is-hub-connections #main>.view-head,
 body.is-hub-connections #modelSettings,
 body.is-hub-connections #studioSettingsQuotaHost,
+body.is-hub-connections #studioRoleRoutingHost,
 body.is-hub-connections #studioVoiceHost,
 body.is-hub-connections #agentSettingsHost{
   display:none !important;
@@ -3380,4 +3381,683 @@ html[data-theme="dark"] .studio-editorial-rewrite-btn.is-urgent{
   .studio-stream-cursor{
     animation:none;
   }
+}
+
+/* ========== 20. 极简顶栏导航 + 纯净可拖拽三栏创作工作台 + 五角色 AI 模型分工 ========== */
+
+/* --- 20.1 顶栏左右分层与下拉功能中心 --- */
+body.is-project-hub [data-studio-workspace-only]{
+  display:none !important;
+}
+body:not(.is-project-hub) .topbar{
+  position:sticky;
+  top:0;
+  z-index:45;
+  overflow:visible;
+  background:var(--studio-glass);
+  backdrop-filter:blur(12px);
+  -webkit-backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--studio-border);
+  gap:10px;
+}
+.topbar .brand-cluster{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  min-width:0;
+  flex:0 1 auto;
+}
+body:not(.is-project-hub) .topbar .brand small{
+  display:none;
+}
+.studio-top-back-btn{
+  height:32px;
+  min-height:32px;
+  padding:0 10px;
+  font-size:12.5px;
+  font-weight:550;
+  border-radius:8px;
+  color:var(--muted);
+  border:1px solid var(--studio-border);
+  background:var(--studio-surface);
+  white-space:nowrap;
+}
+.studio-top-back-btn:hover{
+  color:var(--studio-accent);
+  border-color:color-mix(in oklab,var(--studio-accent) 45%,var(--studio-border));
+  background:var(--accent-soft);
+}
+.studio-top-book-pill{
+  display:inline-flex;
+  align-items:center;
+  max-width:190px;
+  height:30px;
+  padding:0 11px;
+  border-radius:999px;
+  border:1px solid var(--studio-border);
+  background:var(--studio-subtle);
+  color:var(--ink);
+  font-size:12.5px;
+  font-weight:600;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+body:not(.is-project-hub) .top-actions{
+  flex:0 1 auto;
+  display:flex;
+  align-items:center;
+  gap:6px;
+  margin-left:auto;
+  min-width:0;
+}
+body:not(.is-project-hub) .top-actions .top-action-btn{
+  height:33px;
+  min-height:33px;
+  padding:0 10px;
+  font-size:12.5px;
+  font-weight:550;
+  border-radius:8px;
+  white-space:nowrap;
+}
+body:not(.is-project-hub) .top-actions .top-action-btn.is-active{
+  background:var(--accent-soft);
+  border-color:color-mix(in oklab,var(--studio-accent) 42%,var(--studio-border));
+  color:var(--studio-accent);
+  font-weight:650;
+}
+body.is-writing-workbench .topbar #writingInboxBtn{
+  height:31px;
+  min-height:31px;
+  padding:0 9px;
+  font-size:12px;
+}
+.studio-top-dropdown{
+  position:relative;
+  display:inline-flex;
+  align-items:center;
+}
+.studio-top-menu{
+  position:absolute;
+  top:calc(100% + 8px);
+  right:0;
+  z-index:95;
+  min-width:400px;
+  max-width:min(92vw,460px);
+  padding:12px;
+  border-radius:14px;
+  border:1px solid var(--studio-border-strong);
+  background:var(--studio-surface);
+  box-shadow:0 14px 36px rgba(15,23,42,.15),0 2px 8px rgba(15,23,42,.06);
+  color:var(--ink);
+}
+html[data-theme="paper"] .studio-top-menu{
+  box-shadow:0 14px 36px rgba(74,53,34,.16),0 2px 8px rgba(74,53,34,.08);
+}
+html[data-theme="dark"] .studio-top-menu{
+  background:var(--studio-elevated);
+  box-shadow:0 18px 42px rgba(0,0,0,.55),0 2px 10px rgba(0,0,0,.35);
+}
+.studio-top-menu[hidden]{
+  display:none !important;
+}
+.studio-top-menu.is-narrow{
+  min-width:228px;
+  max-width:260px;
+  padding:8px;
+  display:grid;
+  gap:2px;
+}
+.studio-top-menu-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:10px;
+}
+.studio-top-menu-group{
+  display:grid;
+  align-content:start;
+  gap:2px;
+}
+.studio-top-menu-heading{
+  font-size:11px;
+  font-weight:700;
+  color:var(--muted);
+  padding:4px 10px 6px;
+  letter-spacing:.03em;
+}
+.studio-top-menu-item{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  width:100%;
+  min-height:33px;
+  padding:6px 10px;
+  border:0;
+  border-radius:8px;
+  background:transparent;
+  color:var(--ink);
+  font-size:12.5px;
+  font-weight:500;
+  text-align:left;
+  white-space:nowrap;
+  transition:background-color .13s ease,color .13s ease;
+}
+.studio-top-menu-item:hover,
+.studio-top-menu-item:focus-visible{
+  background:var(--studio-hover);
+  color:var(--studio-accent);
+}
+.studio-top-menu-item.is-active{
+  background:var(--accent-soft);
+  color:var(--studio-accent);
+  font-weight:650;
+}
+.studio-top-menu-item.is-accent{
+  margin-top:4px;
+  border-top:1px solid var(--studio-border);
+  border-radius:0 0 8px 8px;
+  padding-top:9px;
+  color:var(--studio-accent);
+  font-weight:600;
+}
+.studio-top-menu-sep{
+  height:1px;
+  margin:4px 6px;
+  background:var(--studio-border);
+}
+
+/* --- 20.2 纯净三栏创作工作台 + 左右自由拖拽调宽 --- */
+:root{
+  --studio-topbar-height:64px;
+  --studio-left-pane-width:228px;
+  --studio-right-pane-width:360px;
+}
+.studio-pane-resizer{
+  display:none;
+}
+body:not(.is-writing-workbench) .studio-right-mode-bar{
+  display:none !important;
+}
+.studio-right-mode-bar{
+  display:flex;
+  align-items:center;
+  gap:5px;
+  flex-shrink:0;
+  padding:8px 10px;
+  border-bottom:1px solid var(--studio-border);
+  background:var(--studio-subtle);
+}
+.studio-right-mode-tabs{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  flex:1;
+  gap:3px;
+  padding:3px;
+  border-radius:9px;
+  background:var(--studio-surface);
+  border:1px solid var(--studio-border);
+}
+.studio-right-mode-tab{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:4px;
+  min-height:28px;
+  padding:4px 8px;
+  border:0;
+  border-radius:6px;
+  background:transparent;
+  color:var(--muted);
+  font-size:12px;
+  font-weight:550;
+  white-space:nowrap;
+  transition:background-color .14s ease,color .14s ease;
+}
+.studio-right-mode-tab:hover{
+  color:var(--ink);
+  background:var(--studio-hover);
+}
+.studio-right-mode-tab[aria-selected="true"]{
+  background:var(--studio-accent);
+  color:var(--studio-accent-ink);
+  font-weight:650;
+}
+.studio-right-mode-tab .studio-right-badge{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-width:16px;
+  height:16px;
+  padding:0 4px;
+  border-radius:999px;
+  font-size:10px;
+  font-weight:700;
+  background:rgba(220,38,38,.14);
+  color:#dc2626;
+}
+.studio-right-mode-tab[aria-selected="true"] .studio-right-badge{
+  background:rgba(255,255,255,.22);
+  color:var(--studio-accent-ink);
+}
+.studio-right-collapse-btn{
+  flex:0 0 30px;
+  width:30px;
+  height:30px;
+  min-height:30px;
+  border:1px solid var(--studio-border);
+  border-radius:7px;
+  background:var(--studio-surface);
+  color:var(--muted);
+  display:grid;
+  place-items:center;
+  font-size:13px;
+  padding:0;
+}
+.studio-right-collapse-btn:hover{
+  color:var(--studio-accent);
+  border-color:var(--studio-accent);
+  background:var(--accent-soft);
+}
+body.is-resizing-panes,
+body.is-resizing-panes *{
+  cursor:col-resize !important;
+  user-select:none !important;
+  -webkit-user-select:none !important;
+}
+
+@media(min-width:1000px){
+  body.is-writing-workbench .sidebar{
+    display:none !important;
+  }
+  body.is-writing-workbench .workspace{
+    max-width:none;
+    width:100%;
+    height:calc(100dvh - var(--studio-topbar-height,64px));
+    overflow:hidden;
+  }
+  body.is-writing-workbench #main{
+    flex:1 1 auto;
+    min-width:0;
+    height:100%;
+    padding:0;
+    overflow:hidden;
+    position:relative;
+  }
+  body.is-writing-workbench .workbench-path{
+    height:42px;
+    min-height:42px;
+    padding:0 16px;
+    border-bottom:1px solid var(--studio-border);
+    background:var(--studio-surface);
+  }
+  body.is-writing-workbench .desktop-workbench{
+    position:relative;
+    display:grid;
+    grid-template-columns:var(--studio-left-pane-width,228px) minmax(0,1fr);
+    grid-template-rows:minmax(0,1fr);
+    height:calc(100dvh - var(--studio-topbar-height,64px) - 42px);
+    min-height:0;
+    gap:0;
+  }
+  body.is-writing-workbench .desktop-workbench:has(>.workbench-results:not([hidden])){
+    grid-template-rows:minmax(0,1fr);
+  }
+  body.is-writing-workbench .desktop-workbench>.workbench-library{
+    grid-column:1;
+    grid-row:1;
+    min-width:0;
+    height:100%;
+    overflow-y:auto;
+    overflow-x:hidden;
+    background:var(--studio-sidebar);
+    border-right:1px solid var(--studio-border);
+  }
+  body.is-writing-workbench .desktop-workbench>.workbench-manuscript{
+    grid-column:2;
+    grid-row:1;
+    min-width:0;
+    height:100%;
+    background:var(--studio-surface);
+    padding-inline:clamp(22px,3vw,52px);
+  }
+  body.is-writing-workbench.workbench-library-collapsed .desktop-workbench{
+    grid-template-columns:minmax(0,1fr);
+  }
+  body.is-writing-workbench.workbench-library-collapsed .desktop-workbench>.workbench-library{
+    display:none;
+  }
+  body.is-writing-workbench.workbench-library-collapsed .desktop-workbench>.workbench-manuscript{
+    grid-column:1;
+  }
+  body.is-writing-workbench #agentChat{
+    position:relative;
+    flex:0 0 var(--studio-right-pane-width,360px);
+    width:var(--studio-right-pane-width,360px);
+    height:100%;
+    min-width:0;
+    border-left:1px solid var(--studio-border);
+  }
+  body.is-writing-workbench #workbenchResults{
+    position:fixed;
+    top:var(--studio-topbar-height,64px);
+    right:0;
+    bottom:0;
+    width:var(--studio-right-pane-width,360px);
+    z-index:26;
+    grid-column:auto;
+    grid-row:auto;
+    border-top:0;
+    border-left:1px solid var(--studio-border);
+    background:var(--studio-surface);
+    box-shadow:-4px 0 20px rgba(15,23,42,.06);
+  }
+  html[data-theme="dark"] body.is-writing-workbench #workbenchResults{
+    box-shadow:-6px 0 24px rgba(0,0,0,.42);
+  }
+  body.is-writing-workbench #workbenchResults .workbench-rail-section{
+    padding:14px 16px 24px;
+  }
+  body.is-writing-workbench.studio-right-collapsed #agentChat,
+  body.is-writing-workbench.studio-right-collapsed #workbenchResults{
+    display:none !important;
+  }
+  body.is-writing-workbench.workbench-focus .desktop-workbench{
+    grid-template-columns:minmax(0,1fr);
+    max-width:1080px;
+    margin-inline:auto;
+  }
+  body.is-writing-workbench.workbench-focus .desktop-workbench>.workbench-library,
+  body.is-writing-workbench.workbench-focus #agentChat,
+  body.is-writing-workbench.workbench-focus #workbenchResults{
+    display:none !important;
+  }
+  body.is-writing-workbench.workbench-focus .desktop-workbench>.workbench-manuscript{
+    grid-column:1;
+    padding-inline:clamp(28px,5vw,72px);
+  }
+  body.is-writing-workbench .studio-pane-resizer{
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    position:absolute;
+    top:0;
+    bottom:0;
+    width:11px;
+    z-index:32;
+    cursor:col-resize;
+    touch-action:none;
+    background:transparent;
+    outline:none;
+  }
+  body.is-writing-workbench .studio-pane-resizer.is-left{
+    left:calc(var(--studio-left-pane-width,228px) - 5px);
+  }
+  body.is-writing-workbench .studio-pane-resizer.is-right{
+    left:-6px;
+  }
+  body.is-writing-workbench .studio-pane-resizer::before{
+    content:"";
+    width:2px;
+    height:100%;
+    background:transparent;
+    transition:background-color .14s ease;
+  }
+  body.is-writing-workbench .studio-pane-resizer::after{
+    content:"";
+    position:absolute;
+    width:4px;
+    height:34px;
+    border-radius:999px;
+    background:var(--studio-border-strong);
+    opacity:.42;
+    transition:opacity .14s ease,background-color .14s ease,height .14s ease;
+  }
+  body.is-writing-workbench .studio-pane-resizer:hover::before,
+  body.is-writing-workbench .studio-pane-resizer:focus-visible::before,
+  body.is-writing-workbench .studio-pane-resizer.is-dragging::before{
+    background:var(--studio-accent);
+  }
+  body.is-writing-workbench .studio-pane-resizer:hover::after,
+  body.is-writing-workbench .studio-pane-resizer:focus-visible::after,
+  body.is-writing-workbench .studio-pane-resizer.is-dragging::after{
+    opacity:1;
+    height:52px;
+    background:var(--studio-accent);
+  }
+  body.is-writing-workbench.workbench-library-collapsed .studio-pane-resizer.is-left,
+  body.is-writing-workbench.workbench-focus .studio-pane-resizer,
+  body.is-writing-workbench.studio-right-collapsed .studio-pane-resizer.is-right{
+    display:none !important;
+  }
+}
+
+@media(min-width:1500px){
+  body.is-writing-workbench #agentChat,
+  body.is-writing-workbench #workbenchResults{
+    width:var(--studio-right-pane-width,360px);
+    flex-basis:var(--studio-right-pane-width,360px);
+  }
+  body.is-writing-workbench .desktop-workbench{
+    grid-template-columns:var(--studio-left-pane-width,228px) minmax(0,1fr);
+  }
+  body.is-writing-workbench.workbench-library-collapsed .desktop-workbench,
+  body.is-writing-workbench.workbench-focus .desktop-workbench{
+    grid-template-columns:minmax(0,1fr);
+  }
+}
+
+/* --- 20.3 五角色 AI 模型分工卡片（模型与风格页） --- */
+.studio-role-routing-card{
+  margin:0 0 20px;
+  padding:20px 22px;
+  border-radius:14px;
+  border:1px solid var(--studio-border);
+  background:var(--studio-surface);
+  box-shadow:var(--studio-shadow-sm);
+  display:grid;
+  gap:16px;
+}
+.studio-role-routing-head{
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:12px;
+  flex-wrap:wrap;
+}
+.studio-role-routing-head h3{
+  margin:0 0 4px;
+  font-size:16px;
+  font-weight:700;
+  color:var(--ink);
+}
+.studio-role-routing-head p{
+  margin:0;
+  font-size:12.5px;
+  color:var(--muted);
+  line-height:1.55;
+}
+.studio-role-routing-badge{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding:4px 10px;
+  border-radius:999px;
+  font-size:11.5px;
+  font-weight:600;
+  background:var(--accent-soft);
+  color:var(--studio-accent);
+  border:1px solid color-mix(in oklab,var(--studio-accent) 26%,var(--studio-border));
+  white-space:nowrap;
+}
+.studio-role-routing-grid{
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(250px,1fr));
+  gap:12px;
+}
+.studio-role-slot{
+  display:grid;
+  gap:8px;
+  padding:13px 14px;
+  border-radius:11px;
+  border:1px solid var(--studio-border);
+  background:var(--studio-subtle);
+  transition:border-color .15s ease;
+}
+.studio-role-slot:hover{
+  border-color:color-mix(in oklab,var(--studio-accent) 42%,var(--studio-border));
+}
+.studio-role-slot.is-savage{
+  border-color:color-mix(in oklab,#dc2626 24%,var(--studio-border));
+  background:color-mix(in oklab,#dc2626 3%,var(--studio-subtle));
+}
+.studio-role-slot-top{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+}
+.studio-role-slot-top strong{
+  font-size:13.5px;
+  font-weight:650;
+  color:var(--ink);
+}
+.studio-role-slot-tag{
+  font-size:10.5px;
+  font-weight:600;
+  padding:2px 7px;
+  border-radius:999px;
+  background:var(--studio-surface);
+  border:1px solid var(--studio-border);
+  color:var(--muted);
+  white-space:nowrap;
+}
+.studio-role-slot-tag.is-dedicated{
+  background:var(--accent-soft);
+  border-color:color-mix(in oklab,var(--studio-accent) 30%,var(--studio-border));
+  color:var(--studio-accent);
+}
+.studio-role-slot p{
+  margin:0;
+  font-size:11.5px;
+  line-height:1.5;
+  color:var(--muted);
+}
+.studio-role-slot select{
+  width:100%;
+  height:35px;
+  padding:0 10px;
+  border-radius:8px;
+  border:1px solid var(--studio-border-strong);
+  background:var(--studio-surface);
+  color:var(--ink);
+  font-size:12.5px;
+}
+.studio-role-routing-controls{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  flex-wrap:wrap;
+  padding-top:12px;
+  border-top:1px solid var(--studio-border);
+}
+.studio-role-routing-options{
+  display:flex;
+  align-items:center;
+  gap:14px;
+  flex-wrap:wrap;
+  font-size:12.5px;
+  color:var(--ink);
+}
+.studio-role-routing-options label{
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  margin:0;
+  cursor:pointer;
+}
+.studio-role-routing-options select{
+  height:32px;
+  padding:0 9px;
+  border-radius:8px;
+  border:1px solid var(--studio-border-strong);
+  background:var(--studio-surface);
+  color:var(--ink);
+  font-size:12px;
+}
+.studio-role-routing-actions{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  flex-wrap:wrap;
+}
+.studio-role-routing-status{
+  margin:0;
+  font-size:12px;
+  color:var(--muted);
+}
+.studio-role-routing-status.is-ok{
+  color:var(--studio-accent);
+  font-weight:550;
+}
+.studio-role-routing-status.is-err{
+  color:#dc2626;
+}
+
+/* --- 20.4 毒舌 AI 真审徽章 --- */
+.studio-role-model-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:2px 8px;
+  border-radius:999px;
+  font-size:10.5px;
+  font-weight:650;
+  background:var(--accent-soft);
+  color:var(--studio-accent);
+  border:1px solid color-mix(in oklab,var(--studio-accent) 28%,var(--studio-border));
+  white-space:nowrap;
+}
+.studio-role-model-pill.is-savage-ai{
+  background:rgba(220,38,38,.1);
+  color:#b91c1c;
+  border-color:rgba(220,38,38,.28);
+}
+html[data-theme="dark"] .studio-role-model-pill.is-savage-ai{
+  background:rgba(248,113,113,.16);
+  color:#fca5a5;
+  border-color:rgba(248,113,113,.35);
+}
+.studio-role-model-pill.is-auditing{
+  background:rgba(217,119,6,.12);
+  color:#b45309;
+  border-color:rgba(217,119,6,.3);
+}
+html[data-theme="dark"] .studio-role-model-pill.is-auditing{
+  background:rgba(251,191,36,.15);
+  color:#fcd34d;
+  border-color:rgba(251,191,36,.32);
+}
+
+@media(max-width:720px){
+  .studio-top-book-pill{display:none}
+  .studio-top-menu{min-width:290px}
+  .studio-top-menu-grid{grid-template-columns:minmax(0,1fr)}
+}
+html[data-theme="dark"] body.is-writing-workbench .desktop-workbench .chapter-editor,
+html[data-theme="dark"] body.is-writing-workbench #workbenchResults .ai-output{
+  background:var(--studio-subtle);
+  color:var(--ink);
+  border-color:var(--studio-border);
+}
+html[data-theme="dark"] .studio-editorial-decision-banner.is-low{
+  background:rgba(245,158,11,.14);
+  border-color:rgba(245,158,11,.35);
+  color:#fde68a;
+}
+html[data-theme="dark"] .studio-editorial-decision-banner.is-severe{
+  background:rgba(239,68,68,.16);
+  border-color:rgba(239,68,68,.38);
+  color:#fecaca;
 }

@@ -352,25 +352,22 @@ function authorChapterList(){
 
 function authorWorkbenchLibrary(){
  const records=state.records;
- return `<aside class="chapter-sidebar workbench-library" aria-label="作品资料" data-project-id="${esc(requestedProject)}" data-branch-id="${esc(state.branch_id||'main')}">
- <div class="workbench-library-head"><strong>作品资料</strong>${state.project.book_status==='complete'?'':'<button class="icon-btn" data-action="newChapter" title="新建章节" aria-label="新建章节">＋</button>'}</div>
- <div class="workbench-library-tabs" role="tablist" aria-label="作品资料分类">
+ return `<aside class="chapter-sidebar workbench-library" aria-label="章节与设定目录" data-project-id="${esc(requestedProject)}" data-branch-id="${esc(state.branch_id||'main')}">
+ <div class="workbench-library-head"><strong>章节目录</strong>${state.project.book_status==='complete'?'':'<button class="icon-btn" data-action="newChapter" title="新建章节" aria-label="新建章节">＋</button>'}</div>
+ <div class="workbench-library-tabs" role="tablist" aria-label="目录切换">
  <button type="button" role="tab" id="workbenchChaptersTab" aria-controls="workbenchChapters" aria-selected="${authorWorkbenchLibraryTab==='chapters'}" data-library-tab="chapters">章节目录</button>
- <button type="button" role="tab" id="workbenchKnowledgeTab" aria-controls="workbenchKnowledge" aria-selected="${authorWorkbenchLibraryTab==='knowledge'}" data-library-tab="knowledge">人物与知识</button></div>
- <input class="workbench-filter" id="workbenchFilter" type="search" aria-label="筛选章节或知识" placeholder="查找章节、人物、设定">
+ <button type="button" role="tab" id="workbenchKnowledgeTab" aria-controls="workbenchKnowledge" aria-selected="${authorWorkbenchLibraryTab==='knowledge'}" data-library-tab="knowledge">速查设定</button></div>
+ <input class="workbench-filter" id="workbenchFilter" type="search" aria-label="筛选章节或设定" placeholder="查找章节、人物、设定">
  <section id="workbenchChapters" role="tabpanel" aria-labelledby="workbenchChaptersTab" ${authorWorkbenchLibraryTab==='chapters'?'':'hidden'}>
  <div id="authorChapterTree">${authorChapterList()}</div>
- <button class="workbench-link" type="button" data-workbench-view="blueprint">打开创作规划</button>
  <button class="workbench-link" type="button" data-studio-recycle-bin>🗑 回收站与恢复</button></section>
  <section id="workbenchKnowledge" role="tabpanel" aria-labelledby="workbenchKnowledgeTab" ${authorWorkbenchLibraryTab==='knowledge'?'':'hidden'}>
  ${['人物',...new Set(records.map(r=>r.type).filter(type=>type!=='人物'))].map(type=>{
   const rows=records.filter(r=>r.type===type);if(!rows.length)return '';
   return `<div class="knowledge-group"><h3>${esc(type)} <span>${rows.length}</span></h3>${rows.map(r=>
    `<div class="knowledge-item"><button type="button" class="knowledge-select" data-record="${safeId(r.id)}"><strong>${esc(r.name)}</strong><small>${esc(r.description)}</small></button><button type="button" class="icon-btn" data-record-knowledge="${safeId(r.id)}" title="查看关联与原文" aria-label="查看关联与原文">↗</button></div>`).join('')}</div>`;
- }).join('')||'<p class="workbench-empty">还没有人物或设定。</p>'}
- <button class="workbench-link" type="button" data-action="newRecord">＋ 新建人物或设定</button>
- <button class="workbench-link" type="button" data-workbench-view="memory">记忆中枢 · ${state.memory.filter(m=>['待确认','candidate'].includes(m.status)).length} 条待确认</button>
- <button class="workbench-link" type="button" data-workbench-view="story">人物关系与时间线</button></section>
+ }).join('')||'<p class="workbench-empty">还没有人物或设定，可点下方快捷新建或在顶部「资料与设置」统一管理。</p>'}
+ <button class="workbench-link" type="button" data-action="newRecord">＋ 新建人物或设定</button></section>
  <p class="workbench-filter-empty" hidden>没有匹配的章节或资料。</p></aside>`;
 }
 
@@ -400,16 +397,25 @@ function authorRevealWorkbenchSection(id,behavior='auto'){
  const panel=document.querySelector('#workbenchResults'),section=document.getElementById(id);
  if(!panel||!section)return;
  authorWorkbenchResultsOpen=true;authorWorkbenchResultsSection=id;panel.hidden=false;
+ if(typeof authorSetRightPaneMode==='function')authorSetRightPaneMode('results',{uncollapse:true});
  panel.querySelectorAll('.workbench-rail-section').forEach(item=>item.hidden=item!==section);
  panel.querySelectorAll('[data-rail-section]').forEach(button=>button.setAttribute('aria-selected',String(button.dataset.railSection===id)));
  panel.querySelector('.workbench-rail-scroll')?.scrollTo({top:0,behavior});
 }
 
 function authorWorkbenchRail(){
- return `<section id="workbenchResults" class="workbench-results" aria-label="写作结果" ${authorWorkbenchResultsOpen?'':'hidden'}>
+ return `<section id="workbenchResults" class="workbench-results" aria-label="AI 候选与双审" ${authorWorkbenchResultsOpen?'':'hidden'}>
+ <div class="studio-pane-resizer is-right" data-pane-resizer="right" role="separator" aria-orientation="vertical" tabindex="0" title="左右拖动调整右侧栏宽度（双击恢复默认）" aria-label="调整右侧栏宽度"></div>
+ <div class="studio-right-mode-bar" data-right-mode-bar>
+  <div class="studio-right-mode-tabs" role="tablist" aria-label="右侧栏视图">
+   <button type="button" role="tab" class="studio-right-mode-tab" data-right-pane-tab="chat" aria-selected="false">💡 灵感助手</button>
+   <button type="button" role="tab" class="studio-right-mode-tab" data-right-pane-tab="results" aria-selected="true">📋 候选与双审</button>
+  </div>
+  <button type="button" class="studio-right-collapse-btn" data-right-pane-collapse title="收起右侧栏，扩大正文区" aria-label="收起右侧栏">⇥</button>
+ </div>
  <div class="workbench-results-head"><nav class="workbench-rail-nav" role="tablist" aria-label="写作结果">
  ${[['workbenchAgentSection','任务进度'],['workbenchCandidateSection','正文候选'],['workbenchContextSection','本章依据']].map(([id,label])=>`<button type="button" role="tab" aria-selected="${authorWorkbenchResultsSection===id}" aria-controls="${id}" data-rail-section="${id}">${label}</button>`).join('')}</nav>
- <button type="button" class="icon-btn" data-workbench-results-close title="收起写作结果" aria-label="收起写作结果">×</button></div>
+ <button type="button" class="icon-btn" data-workbench-results-close title="切回灵感助手" aria-label="切回灵感助手">×</button></div>
  <div class="workbench-rail-scroll">
  <section id="workbenchAgentSection" class="workbench-rail-section" ${authorWorkbenchResultsSection==='workbenchAgentSection'?'':'hidden'}><div class="workbench-section-title"><h3>本章任务</h3><button type="button" class="workbench-link" data-workbench-view="assistant">全部任务</button></div>
  <div id="agentSessions" aria-live="polite"><p class="workbench-empty">正在读取本章进度…</p></div></section>
@@ -522,16 +528,30 @@ function authorBindWorkbench(){
   authorRevealWorkbenchSection(button.dataset.railSection,'smooth');
  });
  document.querySelector('[data-workbench-results-close]')?.addEventListener('click',()=>{
-  authorWorkbenchResultsOpen=false;document.querySelector('#workbenchResults').hidden=true;
+  if(typeof authorSetRightPaneMode==='function')authorSetRightPaneMode('chat',{uncollapse:false});
+  else{authorWorkbenchResultsOpen=false;const p=document.querySelector('#workbenchResults');if(p)p.hidden=true}
  });
  document.querySelector('[data-workbench-results-open]')?.addEventListener('click',()=>authorRevealWorkbenchSection(authorWorkbenchResultsSection));
- document.querySelector('[data-agent-chat-quote]')?.addEventListener('click',()=>globalThis.MoyuAgentChat?.quoteSelection());
+ document.querySelector('[data-agent-chat-quote]')?.addEventListener('click',()=>{
+  if(typeof authorSetRightPaneMode==='function')authorSetRightPaneMode('chat',{uncollapse:true});
+  globalThis.MoyuAgentChat?.quoteSelection();
+ });
  document.querySelector('[data-workbench-library-toggle]')?.addEventListener('click',()=>{
   const collapsed=!authorReadLibraryCollapsed();
   try{localStorage.setItem(AUTHOR_LIBRARY_COLLAPSED_KEY,collapsed?'1':'0')}catch{}
   authorSyncLibraryCollapsed(collapsed);
+  if(typeof authorSyncPaneWidthsToViewport==='function')authorSyncPaneWidthsToViewport();
  });
  authorSyncLibraryCollapsed(authorReadLibraryCollapsed());
+ document.querySelector('[data-workbench-right-toggle]')?.addEventListener('click',()=>{
+  if(typeof authorSetRightCollapsed==='function'){
+   authorSetRightCollapsed(!authorReadRightCollapsed());
+   if(typeof authorSyncPaneWidthsToViewport==='function')authorSyncPaneWidthsToViewport();
+  }
+ });
+ if(typeof authorEnsureRightPaneChrome==='function')authorEnsureRightPaneChrome();
+ if(typeof authorBindPaneResizers==='function')authorBindPaneResizers();
+ if(typeof authorSyncPaneWidthsToViewport==='function')authorSyncPaneWidthsToViewport();
  document.querySelector('[data-workbench-focus]')?.addEventListener('click',()=>{
   const next=!document.body.classList.contains('workbench-focus');
   authorSetFocusMode(next);
@@ -551,6 +571,7 @@ function authorBindWorkbench(){
  if(typeof authorRefreshAutopilotBar==='function')authorRefreshAutopilotBar();
  if(typeof authorBindPhase1Craft==='function')authorBindPhase1Craft();
  if(aiDraft)authorRevealWorkbenchSection('workbenchCandidateSection');
+ else if(typeof authorSetRightPaneMode==='function')authorSetRightPaneMode('chat',{uncollapse:false});
  if(typeof authorSyncLiveTheaterAndAudit==='function')authorSyncLiveTheaterAndAudit(aiDraft);
 }
 
@@ -572,7 +593,7 @@ function authorSyncLibraryCollapsed(collapsed){
  const button=document.querySelector('[data-workbench-library-toggle]');
  if(button){
   button.setAttribute('aria-pressed',String(active));
-  button.textContent=active?'展开资料栏':'收起资料栏';
+  button.textContent=active?'展开目录栏':'收起目录栏';
  }
 }
 
@@ -580,15 +601,15 @@ function authorEditorView(){
  const c=chapter();
  const previous=c?state.chapters[state.chapters.findIndex(item=>item.id===c.id)-1]:null;
  const reviewLabel={passed:'已通过',needs_revision:'需修改',stale:'已过期',pending:'未完成',failed:'失败'}[c?.review_status]||'未审稿';
- return `<div class="workbench-path"><div><span title="${esc(state.project.title)}">${esc(state.project.title)}</span><button type="button" class="workbench-project-edit" data-workbench-project title="编辑作品信息" aria-label="编辑作品信息">⚙</button><span class="workbench-path-divider">/</span><strong>${esc(c?.title||'章节写作')}</strong></div><span class="workbench-branch" title="当前作品版本">${esc((state.branch_id||'main')==='main'?'主线':state.branch_id)}</span><button type="button" class="ghost-btn" data-workbench-library-toggle aria-pressed="false">收起资料栏</button><button type="button" class="ghost-btn" data-workbench-focus aria-pressed="false">专注写作</button></div>
- <div class="editor-layout desktop-workbench">${authorWorkbenchLibrary()}<section class="editor-card workbench-manuscript" aria-label="章节编辑区">
+ return `<div class="workbench-path"><div><span title="${esc(state.project.title)}">${esc(state.project.title)}</span><button type="button" class="workbench-project-edit" data-workbench-project title="编辑作品档案" aria-label="编辑作品档案">⚙</button><span class="workbench-path-divider">/</span><strong>${esc(c?.title||'章节写作')}</strong></div><span class="workbench-branch" title="当前作品版本">${esc((state.branch_id||'main')==='main'?'主线':state.branch_id)}</span><button type="button" class="ghost-btn" data-workbench-library-toggle aria-pressed="false">收起目录栏</button><button type="button" class="ghost-btn" data-workbench-right-toggle aria-pressed="false">收起右侧栏</button><button type="button" class="ghost-btn" data-workbench-focus aria-pressed="false">专注写作</button></div>
+ <div class="editor-layout desktop-workbench">${authorWorkbenchLibrary()}<div class="studio-pane-resizer is-left" data-pane-resizer="left" role="separator" aria-orientation="vertical" tabindex="0" title="左右拖动调整目录栏宽度（双击恢复默认）" aria-label="调整目录栏宽度"></div><section class="editor-card workbench-manuscript" aria-label="章节编辑区">
  ${c?`<div id="studioAutopilotBar" class="studio-autopilot-bar" aria-live="polite"></div><div class="editor-toolbar">
  <button data-editor-undo title="撤销最近修改" aria-label="撤销最近修改">↶</button><button data-editor-redo title="重做最近修改" aria-label="重做最近修改">↷</button>
  <button data-format="bold" title="粗体" aria-label="粗体"><b>B</b></button><button data-format="quote" title="引用" aria-label="引用">❞</button>
  <button data-format="scene" title="场景分隔" aria-label="场景分隔">***</button>
  <button class="ghost-btn" data-action="reviewChapter">本章审稿</button><button class="ghost-btn" data-action="chapterAnalysis">章后记忆</button>
- <button class="ghost-btn" data-action="revisionHistory">历史</button><button class="ghost-btn" data-agent-chat-quote title="将所选原文加入写作总管">引用选区</button>
- <button class="ghost-btn" data-workbench-results-open>结果</button>
+ <button class="ghost-btn" data-action="revisionHistory">历史</button><button class="ghost-btn" data-agent-chat-quote title="将所选原文加入灵感助手">引用选区</button>
+ <button class="ghost-btn" data-workbench-results-open>候选与双审</button>
  <button type="button" class="ghost-btn" data-studio-find aria-pressed="false" title="文内查找与替换（⌘/Ctrl+F）">查找</button>
  <button type="button" class="ghost-btn" data-studio-outline aria-pressed="false" title="本章段落速跳">段纲</button>
  <button type="button" class="ghost-btn" data-studio-typeset title="一键中文小说排版：段首空两格、清理多余空行、规整弯引号">🧹 排版</button>
@@ -608,7 +629,7 @@ function authorEditorView(){
   <button type="button" class="ghost-btn" data-sel-ai="subtext">🎭 潜台词</button>
   <button type="button" class="ghost-btn" data-sel-ai="humanize">🧹 去AI味</button>
   <button type="button" class="ghost-btn" data-sel-ai="ab">🎲 双版PK</button>
-  <button type="button" class="ghost-btn" data-sel-ai="quote">💬 送总管</button>
+  <button type="button" class="ghost-btn" data-sel-ai="quote">💬 送灵感助手</button>
   <span class="studio-sel-status" id="studioSelStatus"></span>
  </div>
  <div id="studioFindBar" class="studio-find-bar" role="region" aria-label="文内查找与替换" hidden>
@@ -740,7 +761,7 @@ views.settings=()=>{
  if(authorIsHubConnectionsMode()){
   return `<div class="studio-hub-return-banner" data-hub-settings-banner><div><strong>全局模型连接管理</strong><small>在此新增、测试并保存你的大模型服务商与 API 密钥（所有写作项目共用本机模型库）；单本书的文风与智能体分工请在进入具体项目后调整。</small></div><button type="button" class="primary-btn" data-hub-return>← 返回项目启动大厅</button></div><div id="settingsHost"><div class="empty">正在读取模型连接…</div></div>`;
  }
- return `${authorPageHead('模型与风格')}<div id="studioSettingsQuotaHost"></div><div id="studioVoiceHost"></div><div id="settingsHost"><div class="empty">正在读取设置…</div></div>
+ return `${authorPageHead('模型与风格')}<div id="studioRoleRoutingHost"></div><div id="studioSettingsQuotaHost"></div><div id="studioVoiceHost"></div><div id="settingsHost"><div class="empty">正在读取设置…</div></div>
  <section id="agentSettingsHost" class="agent-settings-section"></section>`;
 };
 views.backups=()=>`${authorPageHead('备份中心','<button class="ghost-btn" data-action="importBackup">从电脑恢复 ZIP</button><button class="primary-btn" data-action="createBackup">＋ 完整备份</button>')}
@@ -750,8 +771,8 @@ views.backups=()=>`${authorPageHead('备份中心','<button class="ghost-btn" da
  <div id="backupList"><div class="empty">正在读取备份…</div></div>`;
 views.references=()=>`${authorPageHead('旧书与参考库','<button type="button" class="ghost-btn" data-studio-batch-extract>📥 从当前书提炼设定卡</button><button class="primary-btn" data-action="importBook">导入 TXT / MD / EPUB</button>')}
  <div id="referenceList"><div class="empty">正在读取参考来源…</div></div>`;
-views.assistant=()=>`${authorPageHead('写作总管 · 多智能体编辑部','<button type="button" class="ghost-btn studio-wizard-launch" data-studio-book-wizard>✨ 一键开书向导</button>')}
- <nav class="agent-overview-actions" aria-label="写作总管管理"><button type="button" class="ghost-btn" data-agent-focus-chat>继续对话</button>
+views.assistant=()=>`${authorPageHead('灵感助手 · 多智能体编辑部','<button type="button" class="ghost-btn studio-wizard-launch" data-studio-book-wizard>✨ 一键开书向导</button>')}
+ <nav class="agent-overview-actions" aria-label="灵感助手管理"><button type="button" class="ghost-btn" data-agent-focus-chat>继续对话</button>
  <button type="button" class="ghost-btn" data-agent-open-settings>连接与角色模型设置</button><button type="button" class="ghost-btn" data-agent-open-tasks>生成任务</button></nav>
  <section id="studioMultiAgentDesk" class="studio-ma-desk" aria-label="多智能体写作编辑部"></section>
  <section class="agent-overview-results"><h3>创作进度与待处理结果</h3>
@@ -1002,6 +1023,9 @@ async function authorLoadPage(){
    await loadAIStatus();
    if(token!==authorLoadToken||owner!==requestedProject||settingsSequence!==authorSettingsSeq||view!=='settings')return;
    authorSettings=settings;authorRenderSettings();
+   if(!authorIsHubConnectionsMode()&&typeof authorMountRoleRoutingCard==='function'){
+    authorMountRoleRoutingCard(document.querySelector('#studioRoleRoutingHost'));
+   }
   }
   if(which==='backups'){
    const data=await authorJSON('/api/backups');if(token!==authorLoadToken||owner!==requestedProject)return;
@@ -1173,7 +1197,7 @@ async function authorPerformProjectSwitch(id){
  if(id===requestedProject){
   const loaded=backendOnline&&state.project.id===id||await hydrate();
   authorMarkProjectEntered(id);
-  view='dashboard';render();
+  view='editor';render();
   authorRefreshHubProfile(id);
   return !!loaded&&backendOnline&&requestedProject===id&&state.project.id===id;
  }
@@ -1192,7 +1216,7 @@ async function authorPerformProjectSwitch(id){
  aiDraft=null;aiRunId=null;mergePending=null;saveError='';savedSelection=null;storyLoaded=false;storyLoadedChapter=null;
  storyMap={relationships:[],timeline:[],foreshadowing:[],conflicts:[],character_states:[],knowledge_scope:{}};
  authorMarkProjectEntered(id);
- view='dashboard';render();const loaded=await hydrate();if(loaded){await loadAIStatus();authorRefreshHubProfile(id)}scheduleQueue(0);
+ view='editor';render();const loaded=await hydrate();if(loaded){await loadAIStatus();authorRefreshHubProfile(id)}scheduleQueue(0);
  return !!loaded&&backendOnline&&requestedProject===id&&state.project.id===id;
 }
 
@@ -2719,7 +2743,7 @@ views.plot=()=>{
     <div class="plot-actions">
      <button type="button" class="ghost-btn" data-plot-edit="${safeId(x.id)}" data-plot-stage="${stage}" data-plot-index="${index}">编辑</button>
      <button type="button" class="ghost-btn" data-plot-move="${safeId(x.id)}" data-plot-stage="${stage}" data-plot-index="${index}">状态与原句</button>
-     <button type="button" class="ghost-btn studio-plot-ai-btn" data-plot-chat="${stage}" data-plot-index="${index}" title="把这条伏笔带入右侧写作总管讨论推进或回收方案">✦ 构思</button>
+     <button type="button" class="ghost-btn studio-plot-ai-btn" data-plot-chat="${stage}" data-plot-index="${index}" title="把这条伏笔带入右侧灵感助手讨论推进或回收方案">✦ 构思</button>
      <button type="button" class="ghost-btn danger-btn" data-plot-archive="${safeId(x.id)}" data-plot-stage="${stage}" data-plot-index="${index}">归档</button>
     </div></article>`;
   }).join('')||'<div class="empty studio-plot-empty">拖入伏笔卡片，或点右上角「＋ 伏笔」</div>'}</div></section>`;
@@ -4603,8 +4627,8 @@ function authorBindPlotKanban(){
   if(!text)return;
   const label=authorPlotStageLabels[stage]||stage;
   const prompt=`请结合当前作品资料与前文进度，帮我围绕这条处于「${label}」阶段的伏笔给出 2 个具体的推进或回收构思（先讨论思路与反转代价，不要直接改写正文）：\n【伏笔】${text}`;
-  if(globalThis.MoyuAgentChat?.fillDraft?.(prompt,{replace:false}))toast('已将伏笔带入右侧写作总管');
-  else toast('写作总管暂不可用');
+  if(globalThis.MoyuAgentChat?.fillDraft?.(prompt,{replace:false}))toast('已将伏笔带入右侧灵感助手');
+  else toast('灵感助手暂不可用');
  });
  let dragging=null;
  document.querySelectorAll('.studio-plot-card').forEach(card=>{
@@ -6106,7 +6130,7 @@ function authorOpenBookWizard({mode='new'}={}){
    }catch{}
   }
   closeWizard();
-  if(authorIsHubMode()){authorMarkProjectEntered(requestedProject);view='dashboard'}
+  if(authorIsHubMode()){authorMarkProjectEntered(requestedProject);view='editor'}
   render();
   toast(`立项设定已保存：${activeSpec.povLabel} · ${activeSpec.genre}${activeSpec.tropes.length?`（${activeSpec.tropes.join('+')}）`:''}，后续 AI 写作将自动遵循`);
  }
@@ -6546,9 +6570,11 @@ const MoyuStudioMultiAgent=(()=>{
   const s=settings||{};
   const conns=Array.isArray(s.connections)?s.connections:[];
   const taskMap=s.task_connections&&typeof s.task_connections==='object'?s.task_connections:{};
+  const rr=(typeof authorStudioRoleRouting==='object'&&authorStudioRoleRouting)||null;
+  const rrDirect=rr?({writer:rr.writer_connection_id,planner:rr.editor_connection_id,critic:rr.chief_editor_connection_id}[roleId]||''):'';
   const preferredOrder=roleId==='critic'&&opts?.criticFast?['check','semantic_review']:[role.task,...(Array.isArray(role.aliases)?role.aliases:[])];
-  let chosenId='';
-  for(const taskKey of preferredOrder){if(taskMap[taskKey]){chosenId=taskMap[taskKey];break}}
+  let chosenId=rrDirect||'';
+  if(!chosenId){for(const taskKey of preferredOrder){if(taskMap[taskKey]){chosenId=taskMap[taskKey];break}}}
   const dedicated=Boolean(chosenId);
   const lookupId=chosenId||s.default_connection_id||'';
   const conn=lookupId?conns.find(c=>c.id===lookupId):null;
@@ -6960,7 +6986,7 @@ function authorEnhanceStoryAnalytics(){
   <div class="studio-analytics-alert-main"><strong>${esc(a.title)}</strong><p>${esc(a.detail)}</p></div>
   <div class="studio-analytics-alert-actions">
    <button type="button" class="ghost-btn" data-analytics-jump="${safeId(a.chapterId)}">跳转原章</button>
-   <button type="button" class="ghost-btn" data-analytics-prompt="${i}">✦ 让总管调节奏</button>
+   <button type="button" class="ghost-btn" data-analytics-prompt="${i}">✦ 让灵感助手调节奏</button>
   </div>
  </article>`).join(''):`<article class="studio-analytics-alert" data-level="ok"><div class="studio-analytics-alert-main"><strong>节奏整体均衡</strong><p>${analytics.writtenCount>=2?'暂未发现明显过短断档章、连续平淡段或极端对话失衡。':'写出 2 章以上正文后，系统会自动识别篇幅断档、连续平淡段与对话比例失衡。'}</p></div></article>`;
 
@@ -7030,15 +7056,15 @@ function authorEnhanceStoryAnalytics(){
  panel.querySelectorAll('[data-analytics-prompt]').forEach(btn=>btn.onclick=()=>{
   const item=alerts[Number(btn.dataset.analyticsPrompt)];
   if(!item)return;
-  if(globalThis.MoyuAgentChat?.fillDraft?.(item.promptHint,{replace:false}))toast('已把节奏诊断建议填入右侧写作总管');
-  else toast('写作总管暂不可用');
+  if(globalThis.MoyuAgentChat?.fillDraft?.(item.promptHint,{replace:false}))toast('已把节奏诊断建议填入右侧灵感助手');
+  else toast('灵感助手暂不可用');
  });
  panel.querySelectorAll('[data-analytics-missing-prompt]').forEach(btn=>btn.onclick=()=>{
   const row=missingChars[Number(btn.dataset.analyticsMissingPrompt)];
   if(!row)return;
   const prompt=MoyuStudioStoryAnalytics.composeMissingCharacterPrompt(row,latestWritten?.title||'最新章节');
-  if(globalThis.MoyuAgentChat?.fillDraft?.(prompt,{replace:false}))toast(`已把「${row.name}」回归构思填入右侧写作总管`);
-  else toast('写作总管暂不可用');
+  if(globalThis.MoyuAgentChat?.fillDraft?.(prompt,{replace:false}))toast(`已把「${row.name}」回归构思填入右侧灵感助手`);
+  else toast('灵感助手暂不可用');
  });
  panel.querySelectorAll('[data-matrix-chapter]').forEach(btn=>btn.onclick=()=>{
   jumpToChapter(btn.dataset.matrixChapter,btn.dataset.matrixQuery||'');
@@ -7375,7 +7401,7 @@ function authorMountMultiAgentDesk(host,{initialChapterId=null,onCloseModal=null
    }else if(role.id==='writer'&&hasReadyDraft){
     extraAction=`<button type="button" class="primary-btn" data-ma-adopt>✓ 审阅并采纳</button>`;
    }else if(role.id==='critic'&&rs.state==='done'&&rs.memo){
-    extraAction=`${rs.hasNativeReview?`<button type="button" class="ghost-btn" data-ma-open-review>📋 签收审稿意见</button>`:''}<button type="button" class="ghost-btn" data-ma-critic-to-chat>✦ 送写作总管精修</button>`;
+    extraAction=`${rs.hasNativeReview?`<button type="button" class="ghost-btn" data-ma-open-review>📋 签收审稿意见</button>`:''}<button type="button" class="ghost-btn" data-ma-critic-to-chat>✦ 送灵感助手精修</button>`;
    }
    const criticModeToggle=role.id==='critic'?`<label class="studio-ma-fast-toggle" title="DeepSeek / GLM / Qwen / MiniMax 等强思考模型建议勾选，跳过超长逐字引证校验，直接快审出意见"><input type="checkbox" data-ma-critic-fast ${cfg.criticFast?'checked':''}><span>⚡ 思考模型快审（防深度思考截断）</span></label>`:'';
    return `<article class="studio-ma-card" data-role="${role.id}" data-state="${rs.state}">
@@ -7530,8 +7556,8 @@ function authorMountMultiAgentDesk(host,{initialChapterId=null,onCloseModal=null
   host.querySelector('[data-ma-critic-to-chat]')?.addEventListener('click',()=>{
    const target=currentChapterObj();
    const prompt=MoyuStudioMultiAgent.composeRevisionPrompt(sess.roles.critic.memo,target?.title||'当前章节');
-   if(globalThis.MoyuAgentChat?.fillDraft?.(prompt,{replace:false}))toast('已把毒舌主编审稿意见带入右侧写作总管');
-   else toast('写作总管暂不可用');
+   if(globalThis.MoyuAgentChat?.fillDraft?.(prompt,{replace:false}))toast('已把毒舌主编审稿意见带入右侧灵感助手');
+   else toast('灵感助手暂不可用');
   });
   const maAuditHost=host.querySelector('[data-ma-audit-host]');
   if(maAuditHost&&sess.editorialAudit&&typeof MoyuStudioEditorialAudit!=='undefined'){
@@ -8219,7 +8245,7 @@ function authorOpenToolkitModal(defaultTab='sensitive'){
    const bank=MoyuStudioNameGen.BANKS[nameCat]||MoyuStudioNameGen.BANKS.modern_male;
    host.innerHTML=`<div class="studio-tk-pane">
     <div class="studio-filter-bar">${cats.map(([k,b])=>`<button type="button" class="studio-filter-chip" data-name-cat="${k}" aria-pressed="${nameCat===k}">${esc(b.label)}</button>`).join('')}</div>
-    <div class="studio-tk-actions"><button type="button" class="primary-btn" data-name-reroll>🎲 换一批（12 个）</button><button type="button" class="ghost-btn" data-name-ask-ai>✦ 让写作总管结合本书设定起名</button></div>
+    <div class="studio-tk-actions"><button type="button" class="primary-btn" data-name-reroll>🎲 换一批（12 个）</button><button type="button" class="ghost-btn" data-name-ask-ai>✦ 让灵感助手结合本书设定起名</button></div>
     <div class="studio-name-grid">${list.map(n=>`<div class="studio-name-chip"><strong>${esc(n)}</strong><div><button type="button" class="ghost-btn" data-name-copy="${esc(n)}">复制</button><button type="button" class="ghost-btn" data-name-save="${esc(n)}">＋入设定库</button></div></div>`).join('')}</div>
    </div>`;
    host.querySelectorAll('[data-name-cat]').forEach(btn=>btn.onclick=()=>{nameCat=btn.dataset.nameCat;nameSeed=Date.now()+Math.floor(Math.random()*9999);renderTab()});
@@ -8227,7 +8253,7 @@ function authorOpenToolkitModal(defaultTab='sensitive'){
    host.querySelector('[data-name-ask-ai]').onclick=()=>{
     const prompt=`请结合《${state.project.title||'本书'}》（题材：${state.project.genre||'未指定'}）的世界观与现有设定，为「${bank.label}」构思 10 个有记忆点、不落俗套的名字，并各自附一句角色气质说明。`;
     close();
-    if(globalThis.MoyuAgentChat?.fillDraft?.(prompt,{replace:false}))toast('已把起名需求填入右侧写作总管');
+    if(globalThis.MoyuAgentChat?.fillDraft?.(prompt,{replace:false}))toast('已把起名需求填入右侧灵感助手');
    };
    host.querySelectorAll('[data-name-copy]').forEach(btn=>btn.onclick=async()=>{
     await authorCopyText(btn.dataset.nameCopy);toast(`已复制「${btn.dataset.nameCopy}」`);
@@ -9441,11 +9467,11 @@ const MoyuStudioEditorialAudit=(()=>{
   return `${l>0?'…':''}${text.slice(l,r).replace(/\n/g,' ')}${r<text.length?'…':''}`;
  }
  function gradeOf(total){
-  if(total>=90)return ['S','主流精品稿'];
-  if(total>=80)return ['A','达标连载稿'];
-  if(total>=70)return ['B','待精修过稿'];
-  if(total>=60)return ['C','偏弱需重修'];
-  return ['D','退稿重修级'];
+  if(total>=90)return ['S','精品爆款稿'];
+  if(total>=80)return ['A','及格连载稿'];
+  if(total>=70)return ['B','勉强能看·需大修'];
+  if(total>=60)return ['C','平庸水稿·建议打回'];
+  return ['D','扑街废稿·必须退稿'];
  }
  function dimStatus(score,maxScore){
   const r=maxScore>0?score/maxScore:0;
@@ -9633,10 +9659,10 @@ const MoyuStudioEditorialAudit=(()=>{
   const jeWarn=juniorChecks.filter(c=>c.status==='warn').length;
   const jeStatus=jeFail>0?'needs_fix':jeWarn>0?'warning':'passed';
   const jeSummary=jeFail>0
-   ?`小编初审亮红灯：发现 ${jeFail} 项硬伤、${jeWarn} 项提醒，建议先改再审。`
+   ?`毒舌小编直接拦下：查出 ${jeFail} 处致命硬伤、${jeWarn} 处刺眼毛病，原样放出去评论区能把作者喷自闭！`
    :jeWarn>0
-    ?`小编初审通过（附 ${jeWarn} 项优化建议），已转交主编做商业小说六维打分。`
-    :'小编初审全部绿灯：无 AI 套话污染、人称与排版均符合连载规范。';
+    ?`毒舌小编皱眉放行：挑出 ${jeWarn} 处毛病，姑且递给主编，做好挨批准备。`
+    :'小编逐行挑刺完毕：暂未抓到 AI 套话污染或人称串台，已转交主编上强度。';
 
   // 二、主编六维打分
   const chiefIssues=[];
@@ -9758,27 +9784,27 @@ const MoyuStudioEditorialAudit=(()=>{
   }
 
   const verdictHeadline=severeLowScore
-   ?`🚨 主编退稿预警：综合 ${totalScore} 分（${grade}级 · ${gradeLabel}），未达主流小说标准！`
+   ?`🚨 主编拍桌退稿：才 ${totalScore} 分（${grade}级 · ${gradeLabel}），这水平发出去三章必扑！`
    :lowScore
-    ?`⚠️ 主编提醒：综合 ${totalScore} 分（${grade}级 · ${gradeLabel}），距主流精品线差 ${passLine-totalScore} 分`
+    ?`💢 主编冷脸退修：${totalScore} 分（${grade}级 · ${gradeLabel}），离 80 分连载及格线还差 ${passLine-totalScore} 分！`
     :recommendRewrite
-     ?`⚠️ 小编红灯拦截：综合 ${totalScore} 分，但存在视角/格式硬伤`
-     :`✅ 主编签发通过：综合 ${totalScore} 分（${grade}级 · ${gradeLabel}）`;
+     ?`💢 小编红灯拦稿：虽勉强 ${totalScore} 分，但带着硬伤绝不许硬发！`
+     :`✅ 主编勉强签发：${totalScore} 分（${grade}级 · ${gradeLabel}），算过关了`;
   const decisionPrompt=severeLowScore
-   ?`当前综合得分仅 ${totalScore} 分（低于 80 分主流连载精品线），存在明显短板。建议不要直接采纳，是否立即打回让 AI 按照小编和主编的审核意见重新改正？`
+   ?`才 ${totalScore} 分，纯属劝退读者的水稿/废稿！千万别直接采纳——立刻点「打回重修」，让 AI 照着毒舌小编和主编的红笔批注推倒改狠！`
    :lowScore
-    ?`当前综合得分 ${totalScore} 分（未达 80 分主流连载精品线），要不要打回去让 AI 按小编与主编的审核意见精修一遍？`
+    ?`只有 ${totalScore} 分，放到网文连载区留不住追读！建议打回去让 AI 照着毒舌审核意见把节奏、冲突和套话一次性修到位。`
     :recommendRewrite
-     ?'虽然正文张力达标，但小编初审发现视角或污染硬伤，建议先打回修正后再采纳。'
-     :`已达主流商业连载水准（${totalScore}/100），可直接比较采纳；若想冲刺更高分，也可勾选锦囊继续打磨。`;
+     ?'文笔虽勉强够线，但小编查出人称串台/排版硬伤，不改直接发会挨骂，建议先打回修干净。'
+     :`达到商业连载及格线（${totalScore}/100），可直接比较采纳；若想冲 90+ 精品爆款线，照着下面意见再磨一轮。`;
 
   const sortedDims=[...dimensions].sort((a,b)=>(a.score/a.max_score)-(b.score/b.max_score));
   const strongest=sortedDims[sortedDims.length-1];
   const w1=sortedDims[0],w2=sortedDims[1];
-  const chiefComment=`按主流商业连载标准评定 ${totalScore} 分（${grade}级）。亮点在「${strongest.label}」（${strongest.score}/${strongest.max_score}）；`
+  const chiefComment=`按商业连载毒舌标尺打 ${totalScore} 分（${grade}级）。唯一能看的是「${strongest.label}」（${strongest.score}/${strongest.max_score}）；`
    +(w1.status!=='pass'
-    ?`主要扣分项在「${w1.label}」（${w1.score}/${w1.max_score}）${w2&&w2.status!=='pass'?`与「${w2.label}」（${w2.score}/${w2.max_score}）。`:'。'}`
-    :'六大维度均衡扎实，具备直接连载追读力。');
+    ?`最拉胯的是「${w1.label}」（${w1.score}/${w1.max_score}）${w2&&w2.status!=='pass'?`和「${w2.label}」（${w2.score}/${w2.max_score}），赶紧大改！`:'，赶紧补强！'}`
+    :'六个维度居然没被我挑出硬伤，算是能发出去追更的成品了。');
 
   const baseline=ctx.previousScore!=null
    ?{score:ctx.previousScore,round:1}
@@ -9832,6 +9858,49 @@ const MoyuStudioEditorialAudit=(()=>{
   return res;
  }
 
+ function isServerAuditing(candidate){
+  if(!candidate||!String(candidate.text||'').trim())return false;
+  return serverInFlight.has(cacheKey(candidate));
+ }
+
+ async function refreshFromServer(candidate,ctx={}){
+  if(!backendOnline||!candidate||!String(candidate.text||'').trim())return null;
+  const key=cacheKey(candidate);
+  const ch=ctx.chapter||chapter(candidate.source?.chapter_id)||chapter();
+  const baseline=ctx.previousScore!=null
+   ?{score:ctx.previousScore,round:1}
+   :getRewriteBaseline(ch?.id,candidate.task||'continue',candidate.ai_run_id);
+  serverInFlight.add(key);
+  try{
+   const resp=await authorJSON('/api/studio/editorial-audit',{
+    method:'POST',
+    headers:{'X-Moyu-Project':requestedProject,'X-Moyu-Branch':state.branch_id||'main'},
+    body:JSON.stringify({
+     text:candidate.text,
+     task:candidate.task||'continue',
+     chapter_id:ch?.id||'',
+     banned_cliches:activeBannedCliches(),
+     previous_score:baseline?.score??null,
+     use_ai_models:true,
+     force_ai_audit:ctx.forceAiAudit!==false
+    })
+   });
+   const srv=resp?.audit;
+   if(!srv||typeof srv.total_score!=='number')return null;
+   const cur=auditCache.get(key);
+   const merged={
+    ...srv,
+    source:'server',
+    rewrite_round:baseline?.round||cur?.rewrite_round||0
+   };
+   auditCache.set(key,merged);
+   candidate._editorialAudit=merged;
+   return merged;
+  }finally{
+   serverInFlight.delete(key);
+  }
+ }
+
  function enrichFromServer(candidate,ctx={},onUpdated=null){
   if(!backendOnline||!candidate||!String(candidate.text||'').trim())return;
   const key=cacheKey(candidate);
@@ -9842,6 +9911,7 @@ const MoyuStudioEditorialAudit=(()=>{
   const baseline=ctx.previousScore!=null
    ?{score:ctx.previousScore,round:1}
    :getRewriteBaseline(ch?.id,candidate.task||'continue',candidate.ai_run_id);
+  let updatedAudit=null;
   authorJSON('/api/studio/editorial-audit',{
    method:'POST',
    headers:{'X-Moyu-Project':requestedProject,'X-Moyu-Branch':state.branch_id||'main'},
@@ -9850,7 +9920,8 @@ const MoyuStudioEditorialAudit=(()=>{
     task:candidate.task||'continue',
     chapter_id:ch?.id||'',
     banned_cliches:activeBannedCliches(),
-    previous_score:baseline?.score??null
+    previous_score:baseline?.score??null,
+    use_ai_models:true
    })
   }).then(resp=>{
    const srv=resp?.audit;
@@ -9865,8 +9936,11 @@ const MoyuStudioEditorialAudit=(()=>{
    };
    auditCache.set(key,merged);
    candidate._editorialAudit=merged;
-   if(typeof onUpdated==='function')onUpdated(merged);
-  }).catch(()=>{}).finally(()=>serverInFlight.delete(key));
+   updatedAudit=merged;
+  }).catch(()=>{}).finally(()=>{
+   serverInFlight.delete(key);
+   if(typeof onUpdated==='function')onUpdated(updatedAudit||auditCache.get(key)||null);
+  });
  }
 
  function renderScorecardHTML(audit,opts={}){
@@ -9902,7 +9976,19 @@ const MoyuStudioEditorialAudit=(()=>{
   const rewriteBtnCls=audit.recommend_rewrite?'primary-btn studio-editorial-rewrite-btn is-urgent':'ghost-btn studio-editorial-rewrite-btn';
   const canLLM=typeof authorAIModelConfigured==='function'?authorAIModelConfigured():false;
   const adoptLabel=opts.selectionOrigin?'✓ 比较并替换选区':'✓ 仍保留并比较采纳';
-  return `<div class="studio-editorial-card ${stateCls}" data-editorial-scorecard data-score="${audit.total_score}" data-grade="${esc(audit.grade)}">
+  const jeModelUsed=String(audit.junior_editor?.model_used||'').trim();
+  const ceModelUsed=String(audit.chief_editor?.model_used||'').trim();
+  const jeBadgeHtml=opts.aiAuditing&&!jeModelUsed
+   ?'<span class="studio-role-model-pill is-auditing">🤖 小编 AI 毒舌真审中…</span>'
+   :jeModelUsed
+    ?`<span class="studio-role-model-pill is-savage-ai" title="已调用独立配置的小编 AI 模型真审">🤖 AI真审 · ${esc(jeModelUsed)}</span>`
+    :`<span>${audit.metrics?.net_chars||0} 字 · ${audit.metrics?.paragraphs||0} 段 · 对话占比 ${Math.round((audit.metrics?.dialogue_ratio||0)*100)}%</span>`;
+  const ceBadgeHtml=opts.aiAuditing&&!ceModelUsed
+   ?'<span class="studio-role-model-pill is-auditing">🤖 主编 AI 拍桌打分中…</span>'
+   :ceModelUsed
+    ?`<span class="studio-role-model-pill is-savage-ai" title="已调用独立配置的主编 AI 模型毒舌打分">🤖 AI真审 · ${esc(ceModelUsed)}</span>`
+    :`<span>${audit.source==='server'?'已联动全书档案':'本机实时评定'}</span>`;
+  return `<div class="studio-editorial-card ${stateCls}" data-editorial-scorecard data-score="${audit.total_score}" data-grade="${esc(audit.grade)}" data-ai-powered="${audit.ai_powered?'1':'0'}">
    <div class="studio-editorial-top">
     <div class="studio-score-badge grade-${esc(audit.grade)}" aria-label="主编综合评分 ${audit.total_score} 分">
      <strong>${audit.total_score}</strong><span>${esc(audit.grade)}级 · 满分100</span>
@@ -9914,17 +10000,17 @@ const MoyuStudioEditorialAudit=(()=>{
     </div>
    </div>
    <div class="studio-editorial-decision-banner ${bannerCls}">
-    <div><strong>${audit.recommend_rewrite?'📣 编辑部征询作者决定：':'✅ 编辑部放行提示：'}</strong>${esc(audit.decision_prompt)}</div>
+    <div><strong>${audit.recommend_rewrite?'📣 毒舌编辑部征询作者决定：':'✅ 编辑部放行提示：'}</strong>${esc(audit.decision_prompt)}</div>
    </div>
    <div class="studio-editorial-roles">
     <div class="studio-role-box">
-     <div class="studio-role-box-head"><span>👩‍💻 小编初审 · 责编校对</span><span>${audit.metrics?.net_chars||0} 字 · ${audit.metrics?.paragraphs||0} 段 · 对话占比 ${Math.round((audit.metrics?.dialogue_ratio||0)*100)}%</span></div>
+     <div class="studio-role-box-head"><span>👩‍💻 毒舌小编初审 · 责编校对</span>${jeBadgeHtml}</div>
      <p class="studio-role-summary">${esc(audit.junior_editor?.summary||'')}</p>
      <div class="studio-je-checks">${jeChecksHtml}</div>
      ${clicheHtml}
     </div>
     <div class="studio-role-box">
-     <div class="studio-role-box-head"><span>👨‍⚖️ 主编终审 · 主流商业小说六维打分（达标线 80 分）</span><span>${audit.source==='server'?'已联动全书档案':'本机实时评定'}</span></div>
+     <div class="studio-role-box-head"><span>👨‍⚖️ 毒舌主编终审 · 商业小说六维打分（及格线 80 分）</span>${ceBadgeHtml}</div>
      <div class="studio-editorial-dims">${dimsHtml}</div>
     </div>
    </div>
@@ -9936,7 +10022,7 @@ const MoyuStudioEditorialAudit=(()=>{
    <div class="studio-editorial-actions">
     <button type="button" class="${rewriteBtnCls}" data-editorial-rewrite>${rewriteBtnLabel}</button>
     ${opts.canAdopt?`<button type="button" class="${audit.recommend_rewrite?'ghost-btn':'primary-btn'}" data-editorial-adopt>${adoptLabel}</button>`:''}
-    ${canLLM?`<button type="button" class="ghost-btn" data-editorial-llm-review title="调用已连接的大模型主编对当前稿件做一次深度文学复审，把意见加入上方清单">🧠 召唤大模型主编深审</button>`:''}
+    ${canLLM?`<button type="button" class="ghost-btn" data-editorial-llm-review title="立即调用「模型与风格」中配置的小编 + 主编 AI 模型做一次毒舌真审并刷新评分单">🧠 重新召唤小编+主编 AI 真审</button>`:''}
    </div>
   </div>`;
  }
@@ -9968,7 +10054,7 @@ const MoyuStudioEditorialAudit=(()=>{
    if(typeof onDeepLLM==='function'){
     btn.disabled=true;
     const oldTxt=btn.textContent;
-    btn.textContent='🧠 大模型主编审稿中…';
+    btn.textContent='🤖 小编+主编 AI 毒舌真审中…';
     try{await onDeepLLM({audit,context})}
     finally{if(btn.isConnected){btn.disabled=false;btn.textContent=oldTxt}}
    }
@@ -10005,7 +10091,7 @@ const MoyuStudioEditorialAudit=(()=>{
  }
 
  return {
-  evaluateLocal,evaluateForCandidate,enrichFromServer,compileRewriteNotes,
+  evaluateLocal,evaluateForCandidate,enrichFromServer,refreshFromServer,isServerAuditing,compileRewriteNotes,
   rememberRewriteBaseline,getRewriteBaseline,renderScorecardHTML,bindScorecardEvents,
   appendDeepLLMCritiques
  };
@@ -10203,34 +10289,24 @@ async function authorExecuteEditorialRewrite(candidate,{notes,audit}){
 
 async function authorRunDeepLLMChiefReview(candidate){
  if(!candidate||!String(candidate.text||'').trim())return;
- if(!backendOnline||!authorAIModelConfigured())return toast('请先在「模型与风格」连接大模型，再召唤大模型主编深度复审');
+ if(!backendOnline||!authorAIModelConfigured())return toast('请先在「模型与风格」连接大模型，再召唤小编与主编 AI 真审');
  const ch=chapter(candidate.source?.chapter_id)||chapter();
- if(!ch)return;
- const prevDraft=aiDraft;
  try{
-  const excerpt=String(candidate.text).slice(0,3200);
-  const instruction=`你现在担任主流商业小说【毒舌主编】。请仅针对以下刚生成的候选稿件做深度文学与商业追读力复审，严格返回 JSON（findings 数组，每条含 title、description、suggestion），直指 3–5 条最致命的节奏、冲突、人物动机或 AI 腔问题并给出具体改法：\n\n<candidate>\n${excerpt}\n</candidate>`;
-  const res=await authorMultiAgentEnqueueAndWait('check',ch,instruction,{responseFormat:'json',alive:()=>view==='editor'});
-  if(prevDraft&&aiDraft?.ai_run_id!==prevDraft.ai_run_id){
-   aiDraft=prevDraft;aiRunId=prevDraft.ai_run_id;
-  }
-  const result=res?.job?.result||{};
-  const payload=result.structured||result.payload||result;
-  const rows=Array.isArray(payload?.findings)?payload.findings:Array.isArray(payload?.issues)?payload.issues:[];
-  const critiques=rows.filter(r=>r&&typeof r==='object');
-  if(!critiques.length){
-   const fallbackText=String(result.text||'').trim();
-   if(fallbackText){
-    critiques.push({title:'大模型主编综合深审意见',description:fallbackText.slice(0,160),suggestion:fallbackText.slice(0,180)});
-   }
-  }
-  if(!critiques.length)return toast('大模型主编暂未指出额外硬伤，本稿质量稳健');
-  MoyuStudioEditorialAudit.appendDeepLLMCritiques(candidate,critiques);
+  const updated=await MoyuStudioEditorialAudit.refreshFromServer(candidate,{chapter:ch,forceAiAudit:true});
   authorSyncLiveTheaterAndAudit(candidate);
-  toast(`大模型主编已补充 ${critiques.length} 条深度审稿意见，已置顶加入整改清单！`);
+  if(updated?.ai_powered){
+   const jeM=updated.junior_editor?.model_used||'';
+   const ceM=updated.chief_editor?.model_used||'';
+   const modelTag=[jeM,ceM].filter((v,i,a)=>v&&a.indexOf(v)===i).join(' + ');
+   toast(`毒舌小编+主编 AI 真审完成（${modelTag||'已配置模型'}）：综合 ${updated.total_score} 分（${updated.grade}级）！`);
+  }else if(updated){
+   toast(updated.ai_fallback_note?`已刷新评分（${updated.total_score} 分；模型真审提示：${updated.ai_fallback_note}）`:`已刷新编辑部双审评分：${updated.total_score} 分（${updated.grade}级）`);
+  }else{
+   toast('本次双审刷新未返回结果，请稍后重试');
+  }
  }catch(error){
-  if(prevDraft&&aiDraft?.ai_run_id!==prevDraft.ai_run_id){aiDraft=prevDraft;aiRunId=prevDraft.ai_run_id}
-  toast(`大模型主编深度复审失败：${error.message}`);
+  authorSyncLiveTheaterAndAudit(candidate);
+  toast(`小编+主编 AI 真审失败：${error.message}`);
  }
 }
 
@@ -10300,12 +10376,15 @@ function authorSyncLiveTheaterAndAudit(candidate){
    authorSyncLiveTheaterAndAudit(candidate);
   }
  });
+ const aiAuditingNow=MoyuStudioEditorialAudit.isServerAuditing(candidate);
+ if(typeof authorSyncRightPaneAuditBadge==='function')authorSyncRightPaneAuditBadge(audit);
 
  const canAdoptNow=Boolean(candidate.complete&&!decided&&!candidate.truncated&&!candidate.restored_read_only&&!candidate.materials_read_only);
  const cardHtml=MoyuStudioEditorialAudit.renderScorecardHTML(audit,{
   context:'editor',
   canAdopt:canAdoptNow,
-  selectionOrigin:Boolean(candidate._selectionOrigin)
+  selectionOrigin:Boolean(candidate._selectionOrigin),
+  aiAuditing:aiAuditingNow
  });
 
  const wireCard=container=>{
@@ -10342,9 +10421,10 @@ function authorSyncLiveTheaterAndAudit(candidate){
    theater.innerHTML=`<div class="studio-theater-head">
     <div class="studio-theater-title">
      <span class="studio-theater-live-dot" aria-hidden="true"></span>
-     <strong>📋 ${esc(taskTitle)}已完稿 · 小编+主编联合审核：${audit.total_score} 分（${esc(audit.grade)}级）</strong>
+     <strong>📋 ${esc(taskTitle)}已完稿 · 毒舌小编+主编双审：${audit.total_score} 分（${esc(audit.grade)}级）</strong>
      <span class="studio-theater-meta-pill">${esc(candidate.model||aiStatus?.model||'创作助手')}</span>
      <span class="studio-theater-meta-pill">${(audit.metrics?.net_chars||0).toLocaleString()} 字</span>
+     ${aiAuditingNow?'<span class="studio-role-model-pill is-auditing">🤖 小编/主编 AI 正在毒舌真审…</span>':audit.ai_powered?'<span class="studio-role-model-pill is-savage-ai">🤖 AI 双审已出分</span>':''}
     </div>
     <div class="studio-theater-head-actions">
      <button type="button" class="ghost-btn" data-theater-open-rail>查看完整候选正文</button>
@@ -10367,6 +10447,449 @@ function authorSyncLiveTheaterAndAudit(candidate){
     if(btn)btn.textContent=authorTheaterCollapsed?'展开审稿单':'收起审稿单';
    });
    wireCard(theater);
+  }
+ }
+}
+
+/* ========== Studio 极简顶栏菜单 + 可拖拽三栏工作台 + 统一右侧栏 + 五角色 AI 分工 ========== */
+const AUTHOR_PANE_WIDTHS_KEY='moyu.studio.paneWidths';
+const AUTHOR_RIGHT_COLLAPSED_KEY='moyu.workbench.rightCollapsed';
+const AUTHOR_DEFAULT_PANE_WIDTHS={left:228,right:360};
+let authorRightPaneMode='chat';
+let authorPaneResizeGlobalsBound=false;
+let authorTopbarChromeBound=false;
+let authorStudioRoleRouting=null;
+let authorRoleRoutingSeq=0;
+
+function authorReadRightCollapsed(){
+ try{return localStorage.getItem(AUTHOR_RIGHT_COLLAPSED_KEY)==='1'}catch{return false}
+}
+function authorSetRightCollapsed(collapsed){
+ const flag=!!collapsed;
+ try{localStorage.setItem(AUTHOR_RIGHT_COLLAPSED_KEY,flag?'1':'0')}catch{}
+ const active=view==='editor'&&flag;
+ document.body.classList.toggle('studio-right-collapsed',active);
+ const btn=document.querySelector('[data-workbench-right-toggle]');
+ if(btn){
+  btn.setAttribute('aria-pressed',String(active));
+  btn.textContent=active?'展开右侧栏':'收起右侧栏';
+ }
+}
+function authorReadPaneWidths(){
+ try{
+  const parsed=JSON.parse(localStorage.getItem(AUTHOR_PANE_WIDTHS_KEY)||'null');
+  const left=Number(parsed?.left);
+  const right=Number(parsed?.right);
+  return {
+   left:Number.isFinite(left)&&left>0?left:AUTHOR_DEFAULT_PANE_WIDTHS.left,
+   right:Number.isFinite(right)&&right>0?right:AUTHOR_DEFAULT_PANE_WIDTHS.right
+  };
+ }catch{
+  return {...AUTHOR_DEFAULT_PANE_WIDTHS};
+ }
+}
+function authorClampPaneWidths(left,right){
+ const vw=Math.max(1000,window.innerWidth||1280);
+ const minLeft=150,maxLeft=Math.min(460,Math.floor(vw*0.38));
+ const minRight=260,maxRight=Math.min(660,Math.floor(vw*0.48));
+ const minCenter=340;
+ let l=Math.round(Math.max(minLeft,Math.min(maxLeft,Number(left)||AUTHOR_DEFAULT_PANE_WIDTHS.left)));
+ let r=Math.round(Math.max(minRight,Math.min(maxRight,Number(right)||AUTHOR_DEFAULT_PANE_WIDTHS.right)));
+ const leftVisible=view==='editor'&&!authorReadLibraryCollapsed()&&!authorFocusModeActive&&!authorZenModeActive;
+ const rightVisible=view==='editor'&&!authorReadRightCollapsed()&&!authorFocusModeActive&&!authorZenModeActive;
+ const used=(leftVisible?l:0)+(rightVisible?r:0);
+ if(vw-used<minCenter){
+  let excess=minCenter-(vw-used);
+  if(rightVisible){
+   const shrinkR=Math.min(excess,Math.max(0,r-minRight));
+   r-=shrinkR;excess-=shrinkR;
+  }
+  if(excess>0&&leftVisible){
+   const shrinkL=Math.min(excess,Math.max(0,l-minLeft));
+   l-=shrinkL;
+  }
+ }
+ return {left:l,right:r};
+}
+function authorApplyPaneWidths(widths,persist=false){
+ const clamped=authorClampPaneWidths(widths.left,widths.right);
+ const root=document.documentElement;
+ root.style.setProperty('--studio-left-pane-width',`${clamped.left}px`);
+ root.style.setProperty('--studio-right-pane-width',`${clamped.right}px`);
+ const topbar=document.querySelector('.topbar');
+ if(topbar&&topbar.offsetHeight>=48&&topbar.offsetHeight<=120){
+  root.style.setProperty('--studio-topbar-height',`${topbar.offsetHeight}px`);
+ }
+ if(persist){
+  try{localStorage.setItem(AUTHOR_PANE_WIDTHS_KEY,JSON.stringify(clamped))}catch{}
+ }
+ return clamped;
+}
+function authorSyncPaneWidthsToViewport(){
+ authorApplyPaneWidths(authorReadPaneWidths(),false);
+}
+function authorSetRightPaneMode(mode,{uncollapse=true}={}){
+ authorRightPaneMode=mode==='results'?'results':'chat';
+ if(uncollapse)authorSetRightCollapsed(false);
+ const isResults=view==='editor'&&authorRightPaneMode==='results';
+ authorWorkbenchResultsOpen=isResults;
+ const panel=document.querySelector('#workbenchResults');
+ if(panel)panel.hidden=!isResults;
+ document.body.classList.toggle('studio-right-results',isResults);
+ document.querySelectorAll('[data-right-pane-tab]').forEach(btn=>{
+  btn.setAttribute('aria-selected',String(btn.dataset.rightPaneTab===authorRightPaneMode));
+ });
+}
+function authorSyncRightPaneAuditBadge(audit){
+ document.querySelectorAll('[data-right-pane-tab="results"]').forEach(btn=>{
+  const old=btn.querySelector('.studio-right-badge');
+  if(old)old.remove();
+  if(audit&&typeof audit.total_score==='number'){
+   const badge=document.createElement('span');
+   badge.className='studio-right-badge';
+   badge.textContent=`${audit.total_score}分`;
+   btn.append(badge);
+  }
+ });
+}
+function authorEnsureRightPaneChrome(){
+ const chatHost=document.querySelector('#agentChat');
+ if(chatHost){
+  if(!chatHost.querySelector('[data-pane-resizer="right"]')){
+   const handle=document.createElement('div');
+   handle.className='studio-pane-resizer is-right';
+   handle.dataset.paneResizer='right';
+   handle.setAttribute('role','separator');
+   handle.setAttribute('aria-orientation','vertical');
+   handle.setAttribute('tabindex','0');
+   handle.title='左右拖动调整右侧栏宽度（双击恢复默认）';
+   handle.setAttribute('aria-label','调整右侧栏宽度');
+   chatHost.prepend(handle);
+  }
+  if(!chatHost.querySelector('[data-right-mode-bar]')){
+   const bar=document.createElement('div');
+   bar.className='studio-right-mode-bar';
+   bar.dataset.rightModeBar='';
+   bar.innerHTML=`<div class="studio-right-mode-tabs" role="tablist" aria-label="右侧栏视图">
+    <button type="button" role="tab" class="studio-right-mode-tab" data-right-pane-tab="chat" aria-selected="true">💡 灵感助手</button>
+    <button type="button" role="tab" class="studio-right-mode-tab" data-right-pane-tab="results" aria-selected="false">📋 候选与双审</button>
+   </div>
+   <button type="button" class="studio-right-collapse-btn" data-right-pane-collapse title="收起右侧栏，扩大正文区" aria-label="收起右侧栏">⇥</button>`;
+   const resizer=chatHost.querySelector('[data-pane-resizer="right"]');
+   if(resizer)resizer.after(bar);
+   else chatHost.prepend(bar);
+  }
+ }
+ document.querySelectorAll('[data-right-pane-tab]').forEach(btn=>{
+  btn.onclick=()=>{
+   if(btn.dataset.rightPaneTab==='results'){
+    authorRevealWorkbenchSection(authorWorkbenchResultsSection||'workbenchCandidateSection');
+   }else{
+    authorSetRightPaneMode('chat',{uncollapse:true});
+   }
+  };
+ });
+ document.querySelectorAll('[data-right-pane-collapse]').forEach(btn=>{
+  btn.onclick=()=>{
+   authorSetRightCollapsed(true);
+   authorSyncPaneWidthsToViewport();
+  };
+ });
+ authorSetRightPaneMode(authorWorkbenchResultsOpen?'results':'chat',{uncollapse:false});
+ authorSetRightCollapsed(authorReadRightCollapsed());
+ if(aiDraft?._editorialAudit)authorSyncRightPaneAuditBadge(aiDraft._editorialAudit);
+}
+function authorBindPaneResizers(){
+ document.querySelectorAll('[data-pane-resizer]').forEach(handle=>{
+  if(handle.dataset.resizerBound==='1')return;
+  handle.dataset.resizerBound='1';
+  const side=handle.dataset.paneResizer;
+  handle.addEventListener('dblclick',()=>{
+   const cur=authorReadPaneWidths();
+   const next=side==='left'?{...cur,left:AUTHOR_DEFAULT_PANE_WIDTHS.left}:{...cur,right:AUTHOR_DEFAULT_PANE_WIDTHS.right};
+   authorApplyPaneWidths(next,true);
+   toast(side==='left'?'左侧目录栏已恢复默认宽度':'右侧助手栏已恢复默认宽度');
+  });
+  handle.addEventListener('keydown',event=>{
+   if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight')return;
+   event.preventDefault();
+   const cur=authorReadPaneWidths();
+   const step=event.shiftKey?36:16;
+   const delta=event.key==='ArrowRight'?step:-step;
+   const next=side==='left'?{...cur,left:cur.left+delta}:{...cur,right:cur.right-delta};
+   authorApplyPaneWidths(next,true);
+  });
+  handle.addEventListener('pointerdown',event=>{
+   if(event.button!==0&&event.pointerType==='mouse')return;
+   event.preventDefault();
+   const startX=event.clientX;
+   const startWidths=authorReadPaneWidths();
+   let latest=startWidths;
+   handle.classList.add('is-dragging');
+   document.body.classList.add('is-resizing-panes');
+   try{handle.setPointerCapture(event.pointerId)}catch{}
+   const onMove=ev=>{
+    const dx=ev.clientX-startX;
+    const target=side==='left'
+     ?{left:startWidths.left+dx,right:startWidths.right}
+     :{left:startWidths.left,right:startWidths.right-dx};
+    latest=authorApplyPaneWidths(target,false);
+   };
+   const onEnd=ev=>{
+    handle.classList.remove('is-dragging');
+    document.body.classList.remove('is-resizing-panes');
+    try{handle.releasePointerCapture(ev.pointerId)}catch{}
+    window.removeEventListener('pointermove',onMove);
+    window.removeEventListener('pointerup',onEnd);
+    window.removeEventListener('pointercancel',onEnd);
+    authorApplyPaneWidths(latest,true);
+   };
+   window.addEventListener('pointermove',onMove);
+   window.addEventListener('pointerup',onEnd);
+   window.addEventListener('pointercancel',onEnd);
+  });
+ });
+ if(!authorPaneResizeGlobalsBound){
+  authorPaneResizeGlobalsBound=true;
+  window.addEventListener('resize',()=>{
+   if(view==='editor')authorSyncPaneWidthsToViewport();
+  });
+ }
+}
+function authorWrapAgentChatSwitch(){
+ const chat=globalThis.MoyuAgentChat;
+ if(!chat||chat.__studioPaneWrapped)return;
+ chat.__studioPaneWrapped=true;
+ if(typeof chat.fillDraft==='function'){
+  const origFill=chat.fillDraft;
+  chat.fillDraft=function(...args){
+   if(view==='editor')authorSetRightPaneMode('chat',{uncollapse:true});
+   return origFill.apply(this,args);
+  };
+ }
+ if(typeof chat.quoteSelection==='function'){
+  const origQuote=chat.quoteSelection;
+  chat.quoteSelection=function(...args){
+   if(view==='editor')authorSetRightPaneMode('chat',{uncollapse:true});
+   return origQuote.apply(this,args);
+  };
+ }
+}
+
+function authorCloseTopbarMenus(){
+ [['#topModulesBtn','#topModulesMenu'],['#topExportMenuBtn','#topExportMenu']].forEach(([btnSel,menuSel])=>{
+  const btn=document.querySelector(btnSel),menu=document.querySelector(menuSel);
+  if(menu)menu.hidden=true;
+  if(btn)btn.setAttribute('aria-expanded','false');
+ });
+}
+function authorSyncTopbarState(){
+ const pill=document.querySelector('#topBookTitlePill');
+ if(pill){
+  const title=String(state?.project?.title||'未命名长篇').trim()||'未命名长篇';
+  pill.textContent=`《${title}》`;
+  pill.title=`当前作品：${title}`;
+ }
+ const writeBtn=document.querySelector('#topWriteBtn');
+ if(writeBtn)writeBtn.classList.toggle('is-active',view==='editor');
+ const modelBtn=document.querySelector('#topModelBtn');
+ if(modelBtn)modelBtn.classList.toggle('is-active',view==='settings'&&!authorIsHubConnectionsMode());
+ const moduleViews=new Set(['world','memory','blueprint','plot','story','search','assistant','consistency','prompts','inbox','tasks','backups','references','dashboard']);
+ const modBtn=document.querySelector('#topModulesBtn');
+ if(modBtn)modBtn.classList.toggle('is-active',moduleViews.has(view));
+ document.querySelectorAll('#topModulesMenu [data-top-view]').forEach(item=>{
+  item.classList.toggle('is-active',item.dataset.topView===view);
+ });
+}
+function authorInitTopbarChrome(){
+ if(authorTopbarChromeBound)return;
+ authorTopbarChromeBound=true;
+ document.querySelector('#topBackHubBtn')?.addEventListener('click',async()=>{
+  authorCloseTopbarMenus();
+  if(authorBlueprintDirty&&!await authorSaveBlueprint())return;
+  authorExitToProjectHub();
+ });
+ document.querySelector('#topWriteBtn')?.addEventListener('click',async()=>{
+  authorCloseTopbarMenus();
+  if(authorBlueprintDirty&&!await authorSaveBlueprint())return;
+  view='editor';render();
+ });
+ document.querySelector('#topModelBtn')?.addEventListener('click',async()=>{
+  authorCloseTopbarMenus();
+  if(authorBlueprintDirty&&!await authorSaveBlueprint())return;
+  view='settings';render();
+ });
+ const wireDropdown=(btnId,menuId)=>{
+  const btn=document.querySelector(btnId),menu=document.querySelector(menuId);
+  if(!btn||!menu)return;
+  btn.addEventListener('click',event=>{
+   event.stopPropagation();
+   const willOpen=menu.hidden;
+   authorCloseTopbarMenus();
+   menu.hidden=!willOpen;
+   btn.setAttribute('aria-expanded',String(willOpen));
+  });
+ };
+ wireDropdown('#topModulesBtn','#topModulesMenu');
+ wireDropdown('#topExportMenuBtn','#topExportMenu');
+ document.querySelectorAll('#topModulesMenu [data-top-view]').forEach(btn=>{
+  btn.addEventListener('click',async()=>{
+   authorCloseTopbarMenus();
+   if(authorBlueprintDirty&&!await authorSaveBlueprint())return;
+   view=btn.dataset.topView;render();
+  });
+ });
+ document.querySelector('#topModulesMenu [data-top-project-profile]')?.addEventListener('click',()=>{
+  authorCloseTopbarMenus();
+  authorOpenProjectProfileModal(requestedProject);
+ });
+ document.querySelector('#topExportMenu')?.addEventListener('click',event=>{
+  if(event.target.closest('button'))setTimeout(authorCloseTopbarMenus,0);
+ });
+ document.addEventListener('pointerdown',event=>{
+  if(!event.target.closest('.studio-top-dropdown'))authorCloseTopbarMenus();
+ });
+ document.addEventListener('keydown',event=>{
+  if(event.key==='Escape')authorCloseTopbarMenus();
+ });
+}
+
+async function authorMountRoleRoutingCard(host){
+ if(!host||authorIsHubConnectionsMode()||location.protocol==='file:')return;
+ const seq=++authorRoleRoutingSeq;
+ const owner=requestedProject,branch=state.branch_id||'main';
+ const alive=()=>seq===authorRoleRoutingSeq&&host.isConnected&&view==='settings'&&!authorIsHubConnectionsMode()&&requestedProject===owner;
+ host.innerHTML='<section class="studio-role-routing-card"><p class="studio-role-routing-status" role="status">正在读取编辑部与灵感助手 AI 模型分工…</p></section>';
+ try{
+  const headers={'X-Moyu-Project':owner,'X-Moyu-Branch':branch};
+  const [rrData,agentData]=await Promise.all([
+   authorJSON('/api/studio/role-routing',{headers}),
+   authorJSON('/api/agent-chat/settings',{headers}).catch(()=>null)
+  ]);
+  if(!alive())return;
+  const routing=rrData?.role_routing||{};
+  authorStudioRoleRouting=routing;
+  const conns=(Array.isArray(rrData?.connections)?rrData.connections:[]).filter(c=>c&&c.verified===true);
+  const defaultModel=String(rrData?.default_model||authorSettings?.model||'未设置默认模型');
+  const agentSettings=agentData?.settings||agentData||{};
+  const agentMode=agentSettings.mode||'inherit';
+  const agentSelectedVal=agentMode==='library'
+   ?String(agentSettings.connection_id||'')
+   :agentMode==='independent'?'__independent__':'';
+
+  const makeOptions=(selectedVal,{allowIndependent=false}={})=>{
+   const opts=[`<option value="">沿用默认写作模型（${esc(defaultModel)}）</option>`];
+   if(allowIndependent&&selectedVal==='__independent__'){
+    opts.push(`<option value="__independent__" selected>独立自定义连接（${esc(agentSettings.model||'见下方灵感助手详细设置')}）</option>`);
+   }
+   for(const c of conns){
+    const label=c.name&&c.name!==c.model?`${c.name} · ${c.model}`:c.model;
+    opts.push(`<option value="${esc(c.id)}" ${selectedVal===c.id?'selected':''}>${esc(label)}</option>`);
+   }
+   return opts.join('');
+  };
+
+  const roles=[
+   {key:'writer_connection_id',id:'studioRoleWriter',title:'✍️ 主笔作家（正文续写与重修）',desc:'负责章节续写、润色、划词改写与按审核意见返工重写，建议选文笔最强的大模型。',val:routing.writer_connection_id||'',savage:false},
+   {key:'editor_connection_id',id:'studioRoleEditor',title:'📋 策划编辑（大纲与场景规划）',desc:'负责分卷规划、场景节拍、开书脑洞与剧情走向拆解，适合逻辑严密的模型。',val:routing.editor_connection_id||'',savage:false},
+   {key:'junior_editor_connection_id',id:'studioRoleJunior',title:'👩‍💻 毒舌小编（初审纠错 · 去AI味）',desc:'每次生成后自动逐句揪出 AI 套话、人称串台、灌水与设定打架（推荐快速便宜模型）。',val:routing.junior_editor_connection_id||'',savage:true},
+   {key:'chief_editor_connection_id',id:'studioRoleChief',title:'👨‍⚖️ 毒舌主编（终审打分 · 拍桌退稿）',desc:'按商业连载标尺六维毒舌打分，写得平庸直接骂醒并下发红笔退修指令（推荐高智商模型）。',val:routing.chief_editor_connection_id||'',savage:true},
+   {key:'inspiration_assistant',id:'studioRoleInspiration',title:'💡 灵感助手（右侧实时对话）',desc:'创作台右侧随时陪你聊脑洞、磨人物、改伏笔的创作搭档，可自由指定独立模型。',val:agentSelectedVal,savage:false,allowIndependent:true}
+  ];
+
+  const aiAuditOn=routing.ai_audit_enabled!==false;
+  const harshness=routing.harshness==='strict'?'strict':'savage';
+  host.innerHTML=`<section class="studio-role-routing-card" id="studioRoleRoutingCard" aria-labelledby="studioRoleRoutingTitle">
+   <div class="studio-role-routing-head">
+    <div>
+     <h3 id="studioRoleRoutingTitle">🎭 编辑部与灵感助手 · AI 模型分工配置</h3>
+     <p>支持为「主笔、策划编辑、毒舌小编、毒舌主编、灵感助手」分别指定不同大模型（例如好文笔模型写正文、快模型当小编挑刺、强推理模型当主编打分）。</p>
+    </div>
+    <span class="studio-role-routing-badge">已验证可用模型：${conns.length} 个</span>
+   </div>
+   ${conns.length?'':'<p class="studio-role-routing-status">提示：下方「模型配置」中尚未登记已验证的模型连接，先新增并测试至少 1 个模型后即可在此自由分配各角色。</p>'}
+   <div class="studio-role-routing-grid">
+    ${roles.map(r=>`<div class="studio-role-slot ${r.savage?'is-savage':''}">
+     <div class="studio-role-slot-top"><strong>${r.title}</strong><span class="studio-role-slot-tag ${r.val?'is-dedicated':''}">${r.val?'专用模型':'跟随默认'}</span></div>
+     <p>${r.desc}</p>
+     <select id="${r.id}" data-role-routing-select="${r.key}" aria-label="${esc(r.title)}">${makeOptions(r.val,{allowIndependent:!!r.allowIndependent})}</select>
+    </div>`).join('')}
+   </div>
+   <div class="studio-role-routing-controls">
+    <div class="studio-role-routing-options">
+     <label><input type="checkbox" id="studioRoleAiAuditToggle" ${aiAuditOn?'checked':''}><span>每次 AI 生成完稿后自动调用【小编 + 主编】AI 模型真审打分</span></label>
+     <label><span>审稿辛辣度</span><select id="studioRoleHarshness" aria-label="小编与主编审稿辛辣度">
+      <option value="savage" ${harshness==='savage'?'selected':''}>🌶️ 毒舌严苛（写不好直接骂醒）</option>
+      <option value="strict" ${harshness==='strict'?'selected':''}>⚖️ 严肃专业（客观直率不和稀泥）</option>
+     </select></label>
+    </div>
+    <div class="studio-role-routing-actions">
+     <p id="studioRoleRoutingStatus" class="studio-role-routing-status" role="status"></p>
+     <button type="button" class="primary-btn" id="studioRoleRoutingSave">💾 保存团队 AI 分工</button>
+    </div>
+   </div>
+  </section>`;
+
+  host.querySelectorAll('[data-role-routing-select]').forEach(sel=>{
+   sel.addEventListener('change',()=>{
+    const tag=sel.closest('.studio-role-slot')?.querySelector('.studio-role-slot-tag');
+    if(tag){
+     const dedicated=Boolean(sel.value);
+     tag.classList.toggle('is-dedicated',dedicated);
+     tag.textContent=dedicated?'专用模型':'跟随默认';
+    }
+   });
+  });
+
+  const saveBtn=host.querySelector('#studioRoleRoutingSave');
+  const statusEl=host.querySelector('#studioRoleRoutingStatus');
+  saveBtn?.addEventListener('click',async()=>{
+   if(!alive())return;
+   saveBtn.disabled=true;
+   if(statusEl){statusEl.className='studio-role-routing-status';statusEl.textContent='正在保存团队 AI 分工…'}
+   try{
+    const payload={
+     writer_connection_id:host.querySelector('#studioRoleWriter')?.value||'',
+     editor_connection_id:host.querySelector('#studioRoleEditor')?.value||'',
+     junior_editor_connection_id:host.querySelector('#studioRoleJunior')?.value||'',
+     chief_editor_connection_id:host.querySelector('#studioRoleChief')?.value||'',
+     ai_audit_enabled:Boolean(host.querySelector('#studioRoleAiAuditToggle')?.checked),
+     harshness:host.querySelector('#studioRoleHarshness')?.value==='strict'?'strict':'savage'
+    };
+    const saved=await authorJSON('/api/studio/role-routing',{
+     method:'POST',headers,body:JSON.stringify(payload)
+    });
+    if(!alive())return;
+    authorStudioRoleRouting=saved.role_routing||payload;
+    const inspVal=host.querySelector('#studioRoleInspiration')?.value??'';
+    if(inspVal!=='__independent__'&&inspVal!==agentSelectedVal){
+     const agentBody=inspVal?{mode:'library',connection_id:inspVal}:{mode:'inherit'};
+     await authorJSON('/api/agent-chat/settings',{
+      method:'POST',headers,body:JSON.stringify(agentBody)
+     });
+     window.dispatchEvent(new CustomEvent('moyu:agent-settings-changed'));
+     globalThis.MoyuAgentSettings?.refresh?.(document.querySelector('#agentSettingsHost'));
+    }
+    if(authorSettings&&saved.task_connections){
+     authorSettings.task_connections=saved.task_connections;
+    }
+    if(statusEl){
+     statusEl.className='studio-role-routing-status is-ok';
+     statusEl.textContent='已保存！主笔、编辑、毒舌小编/主编与灵感助手的模型分工已生效。';
+    }
+    toast('已保存五角色 AI 模型分工');
+   }catch(error){
+    if(alive()&&statusEl){
+     statusEl.className='studio-role-routing-status is-err';
+     statusEl.textContent=error.message||'保存失败，请检查模型连接状态';
+    }
+   }finally{
+    if(saveBtn.isConnected)saveBtn.disabled=false;
+   }
+  });
+ }catch(error){
+  if(alive()){
+   host.innerHTML=`<section class="studio-role-routing-card"><p class="studio-role-routing-status is-err" role="alert">团队模型分工暂未读取：${esc(error.message||'连接异常')}</p></section>`;
   }
  }
 }
@@ -10419,11 +10942,24 @@ render=function(){
  if(view==='search')authorEnhanceSearchView();
  if(view==='tasks')authorMountQuotaCard(document.querySelector('#studioTasksQuotaHost'),{withThinkingPreset:false});
  if(view==='story'){authorEnhanceStoryAnalytics();authorEnhanceStoryGraph()}
- if(view==='editor'){authorRestoreChapterNavigation(libraryScroll);authorRestoreEditorPosition()}
+ if(view==='editor'){
+  authorRestoreChapterNavigation(libraryScroll);authorRestoreEditorPosition();
+  authorEnsureRightPaneChrome();authorBindPaneResizers();authorSyncPaneWidthsToViewport();
+ }else{
+  document.body.classList.remove('studio-right-results','studio-right-collapsed');
+ }
+ authorSyncTopbarState();
+ authorWrapAgentChatSwitch();
  if(view==='editor')authorLoadEditorBlueprint();
  if(['library','blueprint','settings','backups','references'].includes(view))authorLoadPage();
  globalThis.MoyuAgentChat?.sync();
 };
+authorInitTopbarChrome();
+window.addEventListener('moyu:main-settings-changed',()=>{
+ if(view==='settings'&&!authorIsHubConnectionsMode()){
+  authorMountRoleRoutingCard(document.querySelector('#studioRoleRoutingHost'));
+ }
+});
 document.querySelector('#editProjectBtn').onclick=()=>authorOpenProjectProfileModal(requestedProject);
 document.querySelector('#hubImportBookBtn')?.addEventListener('click',()=>{
  actions.importBook?.();

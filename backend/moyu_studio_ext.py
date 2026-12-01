@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
+import os
 import re
 import sqlite3
 import zipfile
@@ -229,35 +231,35 @@ def evaluate_editorial_audit(
             "key": "deslop",
             "label": "去AI味与套话扫描",
             "status": "fail" if total_cliche_count >= 3 else "warn",
-            "summary": f"命中 {total_cliche_count} 处网文 AI 高频套话（{phrases_str}）",
+            "summary": f"吐了！全篇撞上 {total_cliche_count} 处 AI 祖传套话（{phrases_str}），一眼塑料行活！",
         })
         junior_issues.append({
             "id": "je-cliche-slop",
             "role": "小编",
             "category": "去AI味",
             "severity": "high" if total_cliche_count >= 3 else "medium",
-            "title": f"清除 {total_cliche_count} 处 AI 套话与油腻惯用语",
-            "detail": f"检测到 {phrases_str} 等陈词滥调，商业读者极易识别为 AI 腔。",
+            "title": f"删干净！满屏 {total_cliche_count} 处 AI 塑料套话",
+            "detail": f"竟然连着堆出 {phrases_str} 这些网文烂梗！老书虫看一眼就知道是机器吐出来的行活，当场劝退。",
             "quote": cliche_hits[0]["quote"] if cliche_hits else "",
-            "rewrite_directive": f"严禁使用 {phrases_str} 等 AI 套话；改用具体肢体微动作、环境声响或潜台词台词重写这些句子。",
+            "rewrite_directive": f"严禁出现 {phrases_str} 等任何 AI 祖传套话！全部删掉，改用冷硬具体的肢体微动作、环境声响或带刺的台词重写。",
         })
     elif total_cliche_count == 1 or abstract_emotion_hits:
-        phrases_str = "、".join(f"「{h['phrase']}」" for h in cliche_hits[:2]) or "抽象情绪直白贴标签"
+        phrases_str = "、".join(f"「{h['phrase']}」" for h in cliche_hits[:2]) or "直接报菜名式写心情"
         junior_checks.append({
             "key": "deslop",
             "label": "去AI味与套话扫描",
             "status": "warn",
-            "summary": f"发现少量套话/直白情绪（{phrases_str}），建议顺手打磨",
+            "summary": f"抓到 AI 味残渣（{phrases_str}），别拿模板词敷衍读者！",
         })
         junior_issues.append({
             "id": "je-cliche-minor",
             "role": "小编",
             "category": "去AI味",
             "severity": "low",
-            "title": f"打磨残留套话（{phrases_str}）",
-            "detail": "个别句子偏概括或套路，换成具体感官动作会更像真人老作者。",
+            "title": f"抠掉残留的 AI 腔（{phrases_str}）",
+            "detail": "这种偷懒的模板词一出来质感立刻掉价，赶紧换掉。",
             "quote": cliche_hits[0]["quote"] if cliche_hits else "",
-            "rewrite_directive": f"替换掉 {phrases_str}，用“展示而非告知”的动作细节表达人物状态。",
+            "rewrite_directive": f"抠掉 {phrases_str}，用“演出来而非说出来”的具体动作和生理细节表达情绪。",
         })
     else:
         junior_checks.append({
@@ -288,34 +290,34 @@ def evaluate_editorial_audit(
             "key": "pov",
             "label": "叙事人称与视角核查",
             "status": "fail",
-            "summary": f"设定为「{pov_spec}」，但叙述段完全未出现“我”（疑似写串成第三人称）",
+            "summary": f"离谱！明明定的是「{pov_spec}」，叙述段居然连个“我”都没写，直接串成第三人称！",
         })
         junior_issues.append({
             "id": "je-pov-first-leak",
             "role": "小编",
             "category": "视角越界",
             "severity": "high",
-            "title": f"人称写串：本书设定为「{pov_spec}」，正文未用“我”叙述",
-            "detail": "正文引号外叙述缺少第一人称“我”，出现第三人称抽离感。",
+            "title": f"视角彻底串台：定的是「{pov_spec}」，通篇却没用“我”写",
+            "detail": "连第一人称还是第三人称都能写串，读者刚代入直接魂飞魄散，这种低级事故绝不能过稿！",
             "quote": "",
-            "rewrite_directive": f"严格统一为「{pov_spec}」，以“我”的所见所闻所感重写叙述段，禁止跳出“我”的视角偷窥他人内心。",
+            "rewrite_directive": f"彻底返工！严格锁死「{pov_spec}」，以“我”的五感与视野重写叙述段，严禁上帝视角偷窥他人心理。",
         })
     elif third_person_required and narr_first_count >= 2:
         junior_checks.append({
             "key": "pov",
             "label": "叙事人称与视角核查",
             "status": "fail",
-            "summary": f"设定为「{pov_spec}」，但引号外叙述混入 {narr_first_count} 处第一人称“我”",
+            "summary": f"串台事故！定的是「{pov_spec}」，旁白却混进 {narr_first_count} 处第一人称“我”！",
         })
         junior_issues.append({
             "id": "je-pov-third-leak",
             "role": "小编",
             "category": "视角越界",
             "severity": "high",
-            "title": f"人称串台：设定为「{pov_spec}」，叙述段混入第一人称“我”",
-            "detail": f"引号外叙述出现 {narr_first_count} 处“我”，违反第三人称视角规范。",
+            "title": f"低级串台：定的是「{pov_spec}」，叙述段混进 {narr_first_count} 处“我”",
+            "detail": f"引号外叙述乱入 {narr_first_count} 处“我”，发出去读者立刻在评论区刷错乱，必须立刻打回！",
             "quote": "",
-            "rewrite_directive": f"将引号外所有第一人称“我”的叙述修正为「{pov_spec}」，仅保留人物台词内的“我”。",
+            "rewrite_directive": f"把引号外所有第一人称“我”全部改回「{pov_spec}」，只允许角色对话里出现“我”。",
         })
     elif omniscient_hop:
         junior_checks.append({
@@ -426,11 +428,11 @@ def evaluate_editorial_audit(
 
     format_problems: list[str] = []
     if max_para_len > 180 and not is_planning:
-        format_problems.append(f"存在 {max_para_len} 字超长“砖墙段”（手机端建议单段 ≤ 140 字）")
+        format_problems.append(f"一段硬塞了 {max_para_len} 字不换行！手机屏幕上一整坨黑字砖墙，想把读者眼睛看瞎吗？")
     if unclosed_quotes:
-        format_problems.append("中文引号未成对闭合")
+        format_problems.append("中文引号漏配对，连基本标点都没闭环")
     if repeated_starts > 0:
-        format_problems.append("连续 3 段以上段首句式雷同")
+        format_problems.append("连续 3 段以上同一种主语开头，像复读机一样呆板")
 
     if format_problems:
         junior_checks.append({
@@ -444,29 +446,29 @@ def evaluate_editorial_audit(
             "role": "小编",
             "category": "阅读排版",
             "severity": "medium",
-            "title": "优化网文分段呼吸感与标点规范",
+            "title": "拆掉黑字砖墙段！修好手机阅读呼吸感",
             "detail": "；".join(format_problems) + "。",
             "quote": "",
-            "rewrite_directive": "按主流手机连载阅读习惯拆分超长段落（每段 2–4 句、对话独立成段），核对所有引号成对闭合，错开连续段首主语。",
+            "rewrite_directive": "按主流手机连载阅读习惯立刻拆分所有超长段落（每段 2–4 句、对话独立成段），核对所有引号成对闭合，打散雷同段首。",
         })
     else:
         junior_checks.append({
             "key": "pacing_format",
             "label": "手机端呼吸感与排版",
             "status": "pass",
-            "summary": f"共 {len(paragraphs)} 段，均段 {int(round(avg_para_len))} 字，节奏清晰易读",
+            "summary": f"共 {len(paragraphs)} 段，均段 {int(round(avg_para_len))} 字，手机阅读还算利落",
         })
 
     je_fail_count = sum(1 for c in junior_checks if c["status"] == "fail")
     je_warn_count = sum(1 for c in junior_checks if c["status"] == "warn")
     je_status = "needs_fix" if je_fail_count > 0 else ("warning" if je_warn_count > 0 else "passed")
     je_summary = (
-        f"小编初审亮红灯：发现 {je_fail_count} 项硬伤、{je_warn_count} 项提醒，建议先改再审。"
+        f"毒舌小编直接拦下：查出 {je_fail_count} 处致命硬伤、{je_warn_count} 处毛病！这点基本功都过不了关，先打回洗干净再说。"
         if je_fail_count > 0
         else (
-            f"小编初审通过（附 {je_warn_count} 项优化建议），已转交主编做商业小说六维打分。"
+            f"小编勉强放行初审，但抓到 {je_warn_count} 处碍眼瑕疵，已原封不动呈给毒舌主编挨批。"
             if je_warn_count > 0
-            else "小编初审全部绿灯：无 AI 套话污染、人称与排版均符合连载规范。"
+            else "小编初审挑不出硬骨头：无 AI 塑料套话、人称没串台，排版还算利落。"
         )
     )
 
@@ -728,29 +730,39 @@ def evaluate_editorial_audit(
             "default_checked": False,
         })
 
-    if severe_low_score:
-        verdict_headline = f"🚨 主编退稿预警：综合 {total_score} 分（{grade}级 · {grade_label}），未达主流小说标准！"
-        decision_prompt = f"当前综合得分仅 {total_score} 分（低于 80 分主流连载精品线），存在明显短板。建议不要直接采纳，是否立即打回让 AI 按照小编和主编的审核意见重新改正？"
+    if total_score < 60:
+        verdict_headline = f"🚨 主编拍桌退稿：才 {total_score} 分（{grade}级 · 扑街废稿），这水平发出去三章必扑！"
+        decision_prompt = f"说句扎心的：这稿才 {total_score} 分——开篇温吞水、冲突软绵绵、AI 塑料味冲鼻子，放连载平台上读者三秒就划走！别将就采纳了，立刻打回去按毒舌意见重修？"
+    elif severe_low_score:
+        verdict_headline = f"🚨 主编冷脸退稿：仅 {total_score} 分（{grade}级 · 流水账警告），追读留存必崩！"
+        decision_prompt = f"就这 {total_score} 分的流水账也敢往正文里塞？剧情平得像心电图停跳、人物像念台词机器，离 80 分主流连载线差远了！是否立刻打回按小编和主编批注狠改重写？"
     elif low_score:
-        verdict_headline = f"⚠️ 主编提醒：综合 {total_score} 分（{grade}级 · {grade_label}），距主流精品线差 {pass_line - total_score} 分"
-        decision_prompt = f"当前综合得分 {total_score} 分（未达 80 分主流连载精品线），要不要打回去让 AI 按小编与主编的审核意见精修一遍？"
+        verdict_headline = f"⚠️ 主编皱眉压稿：{total_score} 分（{grade}级 · 平庸行活），差 {pass_line - total_score} 分才够看！"
+        decision_prompt = f"当前 {total_score} 分，食之无味弃之可惜——爽点挠痒痒、钩子不够扎人，发出去留存必掉。确定不打回去狠改一版冲上 80+？"
     elif recommend_rewrite:
-        verdict_headline = f"⚠️ 小编红灯拦截：综合 {total_score} 分，但存在视角/格式硬伤"
-        decision_prompt = "虽然正文张力达标，但小编初审发现视角或污染硬伤，建议先打回修正后再采纳。"
+        verdict_headline = f"⚠️ 毒舌小编红灯拦截：{total_score} 分，但犯了低级硬伤不准放行！"
+        decision_prompt = "张力勉强够看，但小编查出人称串台/污染等低级事故，发出去等着被读者骂？立刻打回修干净！"
     else:
-        verdict_headline = f"✅ 主编签发通过：综合 {total_score} 分（{grade}级 · {grade_label}）"
-        decision_prompt = f"已达主流商业连载水准（{total_score}/100），可直接比较采纳；若想冲刺更高分，也可勾选锦囊继续打磨。"
+        verdict_headline = f"✅ 主编勉强签发：{total_score} 分（{grade}级 · {grade_label}），够上主流推荐位"
+        decision_prompt = f"这版拿到 {total_score}/100，总算有商业连载的追读劲头了，可以直接比对采纳；想更狠一点冲 S 级也可以勾选锦囊再磨一刀。"
 
     weakest = sorted(dimensions, key=lambda d: d["score"] / max(1, d["max_score"]))[:2]
     strongest = max(dimensions, key=lambda d: d["score"] / max(1, d["max_score"]))
     chief_comment = (
-        f"按主流商业连载标准评定 {total_score} 分（{grade}级）。"
-        f"亮点在「{strongest['label']}」（{strongest['score']}/{strongest['max_score']}）；"
+        f"主流商业小说严审仅给 {total_score} 分（{grade}级）。"
         + (
-            f"主要扣分项在「{weakest[0]['label']}」（{weakest[0]['score']}/{weakest[0]['max_score']}）"
-            + (f"与「{weakest[1]['label']}」（{weakest[1]['score']}/{weakest[1]['max_score']}）。" if len(weakest) > 1 and weakest[1]["status"] != "pass" else "。")
-            if weakest and weakest[0]["status"] != "pass"
-            else "六大维度均衡扎实，具备直接连载追读力。"
+            f"唯一还能看的只有「{strongest['label']}」（{strongest['score']}/{strongest['max_score']}）；"
+            f"最拉胯的是「{weakest[0]['label']}」（{weakest[0]['score']}/{weakest[0]['max_score']}）"
+            + (f"和「{weakest[1]['label']}」（{weakest[1]['score']}/{weakest[1]['max_score']}）——不把这两刀补狠，发出去纯属给平台垫底！" if len(weakest) > 1 and weakest[1]["status"] != "pass" else "——这块不推翻重改，追读率根本稳不住！")
+            if total_score < 80 and weakest and weakest[0]["status"] != "pass"
+            else (
+                f"亮点在「{strongest['label']}」（{strongest['score']}/{strongest['max_score']}），"
+                + (
+                    f"但「{weakest[0]['label']}」（{weakest[0]['score']}/{weakest[0]['max_score']}）还有点泄气，有精力建议再拧紧一圈。"
+                    if weakest and weakest[0]["status"] != "pass"
+                    else "六维基本功扎实、节奏不拖泥带水，算你过关。"
+                )
+            )
         )
     )
 
@@ -1004,6 +1016,405 @@ def _ensure_project_profile_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+
+
+def _ensure_role_routing_schema(conn: sqlite3.Connection) -> None:
+    """幂等创建创作与双审角色模型路由表（单条 execute，不隐式提交事务）。"""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS app_studio_role_routing(
+          project_id TEXT PRIMARY KEY REFERENCES project(id),
+          writer_connection_id TEXT NOT NULL DEFAULT '',
+          editor_connection_id TEXT NOT NULL DEFAULT '',
+          junior_editor_connection_id TEXT NOT NULL DEFAULT '',
+          chief_editor_connection_id TEXT NOT NULL DEFAULT '',
+          ai_audit_enabled INTEGER NOT NULL DEFAULT 1,
+          harshness TEXT NOT NULL DEFAULT 'savage',
+          updated_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+
+
+def _read_role_routing(conn: sqlite3.Connection, project_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    _ensure_role_routing_schema(conn)
+    row = conn.execute(
+        "SELECT writer_connection_id, editor_connection_id, junior_editor_connection_id, "
+        "chief_editor_connection_id, ai_audit_enabled, harshness, updated_at "
+        "FROM app_studio_role_routing WHERE project_id = ?",
+        (project_id,),
+    ).fetchone()
+    task_conns = payload.get("task_connections") if isinstance(payload.get("task_connections"), Mapping) else {}
+    if row is not None:
+        return {
+            "writer_connection_id": str(row["writer_connection_id"] or ""),
+            "editor_connection_id": str(row["editor_connection_id"] or ""),
+            "junior_editor_connection_id": str(row["junior_editor_connection_id"] or ""),
+            "chief_editor_connection_id": str(row["chief_editor_connection_id"] or ""),
+            "ai_audit_enabled": bool(row["ai_audit_enabled"]),
+            "harshness": str(row["harshness"] or "savage") if row["harshness"] in {"savage", "strict"} else "savage",
+            "updated_at": str(row["updated_at"] or ""),
+        }
+    return {
+        "writer_connection_id": str(task_conns.get("continue") or ""),
+        "editor_connection_id": str(task_conns.get("scene") or task_conns.get("outline") or ""),
+        "junior_editor_connection_id": "",
+        "chief_editor_connection_id": str(task_conns.get("semantic_review") or task_conns.get("check") or ""),
+        "ai_audit_enabled": True,
+        "harshness": "savage",
+        "updated_at": "",
+    }
+
+
+def _strip_think_and_parse_json(raw_text: str) -> dict[str, Any] | None:
+    cleaned = re.sub(r"<\s*(?:think|analysis|reasoning)\s*>[\s\S]*?<\s*/\s*(?:think|analysis|reasoning)\s*>", "", str(raw_text or ""), flags=re.IGNORECASE).strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    snippet = cleaned[start:end + 1]
+    try:
+        parsed = json.loads(snippet)
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        # 容忍尾逗号
+        fixed = re.sub(r",\s*([}\]])", r"\1", snippet)
+        try:
+            parsed = json.loads(fixed)
+            return parsed if isinstance(parsed, dict) else None
+        except json.JSONDecodeError:
+            return None
+
+
+def _is_synthetic_test_config(cfg: Mapping[str, Any] | None) -> bool:
+    if not isinstance(cfg, Mapping):
+        return True
+    model = str(cfg.get("model") or "").strip().lower()
+    base_url = str(cfg.get("base_url") or "").strip()
+    if not model or not base_url:
+        return True
+    if any(tok in model for tok in ("fixture", "mock", "synthetic", "test-only")):
+        return True
+    env_url = str(os.environ.get("MOYU_AI_BASE_URL") or "").strip()
+    if env_url and base_url.rstrip("/") == env_url.rstrip("/"):
+        try:
+            host = (urlparse(base_url).hostname or "").lower()
+            if host in {"127.0.0.1", "localhost", "::1"}:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
+def _resolve_role_runtime_config(
+    conn: sqlite3.Connection,
+    project_id: str,
+    payload: Mapping[str, Any],
+    preferred_connection_id: str,
+    fallback_task: str,
+    moyu_model_connections: Any,
+) -> dict[str, Any] | None:
+    """将角色指定的连接 ID（或回退任务/默认连接）解析为可直接传给 moyu_provider.call_chat_completion 的配置。"""
+    try:
+        if payload.get("connection_workflow") or payload.get("connections"):
+            routing = moyu_model_connections.routing_config(conn, project_id, dict(payload))
+            if preferred_connection_id:
+                route = moyu_model_connections._route(conn, project_id, dict(payload), preferred_connection_id)
+                if route and not route.get("_invalid"):
+                    key = moyu_model_connections._private_key(conn, project_id, route.get("credential_ref"))
+                    resolved = {k: v for k, v in routing.items() if k != "_connection_routes"}
+                    resolved.update({k: v for k, v in route.items() if k not in {"_verified_signature", "_invalid"}})
+                    resolved["api_key"] = key
+                    resolved["task_models"] = {}
+                    return resolved
+            return moyu_model_connections.resolve_task_config(routing, fallback_task)
+    except Exception:
+        pass
+    base_url = str(payload.get("base_url") or "").strip()
+    model = str(payload.get("model") or "").strip()
+    if base_url and model:
+        from . import moyu_settings
+        api_key = ""
+        try:
+            api_key = moyu_settings._read_key(payload.get("_credential_ref"))
+        except Exception:
+            api_key = str(os.environ.get("MOYU_AI_API_KEY") or "")
+        return {
+            "base_url": base_url,
+            "model": model,
+            "api_key": api_key,
+            "api_protocol": str(payload.get("api_protocol") or "chat_completions"),
+            "provider": str(payload.get("provider") or "openai_compatible"),
+            "custom_request_path": str(payload.get("custom_request_path") or ""),
+            "models_path": str(payload.get("models_path") or ""),
+            "user_agent": str(payload.get("user_agent") or ""),
+            "output_token_parameter": str(payload.get("output_token_parameter") or "max_tokens"),
+            "include_usage": False,
+            "parameters": {},
+        }
+    return None
+
+
+def _call_single_editorial_llm(
+    moyu_provider: Any,
+    cfg: Mapping[str, Any],
+    system_prompt: str,
+    user_prompt: str,
+) -> dict[str, Any] | None:
+    runtime_cfg = dict(cfg)
+    runtime_cfg["connect_timeout"] = 8
+    runtime_cfg["idle_timeout"] = 45
+    runtime_cfg["total_timeout"] = 55
+    params: dict[str, Any] = {"temperature": 0.35}
+    reply = moyu_provider.call_chat_completion(
+        runtime_cfg,
+        [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        task="check",
+        response_format="text",
+        max_tokens=4096,
+        stream=False,
+        parameters=params,
+    )
+    return _strip_think_and_parse_json(str(reply.get("text") or ""))
+
+
+def _fuse_ai_editorial_audit(
+    base_audit: dict[str, Any],
+    *,
+    text: str,
+    chapter: Mapping[str, Any] | None,
+    project_profile: Mapping[str, Any] | None,
+    records: Sequence[Mapping[str, Any]] | None,
+    je_cfg: Mapping[str, Any] | None,
+    ce_cfg: Mapping[str, Any] | None,
+    harshness: str,
+    moyu_provider: Any,
+) -> dict[str, Any]:
+    """调用真实配置的小编模型 + 主编模型做毒舌商业小说双审，并将结果融合回评分单。"""
+    if not je_cfg and not ce_cfg:
+        return base_audit
+    je_active = je_cfg or ce_cfg
+    ce_active = ce_cfg or je_cfg
+    assert je_active is not None and ce_active is not None
+
+    tone_rule = (
+        "风格要求【毒舌严苛】：写得平庸、拖沓、塑料 AI 味、人称错乱、冲突挠痒痒或收尾泄气时，必须毫不留情地毒舌吐槽、拍桌骂醒作者，绝不客套和稀泥！但每句毒舌后必须给出可立刻动刀改的具体改法。"
+        if harshness == "savage"
+        else "风格要求【严谨专业】：以资深网文主编的客观犀利视角直指痛点，不敷衍客套，给出精准可落地的改稿方案。"
+    )
+    excerpt = str(text or "").strip()[:3600]
+    pov_label = str((chapter or {}).get("pov") or (project_profile or {}).get("pov") or "未限定")
+    goal_label = str((chapter or {}).get("chapter_goal") or (chapter or {}).get("scene_plan") or "未填")[:160]
+    protagonist = str((project_profile or {}).get("protagonist") or "")
+    rec_names = "、".join(
+        str(r.get("name") or "").strip() for r in (records or [])[:12] if str(r.get("name") or "").strip()
+    )
+    context_head = (
+        f"书目视角：{pov_label}｜主角：{protagonist or '未定'}｜设定名册：{rec_names or '无'}｜本章目标：{goal_label}\n"
+        f"本机初筛参考分：{base_audit['total_score']}/100（命中套话 {base_audit['metrics']['cliche_count']} 处）。\n"
+        f"待审稿件：\n<<<\n{excerpt}\n>>>"
+    )
+
+    same_model = (
+        str(je_active.get("connection_id") or "") == str(ce_active.get("connection_id") or "")
+        and str(je_active.get("model") or "") == str(ce_active.get("model") or "")
+        and str(je_active.get("base_url") or "") == str(ce_active.get("base_url") or "")
+    )
+
+    je_ai: dict[str, Any] | None = None
+    ce_ai: dict[str, Any] | None = None
+    fallback_notes: list[str] = []
+
+    if same_model:
+        sys_both = (
+            "你现在依次扮演主流商业小说编辑部的两位严苛审稿官：①【毒舌小编（责编初审）】抓 AI 套话、人称串台、设定穿帮、注水废话与排版砖墙；"
+            "②【毒舌主编（终审打分）】严格按主流商业连载六维打分（opening_hook 0-15, conflict_drive 0-25, character_dialogue 0-20, sensory_deslop 0-15, rhythm_density 0-10, ending_hook 0-15，总分 100；平庸水稿必须打 75 分以下，严禁虚高打同情分！）。\n"
+            f"{tone_rule}\n"
+            "严格只返回一个合法 JSON 对象，禁止任何多余解释：\n"
+            '{"junior_editor":{"summary":"毒舌小编一句话尖锐初审总结","issues":[{"category":"去AI味|视角|设定|注水","severity":"high|medium","title":"简短刺痛标题","directive":"具体可执行的改稿命令"}]},'
+            '"chief_editor":{"comment":"毒舌主编总评（写得差直接骂醒）","dimensions":{"opening_hook":12,"conflict_drive":18,"character_dialogue":15,"sensory_deslop":11,"rhythm_density":8,"ending_hook":10},'
+            '"issues":[{"category":"开篇|冲突|对话|断章","severity":"high|medium","title":"致命硬伤标题","directive":"具体重写指令"}]}}'
+        )
+        try:
+            parsed = _call_single_editorial_llm(moyu_provider, ce_active, sys_both, context_head)
+            if isinstance(parsed, dict):
+                je_ai = parsed.get("junior_editor") if isinstance(parsed.get("junior_editor"), dict) else None
+                ce_ai = parsed.get("chief_editor") if isinstance(parsed.get("chief_editor"), dict) else None
+        except Exception as exc:
+            fallback_notes.append(f"AI 双审调用回退：{str(exc)[:80]}")
+    else:
+        sys_je = (
+            "你是主流商业小说编辑部的【毒舌小编（责编初审）】。专抓 AI 味塑料套话、人称视角串台、人物设定穿帮、废话注水与手机阅读砖墙段。\n"
+            f"{tone_rule}\n"
+            '严格只返回一个合法 JSON：{"summary":"毒舌小编一句话犀利初审点评","issues":[{"category":"去AI味|视角|设定|排版","severity":"high|medium","title":"15字内痛点标题","directive":"具体可执行的改稿命令"}]}'
+        )
+        sys_ce = (
+            "你是起点/番茄头部频道的【毒舌主编（终审打分官）】。按主流商业连载六维严格打分：opening_hook(0-15)、conflict_drive(0-25)、character_dialogue(0-20)、sensory_deslop(0-15)、rhythm_density(0-10)、ending_hook(0-15)，满分 100。平庸水稿绝不给超过 75 分！\n"
+            f"{tone_rule}\n"
+            '严格只返回一个合法 JSON：{"comment":"毒舌主编一针见血总评","dimensions":{"opening_hook":12,"conflict_drive":18,"character_dialogue":15,"sensory_deslop":11,"rhythm_density":8,"ending_hook":10},"issues":[{"category":"开篇|冲突|人物|断章","severity":"high|medium","title":"致命短板标题","directive":"直接动刀的重写指令"}]}'
+        )
+
+        def run_je() -> tuple[dict[str, Any] | None, str]:
+            try:
+                return _call_single_editorial_llm(moyu_provider, je_active, sys_je, context_head), ""
+            except Exception as exc:
+                return None, f"小编模型回退：{str(exc)[:60]}"
+
+        def run_ce() -> tuple[dict[str, Any] | None, str]:
+            try:
+                return _call_single_editorial_llm(moyu_provider, ce_active, sys_ce, context_head), ""
+            except Exception as exc:
+                return None, f"主编模型回退：{str(exc)[:60]}"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_je = pool.submit(run_je)
+            f_ce = pool.submit(run_ce)
+            je_ai, je_err = f_je.result()
+            ce_ai, ce_err = f_ce.result()
+        if je_err:
+            fallback_notes.append(je_err)
+        if ce_err:
+            fallback_notes.append(ce_err)
+
+    if not je_ai and not ce_ai:
+        if fallback_notes:
+            base_audit["ai_fallback_note"] = "；".join(fallback_notes)
+        return base_audit
+
+    merged = json.loads(json.dumps(base_audit, ensure_ascii=False))
+    merged["ai_powered"] = True
+    merged["harshness"] = harshness
+    if fallback_notes:
+        merged["ai_fallback_note"] = "；".join(fallback_notes)
+
+    ai_checklist: list[dict[str, Any]] = []
+    if je_ai:
+        merged["junior_editor"]["model_used"] = str(je_active.get("model") or "")
+        ai_je_sum = str(je_ai.get("summary") or "").strip()
+        if ai_je_sum:
+            merged["junior_editor"]["summary"] = ai_je_sum[:260]
+        raw_je_issues = je_ai.get("issues") if isinstance(je_ai.get("issues"), list) else []
+        for idx, item in enumerate(raw_je_issues[:4]):
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            directive = str(item.get("directive") or title).strip()
+            if not directive:
+                continue
+            sev = str(item.get("severity") or "medium").lower()
+            sev = sev if sev in {"high", "medium", "low"} else "medium"
+            cat = str(item.get("category") or "初审挑刺")[:12]
+            ai_checklist.append({
+                "id": f"ai-je-{idx}",
+                "role": "毒舌小编 AI",
+                "badge": f"【毒舌小编·{cat}】",
+                "severity": sev,
+                "title": title[:48] or directive[:36],
+                "detail": directive[:160],
+                "quote": "",
+                "directive": directive[:220],
+                "default_checked": True,
+                "from_ai_editor": True,
+            })
+
+    if ce_ai:
+        merged["chief_editor"]["model_used"] = str(ce_active.get("model") or "")
+        ai_ce_comment = str(ce_ai.get("comment") or "").strip()
+        if ai_ce_comment:
+            merged["chief_editor"]["comment"] = ai_ce_comment[:320]
+        raw_dims = ce_ai.get("dimensions") if isinstance(ce_ai.get("dimensions"), dict) else {}
+        if raw_dims:
+            for dim in merged["chief_editor"]["dimensions"]:
+                val = raw_dims.get(dim["key"])
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    clamped = max(0, min(dim["max_score"], int(round(val))))
+                    dim["score"] = clamped
+                    dim["status"] = _dim_status(clamped, dim["max_score"])
+        raw_ce_issues = ce_ai.get("issues") if isinstance(ce_ai.get("issues"), list) else []
+        for idx, item in enumerate(raw_ce_issues[:4]):
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            directive = str(item.get("directive") or title).strip()
+            if not directive:
+                continue
+            sev = str(item.get("severity") or "high").lower()
+            sev = sev if sev in {"high", "medium", "low"} else "high"
+            cat = str(item.get("category") or "主编批注")[:12]
+            ai_checklist.append({
+                "id": f"ai-ce-{idx}",
+                "role": "毒舌主编 AI",
+                "badge": f"【毒舌主编·{cat}】",
+                "severity": sev,
+                "title": title[:48] or directive[:36],
+                "detail": directive[:160],
+                "quote": "",
+                "directive": directive[:220],
+                "default_checked": True,
+                "from_ai_editor": True,
+            })
+
+    # 重新汇总 AI 主编六维总分，同时保留小编确定性硬伤封顶
+    je_hard_fails = sum(1 for c in merged["junior_editor"]["checks"] if c.get("status") == "fail")
+    new_total = sum(int(d["score"]) for d in merged["chief_editor"]["dimensions"])
+    if je_hard_fails > 0:
+        new_total = min(new_total, 74)
+    new_total = max(0, min(100, new_total))
+    grade, grade_label = _grade_for_score(new_total)
+    pass_line = 80
+    low_score = new_total < pass_line
+    severe_low_score = new_total < 70
+    recommend_rewrite = low_score or je_hard_fails > 0
+
+    merged["total_score"] = new_total
+    merged["grade"] = grade
+    merged["grade_label"] = grade_label
+    merged["low_score"] = low_score
+    merged["severe_low_score"] = severe_low_score
+    merged["recommend_rewrite"] = recommend_rewrite
+    merged["chief_editor"]["score"] = new_total
+    merged["chief_editor"]["grade"] = grade
+    merged["chief_editor"]["grade_label"] = grade_label
+
+    if merged.get("previous_score") is not None:
+        merged["score_delta"] = new_total - int(merged["previous_score"])
+
+    if new_total < 60:
+        merged["verdict_headline"] = f"🚨 主编拍桌退稿：AI 严审才 {new_total} 分（{grade}级 · 扑街废稿），必须重修！"
+        merged["decision_prompt"] = f"毒舌小编与毒舌主编 AI 联合判仅 {new_total} 分（低于 80 分主流连载线），放出去三章必扑！建议立刻打回按下方毒舌清单重写。"
+    elif severe_low_score:
+        merged["verdict_headline"] = f"🚨 主编冷脸退稿：AI 严审仅 {new_total} 分（{grade}级 · 流水账警告），追读必崩！"
+        merged["decision_prompt"] = f"毒舌主编 AI 判 {new_total} 分，离 80 分精品线差了一截！要不要立刻打回按小编+主编 AI 审核意见重写？"
+    elif low_score:
+        merged["verdict_headline"] = f"⚠️ 主编皱眉压稿：AI 严审 {new_total} 分（{grade}级 · 平庸行活），差 {pass_line - new_total} 分！"
+        merged["decision_prompt"] = f"当前 {new_total} 分，爽点与钩子还差一口气，确定不打回去狠改一版冲上 80+？"
+    elif recommend_rewrite:
+        merged["verdict_headline"] = f"⚠️ 毒舌小编红灯拦截：{new_total} 分，但犯了低级硬伤不准放行！"
+        merged["decision_prompt"] = "虽然故事张力达标，但小编查出视角/污染硬伤，建议先打回修正后再采纳。"
+    else:
+        merged["verdict_headline"] = f"✅ 主编勉强签发：AI 严审 {new_total} 分（{grade}级 · {grade_label}）"
+        merged["decision_prompt"] = f"毒舌小编与毒舌主编 AI 联合给到 {new_total}/100，达到主流连载水准，可直接采纳或勾选锦囊继续冲 S 级。"
+
+    # 将 AI 审稿项置顶，后附本机硬核检测项（去重）
+    base_items = [i for i in merged.get("combined_checklist", []) if i.get("id") != "ce-polish-s-tier"]
+    merged["combined_checklist"] = (ai_checklist + base_items)[:10] or merged.get("combined_checklist", [])
+    directive_lines = [
+        f"{idx}. {item['badge']}{item['directive']}"
+        for idx, item in enumerate(merged["combined_checklist"][:8], start=1)
+        if item.get("default_checked") or len(merged["combined_checklist"]) == 1
+    ]
+    merged["compiled_rewrite_prompt"] = (
+        f"【编辑部退稿重修指令（上稿得分 {new_total}/100 · {grade}级，目标冲刺 85+ 主流精品线）】\n"
+        + "\n".join(directive_lines)
+        + "\n硬性要求：保留原稿有效剧情走向与核心人物设定，逐条落实上述毒舌小编与主编整改意见，严禁输出任何思考或解释，直接输出重修后的完整内容。"
+    )[:1500]
+    return merged
 
 
 def _decode_tags_json(raw_json: Any) -> list[str]:
@@ -1266,6 +1677,35 @@ def install(service: Any) -> None:
     @service.scoped_request
     def _handle_studio_get(self: Any) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/studio/role-routing":
+            try:
+                with service.connect() as conn:
+                    self._transaction_conn = conn
+                    service.ensure_seed(conn)
+                    pid = service.project_id()
+                    payload = moyu_model_connections._payload(conn, pid)
+                    pub = moyu_settings.public_settings(conn, pid)
+                    routing = _read_role_routing(conn, pid, payload)
+                    connections = [
+                        {
+                            "id": c.get("id", ""),
+                            "name": c.get("name") or c.get("model") or "",
+                            "model": c.get("model") or "",
+                            "provider": c.get("provider") or "openai_compatible",
+                            "verified": c.get("verified") is True,
+                        }
+                        for c in (pub.get("connections") or [])
+                        if isinstance(c, dict)
+                    ]
+                    return self.send_json(200, {
+                        "ok": True,
+                        "role_routing": routing,
+                        "default_connection_id": pub.get("default_connection_id") or "",
+                        "default_model": pub.get("model") or "",
+                        "connections": connections,
+                    })
+            except Exception as exc:
+                return self.send_json(500, {"error": str(exc)})
         if parsed.path == "/api/studio/model-capabilities":
             try:
                 with service.connect() as conn:
@@ -1586,12 +2026,101 @@ def install(service: Any) -> None:
                         "state": service.state_from_db(conn),
                     })
 
+                if parsed.path == "/api/studio/role-routing":
+                    if not isinstance(data, dict):
+                        raise ValueError("角色模型配置必须为 JSON 对象")
+                    role_fields = (
+                        "writer_connection_id",
+                        "editor_connection_id",
+                        "junior_editor_connection_id",
+                        "chief_editor_connection_id",
+                    )
+                    payload = moyu_model_connections._payload(conn, pid)
+                    pub = moyu_settings.public_settings(conn, pid)
+                    verified_ids = {
+                        c.get("id") for c in (pub.get("connections") or [])
+                        if isinstance(c, dict) and c.get("verified") is True and c.get("id")
+                    }
+                    current_routing = _read_role_routing(conn, pid, payload)
+                    next_vals = dict(current_routing)
+                    for field in role_fields:
+                        if field in data:
+                            val = str(data.get(field) or "").strip()
+                            if val and val not in verified_ids:
+                                raise ValueError("所选角色模型连接未通过测试或不存在，请先测试并保存该模型")
+                            next_vals[field] = val
+                    if "ai_audit_enabled" in data:
+                        next_vals["ai_audit_enabled"] = bool(data.get("ai_audit_enabled"))
+                    if "harshness" in data:
+                        h = str(data.get("harshness") or "savage").strip()
+                        if h not in {"savage", "strict"}:
+                            raise ValueError("审稿严格度仅支持 savage 或 strict")
+                        next_vals["harshness"] = h
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+                    _ensure_role_routing_schema(conn)
+                    now_ts = service.now()
+                    conn.execute(
+                        "INSERT INTO app_studio_role_routing("
+                        "  project_id, writer_connection_id, editor_connection_id, "
+                        "  junior_editor_connection_id, chief_editor_connection_id, "
+                        "  ai_audit_enabled, harshness, updated_at"
+                        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(project_id) DO UPDATE SET "
+                        "  writer_connection_id = excluded.writer_connection_id, "
+                        "  editor_connection_id = excluded.editor_connection_id, "
+                        "  junior_editor_connection_id = excluded.junior_editor_connection_id, "
+                        "  chief_editor_connection_id = excluded.chief_editor_connection_id, "
+                        "  ai_audit_enabled = excluded.ai_audit_enabled, "
+                        "  harshness = excluded.harshness, "
+                        "  updated_at = excluded.updated_at",
+                        (
+                            pid,
+                            next_vals["writer_connection_id"],
+                            next_vals["editor_connection_id"],
+                            next_vals["junior_editor_connection_id"],
+                            next_vals["chief_editor_connection_id"],
+                            1 if next_vals["ai_audit_enabled"] else 0,
+                            next_vals["harshness"],
+                            now_ts,
+                        ),
+                    )
+                    # 若当前项目已有模型连接库，同步映射至原生 task_connections（不发任何外部模型调用）
+                    saved_settings = moyu_settings._saved(conn, pid)
+                    if isinstance(saved_settings, dict) and (saved_settings.get("connection_workflow") or saved_settings.get("connections")):
+                        tc = dict(saved_settings.get("task_connections") or {})
+                        mapping_pairs = [
+                            (next_vals["writer_connection_id"], ("continue", "polish")),
+                            (next_vals["editor_connection_id"], ("scene", "outline", "brainstorm")),
+                            (next_vals["chief_editor_connection_id"], ("semantic_review", "check")),
+                        ]
+                        for conn_id, tkeys in mapping_pairs:
+                            for tk in tkeys:
+                                if conn_id:
+                                    tc[tk] = conn_id
+                                elif tk in tc and (
+                                    (tk in {"continue", "polish"} and "writer_connection_id" in data)
+                                    or (tk in {"scene", "outline", "brainstorm"} and "editor_connection_id" in data)
+                                    or (tk in {"semantic_review", "check"} and "chief_editor_connection_id" in data)
+                                ):
+                                    tc.pop(tk, None)
+                        updated_settings = {**saved_settings, "task_connections": tc}
+                        moyu_settings._write_settings(conn, pid, updated_settings)
+                    next_vals["updated_at"] = now_ts
+                    return self.send_json(200, {
+                        "ok": True,
+                        "role_routing": next_vals,
+                        "settings": moyu_settings.public_settings(conn, pid),
+                    })
+
                 if parsed.path == "/api/studio/editorial-audit":
                     text = data.get("text")
                     task_name = str(data.get("task") or "continue")
                     chapter_id = data.get("chapter_id")
                     banned_cliches = data.get("banned_cliches")
                     previous_score = data.get("previous_score")
+                    use_ai_models = bool(data.get("use_ai_models", True))
+                    force_ai_audit = bool(data.get("force_ai_audit", False))
                     if not isinstance(text, str) or not text.strip():
                         raise ValueError("待审核内容不能为空")
                     if banned_cliches is not None and (
@@ -1638,6 +2167,26 @@ def install(service: Any) -> None:
                             "name": rrow["canonical_name"],
                             "aliases": _decode_tags_json(rrow["aliases_json"]),
                         })
+                    settings_payload = moyu_model_connections._payload(conn, pid)
+                    role_routing = _read_role_routing(conn, pid, settings_payload)
+                    je_cfg = None
+                    ce_cfg = None
+                    if use_ai_models and (role_routing.get("ai_audit_enabled", True) or force_ai_audit):
+                        je_cfg = _resolve_role_runtime_config(
+                            conn, pid, settings_payload,
+                            role_routing.get("junior_editor_connection_id", ""),
+                            "check", moyu_model_connections,
+                        )
+                        ce_cfg = _resolve_role_runtime_config(
+                            conn, pid, settings_payload,
+                            role_routing.get("chief_editor_connection_id", ""),
+                            "semantic_review", moyu_model_connections,
+                        )
+                        if not force_ai_audit:
+                            if _is_synthetic_test_config(je_cfg):
+                                je_cfg = None
+                            if _is_synthetic_test_config(ce_cfg):
+                                ce_cfg = None
                     audit = evaluate_editorial_audit(
                         text,
                         task=task_name,
@@ -1647,6 +2196,22 @@ def install(service: Any) -> None:
                         banned_cliches=banned_cliches,
                         previous_score=previous_score,
                     )
+                    audit["harshness"] = role_routing.get("harshness", "savage")
+                    audit["ai_powered"] = False
+                    # 释放 SQLite 事务后再发外部模型审稿，防止持锁阻塞
+                    conn.commit()
+                    if je_cfg or ce_cfg:
+                        audit = _fuse_ai_editorial_audit(
+                            audit,
+                            text=text,
+                            chapter=chapter_dict,
+                            project_profile=profile_dict,
+                            records=records_list,
+                            je_cfg=je_cfg,
+                            ce_cfg=ce_cfg,
+                            harshness=role_routing.get("harshness", "savage"),
+                            moyu_provider=moyu_provider,
+                        )
                     return self.send_json(200, {"ok": True, "audit": audit})
 
                 profile_prefix = "/api/studio/projects/"

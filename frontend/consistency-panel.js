@@ -255,9 +255,9 @@
       : '';
     const linkedChapter = findingChapterId(item);
     const actions = '<div class="consistency-finding-actions">' +
-      '<button type="button" class="ghost-btn consistency-fix-btn" data-consistency-fix="' + esc(idx) + '" data-consistency-fix-open="0" title="将问题与证据带入右侧写作总管讨论改稿">✦ 让写作总管帮我改</button>' +
+      '<button type="button" class="ghost-btn consistency-fix-btn" data-consistency-fix="' + esc(idx) + '" data-consistency-fix-open="0" title="将问题与证据带入右侧灵感助手讨论改稿">✦ 让灵感助手帮我改</button>' +
       (linkedChapter
-        ? '<button type="button" class="ghost-btn consistency-fix-btn" data-consistency-fix="' + esc(idx) + '" data-consistency-fix-open="1" title="跳转到来源章节并把问题带入写作总管">定位原章并改稿</button>'
+        ? '<button type="button" class="ghost-btn consistency-fix-btn" data-consistency-fix="' + esc(idx) + '" data-consistency-fix-open="1" title="跳转到来源章节并把问题带入灵感助手">定位原章并改稿</button>'
         : '') +
       '</div>';
     return '<article class="consistency-finding" data-severity="' + esc(severity) + '">' +
@@ -511,9 +511,9 @@
         if (openEditor && targetChapter) openChapter(targetChapter);
         if (globalThis.MoyuAgentChat && typeof globalThis.MoyuAgentChat.fillDraft === 'function') {
           const ok = globalThis.MoyuAgentChat.fillDraft(prompt, { replace: false });
-          if (ok) toast(openEditor && targetChapter ? '已定位来源章节，并将问题带入写作总管' : '已将一致性问题带入右侧写作总管');
+          if (ok) toast(openEditor && targetChapter ? '已定位来源章节，并将问题带入灵感助手' : '已将一致性问题带入右侧灵感助手');
         } else {
-          toast('写作总管暂不可用，请刷新页面后重试');
+          toast('灵感助手暂不可用，请刷新页面后重试');
         }
         return;
       }

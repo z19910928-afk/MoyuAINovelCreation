@@ -19,7 +19,7 @@
   if(probe?.identity_status==='mismatch'||probe?.returned_model&&probe.model_identity_match===false)
    return `连接未通过：请求与回传模型名称不一致。${models}`;
   if(probe?.success)return probe.identity_status==='unreported'||!probe.returned_model?
-   `连接可用，服务未回传模型名称，仅验证可调用。${models}`:`写作总管实测成功。${models}`;
+   `连接可用，服务未回传模型名称，仅验证可调用。${models}`:`灵感助手实测成功。${models}`;
   if(probe)return `连接未通过：${probe.error||'模型回复不符合测试要求。'}${models}`;
   if(!settings.configured)return settings.mode==='inherit'?'请先选择默认写作模型。':
    settings.mode==='library'?'所选模型已失效，请重新选择。':'独立连接尚未验证，请测试后保存。';
@@ -33,7 +33,7 @@
   const selected=['inherit','library','independent'].includes(settings.mode)?settings.mode:'inherit';
   const providers=MoyuModelPicker.providers;
   host.innerHTML=`<form id="agentConnectionSettings" class="agent-connection-settings">
-   <div class="agent-settings-heading"><h3>写作总管模型</h3><span data-agent-connection-state>${settings.configured?'可用':'待配置'}</span></div>
+   <div class="agent-settings-heading"><h3>灵感助手模型</h3><span data-agent-connection-state>${settings.configured?'可用':'待配置'}</span></div>
    <fieldset class="agent-connection-modes"><legend>对话使用</legend>
     <label><input type="radio" name="agentConnectionMode" value="inherit" ${selected==='inherit'?'checked':''}>默认写作模型</label>
     <label><input type="radio" name="agentConnectionMode" value="library" ${selected==='library'?'checked':''}>模型库中的其他模型</label>
@@ -49,7 +49,7 @@
     <label class="agent-settings-wide">访问密钥<input id="agentApiKey" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false" placeholder="${independent.api_key_configured?'已保存，留空保留':'本机免密模型可留空'}"></label>
     <div class="moyu-model-field"><label for="agentModel">模型名称</label><div class="moyu-model-row"><div class="moyu-model-combobox">
      <input id="agentModel" maxlength="200" autocomplete="off" spellcheck="false" value="${escape(independent.model||'')}" placeholder="搜索、选择或手动填写模型名称" aria-describedby="agentModelListStatus">
-     <button type="button" class="ghost-btn" id="agentModelToggle" aria-label="显示总管模型列表">选择模型</button>
+     <button type="button" class="ghost-btn" id="agentModelToggle" aria-label="显示灵感助手模型列表">选择模型</button>
      <div id="agentModelList" class="moyu-model-options" hidden></div></div><button type="button" class="ghost-btn" id="agentFetchModels">获取模型列表</button></div>
      <p id="agentModelListStatus" class="moyu-model-status" role="status" hidden></p></div>
    </div>
@@ -69,7 +69,7 @@
    <p id="agentProtocolWarning" class="settings-protocol-warning" role="status" hidden></p></fieldset>
    <p id="agentProbeStatus" class="agent-settings-status" role="status">${escape(probeText(settings))}</p>
    <p class="form-error" role="alert"></p>
-   <div class="agent-settings-actions"><button type="button" class="ghost-btn" id="agentConnectionProbe">测试连接</button><button type="submit" class="primary-btn" id="agentConnectionSave">保存总管设置</button></div>
+   <div class="agent-settings-actions"><button type="button" class="ghost-btn" id="agentConnectionProbe">测试连接</button><button type="submit" class="primary-btn" id="agentConnectionSave">保存灵感助手设置</button></div>
   </form>`;
   const form=host.querySelector('form'),field=id=>form.querySelector('#'+id);
   field('agentThinking').value=parameters.thinking?.type||parameters.reasoning_effort||'default';
@@ -209,9 +209,9 @@
     const data=await request('',{method:'POST',body:JSON.stringify(body)},captured);
     field('agentApiKey').value='';if(!current())return;
     draw(host,data.settings||data,captured,token,{suppressDiscovery:true});
-    host.querySelector('#agentProbeStatus').textContent='总管设置已保存。'+probeText(data.settings||data);
+    host.querySelector('#agentProbeStatus').textContent='灵感助手设置已生效（总管设置已保存）。'+probeText(data.settings||data);
     window.dispatchEvent(new CustomEvent('moyu:agent-settings-changed'));
-   }catch(error){if(current()){receipt=null;form.querySelector('.form-error').textContent=error.message||'总管设置未保存，请重新测试。'}}
+   }catch(error){if(current()){receipt=null;form.querySelector('.form-error').textContent=error.message||'灵感助手设置未保存，请重新测试。'}}
    finally{if(current()&&form.isConnected)lock(false)}
   });
   refreshCurrent=async target=>{
@@ -234,11 +234,11 @@
   if(!host)return;
   const token=++sequence,captured=scope();disposeCurrent?.();disposeCurrent=null;refreshCurrent=null;
   const current=()=>token===sequence&&host.isConnected&&sameScope(captured,scope());
-  host.innerHTML='<p class="agent-settings-loading" role="status">正在读取总管模型…</p>';
+  host.innerHTML='<p class="agent-settings-loading" role="status">正在读取灵感助手模型…</p>';
   try{const data=await request('',{method:'GET'},captured);if(current())draw(host,data.settings||data,captured,token)}
   catch(error){
    if(!current())return;
-   const message=location.protocol==='file:'?'请从墨屿桌面软件打开模型设置。':error.message||'总管设置暂时无法读取，请重新连接。';
+   const message=location.protocol==='file:'?'请从墨屿桌面软件打开模型设置。':error.message||'灵感助手设置暂时无法读取，请重新连接。';
    host.innerHTML=`<p class="form-error" role="alert">${escape(message)}</p><button type="button" class="ghost-btn" data-agent-settings-retry>重新连接</button>`;
    host.querySelector('[data-agent-settings-retry]').addEventListener('click',()=>mount(host));
   }

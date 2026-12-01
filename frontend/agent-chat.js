@@ -46,17 +46,17 @@
  };
  const icon=name=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]||icons.chat}</svg>`;
  const button=(name,label,attr='')=>`<button type="button" class="agent-chat-icon" title="${label}" aria-label="${label}" ${attr}>${icon(name)}</button>`;
- host.innerHTML=`<header class="agent-chat-head"><div class="agent-chat-heading">${icon('chat')}<div><strong>写作总管</strong><small id="agentChatTitle">新对话</small></div></div>
-  <div class="agent-chat-head-actions">${button('plus','新对话','data-chat-new')}${button('history','历史对话','data-chat-history')}${button('settings','写作总管连接设置','data-chat-settings')}</div></header>
+ host.innerHTML=`<header class="agent-chat-head"><div class="agent-chat-heading">${icon('chat')}<div><strong>灵感助手</strong><small id="agentChatTitle">新对话</small></div></div>
+  <div class="agent-chat-head-actions">${button('plus','新对话','data-chat-new')}${button('history','历史对话','data-chat-history')}${button('settings','灵感助手模型设置','data-chat-settings')}</div></header>
   <div class="agent-chat-scope"><span id="agentChatProject"></span><span class="agent-chat-branch" id="agentChatBranch"></span></div>
-  <div class="agent-chat-connection" role="status" hidden><span>写作总管还没有连接模型</span><button type="button" data-chat-configure>连接模型</button></div>
+  <div class="agent-chat-connection" role="status" hidden><span>灵感助手还没有连接模型</span><button type="button" data-chat-configure>连接模型</button></div>
   <div id="agentChatContextSummary" class="agent-chat-context-summary" aria-label="上一轮参考范围" hidden></div>
   <nav class="agent-chat-results" aria-label="当前章节结果" hidden><button type="button" data-chat-result="workbenchAgentSection">任务进度</button><button type="button" data-chat-result="workbenchCandidateSection">正文候选</button><button type="button" data-chat-result="workbenchContextSection">本章依据</button></nav>
   <div id="agentChatFeed" class="agent-chat-feed" role="log" aria-label="创作对话" aria-live="polite" aria-relevant="additions text"></div>
   <section class="agent-chat-history" aria-label="历史对话" hidden><div class="agent-chat-history-head"><strong>历史对话</strong>${button('close','关闭历史对话','data-chat-history-close')}</div><div class="agent-chat-history-list"></div></section>
   <form id="agentChatForm" class="agent-chat-composer"><div class="agent-chat-materials"><span>参考范围</span><strong>作品资料</strong><span id="agentChatReferenceCount"></span></div><div class="agent-chat-context"><label title="可额外带入当前章节正文"><input id="agentChatIncludeChapter" type="checkbox" checked><span id="agentChatChapter">当前章节</span></label><button type="button" class="studio-mention-btn" data-chat-mention title="输入 @ 引用人物、设定、伏笔或章节">@ 引用资料</button><button type="button" class="studio-mention-btn" data-chat-presets title="打开多题材快捷写作指令库">⚡ 指令</button><button type="button" data-chat-quote title="引用所选正文">${icon('quote')}引用选区</button></div>
   <div id="agentChatReferences" class="agent-chat-references"></div><div id="agentChatMentions" class="studio-mention-chips" aria-label="已提及的作品资料"></div><p id="agentChatNotice" class="agent-chat-notice" role="status"></p>
-  <textarea id="agentChatInput" aria-label="给写作总管的消息" maxlength="6000" placeholder="想写什么，或哪里需要调整？" rows="3"></textarea>
+  <textarea id="agentChatInput" aria-label="给灵感助手的消息" maxlength="6000" placeholder="想写什么，或哪里需要调整？" rows="3"></textarea>
   <div class="agent-chat-send-row"><span id="agentChatSaveState" class="agent-chat-save-state">正在连接本机…</span><button class="agent-chat-send" id="agentChatSend" type="submit" title="发送消息" aria-label="发送消息">${icon('send')}</button></div></form>`;
  const $=selector=>host.querySelector(selector),feed=$('#agentChatFeed'),input=$('#agentChatInput');
  let observed='',observedScope=null,epoch=0,sessionEpoch=0,session=null,sessions=[],messages=[],activeRun=null,settings=null,contextSummary=null;
@@ -179,11 +179,11 @@
   if(loadError)return '对话尚未读取';
   if(!backendOnline)return '本机服务未连接';
   if(sendOperation||creating)return '正在保存消息…';
-  if(running())return '已保存 · 总管正在处理';
+  if(running())return '已保存 · 灵感助手正在处理';
   if(activeRun?.status==='unknown')return '本次回复结果尚未确认';
   if(pendingSend)return '发送结果尚未确认';
   if(session?.restored_read_only)return '备份中的历史对话';
-  if(settings?.configured===false)return '请先连接写作总管模型';
+  if(settings?.configured===false)return '请先连接灵感助手模型';
   return session?'对话已保存在本机':'新对话';
  }
  function updateControls(){
@@ -372,7 +372,7 @@
   const disclosures=disclosureState;
   feed.innerHTML=messages.length?messages.map(message=>{
    const role=message.role==='user'?'user':message.role==='tool'?'tool':'assistant';
-   const label={user:'你',assistant:'写作总管',tool:'执行记录'}[role];
+   const label={user:'你',assistant:'灵感助手',tool:'执行记录'}[role];
    return `<article class="agent-chat-message" data-chat-message="${esc(message.id)}" data-role="${role}"><div class="agent-chat-message-head"><strong>${label}</strong><time>${esc(relativeDate(message.created_at))}</time></div>
     <div class="agent-chat-message-body ${role==='assistant'?'agent-chat-markdown':''}">${role==='assistant'?markdown(message.content):esc(message.content||'')}</div>
     ${message.references?.length?`<div class="agent-chat-message-refs">${message.references.map(ref=>`<span>${esc(chapter(ref.chapter_id)?.title||'正文引用')} · ${Array.from(ref.range?.quote||'').length} 字</span>`).join('')}</div>`:''}
@@ -533,7 +533,7 @@
   sendOperation=operation;captured.bundleRevision=++bundleRevision;notify('');renderMessages();
   try{
    if(!backendOnline)throw new Error('请先连接本机服务。');
-   if(settings?.configured===false)throw new Error('请先连接写作总管模型。');
+   if(settings?.configured===false)throw new Error('请先连接灵感助手模型。');
    if(!await syncBackend())throw new Error('请先保存或合并当前稿件。');
    if(!current(captured))return;
    if(!await ensureSession(captured))return;
@@ -826,8 +826,8 @@
  $('[data-chat-quote]').onclick=quoteSelection;
  $('[data-chat-presets]')?.addEventListener('click',()=>{
   globalThis.MoyuStudioPromptPresets?.openModal((promptText,item)=>{
-   if(fillDraft(promptText,{replace:false}))toast(item?`已将「${item.title}」填入写作总管`:'已填入写作总管');
-  },{targetLabel:'写作总管'});
+   if(fillDraft(promptText,{replace:false}))toast(item?`已将「${item.title}」填入灵感助手`:'已填入灵感助手');
+  },{targetLabel:'灵感助手'});
  });
  $('[data-chat-new]').onclick=newSession;
  $('[data-chat-settings]').onclick=openSettings;

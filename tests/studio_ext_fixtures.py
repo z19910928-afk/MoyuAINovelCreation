@@ -885,6 +885,166 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         status, _ = self.api("POST", "/api/studio/editorial-audit", {"text": "   "})
         self.assertEqual(status, 400)
 
+    def test_role_model_routing_and_dual_ai_savage_audit(self) -> None:
+        """核验五角色模型路由读写持久化，以及小编+主编分配不同 AI 模型后的并发真审融合。"""
+        calls: list[dict] = []
+
+        class FakeDualAuditProvider(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                payload = json.loads(raw)
+                model = str(payload.get("model") or "")
+                msgs = payload.get("messages") or []
+                joined = "\n".join(str(m.get("content") or "") for m in msgs if isinstance(m, dict))
+                calls.append({"model": model, "path": self.path, "prompt_len": len(joined)})
+
+                if "毒舌小编" in joined:
+                    content = json.dumps({
+                        "summary": "毒舌小编实测吐槽：满篇水词和AI腔，人物动作全靠旁白硬塞，赶紧返工！",
+                        "status": "needs_fix",
+                        "issues": [
+                            {
+                                "category": "去AI味",
+                                "severity": "high",
+                                "title": "小编点名：开头废话连篇全是套话",
+                                "directive": "删掉前两句天气抒情，直接从门被踹开或冲突台词落笔。",
+                            }
+                        ],
+                    }, ensure_ascii=False)
+                elif "毒舌主编" in joined:
+                    content = json.dumps({
+                        "comment": "冲突像过家家，台词像念PPT，结尾彻底泄气，留不住任何一个付费读者。",
+                        "dimensions": {
+                            "opening_hook": 6,
+                            "conflict_drive": 11,
+                            "character_dialogue": 10,
+                            "sensory_deslop": 7,
+                            "rhythm_density": 6,
+                            "ending_hook": 6,
+                        },
+                        "issues": [
+                            {
+                                "category": "冲突与爽点",
+                                "severity": "high",
+                                "title": "主编点名：中段缺核心对手压迫与反制",
+                                "directive": "把“经过一番努力”删掉，改写为对手当场掀桌威逼、主角亮底牌反杀的具体交锋。",
+                            }
+                        ],
+                    }, ensure_ascii=False)
+                else:
+                    content = "连接正常"
+
+                body = json.dumps({
+                    "id": "chatcmpl-dual-audit",
+                    "object": "chat.completion",
+                    "model": model,
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 40, "total_tokens": 60},
+                }, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeDualAuditProvider)
+        mock_thread = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+        mock_thread.start()
+        try:
+            mock_base = f"http://127.0.0.1:{mock_srv.server_port}/v1"
+
+            # 1. 注册两个独立已验证模型：junior-flash-ai（小编）与 chief-pro-ai（主编）
+            def register_conn(name: str, model: str) -> str:
+                st_p, probe = self.api("POST", "/api/ai/connections/probe", {
+                    "name": name,
+                    "base_url": mock_base,
+                    "model": model,
+                    "api_key": "sk-test-role-key",
+                })
+                self.assertEqual(st_p, 200, f"probe 失败: {probe!r}")
+                self.assertTrue(probe.get("probe", {}).get("success"), f"probe 未通过: {probe!r}")
+                st_c, saved = self.api("POST", "/api/ai/connections", {
+                    "verification_token": probe["verification_token"],
+                    "name": name,
+                })
+                self.assertEqual(st_c, 200, f"保存连接失败: {saved!r}")
+                return str(saved["connection"]["id"])
+
+            conn_je = register_conn("毒舌小编快模型", "junior-flash-ai")
+            conn_ce = register_conn("毒舌主编强模型", "chief-pro-ai")
+
+            # 2. 写入并校验五角色模型分工路由
+            status, saved_rr = self.api("POST", "/api/studio/role-routing", {
+                "writer_connection_id": conn_ce,
+                "editor_connection_id": conn_je,
+                "junior_editor_connection_id": conn_je,
+                "chief_editor_connection_id": conn_ce,
+                "ai_audit_enabled": True,
+                "harshness": "savage",
+            })
+            self.assertEqual(status, 200, f"保存角色路由失败: {saved_rr!r}")
+            self.assertTrue(saved_rr.get("ok"))
+            rr = saved_rr["role_routing"]
+            self.assertEqual(rr["writer_connection_id"], conn_ce)
+            self.assertEqual(rr["editor_connection_id"], conn_je)
+            self.assertEqual(rr["junior_editor_connection_id"], conn_je)
+            self.assertEqual(rr["chief_editor_connection_id"], conn_ce)
+            self.assertTrue(rr["ai_audit_enabled"])
+            self.assertEqual(rr["harshness"], "savage")
+
+            # 非法连接 ID 应返回 400
+            bad_st, _ = self.api("POST", "/api/studio/role-routing", {
+                "chief_editor_connection_id": "nonexistent-conn-id",
+            })
+            self.assertEqual(bad_st, 400)
+
+            # GET 回读验证持久化与可用连接列表
+            status, got_rr = self.api("GET", "/api/studio/role-routing")
+            self.assertEqual(status, 200)
+            self.assertEqual(got_rr["role_routing"]["junior_editor_connection_id"], conn_je)
+            self.assertEqual(got_rr["role_routing"]["chief_editor_connection_id"], conn_ce)
+            conn_ids = {c["id"] for c in got_rr["connections"] if c.get("verified")}
+            self.assertIn(conn_je, conn_ids)
+            self.assertIn(conn_ce, conn_ids)
+
+            # 3. 触发真 AI 小编 + 主编双审（显式 force_ai_audit=True 绕过本地测试地址短路）
+            calls.clear()
+            status, state = self.api("GET", "/api/state")
+            self.assertEqual(status, 200)
+            ch_id = state["chapters"][0]["id"]
+            slop_text = (
+                "清晨的阳光洒在大地上。林岚深吸一口气，心中五味杂陈，空气仿佛凝固了。"
+                "经过一番努力，事情终于告一段落，未来的路还很长。"
+            )
+            status, ai_res = self.api("POST", "/api/studio/editorial-audit", {
+                "text": slop_text,
+                "task": "continue",
+                "chapter_id": ch_id,
+                "use_ai_models": True,
+                "force_ai_audit": True,
+            })
+            self.assertEqual(status, 200, f"双审接口失败: {ai_res!r}")
+            audit = ai_res["audit"]
+            self.assertTrue(audit.get("ai_powered"), f"应当触发真实AI双审: {audit!r}")
+            self.assertEqual(audit["junior_editor"].get("model_used"), "junior-flash-ai")
+            self.assertEqual(audit["chief_editor"].get("model_used"), "chief-pro-ai")
+            self.assertIn("毒舌小编实测吐槽", audit["junior_editor"]["summary"])
+            self.assertIn("过家家", audit["chief_editor"]["comment"])
+            self.assertIn("拍桌退稿", audit["verdict_headline"])
+            self.assertEqual(audit["total_score"], 46)
+            called_models = {c["model"] for c in calls}
+            self.assertIn("junior-flash-ai", called_models)
+            self.assertIn("chief-pro-ai", called_models)
+            checklist_titles = [item["title"] for item in audit["combined_checklist"]]
+            self.assertTrue(any("小编点名" in t for t in checklist_titles))
+            self.assertTrue(any("主编点名" in t for t in checklist_titles))
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
