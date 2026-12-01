@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sqlite3
+import uuid
 import zipfile
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -1659,9 +1660,1392 @@ def _build_projects_hub_summary(projects: list[dict[str, Any]]) -> dict[str, int
     }
 
 
+# ========== 商业级故事立项提示词库与六维开书立项引擎 ==========
+CONCEPTION_CUSTOM_ACTIONS: dict[str, str] = {
+    "system": "planning.conception.system",
+    "directions": "planning.conception.directions",
+    "bible": "planning.conception.bible",
+}
+_CONCEPTION_TEMPLATE_IDS: dict[str, tuple[str, str]] = {
+    "system": ("pt_conception_system", "故事立项 · 总编系统提示词（自定义）"),
+    "directions": ("pt_conception_directions", "故事立项 · 三向商业内投构思提示词（自定义）"),
+    "bible": ("pt_conception_bible", "故事立项 · 六维企划圣经与细纲提示词（自定义）"),
+}
+_CONCEPTION_CLICHE_BANNED_NAMES = (
+    "林尘、陆沉、陈默、沈砚、林岚、苏清雪、顾言、叶凡、萧炎、青云宗、雾港"
+)
+_CONCEPTION_GENERIC_NAMES = frozenset({
+    "", "未知", "主角", "我", "你", "他", "她", "第一人称", "第二人称", "第三人称",
+    "第三人称限知", "第三人称全知", "第三人称群像", "旁白", "上帝视角", "多视角",
+    "全知视角", "无", "暂无", "新人物", "新地点", "默认", "男主", "女主", "反派",
+})
+
+CONCEPTION_CRAFT_CHIPS: list[dict[str, str]] = [
+    {
+        "id": "ban-cliche-names",
+        "label": "🚫 禁AI烂大街重名",
+        "target": "system",
+        "snippet": (
+            f"【反重名铁律】除非作者主动指定，严禁使用「{_CONCEPTION_CLICHE_BANNED_NAMES}」等高频 AI 烂大街人名与地名；"
+            "主角、反派与地名必须贴合时代语境、有辨识度和画面记忆点。"
+        ),
+    },
+    {
+        "id": "golden-3-chapters-law",
+        "label": "🔥 黄金三章生死切入",
+        "target": "directions",
+        "snippet": (
+            "【黄金三章铁律】第1章前300字必须直接抛出生死困局、极端屈辱或反常规则异变，严禁百科式世界观说明书开局；"
+            "第2章立刻兑现核心金手指/信息差反制；第3章完成首波大爽点闭环并抛出牵动首卷的更大棋局。"
+        ),
+    },
+    {
+        "id": "cheat-cost-limiter",
+        "label": "⚖️ 金手指硬代价锁",
+        "target": "bible",
+        "snippet": (
+            "【金手指防崩盘锁】金手指/核心机制必须写清「触发条件 + 成长阶梯 + 不可豁免的硬代价或盲区」，"
+            "严禁前期无敌或后期战力通货膨胀，让每一次动用底牌都伴随博弈权衡。"
+        ),
+    },
+    {
+        "id": "smart-antagonist-matrix",
+        "label": "🧠 高智商反派矩阵",
+        "target": "bible",
+        "snippet": (
+            "【反派智商在线】严禁写无脑送经验的脸谱化反派；初期压迫源、中期对照组与幕后执棋者必须各有站得住脚的利益诉求、"
+            "信息优势与底线逻辑，主角赢必须赢在算计、机制或敢押真实筹码。"
+        ),
+    },
+    {
+        "id": "echo-foreshadowing-web",
+        "label": "🕸 三线伏笔回声表",
+        "target": "bible",
+        "snippet": (
+            "【三线伏笔回声】至少规划 3–5 条跨卷长线伏笔（身份之谜/规则真相/旧物因果），"
+            "每条写明「开局第几章自然埋入」与「中后期反转回收如何让前文一句不起眼的话瞬间变味」。"
+        ),
+    },
+    {
+        "id": "character-flaw-arc",
+        "label": "🎭 主角欲望×缺陷弧光",
+        "target": "directions",
+        "snippet": (
+            "【立体主角弧光】主角必须有具体迫切的表层欲望、深层执念或性格缺陷（如极度惜命/算账偏执/护短底线），"
+            "拒绝空洞的“变强/正义/复仇”纸片人标签。"
+        ),
+    },
+    {
+        "id": "map-escalation-ladder",
+        "label": "🗺️ 分卷换地图阶梯",
+        "target": "bible",
+        "snippet": (
+            "【长篇换挡阶梯】全书按分卷设计清晰的空间/势力/规则层级跃迁，开局首卷严禁透支终极秘密与终极战力，"
+            "确保后续 300–1000 章有持续可写的新地图与新爽点。"
+        ),
+    },
+    {
+        "id": "subtext-foil-cast",
+        "label": "👥 非工具人配角群像",
+        "target": "bible",
+        "snippet": (
+            "【鲜活群像】至少塑造 2–3 位有独立私心、说话口癖、能力盲区与立场地带的关键配角/宿敌，"
+            "与主角形成利益合作、观念冲撞或情感拉扯，绝不沦为纯捧哏或工具人。"
+        ),
+    },
+]
+
+CONCEPTION_SEED_IDEAS: list[dict[str, Any]] = [
+    {
+        "id": "seed-metro-ads",
+        "genre": "诸天无限",
+        "channel": "suspense",
+        "tropes": ["无限流", "规则怪谈"],
+        "title_hint": "末班地铁改字人",
+        "golden_finger": "每晚零点可篡改副本规则告示牌上的一个字，但改掉的字会反噬到自己身上生效 24 小时",
+        "seed": "地铁夜班巡检员发现末班车驶入不存在的「零号环线」，车厢广告牌上的荒诞标语全成了致命守则，而他手里的红漆刷竟然能涂改其中一个字。",
+    },
+    {
+        "id": "seed-debt-cultivation",
+        "genre": "玄幻修仙",
+        "channel": "male",
+        "tropes": ["系统流", "苟道长生"],
+        "title_hint": "仙朝讨债司",
+        "golden_finger": "因果账簿：可强行承接他人渡劫失败欠下的天道死债来换取修为，但债期一到必须找更强的老怪替自己平账",
+        "seed": "修仙界大能个个欠着天道因果债不敢飞升，身为底层账房小吏的主角觉醒因果账簿，专靠替大能背债赚利息、再把烂账转嫁给仇敌一路苟成仙朝幕后债主。",
+    },
+    {
+        "id": "seed-coroner-dynasty",
+        "genre": "历史架空",
+        "channel": "male",
+        "tropes": ["硬核智斗权谋", "无系统传统"],
+        "title_hint": "大明验骨录",
+        "golden_finger": "无外挂，凭顶尖法医验尸与盐铁财政账目审计功底在朝堂派系死局里掀桌破案",
+        "seed": "嘉靖年间东南倭患与海禁账目纠缠成死局，一名因冲撞权贵被贬海县的刑部验骨小官，从一具胸口嵌着官造铅弹的“倭寇尸体”里挖出牵动内阁与江南织造的惊天私银线。",
+    },
+    {
+        "id": "seed-trash-class-stack",
+        "genre": "都市异能",
+        "channel": "male",
+        "tropes": ["面板加点", "迪化误解流"],
+        "title_hint": "词条修补匠",
+        "golden_finger": "万物瑕疵修复面板：只能给破烂废品或残缺功法补丁，但每次打补丁都有概率把副作用扭曲成离谱神技",
+        "seed": "超凡复苏的都市里，主角觉醒最废辅助异能「修补」，却靠修复一把断刃、一卷走火入魔的禁术和一栋凶宅，阴差阳错成了地下超凡界人人忌惮的隐世大宗师。",
+    },
+    {
+        "id": "seed-villain-edict",
+        "genre": "古言宫斗",
+        "channel": "female",
+        "tropes": ["穿书/反派自救", "硬核智斗权谋"],
+        "title_hint": "东宫错诏",
+        "golden_finger": "能听见圣旨与密折落墨瞬间的真意回响，但每次拆穿谎言都会令自己折损一段重要记忆",
+        "seed": "礼部最不起眼的起草女史在抄录废后诏书时，意外听见朱笔背后的真正杀机——这道诏书要除掉的不是皇后，而是她那位装病三年的死对头东宫詹事。",
+    },
+    {
+        "id": "seed-lighthouse-eldritch",
+        "genre": "克苏鲁诡异",
+        "channel": "suspense",
+        "tropes": ["克系序列晋升", "规则怪谈"],
+        "title_hint": "雾潮灯塔守则",
+        "golden_finger": "灯油刻度表：焚烧旧日遗物可短暂看清不可名状者的真名弱点，但油量越低越容易被深海低语同化",
+        "seed": "大雾封锁的百年殖民海港里，所有航海图都在一夜之间多出了一座不存在的岛屿；刚接班的见习守灯人翻开前任染血的值班日志，第一页写着：千万别在涨潮时回应自己的名字。",
+    },
+    {
+        "id": "seed-doomsday-train",
+        "genre": "科幻末世",
+        "channel": "male",
+        "tropes": ["宗门/领地基建", "面板加点"],
+        "title_hint": "永冻铁轨方舟",
+        "golden_finger": "模块化列车改装核心：回收旧世界工业蓝图即可武装车厢，但每挂一节车厢都会成倍拉高燃料与内讧风险",
+        "seed": "全球冰封后，唯一能穿过极寒风暴的是一列永不熄火的重载核能列车；接手报废尾节货车的机械师，要在车头贵族的封锁与铁轨异兽围猎中，把破铁皮改成横跨废土的钢铁帝国。",
+    },
+    {
+        "id": "seed-modern-rivals",
+        "genre": "现言豪门",
+        "channel": "female",
+        "tropes": ["马甲掉马", "双强互宠"],
+        "title_hint": "并购案里的前任",
+        "golden_finger": "无玄幻外挂，靠顶级投行风控直觉与双强职场博弈拉满宿命感推拉",
+        "seed": "三年前不告而别的女并购律师受命操盘一场百亿恶意收购，推开谈判室大门才发现，代表对方死守底牌的首席代表，正是当年被她亲手送进低谷的旧日恋人。",
+    },
+    {
+        "id": "seed-game-boss-guild",
+        "genre": "游戏异界",
+        "channel": "male",
+        "tropes": ["幕后黑手", "模拟器/词条"],
+        "title_hint": "第四天灾饲养手册",
+        "golden_finger": "副本设计师权限：能给降临异界的玩家发布虚假任务与隐藏成就，收割玩家情绪与死亡掉落反哺自己",
+        "seed": "穿越成即将被开服玩家刷爆的新手村废柴精英怪，主角干脆伪装成唯一隐藏阵营导师，把百万沙雕玩家忽悠成替自己横推大陆的免费打工人。",
+    },
+    {
+        "id": "seed-academy-contract",
+        "genre": "轻小说二次元",
+        "channel": "light",
+        "tropes": ["日常轻松吐槽", "迪化误解流"],
+        "title_hint": "魔女学院的普通财务",
+        "golden_finger": "预算审批印章：只要认定某次毁天灭地的禁咒超出学院经费预算，就能当场强制驳回施法",
+        "seed": "全员灭世级问题少女的魔法学院里，唯一没有任何魔力的普通财务科长靠着一本报销账本，硬生生把各路魔王候补管教得服服帖帖。",
+    },
+    {
+        "id": "seed-80s-harbor",
+        "genre": "年代种田",
+        "channel": "female",
+        "tropes": ["重生/穿越", "无系统传统"],
+        "title_hint": "八三渔港烟火录",
+        "golden_finger": "带着未来四十年的冷链生鲜与远洋水产商贸记忆，从一艘漏水木船和一家海鲜排档白手起家",
+        "seed": "重回 1983 年台风夜的浙东渔村，被婆家算计退婚的渔家女拎起账本抢先包下无人问津的退潮滩涂，赶在改革开放第一波海运浪潮里建起横跨南北的渔业商行。",
+    },
+    {
+        "id": "seed-mind-danmu",
+        "genre": "悬疑推理",
+        "channel": "suspense",
+        "tropes": ["读心/弹幕剧透", "硬核智斗权谋"],
+        "title_hint": "证词之外的弹幕",
+        "golden_finger": "审讯室实时剧透弹幕：能看到嫌疑人潜意识漂浮的“剧透弹幕”，但弹幕里混杂着真凶故意制造的虚假认知陷阱",
+        "seed": "停职刑警在审理一桩完美密室坠楼案时，眼前突然浮现只有他能看见的诡异弹幕；直到第三条弹幕精准预言了下一位死者，他才意识到真凶同样知道弹幕的规则。",
+    },
+]
+
+CONCEPTION_PROMPT_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "qidian-platinum-pitch",
+        "name": "起点白金 · 黄金十问商业内投立项套",
+        "badge": "男频长篇首推",
+        "channel_fit": "玄幻修仙 / 都市异能 / 诸天无限 / 科幻末世",
+        "genres": ["玄幻修仙", "都市异能", "诸天无限", "科幻末世", "游戏异界", "奇幻西幻"],
+        "linked_suite_id": "qidian-xuanhuan-power",
+        "summary": "对标起点资深责编内投十问：锁死高概念差异化、力量体系与金手指硬代价、分卷换地图阶梯、智商在线对手与黄金三章强钩子，专治中后期战力崩盘。",
+        "system_prompt": (
+            "你是一位拥有十年起点白金签约经验的资深频道总编辑与金牌长篇架构师。\n"
+            "你的任务是帮助作者产出能够直接通过头部平台「商业内投立项」的高概念企划与可施工细纲，彻底杜绝平庸流水账与空洞设定。\n"
+            "【立项硬铁律】\n"
+            "1. 商业差异化第一：每个方案必须用一句话讲清「与同类爆款相比最扎眼的新钩子」，拒绝陈旧废柴退婚模板。\n"
+            "2. 金手指与体系必须有硬代价：必须写透运作机制、前中后期成长曲线以及不可绕过的限制/反噬，绝不写无敌自嗨挂。\n"
+            f"3. 反 AI 套路重名：除非作者显式要求，严禁使用「{_CONCEPTION_CLICHE_BANNED_NAMES}」等高频机器重名；人名与势力名须自然贴合题材且易记。\n"
+            "4. 反派与配角活人化：开局压迫源与核心配角必须有独立利益账本和逻辑动机，绝不降智送人头。\n"
+            "5. 严守作者选定的叙事人称视角、频道、流派玩法与全书篇幅规划；只输出严格合法的 JSON 对象，不加任何寒暄。"
+        ),
+        "directions_prompt": (
+            "请围绕作者的书名（若未填则由你拟定极具点击率的商业书名）、核心脑洞与立项规格，按「起点内投黄金十问」构思 3 套气质与破局路径截然不同的商业内投立项方案：\n"
+            "- 方案 1：主打【高概念强冲突逆袭 + 机制硬代价博弈】；\n"
+            "- 方案 2：主打【信息差与规则漏洞反杀 + 幕后/阶层掀桌】；\n"
+            "- 方案 3：主打【奇特成长/基建/势力升级 + 长线世界观惊天反转】。\n"
+            "每套方案必须写透：爆款拟定书名、一句话电梯高概念卖点、扎实故事主线、立体主角（姓名/身份/欲望/缺陷）、具体开局对手/压迫源、金手指具体机制与硬性代价、世界底层矛盾、黄金三章逐章爆点（第1章300字切口/第2章反制/第3章闭环留钩）、贯穿全书伏笔，以及你以「毒舌主编」身份给出的真实内投评分（0-100，严禁虚高吹捧）与中期防崩盘忠告。"
+        ),
+        "bible_prompt": (
+            "请将作者选定的立项方案扩写为一份可直接开写的【起点白金级商业立项企划圣经 + 立体设定卡集 + 开局逐章分场细纲】：\n"
+            "1. 六维商业立项总纲：写透市场定位与对标爽点、金手指前中后期进化与代价锁、世界观利益断层线、分卷换地图/换阶梯路线图（为全书预计章数留足空间，禁止首卷透支底牌）与全书叙事铁律；\n"
+            "2. 立体设定卡包（6–10 张）：必须涵盖核心主角、开局直接压迫反派、1–2 位鲜活关键配角/对照组、金手指与力量体系硬规则卡、开篇核心舞台地点卡、核心势力格局卡，每张卡片内容具体可引用；\n"
+            "3. 预埋长线伏笔（3–5 条）：写清埋设时机与后期回声反转；\n"
+            "4. 开局分卷与逐章分场施工图：严格匹配要求的卷/章/场数量，第 1–3 章按黄金三章生死冲突打满留存力，每章写清冲突目标、锁定叙事视角、爽点/反转落点、章尾强断章钩子，以及每场戏的具体地点与动作博弈。"
+        ),
+    },
+    {
+        "id": "fanqie-golden3-hook",
+        "name": "番茄爆款 · 黄金三章强留存快爽立项套",
+        "badge": "快节奏强留存",
+        "channel_fit": "都市脑洞 / 系统流 / 无限流 / 重生逆袭",
+        "genres": ["都市异能", "诸天无限", "游戏异界", "科幻末世", "年代种田"],
+        "linked_suite_id": "fanqie-fast-hook",
+        "summary": "专为番茄/七猫高完读率算法打造：首屏 300 字生死矛盾、金手指一眼看懂秒兑现、密集信息差预期违背、八维爽点轮换与每章硬卡点，拒绝慢热铺垫。",
+        "system_prompt": (
+            "你是深谙番茄、七猫等新媒体长篇爆款留存曲线的头部内容主编与商业开书架构师。\n"
+            "你非常清楚：新媒体读者在前 300 字看不到矛盾就划走，前三章拿不到期待感与爽点兑现就弃书。\n"
+            "【爆款立项铁律】\n"
+            "1. 金手指必须「3 秒看懂 + 脑洞反差大 + 可反复制造爽点」，同时具备清晰升级阶梯与限制，避免写 30 章就没花样。\n"
+            "2. 黄金三章节奏拉满：第 1 章立刻扔进极端困局/奇特异变并触发机制；第 2 章展示机制妙用反打脸/抢先机；第 3 章扩大战果并抛出更高维危机与利益局。\n"
+            "3. 拒绝单调复读：大纲必须交替编排信息差碾压、规则漏洞反杀、身份落差曝光、截胡夺宝、迪化误解等多元爽点。\n"
+            f"4. 反 AI 重名：严禁使用「{_CONCEPTION_CLICHE_BANNED_NAMES}」等机器高频重名（除非作者指定）。\n"
+            "5. 严守作者人称视角与篇幅要求，只输出严格合法 JSON。"
+        ),
+        "directions_prompt": (
+            "请围绕作者脑洞与规格，构思 3 套一眼吸睛、高点击率、具备番茄大爆潜力的商业内投方案：\n"
+            "- 方案 1：极致反差脑洞 + 极速亮挂打脸流；\n"
+            "- 方案 2：信息差降维打击 + 迪化/马甲曝光流；\n"
+            "- 方案 3：绝境求生/规则漏洞截胡 + 滚雪球升级流。\n"
+            "每套方案必须给出带爆款点击感的拟定书名、极简炸裂的一句话高概念、清晰好懂且可持续玩的金手指与限制、具象欠揍但不降智的初期对照组反派、精确到首屏 300 字切口的黄金三章爆点、贯穿全书的终极底牌伏笔，以及毒舌主编基于「首章留存/十万字追读」维度的真实打分与锐评。"
+        ),
+        "bible_prompt": (
+            "请将选定方案打造成可直接高能开写的【番茄爆款立项企划书 + 立体设定卡 + 高留存开局细纲】：\n"
+            "1. 六维企划总纲写清：目标读者爽感痛点、金手指具体玩法与 8 维爽点轮换表、势力阶梯与换地图节点、严禁水字数的节奏铁律；\n"
+            "2. 产出 6–10 张鲜活设定卡（核心主角、首波打脸对照组/强敌、1–2 位自带梗或反差的配角、金手指面板/机制规则卡、核心舞台、压迫势力、全书叙事铁律）；\n"
+            "3. 产出 3–5 条吊足胃口的长线伏笔；\n"
+            "4. 产出对应卷/章/场细纲：每章必须写出「核心压迫 → 反转兑现 → 章末硬卡点钩子」，零废话零慢热。"
+        ),
+    },
+    {
+        "id": "mystery-rule-closedloop",
+        "name": "诡秘悬疑 · 规则怪谈与公平线索立项套",
+        "badge": "悬疑智斗专精",
+        "channel_fit": "悬疑推理 / 规则怪谈 / 克苏鲁诡异 / 无限副本",
+        "genres": ["悬疑推理", "克苏鲁诡异", "诸天无限"],
+        "linked_suite_id": "mystery-rule-horror",
+        "summary": "专攻诡异压迫感、严密守则漏洞、公平物证链与回声测试反转：让每一条异常规则自洽可推演，彻底告别主角凭空开挂和廉价惊悚套话。",
+        "system_prompt": (
+            "你是精通规则怪谈、中式民俗诡异、克苏鲁序列与硬核智斗推理的首席策划主编。\n"
+            "【诡秘悬疑立项铁律】\n"
+            "1. 诡异感源于「正常秩序中的微小逻辑错位」，所有异常守则或超自然机制必须有冷峻自洽的底层公理与可利用漏洞。\n"
+            "2. 公平线索与回声测试：主角破局必须依赖前文埋设的客观物证、时间差或规则字眼盲区，严禁凭空灵光一闪。\n"
+            "3. 生存代价真实：每次试错或动用非凡力量都伴随理智侵蚀、身份暴露或不可逆代价。\n"
+            f"4. 反 AI 重名：严禁使用「{_CONCEPTION_CLICHE_BANNED_NAMES}」等高频重名（除非作者指定）。\n"
+            "5. 严格遵守作者指定人称视角（尤其第一/第二人称沉浸感）与篇幅目标，只输出合法 JSON。"
+        ),
+        "directions_prompt": (
+            "请围绕作者灵感与规格，构思 3 套逻辑冷峻、细思极恐、极具追读张力的悬疑/怪谈内投方案：\n"
+            "- 方案 1：封闭空间致命规则怪谈 + 规则字眼逆向反杀；\n"
+            "- 方案 2：现实日常异变调查 + 信息差双线智斗；\n"
+            "- 方案 3：宏大诡秘世界观序列晋升 + 认知污染终极真相。\n"
+            "每套方案写透：极具氛围的书名、一句话诡谲高概念、主角职业与特殊缺陷/能力代价、首案/首副本的核心守则与致命矛盾、开局黄金三章如何层层升级寒意与反转、贯穿全书的终极回声伏笔，以及毒舌主编对「逻辑严密性与压迫感」的严苛打分和排雷点评。"
+        ),
+        "bible_prompt": (
+            "请将选定方案扩展为【诡秘悬疑立项圣经 + 规则/线索/人物档案卡 + 开局分场推理施工图】：\n"
+            "1. 六维总纲必须写透底层诡异公理、异常能力/物品的污染代价表、多副本/多案件递进阶梯、以及终极真相的拼图逻辑；\n"
+            "2. 产出 6–10 张设定卡（主角与认知盲区、1–2 名各怀鬼胎的同行者/嫌疑人、核心异常守则/诡异法则卡、首案封闭舞台、暗中操盘组织/存在、全书视角与公平线索铁律）；\n"
+            "3. 产出 3–5 条必须通过「回声测试」的公平长线伏笔；\n"
+            "4. 产出逐章分场细纲：每章写明投放的真线索与合理红鲱鱼、试错代价、认知翻转点与令人脊背发凉的章尾悬念。"
+        ),
+    },
+    {
+        "id": "snowflake-savethecat",
+        "name": "雪花十步 × 救猫咪 · 百万字严密骨架套",
+        "badge": "全题材旗舰通用",
+        "channel_fit": "全题材长篇通用 / 出版级叙事 / 深度去AI味",
+        "genres": [],
+        "linked_suite_id": "flagship-deslop-serial",
+        "summary": "融合兰迪·英格曼森「雪花写作法」与布莱克·斯奈德「救猫咪商业节拍」：从一句话高概念→人物欲望/谎言弧光→三幕灾变转折→网状伏笔，搭建百万字不崩骨架。",
+        "system_prompt": (
+            "你是一位融合「雪花写作法（Snowflake Method）」、「救猫咪商业节拍（Save the Cat）」与中文长篇连载规律的顶级故事架构师。\n"
+            "【严密架构铁律】\n"
+            "1. 故事由「人物内在缺陷/认知谎言」与「外部生死/利益危机」双轮咬合驱动，拒绝人物像木偶般被剧情推着走。\n"
+            "2. 因果链采用「但是（But）/ 因此（Therefore）」咬合，绝不写松散的「然后……接着……」。\n"
+            "3. 每一个阶段胜利都必须引出更深层代价或世界真相，确保 300–1000 章长线结构严密不崩盘。\n"
+            f"4. 反 AI 重名：严禁使用「{_CONCEPTION_CLICHE_BANNED_NAMES}」等高频机器重名（除非作者指定）。\n"
+            "5. 严守作者人称视角与规模要求，只返回严格合法 JSON。"
+        ),
+        "directions_prompt": (
+            "请运用「一句话高概念 + 人物欲望/代价弧光 + 三幕灾变钩子」方法论，围绕作者灵感构思 3 套结构扎实、商业与文学质感兼备的立项方案：\n"
+            "- 方案 1：外在强事件驱动 + 高张力生死倒计时；\n"
+            "- 方案 2：秘密身份/双线交错 + 道德与利益两难撕裂；\n"
+            "- 方案 3：宏大格局成长弧光 + 颠覆认知的深层世界真相。\n"
+            "写清拟定书名、高概念卖点、主角表层目标与内在盲点、核心机制/筹码代价、强劲对手、黄金三章催化事件（激励事件→拒绝/受挫→踏入新世界）、长线伏笔，以及毒舌主编的内投打分与架构漏洞提示。"
+        ),
+        "bible_prompt": (
+            "请按雪花法与商业节拍将选定方案展开为【百万字严密立项圣经 + 立体角色设定集 + 开局场景施工图】：\n"
+            "1. 六维总纲涵盖高概念定位、核心机制/规则代价、世界与势力断层、分卷三幕大转折路线、全书叙事铁律；\n"
+            "2. 产出 6–10 张立体设定卡（含主角欲望/谎言/弧光卡、核心对手与镜像对照组卡、关键盟友卡、核心机制/规则卡、开篇核心舞台、关键组织、全书立项铁律）；\n"
+            "3. 产出 3–5 条结构化长线伏笔；\n"
+            "4. 产出对应卷/章/场细纲：每章具备明确 Scene-Sequel 冲突目标、实质阻力、代价结果与强钩子出口。"
+        ),
+    },
+    {
+        "id": "jinjiang-tension-cast",
+        "name": "晋江高口碑 · 宿命人设拉扯与立体群像套",
+        "badge": "女频情感张力",
+        "channel_fit": "古言宫斗 / 现言豪门 / 救赎拉扯 / 群像成长",
+        "genres": ["古言宫斗", "现言豪门", "年代种田", "轻小说二次元"],
+        "linked_suite_id": "jinjiang-emotional-subtext",
+        "summary": "专攻高辨识度人设反差、身份立场错位、事业与情感双线咬合、宿命感推拉阶梯与非工具人群像，彻底告别油腻工业糖精。",
+        "system_prompt": (
+            "你是深耕晋江高收藏高口碑频道的资深情感与群像总编辑。\n"
+            "【高张力情感与群像立项铁律】\n"
+            "1. 人设张力大于一切：男女主/核心双人必须有鲜明的身份立场错位、性格反差、各自软肋与不得不绑在一起的现实利益/危机纽带。\n"
+            "2. 事业/危机线与感情线深度咬合：每一次心动、试探、误解或护短都发生在具体事件博弈之中，严禁脱离现实的空洞工业糖精。\n"
+            "3. 群像有血肉：配角绝不做无脑恶毒女配或纯背景板，人人各有私心、体面与时代宿命。\n"
+            f"4. 反 AI 重名：严禁使用「{_CONCEPTION_CLICHE_BANNED_NAMES}」等高频机器重名（除非作者指定）。\n"
+            "5. 严守作者人称视角、感情线设定（含无CP搞事业/双强互宠/宿敌知己等）与篇幅目标，只输出合法 JSON。"
+        ),
+        "directions_prompt": (
+            "请围绕作者灵感与规格，构思 3 套人设极具记忆点、宿命感与爽感兼具的商业立项方案：\n"
+            "- 方案 1：身份错位/双强博弈 + 危机倒逼绑定；\n"
+            "- 方案 2：破局搞事业/逆风翻盘 + 克制暗涌情感拉扯；\n"
+            "- 方案 3：秘密马甲/前世今生因果 + 群像命运交织。\n"
+            "写透拟定书名、高概念钩子、主角性格反差与隐秘底线、核心对手/关系对照组、机制或破局筹码、黄金三章极具张力的初遇/交锋/立威桥段、贯穿全书的旧物或身世伏笔，以及毒舌主编对「人设鲜活度与追读拉扯感」的打分和避坑辣评。"
+        ),
+        "bible_prompt": (
+            "请将选定方案扩写为【高口碑人设与群像立项圣经 + 角色关系设定卡 + 开局双线细纲】：\n"
+            "1. 六维总纲写透核心人设反差与定位、破局金手指/现实筹码、时代与阶层束缚、分卷事业与关系升温阶梯、全书语域与叙事铁律；\n"
+            "2. 产出 6–10 张设定卡（核心主角、核心对手/关系另一方、2 位立体配角、核心机制或旧物信物规则、核心舞台、家族/势力格局、全书立项铁律）；\n"
+            "3. 产出 3–5 条情感与身世回声伏笔；\n"
+            "4. 产出对应卷/章/场细纲：每章确保主线事件推进与人物位势微妙变化同步发生，章尾留有余韵或突发变数钩子。"
+        ),
+    },
+    {
+        "id": "historical-grit-strategy",
+        "name": "冷峻权谋 · 制度断层线与群雄博弈套",
+        "badge": "历史权谋厚重",
+        "channel_fit": "历史架空 / 朝堂权谋 / 现实硬核 / 战争争霸",
+        "genres": ["历史架空", "严肃/出版长篇"],
+        "linked_suite_id": "literary-historical-grit",
+        "summary": "扎根真实钱粮、兵马、官制与利益断层线：拒绝儿戏化权谋和穿越降智，搭建各方势均力敌、牵一发而动全身的宏大棋局。",
+        "system_prompt": (
+            "你是擅长硬核历史架空、朝堂权谋、边疆争霸与现实主义群像的资深出版与连载主编。\n"
+            "【硬核权谋立项铁律】\n"
+            "1. 冲突必须扎根具体的制度断层线（税赋、盐铁、兵权、科举、地缘或生存资源），绝不写过家家式嘴炮阴谋。\n"
+            "2. 敌我皆老辣：对手与盟友都按身家性命与派系存亡行事，主角破局靠的是看透利益链条、善借大势与敢押筹码。\n"
+            "3. 时代颗粒感扎实，称谓官制自洽，严禁出戏网络烂梗。\n"
+            f"4. 反 AI 重名：严禁使用「{_CONCEPTION_CLICHE_BANNED_NAMES}」等高频机器重名（除非作者指定）。\n"
+            "5. 严守作者人称视角与体量目标，只返回严格合法 JSON。"
+        ),
+        "directions_prompt": (
+            "请围绕作者灵感与时代定位，构思 3 套棋局厚重、利益纠葛锋利的历史/权谋商业立项方案：\n"
+            "- 方案 1：底层实务小官/小卒切入惊天大案，掀翻派系死局；\n"
+            "- 方案 2：边疆危局/财政绝境破局，以实利聚势逐步争霸；\n"
+            "- 方案 3：双面暗棋/世家倾轧，在多方夹缝中借力反客为主。\n"
+            "写透拟定书名、高概念卖点、主角立身之本与破局筹码、首局强敌与背后派系、时代核心死结、黄金三章步步紧逼的入局钩子、贯穿全书的朝局/身世暗线，以及毒舌主编对「权谋含金量与历史质感」的严格打分与建议。"
+        ),
+        "bible_prompt": (
+            "请将选定方案扩写为【硬核历史权谋立项圣经 + 派系人物档案卡 + 开局卷章细纲】：\n"
+            "1. 六维总纲写透时代格局与制度死结、主角破局手段与现实约束、各方派系利益分布、分卷升迁/争霸阶梯、全书语域铁律；\n"
+            "2. 产出 6–10 张设定卡（核心主角、首局政敌/权臣、1–2 位立场微妙的同僚或幕僚、核心制度/筹码规则卡、核心地理舞台、核心派系阵营、立项铁律卡）；\n"
+            "3. 产出 3–5 条草蛇灰线的政局/旧案伏笔；\n"
+            "4. 产出对应卷/章/场细纲：每章写明利益筹码流向、对手反制、代价权衡与冷峻悬念出口。"
+        ),
+    },
+]
+
+
+def _get_conception_preset(preset_id: str | None) -> dict[str, Any]:
+    wanted = str(preset_id or "").strip()
+    for item in CONCEPTION_PROMPT_PRESETS:
+        if item["id"] == wanted:
+            return item
+    return CONCEPTION_PROMPT_PRESETS[0]
+
+
+def _read_saved_conception_prompts(conn: sqlite3.Connection, moyu_prompt_templates: Any) -> dict[str, str]:
+    rows = conn.execute(
+        f"SELECT action, body FROM {moyu_prompt_templates.TABLE} "
+        "WHERE is_builtin = 0 AND action IN (?, ?, ?, ?) ORDER BY updated_at, rowid",
+        (
+            CONCEPTION_CUSTOM_ACTIONS["system"],
+            CONCEPTION_CUSTOM_ACTIONS["directions"],
+            CONCEPTION_CUSTOM_ACTIONS["bible"],
+            "planning.stage",
+        ),
+    ).fetchall()
+    by_action: dict[str, str] = {}
+    for row in rows:
+        by_action[str(row["action"])] = str(row["body"])
+    return {
+        "system_prompt": by_action.get(CONCEPTION_CUSTOM_ACTIONS["system"], ""),
+        "directions_prompt": by_action.get(CONCEPTION_CUSTOM_ACTIONS["directions"], ""),
+        "bible_prompt": by_action.get(CONCEPTION_CUSTOM_ACTIONS["bible"], ""),
+        "planning_stage_prompt": by_action.get("planning.stage", ""),
+    }
+
+
+def _save_conception_prompts(
+    conn: sqlite3.Connection,
+    moyu_prompt_templates: Any,
+    data: Mapping[str, Any],
+) -> dict[str, Any]:
+    table = moyu_prompt_templates.TABLE
+    if data.get("reset") is True:
+        deleted = conn.execute(
+            f"DELETE FROM {table} WHERE is_builtin = 0 AND action IN (?, ?, ?)",
+            tuple(CONCEPTION_CUSTOM_ACTIONS.values()),
+        ).rowcount
+        moyu_prompt_templates._refresh(conn)
+        return {
+            "reset": True,
+            "removed_count": int(deleted or 0),
+            "saved_prompts": _read_saved_conception_prompts(conn, moyu_prompt_templates),
+        }
+
+    stamp = moyu_prompt_templates._now()
+    saved_keys: list[str] = []
+    field_map = (
+        ("system", "system_prompt"),
+        ("directions", "directions_prompt"),
+        ("bible", "bible_prompt"),
+    )
+    for slot, payload_key in field_map:
+        if payload_key not in data:
+            continue
+        raw_val = data.get(payload_key)
+        if raw_val is None:
+            continue
+        if not isinstance(raw_val, str):
+            raise ValueError("立项提示词必须为文字内容")
+        text = raw_val.strip()
+        action = CONCEPTION_CUSTOM_ACTIONS[slot]
+        tpl_id, tpl_name = _CONCEPTION_TEMPLATE_IDS[slot]
+        if not text:
+            conn.execute(f"DELETE FROM {table} WHERE is_builtin = 0 AND action = ?", (action,))
+            continue
+        if len(text) > 100_000:
+            raise ValueError("提示词正文不能超过 100000 字符")
+        existing = conn.execute(f"SELECT id FROM {table} WHERE id = ?", (tpl_id,)).fetchone()
+        if existing is not None:
+            conn.execute(
+                f"UPDATE {table} SET name = ?, body = ?, version = version + 1, updated_at = ? WHERE id = ?",
+                (tpl_name, text, stamp, tpl_id),
+            )
+        else:
+            conn.execute(
+                f"INSERT INTO {table}(id, action, name, body, is_builtin, version, created_at, updated_at) "
+                "VALUES(?, ?, ?, ?, 0, 1, ?, ?)",
+                (tpl_id, action, tpl_name, text, stamp, stamp),
+            )
+        saved_keys.append(payload_key)
+
+    if "planning_stage_prompt" in data and data.get("planning_stage_prompt") is not None:
+        ps_raw = data.get("planning_stage_prompt")
+        if not isinstance(ps_raw, str):
+            raise ValueError("分阶段规划提示词必须为文字内容")
+        ps_text = ps_raw.strip()
+        if ps_text:
+            check = moyu_prompt_templates.validate_template_variables("planning.stage", ps_text)
+            if check["missing"] or check["unknown"]:
+                raise ValueError("分阶段规划提示词必须保留 {{stage_label}} 占位符且不得含未知变量")
+            ps_id = "pt_conception_planning_stage"
+            ps_name = "分阶段规划指令 · 自定义"
+            existing = conn.execute(f"SELECT id FROM {table} WHERE id = ?", (ps_id,)).fetchone()
+            if existing is not None:
+                conn.execute(
+                    f"UPDATE {table} SET name = ?, body = ?, version = version + 1, updated_at = ? WHERE id = ?",
+                    (ps_name, ps_text, stamp, ps_id),
+                )
+            else:
+                conn.execute(
+                    f"INSERT INTO {table}(id, action, name, body, is_builtin, version, created_at, updated_at) "
+                    "VALUES(?, 'planning.stage', ?, ?, 0, 1, ?, ?)",
+                    (ps_id, ps_name, ps_text, stamp, stamp),
+                )
+            saved_keys.append("planning_stage_prompt")
+
+    moyu_prompt_templates._refresh(conn)
+    return {
+        "reset": False,
+        "saved_keys": saved_keys,
+        "saved_prompts": _read_saved_conception_prompts(conn, moyu_prompt_templates),
+    }
+
+
+def _salvage_json_objects_from_array(raw_text: str, array_key: str) -> list[dict[str, Any]]:
+    cleaned = re.sub(
+        r"<\s*(?:think|analysis|reasoning)\s*>[\s\S]*?<\s*/\s*(?:think|analysis|reasoning)\s*>",
+        "",
+        str(raw_text or ""),
+        flags=re.IGNORECASE,
+    ).strip()
+    key_idx = cleaned.find(f'"{array_key}"')
+    arr_start = cleaned.find("[", key_idx if key_idx >= 0 else 0)
+    if arr_start < 0:
+        return []
+    objects: list[dict[str, Any]] = []
+    in_str = False
+    escaped = False
+    depth = 0
+    obj_start = -1
+    for i in range(arr_start + 1, len(cleaned)):
+        ch = cleaned[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            continue
+        if ch == "{":
+            if depth == 0:
+                obj_start = i
+            depth += 1
+        elif ch == "}":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and obj_start >= 0:
+                    snippet = cleaned[obj_start:i + 1]
+                    try:
+                        parsed = json.loads(snippet)
+                        if isinstance(parsed, dict):
+                            objects.append(parsed)
+                    except json.JSONDecodeError:
+                        fixed = re.sub(r",\s*([}\]])", r"\1", snippet)
+                        try:
+                            parsed = json.loads(fixed)
+                            if isinstance(parsed, dict):
+                                objects.append(parsed)
+                        except json.JSONDecodeError:
+                            pass
+                    obj_start = -1
+        elif ch == "]" and depth == 0:
+            break
+    return objects
+
+
+def _is_max_tokens_range_error(msg: str) -> bool:
+    return bool(re.search(
+        r"max_tokens|max_completion_tokens|maximum|range|有效范围|exceeds|must be <=|less than or equal|4096|8192",
+        str(msg or ""),
+        flags=re.IGNORECASE,
+    ))
+
+
+def _call_conception_llm(
+    moyu_provider: Any,
+    cfg: Mapping[str, Any],
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    preferred_max_tokens: int = 16384,
+    temperature: float = 0.7,
+    idle_timeout: int = 150,
+    total_timeout: int = 300,
+) -> tuple[dict[str, Any] | None, str]:
+    caps = moyu_provider.resolve_model_capabilities(
+        str(cfg.get("model") or ""),
+        str(cfg.get("base_url") or ""),
+    )
+    cap_out = int(caps.get("max_output_tokens") or 0)
+    first_max = min(64000, max(preferred_max_tokens, cap_out)) if cap_out > 0 else preferred_max_tokens
+    tiers = [first_max]
+    for fallback_cap in (16384, 8192, 4096):
+        if fallback_cap < tiers[-1]:
+            tiers.append(fallback_cap)
+
+    last_err: Exception | None = None
+    for idx, tok_limit in enumerate(tiers):
+        runtime_cfg = dict(cfg)
+        runtime_cfg["connect_timeout"] = 15
+        runtime_cfg["idle_timeout"] = idle_timeout
+        runtime_cfg["total_timeout"] = total_timeout
+        try:
+            reply = moyu_provider.call_chat_completion(
+                runtime_cfg,
+                [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                task="outline",
+                response_format="text",
+                max_tokens=tok_limit,
+                stream=True,
+                parameters={"temperature": temperature},
+            )
+            raw_text = str(reply.get("text") or "")
+            parsed = _strip_think_and_parse_json(raw_text)
+            return parsed, raw_text
+        except Exception as exc:
+            last_err = exc
+            if idx + 1 < len(tiers) and _is_max_tokens_range_error(str(exc)):
+                continue
+            raise
+    if last_err is not None:
+        raise last_err
+    return None, ""
+
+
+def _clean_conception_name(raw: Any) -> str:
+    text = re.sub(r"[（(][^）)]*[）)]", "", str(raw or "").strip())
+    text = re.split(r"[、,，/｜|·\s]", text)[0].strip()
+    if not text or len(text) > 24 or text in _CONCEPTION_GENERIC_NAMES:
+        return ""
+    return text
+
+
+def _format_conception_spec_summary(spec: Mapping[str, Any]) -> str:
+    channel = str(spec.get("channelLabel") or spec.get("channel") or "长篇连载").strip()
+    genre = str(spec.get("genre") or "玄幻修仙").strip()
+    tropes_raw = spec.get("tropes")
+    tropes = [str(x).strip() for x in tropes_raw if str(x).strip()] if isinstance(tropes_raw, list) else []
+    trope_text = " + ".join(tropes) if tropes else "传统主线"
+    pov = str(spec.get("povLabel") or spec.get("pov") or "第三人称限知").strip()
+    total_ch = max(3, min(5000, int(spec.get("totalChapters") or 300)))
+    total_vol = max(1, min(60, int(spec.get("totalVolumes") or max(1, round(total_ch / 50)))))
+    wpc = max(1000, min(10000, int(spec.get("wordsPerChapter") or 3000)))
+    wan = round(total_ch * wpc / 10000, 1)
+    wan_txt = f"{int(round(wan))} 万字" if wan >= 10 else f"{wan:g} 万字"
+    return f"{channel} · {genre} · {trope_text} · {pov} · 共 {total_vol} 卷 · 预计 {total_ch} 章（单章 {wpc} 字，约 {wan_txt}）"
+
+
+def _build_conception_directions_messages(
+    *,
+    title: str,
+    seed_idea: str,
+    spec: Mapping[str, Any],
+    preset: Mapping[str, Any],
+    custom_prompts: Mapping[str, Any] | None = None,
+) -> tuple[str, str]:
+    cp = custom_prompts if isinstance(custom_prompts, Mapping) else {}
+    sys_prompt = str(cp.get("system_prompt") or preset["system_prompt"]).strip()
+    dir_prompt = str(cp.get("directions_prompt") or preset["directions_prompt"]).strip()
+    tropes_raw = spec.get("tropes")
+    tropes = [str(x).strip() for x in tropes_raw if str(x).strip()] if isinstance(tropes_raw, list) else []
+    trope_text = "、".join(tropes) if tropes else "结合题材自由发挥"
+    title_line = f"暂定书名：《{title}》（可沿用，也可在 suggested_title 中提出更具点击率的备选书名）" if title else "暂定书名：作者尚未起名，请你为每套方案分别拟定一个极具商业点击率与辨识度的书名填入 suggested_title！"
+    seed_line = f"核心创意 / 脑洞种子：\n{seed_idea}" if seed_idea else "核心创意 / 脑洞种子：作者暂未写具体梗概，请严格结合频道、题材、流派与金手指自由构思 3 个极具新鲜度的高概念爆款脑洞。"
+    gf = str(spec.get("goldenFinger") or "").strip()
+    hero_hint = str(spec.get("protagonistName") or "").strip()
+    pov_label = str(spec.get("povLabel") or spec.get("pov") or "第三人称限知").strip()
+    archetype = str(spec.get("archetype") or "高智商布局").strip()
+    romance = str(spec.get("romance") or "无CP搞事业").strip()
+    pacing = str(spec.get("pacing") or "黄金三章快爽强钩子").strip()
+
+    schema_hint = (
+        '{"directions":['
+        '{"suggested_title":"极具商业点击率的书名","title":"4-10字方案路线名","tag":"风格定位短标签",'
+        '"high_concept":"一句炸裂的电梯高概念卖点","core_selling_point":"核心受众、对标爆款基因与差异化爽点引擎",'
+        '"premise":"200-350字扎实故事主线与戏剧矛盾",'
+        '"protagonist":{"name":"辨识度主角名","identity":"身份反差","personality":"性格底色","desire":"核心欲望","flaw":"性格缺陷或执念"},'
+        '"antagonist":{"name":"开局压迫对手或势力名","identity":"身份筹码","conflict_drive":"为何与主角死磕的合理动机"},'
+        '"golden_finger":{"name":"核心金手指或破局机制名","mechanism":"具体运作方式","upgrade_path":"前中后期升级阶梯","hard_cost":"不可豁免的硬代价或盲区"},'
+        '"world_rule":"世界观背景与核心利益断层线","location":"开篇核心舞台地点",'
+        '"conflict":"贯穿全书的终极核心冲突与代价","hook":"第1章结尾悬念钩子",'
+        '"golden_three_chapters":["第1章（起）：首屏300字生死切口与章尾悬念","第2章（承）：机制初显/信息差反制","第3章（转合）：首波大爽点闭环与大棋局钩子"],'
+        '"foreshadowing":"贯穿全书的核心长线伏笔与反转回声",'
+        '"chief_editor_score":84,"chief_editor_verdict":"毒舌主编内投锐评：直指签约亮点与中后期容易崩盘的雷区"}'
+        "]}"
+    )
+
+    user_prompt = "\n".join([
+        dir_prompt,
+        "",
+        "【本次立项输入资料】",
+        f"- {title_line}",
+        f"- 立项规格总览：{_format_conception_spec_summary(spec)}",
+        f"- 核心流派玩法：{trope_text}",
+        f"- 叙事人称铁律：{pov_label}",
+        f"- 金手指构想：{gf or '作者留空，请你为每套方案分别设计独特且有硬代价的金手指/核心规则'}",
+        f"- 主角人设倾向：{('指定主角名「' + hero_hint + '」，') if hero_hint else '主角姓名由你起名（严禁烂大街重名），'}底色「{archetype}」｜感情线「{romance}」｜节奏「{pacing}」",
+        f"- {seed_line}",
+        "",
+        "【输出契约】",
+        f"请严格只返回一个包含 3 套截然不同方案的合法 JSON 对象（不要 Markdown 围栏，不要前后解释），字段结构如下：\n{schema_hint}",
+    ])
+    return sys_prompt, user_prompt
+
+
+def _build_offline_conception_directions(
+    *,
+    title: str,
+    seed_idea: str,
+    spec: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    genre = str(spec.get("genre") or "玄幻修仙").strip() or "玄幻修仙"
+    tropes_raw = spec.get("tropes")
+    tropes = [str(x).strip() for x in tropes_raw if str(x).strip()] if isinstance(tropes_raw, list) else []
+    trope_tag = "·".join(tropes[:2]) if tropes else genre
+    pov_label = str(spec.get("povLabel") or spec.get("pov") or "第三人称限知").strip()
+    archetype = str(spec.get("archetype") or "高智商布局").strip()
+    gf_hint = str(spec.get("goldenFinger") or "").strip()
+    hero_custom = str(spec.get("protagonistName") or "").strip()
+
+    pools: dict[str, tuple[list[str], list[str], list[str], list[str]]] = {
+        "玄幻修仙": (["裴长夜", "季伯安", "谢惊鸿"], ["白玉京外城当铺", "北溟采灵矿场", "青州敕债司"], ["司寇明", "玄机阁大执事", "镇妖司少卿"], ["敕债长生录", "仙朝坏账簿", "万劫当铺"]),
+        "都市异能": (["周屿白", "程砚秋", "许知年"], ["江城旧船厂", "南港夜班地铁站", "第七异常物证仓"], ["秦骁", "异常清算部专员", "黑市收容掮客"], ["万物补丁师", "异常条款修正局", "城市瑕疵档案"]),
+        "诸天无限": (["江临川", "唐叙", "黎青梧"], ["零号环线末班车", "十三号钟表回廊", "灰雾中转站"], ["白枭", "高维审计官", "红牌清道夫"], ["末班守则改字人", "无限条款漏洞", "高维死契回廊"]),
+        "悬疑推理": (["宋庭深", "温砚", "贺昭"], ["临江旧法医室", "北站停运邮局", "青石巷典当行"], ["杜明远", "匿名寄信人", "旧案善后组长"], ["无声证词录", "零点密室回声", "旧案复勘司"]),
+        "克苏鲁诡异": (["傅归舟", "乔默生", "闻人景"], ["潮汐孤岛灯塔", "雾岬疯人疗养院", "沉钟修道院"], ["牧师克莱恩", "潮汐教团祭司", "旧日抄经人"], ["深海灯油守则", "雾岬值班日志", "旧日名录残卷"]),
+        "历史架空": (["裴元瑾", "崔少游", "魏承嗣"], ["两淮盐政转运司", "雁门军械库", "京畿大理寺"], ["严世昌", "江南织造总管", "枢密院承旨"], ["大晟验账录", "山河算策", "盐铁暗战"]),
+        "古言宫斗": (["谢明昭", "姜拂衣", "柳清嘉"], ["东宫起居注阁", "朱雀坊药肆", "尚宫局藏书楼"], ["萧景珩", "贵妃母族长史", "御前女官长"], ["东宫错诏", "凤阙算盘", "玉阶潜锋"]),
+        "现言豪门": (["温时宜", "许清禾", "姜知微"], ["陆家嘴投行顶层", "港岛旧拍卖行", "京城古建修复院"], ["傅斯年", "对家并购合伙人", "家族信托执行官"], ["并购局中人", "失控合约", "玫瑰与底牌"]),
+    }
+    heroes, places, foes, auto_titles = pools.get(
+        genre,
+        (["裴长夜", "江临川", "谢明昭"], ["旧城钟表局", "临海货运码头", "灰墙档案馆"], ["司寇明", "审计特派员", "幕后掮客"], ["暗潮账簿", "破规者手札", "长夜执棋人"]),
+    )
+    seed_brief = seed_idea[:110] if seed_idea else f"围绕「{genre} / {trope_tag}」构建高反差困局与强利益博弈"
+    gf_base = gf_hint or (
+        "规则篡改/漏洞透视机制（每次触发须支付真实寿命、记忆或暴露位置代价）"
+        if any(t in tropes for t in ("无限流", "规则怪谈"))
+        else "因果词条/代价交易面板（可预支未来收益，但到期必须转嫁或双倍偿还）"
+    )
+    angles = [
+        ("高概念硬核破局", "强冲突逆袭", 86, "开局生死倒计时足够扎人，金手指带硬代价不易崩盘；注意中盘别把首卷反派写降智。"),
+        ("信息差与规则反杀", "智斗掀桌流", 84, "以弱撬强的信息差爽感强、留存上限高；要确保每轮反转线索都在前文公平铺过。"),
+        ("势力升级与世界真相", "长线格局流", 81, "长线地图拓展空间最足、撑得起百万字；开局前三章必须压紧节奏避免铺垫过慢。"),
+    ]
+    out: list[dict[str, Any]] = []
+    for idx, (route_name, style_tag, score, verdict) in enumerate(angles):
+        hero = hero_custom or heroes[idx % len(heroes)]
+        place = places[idx % len(places)]
+        foe = foes[idx % len(foes)]
+        sug_title = title or auto_titles[idx % len(auto_titles)]
+        gf_name = f"【{('核心机制' if not gf_hint else gf_hint[:12])} · 路线{idx + 1}】"
+        out.append({
+            "id": f"dir-offline-{idx + 1}",
+            "suggested_title": sug_title,
+            "title": f"{route_name}",
+            "tag": f"{trope_tag} · {style_tag}",
+            "high_concept": f"以{pov_label}切入：{archetype}的{hero}在{place}身陷死局，借「{gf_base[:36]}」反将高位势力一军。",
+            "core_selling_point": f"紧扣{genre}/{trope_tag}读者核心爽点：反差机制+真实代价博弈+每章强钩子，彻底拒绝流水账与无脑送人头。",
+            "premise": f"采用{pov_label}叙事。{seed_brief}。在{place}，表面不起眼的{hero}被{foe}逼至绝境，意外掌握了「{gf_base}」背后的隐秘运行逻辑。为了在步步杀机的利益网中活下来并反客为主，{hero}不得不一次次押上真实筹码，撬动整座世界的底层规则。",
+            "protagonist": {
+                "name": hero,
+                "identity": f"{place}底层破局者",
+                "personality": archetype,
+                "desire": "打破死局枷锁、查明幕后真相并掌握自身命运",
+                "flaw": "极度警惕、凡事习惯留三层后手，不轻易信任任何人",
+            },
+            "protagonist_name": hero,
+            "antagonist": {
+                "name": foe,
+                "identity": "开局规则掌权者 / 利益既得派",
+                "conflict_drive": f"必须灭口或吞并{hero}手中握着的唯一漏洞筹码，以保住既得权力网",
+            },
+            "golden_finger": {
+                "name": gf_name,
+                "mechanism": gf_base,
+                "upgrade_path": "初期保命反杀 → 中期借规则布局跨势力博弈 → 后期触及世界底层本源权限",
+                "hard_cost": "每次越阶动用都会留下可被高位强者追踪的反噬印记或资源欠账",
+            },
+            "world_rule": f"{place}表层秩序井然，实则由多方势力围绕核心资源与隐秘规则展开残酷利益博弈。",
+            "location": place,
+            "conflict": f"{foe}步步紧逼封死退路，每一次动用底牌反制都会引来更高层面的觊觎与反噬。",
+            "hook": f"第 1 章结尾，{hero}刚借漏洞赢下半步生机，却发现下一条致命通告上赫然印着自己的名字。",
+            "golden_three_chapters": [
+                f"第1章（起）：开篇 300 字直入{place}危机现场，{foe}当众施压逼死退路，{hero}在绝境中初次触发核心机制并发现致命异变。",
+                f"第2章（承）：{hero}冷静测试机制代价边界，利用对手信息盲区布下小局，在看似必死之境反将对手一军拿回首笔筹码。",
+                f"第3章（转合）：首波爽点当场兑现、彻底震慑周遭，却在清点战利品时挖出牵连全书终极阴谋的暗记，拉起第一卷大棋局。",
+            ],
+            "foreshadowing": f"{hero}最初用来保命的核心机制本身，竟与多年前失踪的旧日造局者留下的终极后手同源。",
+            "chief_editor_score": score,
+            "chief_editor_verdict": f"毒舌主编评估（本地模板预演）：{verdict}",
+        })
+    return out
+
+
+def _normalize_conception_directions(
+    raw_items: Sequence[Any],
+    *,
+    title: str,
+    seed_idea: str,
+    spec: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    fallback = _build_offline_conception_directions(title=title, seed_idea=seed_idea, spec=spec)
+    normalized: list[dict[str, Any]] = []
+    hero_custom = str(spec.get("protagonistName") or "").strip()
+
+    for idx, entry in enumerate(list(raw_items)[:3]):
+        base = fallback[idx] if idx < len(fallback) else fallback[0]
+        if not isinstance(entry, Mapping):
+            continue
+        sug_title = str(entry.get("suggested_title") or title or base["suggested_title"]).strip().strip("《》")[:60]
+        raw_title = str(entry.get("title") or entry.get("name") or base["title"]).strip()[:48]
+        tag = str(entry.get("tag") or entry.get("style") or base["tag"]).strip()[:36]
+        high_concept = str(entry.get("high_concept") or "").strip()[:260]
+        selling_point = str(entry.get("core_selling_point") or "").strip()[:360]
+        premise = str(entry.get("premise") or entry.get("summary") or "").strip()[:900]
+        if not premise and not high_concept:
+            continue
+        if not premise:
+            premise = high_concept
+
+        p_raw = entry.get("protagonist")
+        if isinstance(p_raw, Mapping):
+            p_name = hero_custom or _clean_conception_name(p_raw.get("name")) or base["protagonist"]["name"]
+            protagonist = {
+                "name": p_name,
+                "identity": str(p_raw.get("identity") or base["protagonist"]["identity"]).strip()[:120],
+                "personality": str(p_raw.get("personality") or base["protagonist"]["personality"]).strip()[:120],
+                "desire": str(p_raw.get("desire") or base["protagonist"]["desire"]).strip()[:180],
+                "flaw": str(p_raw.get("flaw") or base["protagonist"]["flaw"]).strip()[:180],
+            }
+        else:
+            p_name = hero_custom or _clean_conception_name(p_raw) or base["protagonist"]["name"]
+            protagonist = {**base["protagonist"], "name": p_name}
+
+        a_raw = entry.get("antagonist")
+        if isinstance(a_raw, Mapping):
+            antagonist = {
+                "name": str(a_raw.get("name") or base["antagonist"]["name"]).strip()[:60],
+                "identity": str(a_raw.get("identity") or base["antagonist"]["identity"]).strip()[:120],
+                "conflict_drive": str(a_raw.get("conflict_drive") or base["antagonist"]["conflict_drive"]).strip()[:240],
+            }
+        else:
+            a_str = str(a_raw or "").strip()
+            antagonist = {**base["antagonist"], "name": a_str[:60] or base["antagonist"]["name"]}
+
+        gf_raw = entry.get("golden_finger")
+        if isinstance(gf_raw, Mapping):
+            golden_finger = {
+                "name": str(gf_raw.get("name") or base["golden_finger"]["name"]).strip()[:80],
+                "mechanism": str(gf_raw.get("mechanism") or base["golden_finger"]["mechanism"]).strip()[:300],
+                "upgrade_path": str(gf_raw.get("upgrade_path") or base["golden_finger"]["upgrade_path"]).strip()[:240],
+                "hard_cost": str(gf_raw.get("hard_cost") or base["golden_finger"]["hard_cost"]).strip()[:240],
+            }
+        else:
+            gf_str = str(gf_raw or "").strip()
+            golden_finger = {
+                **base["golden_finger"],
+                "mechanism": gf_str[:300] or base["golden_finger"]["mechanism"],
+            }
+
+        g3_raw = entry.get("golden_three_chapters")
+        g3: list[str] = []
+        if isinstance(g3_raw, list):
+            g3 = [str(x).strip()[:260] for x in g3_raw if str(x).strip()][:3]
+        elif isinstance(g3_raw, str) and g3_raw.strip():
+            g3 = [line.strip()[:260] for line in g3_raw.split("\n") if line.strip()][:3]
+        while len(g3) < 3:
+            g3.append(base["golden_three_chapters"][len(g3)])
+
+        raw_score = entry.get("chief_editor_score")
+        if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
+            ce_score = max(40, min(98, int(round(raw_score))))
+        else:
+            ce_score = base["chief_editor_score"]
+
+        normalized.append({
+            "id": f"dir-ai-{idx + 1}",
+            "suggested_title": sug_title or base["suggested_title"],
+            "title": raw_title,
+            "tag": tag,
+            "high_concept": high_concept or premise[:140],
+            "core_selling_point": selling_point or base["core_selling_point"],
+            "premise": premise,
+            "protagonist": protagonist,
+            "protagonist_name": protagonist["name"],
+            "antagonist": antagonist,
+            "golden_finger": golden_finger,
+            "world_rule": str(entry.get("world_rule") or base["world_rule"]).strip()[:360],
+            "location": str(entry.get("location") or base["location"]).strip()[:60],
+            "conflict": str(entry.get("conflict") or entry.get("cost") or base["conflict"]).strip()[:320],
+            "hook": str(entry.get("hook") or entry.get("surprise") or base["hook"]).strip()[:320],
+            "golden_three_chapters": g3,
+            "foreshadowing": str(entry.get("foreshadowing") or base["foreshadowing"]).strip()[:320],
+            "chief_editor_score": ce_score,
+            "chief_editor_verdict": str(entry.get("chief_editor_verdict") or base["chief_editor_verdict"]).strip()[:360],
+        })
+
+    while len(normalized) < 3:
+        pad = dict(fallback[len(normalized)])
+        pad["tag"] = "备选补充方案"
+        normalized.append(pad)
+    return normalized[:3]
+
+
+def _build_conception_bible_messages(
+    *,
+    title: str,
+    seed_idea: str,
+    spec: Mapping[str, Any],
+    direction: Mapping[str, Any],
+    counts: Mapping[str, int],
+    refinement_note: str,
+    preset: Mapping[str, Any],
+    custom_prompts: Mapping[str, Any] | None = None,
+) -> tuple[str, str]:
+    cp = custom_prompts if isinstance(custom_prompts, Mapping) else {}
+    sys_prompt = str(cp.get("system_prompt") or preset["system_prompt"]).strip()
+    bible_prompt = str(cp.get("bible_prompt") or preset["bible_prompt"]).strip()
+    vol_n = counts["volumes"]
+    ch_n = counts["chapters_per_volume"]
+    sc_n = counts["scenes_per_chapter"]
+    pov_label = str(spec.get("povLabel") or spec.get("pov") or "第三人称限知").strip()
+
+    protagonist = direction.get("protagonist")
+    hero_desc = json.dumps(protagonist, ensure_ascii=False) if isinstance(protagonist, Mapping) else str(protagonist or "")
+    gf = direction.get("golden_finger")
+    gf_desc = json.dumps(gf, ensure_ascii=False) if isinstance(gf, Mapping) else str(gf or "")
+    antag = direction.get("antagonist")
+    antag_desc = json.dumps(antag, ensure_ascii=False) if isinstance(antag, Mapping) else str(antag or "")
+    g3 = direction.get("golden_three_chapters")
+    g3_desc = "\n  ".join(str(x) for x in g3) if isinstance(g3, list) else ""
+
+    schema_hint = (
+        '{"overview_bible":{"high_concept":"一句话高概念","market_positioning":"目标读者与差异化卖点",'
+        '"golden_finger_design":"金手指机制、成长阶梯与硬代价锁","world_and_factions":"世界观与利益断层线",'
+        '"volume_escalation":"全书分卷换地图与高潮阶梯","narrative_iron_rules":"叙事视角与质量红线"},'
+        '"world_cards":[{"type":"人物|规则|地点|势力|物品","name":"卡片名（禁泛称代词）","aliases":["别名"],"description":"带【字段】的结构化详尽设定"}],'
+        '"plot_threads":[{"title":"伏笔名","text":"埋设章与中后期反转回收规划"}],'
+        '"chief_editor_audit":{"score":85,"grade":"A","summary":"毒舌主编对整份企划书与开局细纲的尖锐评估","strengths":["亮点1","亮点2"],"risks":["中后期风险预警1","风险预警2"]},'
+        '"volumes":[{"title":"第1卷 卷名","summary":"本卷核心主线冲突与高潮变化","chapters":['
+        '{"title":"第1章 章节名","goal":"本章核心冲突、爽点/反转推进与任务目标","pov":"视角人物与人称","hook":"章末强追读断章钩子",'
+        '"scenes":[{"title":"场景标题","goal":"本场动作博弈与转折出口","location":"具体地点","pov":"视角人物"}]}'
+        "]}]}"
+    )
+
+    lines = [
+        bible_prompt,
+        "",
+        "【已敲定立项方案与参数】",
+        f"- 作品书名：《{title}》",
+        f"- 全书规格：{_format_conception_spec_summary(spec)}",
+        f"- 叙事人称铁律：{pov_label}（所有章节与场景的 pov 必须严格遵守）",
+        f"- 核心脑洞种子：{seed_idea or '沿用已选方案'}",
+        f"- 已选方案路线：{direction.get('title', '')}｜高概念：{direction.get('high_concept', '')}",
+        f"- 故事主线：{direction.get('premise', '')}",
+        f"- 核心主角：{hero_desc}",
+        f"- 开局对手/压迫源：{antag_desc}",
+        f"- 金手指与代价：{gf_desc}",
+        f"- 世界规则：{direction.get('world_rule', '')}｜开篇舞台：{direction.get('location', '')}",
+        f"- 黄金三章基调：\n  {g3_desc}" if g3_desc else "",
+        f"- 长线伏笔种子：{direction.get('foreshadowing', '')}",
+        f"- 作者额外打磨要求：{refinement_note}" if refinement_note else "",
+        "",
+        f"【本次落地结构硬要求】",
+        f"- volumes 数组长度必须精确为 {vol_n} 卷，每卷 chapters 数组长度必须精确为 {ch_n} 章，每章 scenes 数组长度必须精确为 {sc_n} 场。",
+        "- world_cards 必须提供 6 到 10 张高质量立体设定卡（至少含：核心主角、开局反派/压迫者、1-2位鲜活配角、金手指/体系硬规则、核心开篇舞台、核心势力阵营）。",
+        "- plot_threads 必须提供 3 到 5 条贯穿全书的长线伏笔。",
+        f"- 严格只返回一个合法 JSON 对象（不要 Markdown 围栏与多余解释），结构如下：\n{schema_hint}",
+    ]
+    return sys_prompt, "\n".join(line for line in lines if line != "")
+
+
+def _build_offline_conception_bible(
+    *,
+    title: str,
+    seed_idea: str,
+    spec: Mapping[str, Any],
+    direction: Mapping[str, Any],
+    counts: Mapping[str, int],
+    volume_offset: int = 0,
+) -> dict[str, Any]:
+    book = title or str(direction.get("suggested_title") or "未命名长篇")
+    genre = str(spec.get("genre") or "玄幻修仙").strip()
+    pov_label = str(spec.get("povLabel") or spec.get("pov") or "第三人称限知").strip()
+    tropes_raw = spec.get("tropes")
+    tropes = [str(x).strip() for x in tropes_raw if str(x).strip()] if isinstance(tropes_raw, list) else []
+    trope_text = " + ".join(tropes) if tropes else "传统强冲突主线"
+
+    p_raw = direction.get("protagonist")
+    if isinstance(p_raw, Mapping):
+        hero_name = _clean_conception_name(spec.get("protagonistName") or p_raw.get("name")) or "裴长夜"
+        hero_id = str(p_raw.get("identity") or "开局身陷死局的破局者")
+        hero_pers = str(p_raw.get("personality") or spec.get("archetype") or "高智商布局")
+        hero_desire = str(p_raw.get("desire") or "打破生死困局并夺回主动权")
+        hero_flaw = str(p_raw.get("flaw") or "多疑克制，绝不把后背交给未经考验的人")
+    else:
+        hero_name = _clean_conception_name(spec.get("protagonistName") or direction.get("protagonist_name") or p_raw) or "裴长夜"
+        hero_id = "底层破局者"
+        hero_pers = str(spec.get("archetype") or "高智商布局")
+        hero_desire = "打破困局并撬动世界底层秩序"
+        hero_flaw = "极度谨慎，事事算清退路"
+
+    a_raw = direction.get("antagonist")
+    antag_name = _clean_conception_name(a_raw.get("name") if isinstance(a_raw, Mapping) else a_raw) or "司寇明"
+    antag_id = str(a_raw.get("identity") if isinstance(a_raw, Mapping) else "开局规则掌权者")
+    antag_drive = str(a_raw.get("conflict_drive") if isinstance(a_raw, Mapping) else "维护既得利益网并封口异数")
+
+    gf_raw = direction.get("golden_finger")
+    gf_name = str(gf_raw.get("name") if isinstance(gf_raw, Mapping) else "核心破局机制").strip() or "核心破局机制"
+    gf_mech = str(gf_raw.get("mechanism") if isinstance(gf_raw, Mapping) else (spec.get("goldenFinger") or "利用规则漏洞与信息差逆转局势"))
+    gf_up = str(gf_raw.get("upgrade_path") if isinstance(gf_raw, Mapping) else "初阶自保 → 中阶布局控场 → 高阶触及底层法则")
+    gf_cost = str(gf_raw.get("hard_cost") if isinstance(gf_raw, Mapping) else "每次越阶动用必须支付真实代价或留下反噬隐患")
+
+    place = str(direction.get("location") or "旧城主舞台").strip() or "旧城主舞台"
+    premise = str(direction.get("premise") or seed_idea or f"围绕《{book}》展开的长篇主线冲突").strip()
+    world_rule = str(direction.get("world_rule") or f"{place}表面秩序森严，暗地由多方既得势力围绕稀缺资源与隐秘规则厮杀。").strip()
+    foreshadow = str(direction.get("foreshadowing") or "开局核心机制背后隐藏着牵动全书终极真相的旧日因果。").strip()
+
+    ally_name = "温知许" if hero_name != "温知许" else "陆明昭"
+    broker_name = "沈老九" if hero_name != "沈老九" else "韩九爷"
+    faction_name = f"{place[:4]}执律司"
+
+    pov_display = f"{hero_name}（{pov_label}）"
+    vol_n = counts["volumes"]
+    ch_n = counts["chapters_per_volume"]
+    sc_n = counts["scenes_per_chapter"]
+
+    g3_raw = direction.get("golden_three_chapters")
+    g3_list = [str(x).strip() for x in g3_raw if str(x).strip()] if isinstance(g3_raw, list) else []
+
+    beats = [
+        ("绝境入局", g3_list[0] if len(g3_list) > 0 else f"首屏 300 字直入{place}生死死局，{antag_name}施压封死退路，{hero_name}触发「{gf_name}」", f"{hero_name}刚抓住一线生机，却收到来自更高层面的红色异变警讯"),
+        ("借规反制", g3_list[1] if len(g3_list) > 1 else f"{hero_name}摸清「{gf_name}」硬代价边界，借信息差与{ally_name}短暂合谋反咬{antag_name}一口", f"看似帮手的{ally_name}在事成之际亮出了令人意外的隐藏底牌"),
+        ("首战立威", g3_list[2] if len(g3_list) > 2 else f"完成黄金三章首波大爽点闭环，当众掀翻{antag_name}设下的死局并夺得关键筹码", f"战利品深处浮现直指全书终极阴谋的暗记：{foreshadow[:48]}"),
+        ("暗市探底", f"{hero_name}携新筹码深入{broker_name}掌控的灰色情报网，查明{faction_name}内部派系裂痕", f"原本安全的情报点突遭清场，有人提前一步泄露了主角行踪"),
+        ("真假盟友", f"{ally_name}抛出高风险合作条件，{hero_name}必须在暴露底牌与错失升阶契机间做出抉择", f"合作契约生效瞬间，{gf_name}的硬性反噬突然提前发作"),
+        ("逆势截胡", f"趁{faction_name}两派互咬，{hero_name}反手截胡核心晋升资源并设局嫁祸{antag_name}", f"资源刚到手，幕后一直隐身的真正执棋者发来一封点名邀约"),
+        ("代价清算", f"前期动用「{gf_name}」积累的隐患爆发，{hero_name}必须在限定时间内找到替罪或破解方案", f"破解条件竟与{ally_name}隐瞒多年的旧案完全重合"),
+        ("双线合围", f"{antag_name}联合外部强援展开合围，{hero_name}将计就计把各方势力引入规则陷阱", f"陷阱收口前夕，一条从未记录在案的新规则突然改写了胜负天平"),
+        ("孤注破局", f"决战前夜筹码清零，{hero_name}敢押最大底牌完成阶段性阶梯跃迁并反杀强敌", f"旧对手倒下之际留下临终警告，指向更高层地图的真正风暴"),
+        ("卷末掀桌", f"彻底击穿{place}旧秩序、收拢本卷全部成果并兑现伏笔回声，正式踏入下一卷更大舞台", f"新地图大门开启，熟悉的声音从对面传来，推翻了主角此前的全部认知"),
+    ]
+
+    volumes: list[dict[str, Any]] = []
+    for vi in range(vol_n):
+        v_num = volume_offset + vi + 1
+        vol_id = f"vol_con_{v_num}_{uuid.uuid4().hex[:6]}"
+        chapters: list[dict[str, Any]] = []
+        for ci in range(ch_n):
+            g_ch = volume_offset * ch_n + vi * ch_n + ci + 1
+            b_title, b_goal, b_hook = beats[ci % len(beats)]
+            ch_id = f"ch_con_{v_num}_{ci + 1}_{uuid.uuid4().hex[:6]}"
+            scenes: list[dict[str, Any]] = []
+            for si in range(sc_n):
+                scenes.append({
+                    "id": f"sc_con_{v_num}_{ci + 1}_{si + 1}_{uuid.uuid4().hex[:6]}",
+                    "title": f"开场切入：{b_title}" if si == 0 else (f"正面交锋与反转" if si == 1 else f"余波推进与留钩 · {si + 1}"),
+                    "goal": b_goal if si == 0 else b_hook,
+                    "location": place,
+                    "pov": pov_display,
+                })
+            chapters.append({
+                "id": ch_id,
+                "title": f"第 {g_ch} 章 {b_title}",
+                "goal": b_goal,
+                "pov": pov_display,
+                "hook": b_hook,
+                "scenes": scenes,
+            })
+        vol_names = ["潜渊破规", "暗潮掀桌", "裂土争锋", "终局回声"]
+        volumes.append({
+            "id": vol_id,
+            "title": f"第 {v_num} 卷 {vol_names[(v_num - 1) % len(vol_names)]}",
+            "summary": f"本卷以{place}为核心战场，围绕「{gf_name}」与{faction_name}的利益断层展开高密度博弈，完成从绝境求生到破局立威的阶梯跃迁。",
+            "chapters": chapters,
+        })
+
+    overview_bible = {
+        "high_concept": str(direction.get("high_concept") or premise[:160]),
+        "market_positioning": str(direction.get("core_selling_point") or f"面向{genre}与{trope_text}核心读者，主打反差机制、强冲突与高密度追读钩子。"),
+        "golden_finger_design": f"【{gf_name}】机制：{gf_mech}｜成长路径：{gf_up}｜硬性代价锁：{gf_cost}",
+        "world_and_factions": f"{world_rule} 核心压迫源为{faction_name}（代表人物：{antag_name}），灰色地带由{broker_name}等掮客把持。",
+        "volume_escalation": f"全书规划 {_format_conception_spec_summary(spec)}；第 1 卷立足{place}完成破局立威，第 2 卷起逐卷切入更高层级势力地图并逐层揭开「{foreshadow[:40]}」背后的终极真相。",
+        "narrative_iron_rules": f"全书锁死「{pov_label}」叙事视角；主角保持「{hero_pers}」底色不降智不圣母；反派按自身真实利益行事；每章结尾留硬钩子，严禁流水账与 AI 模板套话。",
+    }
+
+    world_cards = [
+        {
+            "type": "人物",
+            "name": hero_name,
+            "aliases": ["主角"],
+            "description": f"【身份阵营】核心主角 · {hero_id}\n【性格底色】{hero_pers}\n【核心欲望】{hero_desire}\n【性格缺陷/底线】{hero_flaw}\n【核心底牌】{gf_name}（{gf_mech[:120]}）",
+        },
+        {
+            "type": "人物",
+            "name": antag_name,
+            "aliases": ["首卷强敌"],
+            "description": f"【身份阵营】{faction_name} · {antag_id}\n【核心动机】{antag_drive}\n【行为风格】老辣精明、善用规则与资源压迫，绝不无脑轻敌\n【与主角冲突】开局直接封死{hero_name}退路的首号压迫源",
+        },
+        {
+            "type": "人物",
+            "name": ally_name,
+            "aliases": ["关键对照组"],
+            "description": f"【身份阵营】与{hero_name}立场微妙的关键同行者/对照组\n【核心利益】身负隐秘旧案，需要借{hero_name}的破局能力撕开{faction_name}封锁\n【性格反差】表面冷静克制，关键时刻敢押重注，与主角存在持续试探与信任拉扯",
+        },
+        {
+            "type": "人物",
+            "name": broker_name,
+            "aliases": ["灰色掮客"],
+            "description": f"【身份阵营】{place}地下情报与资源交易中枢人物\n【行为准则】唯利是图但讲究交易信誉，是连接表层秩序与暗网真相的关键桥梁\n【说话特征】话里有话、喜欢用旧账和价码敲打来客",
+        },
+        {
+            "type": "规则",
+            "name": f"{gf_name}与代价铁律",
+            "aliases": ["金手指规则", "核心机制"],
+            "description": f"【运作机制】{gf_mech}\n【前中后期升级阶梯】{gf_up}\n【不可豁免硬代价】{gf_cost}\n【防崩盘红线】严禁无代价平推或临时空降未铺垫的新能力",
+        },
+        {
+            "type": "地点",
+            "name": place,
+            "aliases": ["开篇核心舞台"],
+            "description": f"【地理与氛围】开篇核心矛盾发生地，空间结构封闭且暗流涌动\n【利益格局】{world_rule}\n【可交互场景要素】监控盲区、旧档案室、灰色交易通道与随时触发危机的规则边界",
+        },
+        {
+            "type": "势力",
+            "name": faction_name,
+            "aliases": ["首卷压迫势力"],
+            "description": f"【势力定位】掌控{place}表层规则与资源分配的既得利益集团\n【核心人物】{antag_name}及其幕后上级\n【内部裂痕】高层派系为了稀缺核心资源互相倾轧，为{hero_name}借力打力留下缝隙",
+        },
+        {
+            "type": "规则",
+            "name": f"《{book}》立项档案与叙事铁律",
+            "aliases": ["开书立项", "全书规则", "叙事视角铁律"],
+            "description": (
+                f"【立项总览】{_format_conception_spec_summary(spec)}\n"
+                f"【核心高概念】{overview_bible['high_concept']}\n"
+                f"【叙事铁律】{overview_bible['narrative_iron_rules']}\n"
+                f"【长线伏笔】{foreshadow}"
+            ),
+        },
+    ]
+
+    plot_threads = [
+        {"id": f"pt_con_1_{uuid.uuid4().hex[:5]}", "title": "核心机制本源之谜", "stage": "setup", "text": f"【长线伏笔】{foreshadow}（第1-3章初现异常痕迹，中盘与终卷完成惊天回声反转）"},
+        {"id": f"pt_con_2_{uuid.uuid4().hex[:5]}", "title": f"{ally_name}的隐藏立场", "stage": "setup", "text": f"【关系暗线】{ally_name}为何在开局精准选中与{hero_name}合作？其背后旧案将在首卷中后段改写敌我站队。"},
+        {"id": f"pt_con_3_{uuid.uuid4().hex[:5]}", "title": f"{faction_name}高层断层", "stage": "setup", "text": f"【势力暗线】{antag_name}只是台前执行者，真正挪用核心资源/篡改底层规则的幕后执棋者藏在下一卷高维地图之中。"},
+    ]
+
+    chief_audit = {
+        "score": int(direction.get("chief_editor_score") or 84),
+        "grade": "A" if int(direction.get("chief_editor_score") or 84) >= 80 else "B",
+        "summary": str(direction.get("chief_editor_verdict") or "企划六维齐全，金手指带硬代价、开局三章冲突紧凑，具备商业连载开书水准。"),
+        "strengths": [
+            f"高概念清晰，已锁定「{pov_label}」与「{trope_text}」双重定位",
+            f"开局一次性建立 {len(world_cards)} 张立体人物/规则/势力设定卡，人物网不空洞",
+        ],
+        "risks": [
+            "开写第 1–3 章时务必死守首屏冲突速度，绝不要把设定卡内容直接抄成百科说明文",
+            "每 10 章核对一次金手指硬代价兑现，防止主角后期战力失控",
+        ],
+    }
+
+    blueprint = {
+        "premise": premise,
+        "genre": genre,
+        "audience": f"{spec.get('channelLabel') or '长篇'}读者（偏好：{genre} / {trope_text}）",
+        "tone": f"{genre} · {trope_text} · {pov_label} · {spec.get('pacing') or '强冲突快节奏'}",
+        "contract": "\n".join([
+            f"【全书立项总览】《{book}》｜{_format_conception_spec_summary(spec)}",
+            f"【叙事铁律】{overview_bible['narrative_iron_rules']}",
+            f"【金手指与代价锁】{overview_bible['golden_finger_design']}",
+            f"【世界与势力断层】{overview_bible['world_and_factions']}",
+        ]),
+        "outline": "\n".join([
+            f"【高概念卖点】{overview_bible['high_concept']}",
+            f"【市场定位】{overview_bible['market_positioning']}",
+            f"【金手指设计】{overview_bible['golden_finger_design']}",
+            f"【世界与势力】{overview_bible['world_and_factions']}",
+            f"【分卷升级阶梯】{overview_bible['volume_escalation']}",
+        ]),
+        "volumes": volumes,
+    }
+    return {
+        "overview_bible": overview_bible,
+        "world_cards": world_cards,
+        "plot_threads": plot_threads,
+        "chief_editor_audit": chief_audit,
+        "blueprint": blueprint,
+    }
+
+
+def _normalize_conception_bible(
+    parsed: Mapping[str, Any] | None,
+    *,
+    title: str,
+    seed_idea: str,
+    spec: Mapping[str, Any],
+    direction: Mapping[str, Any],
+    counts: Mapping[str, int],
+    volume_offset: int,
+    moyu_workspace: Any,
+) -> dict[str, Any]:
+    fallback = _build_offline_conception_bible(
+        title=title, seed_idea=seed_idea, spec=spec, direction=direction,
+        counts=counts, volume_offset=volume_offset,
+    )
+    if not isinstance(parsed, Mapping):
+        fallback["blueprint"] = moyu_workspace.validate_blueprint(fallback["blueprint"])
+        return fallback
+
+    book = title or str(direction.get("suggested_title") or "未命名长篇")
+    pov_label = str(spec.get("povLabel") or spec.get("pov") or "第三人称限知").strip()
+    raw_ob = parsed.get("overview_bible") if isinstance(parsed.get("overview_bible"), Mapping) else {}
+    overview_bible = {
+        key: str(raw_ob.get(key) or fallback["overview_bible"][key]).strip()[:2000]
+        for key in (
+            "high_concept", "market_positioning", "golden_finger_design",
+            "world_and_factions", "volume_escalation", "narrative_iron_rules",
+        )
+    }
+
+    # 设定卡归一化（6–12 张，滤除人称代词，必保留立项铁律卡）
+    valid_types = {"人物", "规则", "地点", "势力", "物品", "组织", "事件", "其他"}
+    cards: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    raw_cards = parsed.get("world_cards") if isinstance(parsed.get("world_cards"), list) else []
+    for item in raw_cards:
+        if not isinstance(item, Mapping):
+            continue
+        c_type = str(item.get("type") or "其他").strip()
+        if c_type not in valid_types:
+            c_type = "势力" if "派" in c_type or "宗" in c_type or "盟" in c_type else "其他"
+        raw_name = str(item.get("name") or "").strip()
+        c_name = _clean_conception_name(raw_name) if c_type == "人物" else raw_name[:40]
+        if not c_name or c_name in _CONCEPTION_GENERIC_NAMES:
+            continue
+        low = c_name.lower()
+        if low in seen_names:
+            continue
+        desc = str(item.get("description") or "").strip()[:3000]
+        if not desc:
+            continue
+        aliases_raw = item.get("aliases")
+        aliases = [str(a).strip()[:30] for a in aliases_raw if str(a).strip()][:5] if isinstance(aliases_raw, list) else []
+        seen_names.add(low)
+        cards.append({"type": c_type, "name": c_name, "aliases": aliases, "description": desc})
+        if len(cards) >= 11:
+            break
+    # 不足 6 张时用离线立体卡片补足，并确保必有立项档案规则卡
+    for fb_card in fallback["world_cards"]:
+        low = fb_card["name"].lower()
+        is_spec_card = "立项档案" in fb_card["name"]
+        if (len(cards) < 6 or is_spec_card) and low not in seen_names:
+            if is_spec_card:
+                fb_card = {
+                    **fb_card,
+                    "description": (
+                        f"【立项总览】{_format_conception_spec_summary(spec)}\n"
+                        f"【核心高概念】{overview_bible['high_concept']}\n"
+                        f"【金手指与代价】{overview_bible['golden_finger_design'][:320]}\n"
+                        f"【叙事铁律】{overview_bible['narrative_iron_rules']}"
+                    ),
+                }
+            seen_names.add(low)
+            cards.append(fb_card)
+
+    # 长线伏笔归一化
+    threads: list[dict[str, Any]] = []
+    raw_threads = parsed.get("plot_threads") if isinstance(parsed.get("plot_threads"), list) else []
+    for idx, item in enumerate(raw_threads[:6]):
+        if isinstance(item, Mapping):
+            t_title = str(item.get("title") or f"长线伏笔 {idx + 1}").strip()[:40]
+            t_text = str(item.get("text") or item.get("description") or "").strip()[:800]
+            if t_text:
+                full_txt = f"【{t_title}】{t_text}" if not t_text.startswith("【") else t_text
+                threads.append({"id": f"pt_ai_{idx + 1}_{uuid.uuid4().hex[:5]}", "title": t_title, "stage": "setup", "text": full_txt})
+        elif isinstance(item, str) and item.strip():
+            threads.append({"id": f"pt_ai_{idx + 1}_{uuid.uuid4().hex[:5]}", "title": f"长线伏笔 {idx + 1}", "stage": "setup", "text": item.strip()[:800]})
+    if not threads:
+        threads = fallback["plot_threads"]
+
+    # 主编终审评估归一化
+    raw_audit = parsed.get("chief_editor_audit") if isinstance(parsed.get("chief_editor_audit"), Mapping) else {}
+    raw_sc = raw_audit.get("score")
+    a_score = max(40, min(98, int(round(raw_sc)))) if isinstance(raw_sc, (int, float)) and not isinstance(raw_sc, bool) else fallback["chief_editor_audit"]["score"]
+    a_grade, _ = _grade_for_score(a_score)
+    strengths = [str(x).strip()[:180] for x in (raw_audit.get("strengths") or []) if str(x).strip()][:4] or fallback["chief_editor_audit"]["strengths"]
+    risks = [str(x).strip()[:180] for x in (raw_audit.get("risks") or []) if str(x).strip()][:4] or fallback["chief_editor_audit"]["risks"]
+    chief_audit = {
+        "score": a_score,
+        "grade": str(raw_audit.get("grade") or a_grade).strip()[:4] or a_grade,
+        "summary": str(raw_audit.get("summary") or fallback["chief_editor_audit"]["summary"]).strip()[:360],
+        "strengths": strengths,
+        "risks": risks,
+    }
+
+    # 分卷/章节/场景严格对齐 counts 并通过 validate_blueprint
+    vol_n = counts["volumes"]
+    ch_n = counts["chapters_per_volume"]
+    sc_n = counts["scenes_per_chapter"]
+    raw_vols = parsed.get("volumes") if isinstance(parsed.get("volumes"), list) else []
+    fb_vols = fallback["blueprint"]["volumes"]
+    volumes: list[dict[str, Any]] = []
+    for vi in range(vol_n):
+        fb_v = fb_vols[vi] if vi < len(fb_vols) else fb_vols[0]
+        rv = raw_vols[vi] if vi < len(raw_vols) and isinstance(raw_vols[vi], Mapping) else {}
+        raw_chs = rv.get("chapters") if isinstance(rv.get("chapters"), list) else []
+        chapters: list[dict[str, Any]] = []
+        for ci in range(ch_n):
+            fb_c = fb_v["chapters"][ci] if ci < len(fb_v["chapters"]) else fb_v["chapters"][0]
+            rc = raw_chs[ci] if ci < len(raw_chs) and isinstance(raw_chs[ci], Mapping) else {}
+            raw_scs = rc.get("scenes") if isinstance(rc.get("scenes"), list) else []
+            ch_pov = str(rc.get("pov") or fb_c["pov"]).strip()[:200] or fb_c["pov"]
+            scenes: list[dict[str, Any]] = []
+            for si in range(sc_n):
+                fb_s = fb_c["scenes"][si] if si < len(fb_c["scenes"]) else fb_c["scenes"][0]
+                rs = raw_scs[si] if si < len(raw_scs) and isinstance(raw_scs[si], Mapping) else {}
+                scenes.append({
+                    "id": f"sc_ai_{volume_offset + vi + 1}_{ci + 1}_{si + 1}_{uuid.uuid4().hex[:6]}",
+                    "title": str(rs.get("title") or fb_s["title"]).strip()[:200] or fb_s["title"],
+                    "goal": str(rs.get("goal") or fb_s["goal"]).strip()[:2000] or fb_s["goal"],
+                    "location": str(rs.get("location") or fb_s["location"]).strip()[:200] or fb_s["location"],
+                    "pov": str(rs.get("pov") or ch_pov).strip()[:200] or ch_pov,
+                })
+            chapters.append({
+                "id": f"ch_ai_{volume_offset + vi + 1}_{ci + 1}_{uuid.uuid4().hex[:6]}",
+                "title": str(rc.get("title") or fb_c["title"]).strip()[:200] or fb_c["title"],
+                "goal": str(rc.get("goal") or fb_c["goal"]).strip()[:3000] or fb_c["goal"],
+                "pov": ch_pov,
+                "hook": str(rc.get("hook") or fb_c["hook"]).strip()[:2000] or fb_c["hook"],
+                "scenes": scenes,
+            })
+        volumes.append({
+            "id": f"vol_ai_{volume_offset + vi + 1}_{uuid.uuid4().hex[:6]}",
+            "title": str(rv.get("title") or fb_v["title"]).strip()[:240] or fb_v["title"],
+            "summary": str(rv.get("summary") or fb_v["summary"]).strip()[:5000] or fb_v["summary"],
+            "chapters": chapters,
+        })
+
+    blueprint = {
+        **fallback["blueprint"],
+        "premise": str(direction.get("premise") or overview_bible["high_concept"] or fallback["blueprint"]["premise"]).strip()[:9000],
+        "contract": "\n".join([
+            f"【全书立项总览】《{book}》｜{_format_conception_spec_summary(spec)}",
+            f"【叙事铁律】{overview_bible['narrative_iron_rules']}",
+            f"【金手指与代价锁】{overview_bible['golden_finger_design']}",
+            f"【世界与势力断层】{overview_bible['world_and_factions']}",
+        ])[:18000],
+        "outline": "\n".join([
+            f"【高概念卖点】{overview_bible['high_concept']}",
+            f"【市场定位】{overview_bible['market_positioning']}",
+            f"【金手指设计】{overview_bible['golden_finger_design']}",
+            f"【世界与势力】{overview_bible['world_and_factions']}",
+            f"【分卷升级阶梯】{overview_bible['volume_escalation']}",
+        ])[:18000],
+        "volumes": volumes,
+    }
+    validated_bp = moyu_workspace.validate_blueprint(blueprint)
+    return {
+        "overview_bible": overview_bible,
+        "world_cards": cards,
+        "plot_threads": threads,
+        "chief_editor_audit": chief_audit,
+        "blueprint": validated_bp,
+    }
+
+
 def install(service: Any) -> None:
     """以幂等方式把 /api/studio/* 路由挂载到 service.Handler，并同步放开全量上下文配额上限。"""
-    from . import moyu_context, moyu_model_connections, moyu_prompt_templates, moyu_provider, moyu_settings
+    from . import moyu_context, moyu_model_connections, moyu_prompt_templates, moyu_provider, moyu_settings, moyu_workspace
 
     if isinstance(getattr(service, "CONTEXT_PROFILE_LIMITS", None), dict):
         service.CONTEXT_PROFILE_LIMITS.update(moyu_context.PROFILE_LIMITS)
@@ -1719,6 +3103,47 @@ def install(service: Any) -> None:
                         "retrieval_profile_limits": {
                             key: [low, None if high == float("inf") else high]
                             for key, (low, high) in moyu_context.PROFILE_LIMITS.items()
+                        },
+                    })
+            except Exception as exc:
+                return self.send_json(500, {"error": str(exc)})
+        if parsed.path == "/api/studio/conception/catalog":
+            try:
+                with service.connect() as conn:
+                    self._transaction_conn = conn
+                    service.ensure_seed(conn)
+                    pid = service.project_id()
+                    payload = moyu_model_connections._payload(conn, pid)
+                    role_routing = _read_role_routing(conn, pid, payload)
+                    editor_cfg = _resolve_role_runtime_config(
+                        conn, pid, payload,
+                        role_routing.get("editor_connection_id", ""),
+                        "brainstorm", moyu_model_connections,
+                    )
+                    workshop = moyu_prompt_templates.prompt_workshop_catalog(conn)
+                    saved_prompts = _read_saved_conception_prompts(conn, moyu_prompt_templates)
+                    return self.send_json(200, {
+                        "ok": True,
+                        "presets": CONCEPTION_PROMPT_PRESETS,
+                        "craft_chips": CONCEPTION_CRAFT_CHIPS,
+                        "seed_ideas": CONCEPTION_SEED_IDEAS,
+                        "saved_prompts": saved_prompts,
+                        "active_suite_id": workshop.get("active_suite_id"),
+                        "workshop_suites": [
+                            {
+                                "id": s["id"],
+                                "name": s["name"],
+                                "badge": s["badge"],
+                                "channel": s["channel"],
+                                "summary": s["summary"],
+                            }
+                            for s in (workshop.get("suites") or [])
+                        ],
+                        "planner_model": {
+                            "configured": bool(editor_cfg and editor_cfg.get("model") and editor_cfg.get("base_url")),
+                            "model": str((editor_cfg or {}).get("model") or ""),
+                            "name": str((editor_cfg or {}).get("name") or (editor_cfg or {}).get("model") or ""),
+                            "dedicated": bool(role_routing.get("editor_connection_id")),
                         },
                     })
             except Exception as exc:
@@ -1891,6 +3316,143 @@ def install(service: Any) -> None:
                         "upgraded_max_tokens": upgraded_max,
                         "capabilities": pub.get("model_capabilities") or caps,
                         "settings": pub,
+                    })
+
+                if parsed.path == "/api/studio/conception/save-prompt":
+                    if not isinstance(data, dict):
+                        raise ValueError("请求参数必须为 JSON 对象")
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+                    saved = _save_conception_prompts(conn, moyu_prompt_templates, data)
+                    conn.commit()
+                    return self.send_json(200, {"ok": True, **saved})
+
+                if parsed.path == "/api/studio/conception/directions":
+                    if not isinstance(data, dict):
+                        raise ValueError("请求参数必须为 JSON 对象")
+                    title = str(data.get("title") or "").strip()[:100]
+                    seed_idea = str(data.get("seed_idea") or (data.get("spec") or {}).get("hint") or "").strip()[:3000]
+                    spec = data.get("spec") if isinstance(data.get("spec"), Mapping) else {}
+                    preset = _get_conception_preset(data.get("preset_id"))
+                    custom_prompts = data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {}
+                    force_offline = bool(data.get("force_offline", False))
+                    force_ai = bool(data.get("force_ai", False))
+                    sys_prompt, user_prompt = _build_conception_directions_messages(
+                        title=title, seed_idea=seed_idea, spec=spec, preset=preset, custom_prompts=custom_prompts,
+                    )
+                    settings_payload = moyu_model_connections._payload(conn, pid)
+                    role_routing = _read_role_routing(conn, pid, settings_payload)
+                    editor_cfg = _resolve_role_runtime_config(
+                        conn, pid, settings_payload,
+                        role_routing.get("editor_connection_id", ""),
+                        "brainstorm", moyu_model_connections,
+                    )
+                    use_ai = (not force_offline) and bool(editor_cfg) and (force_ai or not _is_synthetic_test_config(editor_cfg))
+                    conn.commit()
+                    if not use_ai:
+                        dirs = _build_offline_conception_directions(title=title, seed_idea=seed_idea, spec=spec)
+                        return self.send_json(200, {
+                            "ok": True,
+                            "source": "offline",
+                            "model_used": "",
+                            "notice": "",
+                            "compiled_prompt": {"system": sys_prompt, "user": user_prompt},
+                            "directions": dirs,
+                        })
+                    assert editor_cfg is not None
+                    parsed_obj, raw_text = _call_conception_llm(
+                        moyu_provider, editor_cfg, sys_prompt, user_prompt,
+                        preferred_max_tokens=16384, temperature=0.72, idle_timeout=150, total_timeout=300,
+                    )
+                    raw_list = parsed_obj.get("directions") if isinstance(parsed_obj, dict) and isinstance(parsed_obj.get("directions"), list) else []
+                    notice = ""
+                    if not raw_list:
+                        salvaged = _salvage_json_objects_from_array(raw_text, "directions")
+                        if salvaged:
+                            raw_list = salvaged
+                            notice = f"模型思考非常充分，已自动无损抢救出 {len(salvaged)} 套完整商业内投方案并补齐备选。"
+                    if not raw_list:
+                        raise ValueError("模型未返回有效的商业立项方案 JSON，请点重试或适当精简自定义提示词后再试")
+                    dirs = _normalize_conception_directions(raw_list, title=title, seed_idea=seed_idea, spec=spec)
+                    return self.send_json(200, {
+                        "ok": True,
+                        "source": "ai",
+                        "model_used": str(editor_cfg.get("model") or ""),
+                        "notice": notice,
+                        "compiled_prompt": {"system": sys_prompt, "user": user_prompt},
+                        "directions": dirs,
+                    })
+
+                if parsed.path == "/api/studio/conception/bible":
+                    if not isinstance(data, dict):
+                        raise ValueError("请求参数必须为 JSON 对象")
+                    direction = data.get("direction") if isinstance(data.get("direction"), Mapping) else {}
+                    title = str(data.get("title") or direction.get("suggested_title") or "").strip()[:100] or "未命名长篇"
+                    seed_idea = str(data.get("seed_idea") or (data.get("spec") or {}).get("hint") or "").strip()[:3000]
+                    spec = data.get("spec") if isinstance(data.get("spec"), Mapping) else {}
+                    refinement_note = str(data.get("refinement_note") or "").strip()[:1500]
+                    raw_counts = data.get("counts") if isinstance(data.get("counts"), Mapping) else {}
+                    counts = {
+                        "volumes": max(1, min(4, int(raw_counts.get("volumes") or 1))),
+                        "chapters_per_volume": max(1, min(20, int(raw_counts.get("chapters_per_volume") or 10))),
+                        "scenes_per_chapter": max(1, min(4, int(raw_counts.get("scenes_per_chapter") or 2))),
+                    }
+                    volume_offset = max(0, min(50, int(data.get("volume_offset") or 0)))
+                    preset = _get_conception_preset(data.get("preset_id"))
+                    custom_prompts = data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {}
+                    force_offline = bool(data.get("force_offline", False))
+                    force_ai = bool(data.get("force_ai", False))
+                    sys_prompt, user_prompt = _build_conception_bible_messages(
+                        title=title, seed_idea=seed_idea, spec=spec, direction=direction,
+                        counts=counts, refinement_note=refinement_note, preset=preset, custom_prompts=custom_prompts,
+                    )
+                    settings_payload = moyu_model_connections._payload(conn, pid)
+                    role_routing = _read_role_routing(conn, pid, settings_payload)
+                    editor_cfg = _resolve_role_runtime_config(
+                        conn, pid, settings_payload,
+                        role_routing.get("editor_connection_id", ""),
+                        "outline", moyu_model_connections,
+                    )
+                    use_ai = (not force_offline) and bool(editor_cfg) and (force_ai or not _is_synthetic_test_config(editor_cfg))
+                    conn.commit()
+                    if not use_ai:
+                        res = _normalize_conception_bible(
+                            None, title=title, seed_idea=seed_idea, spec=spec, direction=direction,
+                            counts=counts, volume_offset=volume_offset, moyu_workspace=moyu_workspace,
+                        )
+                        return self.send_json(200, {
+                            "ok": True,
+                            "source": "offline",
+                            "model_used": "",
+                            "notice": "",
+                            "compiled_prompt": {"system": sys_prompt, "user": user_prompt},
+                            **res,
+                        })
+                    assert editor_cfg is not None
+                    parsed_obj, raw_text = _call_conception_llm(
+                        moyu_provider, editor_cfg, sys_prompt, user_prompt,
+                        preferred_max_tokens=24576, temperature=0.62, idle_timeout=180, total_timeout=360,
+                    )
+                    notice = ""
+                    if parsed_obj is None:
+                        salvaged_cards = _salvage_json_objects_from_array(raw_text, "world_cards")
+                        salvaged_vols = _salvage_json_objects_from_array(raw_text, "volumes")
+                        if salvaged_cards or salvaged_vols:
+                            parsed_obj = {"world_cards": salvaged_cards, "volumes": salvaged_vols}
+                            notice = "模型输出的企划书非常详尽，已自动抢救完整设定卡与卷章细纲并补全结构。"
+                    if parsed_obj is None:
+                        raise ValueError("模型未返回完整的立项企划 JSON，请点重试或减少本次首建章数后再试")
+                    res = _normalize_conception_bible(
+                        parsed_obj, title=title, seed_idea=seed_idea, spec=spec, direction=direction,
+                        counts=counts, volume_offset=volume_offset, moyu_workspace=moyu_workspace,
+                    )
+                    return self.send_json(200, {
+                        "ok": True,
+                        "source": "ai",
+                        "model_used": str(editor_cfg.get("model") or ""),
+                        "notice": notice,
+                        "compiled_prompt": {"system": sys_prompt, "user": user_prompt},
+                        **res,
                     })
 
                 if parsed.path == "/api/studio/prompt-workshop/apply-suite":

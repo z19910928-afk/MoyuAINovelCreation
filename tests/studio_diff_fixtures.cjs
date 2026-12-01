@@ -1353,4 +1353,24 @@ assert.equal(wizard.resolveWizardMaxTokens(0, 0, {maxOutputTokens: 100000}), 100
 const fastCriticPrompt = ma.composeCriticInstruction({preset: null, chapterTitle: '第1章', fastMode: true});
 assert.ok(!fastCriticPrompt.includes('60 字以内'), 'Fast critic must not impose 60-char artificial cap');
 
-console.log('studio full fixtures: ok (52 cases)');
+// 53. MoyuStudioBookWizard.recommendConceptionPreset：按频道/题材/流派精准推荐商业立项预设
+assert.equal(wizard.recommendConceptionPreset({channel: 'suspense', genre: '诸天无限', tropes: ['规则怪谈']}), 'mystery-rule-closedloop');
+assert.equal(wizard.recommendConceptionPreset({channel: 'female', genre: '古言宫斗', tropes: []}), 'jinjiang-tension-cast');
+assert.equal(wizard.recommendConceptionPreset({channel: 'male', genre: '历史架空', tropes: ['硬核智斗权谋']}), 'historical-grit-strategy');
+assert.equal(wizard.recommendConceptionPreset({channel: 'male', genre: '都市异能', tropes: ['系统流']}), 'fanqie-golden3-hook');
+assert.equal(wizard.recommendConceptionPreset({channel: 'male', genre: '玄幻修仙', tropes: []}), 'qidian-platinum-pitch');
+
+// 54. MoyuStudioBookWizard.composeConceptionPreview：完整拼装 System + User 立项提示词预览（含空书名自动拟名提示）
+const previewBlankTitle = wizard.composeConceptionPreview({
+  title: '',
+  seedIdea: '末班地铁驶入零号环线，广告牌变成致命守则',
+  spec: normSpec,
+  systemPrompt: '你是商业总编',
+  stagePrompt: '请构思三套商业内投方案',
+});
+assert.equal(previewBlankTitle.system, '你是商业总编');
+assert.ok(previewBlankTitle.user.includes('由 AI 拟定 3 个高点击商业书名'));
+assert.ok(previewBlankTitle.user.includes('末班地铁驶入零号环线'));
+assert.ok(previewBlankTitle.user.includes('第一人称主视角'));
+
+console.log('studio full fixtures: ok (54 cases)');

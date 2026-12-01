@@ -1045,6 +1045,267 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             mock_srv.shutdown()
             mock_srv.server_close()
 
+    def test_commercial_story_conception_prompts_directions_and_bible(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        # 1. 目录返回 6 套商业内投立项预设、8 枚技法积木与 12 条脑洞种子
+        status, cat = self.api("GET", "/api/studio/conception/catalog")
+        self.assertEqual(status, 200, f"catalog 失败: {cat!r}")
+        self.assertEqual(len(cat["presets"]), 6)
+        self.assertEqual(len(cat["craft_chips"]), 8)
+        self.assertEqual(len(cat["seed_ideas"]), 12)
+        for p in cat["presets"]:
+            self.assertTrue(p["system_prompt"] and p["directions_prompt"] and p["bible_prompt"])
+
+        # 2. 保存与重置自定义立项提示词（全部归入 planning.* 动作组，校验 {{stage_label}}）
+        status, saved_p = self.api("POST", "/api/studio/conception/save-prompt", {
+            "system_prompt": "自定义总编人设：必须强冲突、禁烂大街人名。",
+            "directions_prompt": "自定义三向构思：重点突出黄金三章反转。",
+            "bible_prompt": "自定义企划圣经：必须提供反派利益网。",
+            "planning_stage_prompt": "自定义分阶段规划：只规划 {{stage_label}}，严格保持 ID。",
+        })
+        self.assertEqual(status, 200, f"保存立项提示词失败: {saved_p!r}")
+        self.assertIn("自定义总编人设", saved_p["saved_prompts"]["system_prompt"])
+        self.assertIn("{{stage_label}}", saved_p["saved_prompts"]["planning_stage_prompt"])
+
+        # 缺少 {{stage_label}} 必须拦截
+        bad_st, bad_body = self.api("POST", "/api/studio/conception/save-prompt", {
+            "planning_stage_prompt": "忘记写占位符的非法规划指令",
+        })
+        self.assertEqual(bad_st, 400)
+        self.assertIn("stage_label", bad_body["error"])
+
+        # 确认写入 app_prompt_template 后在提示词工坊里归入 planning. 分组
+        status, tpls = self.api("GET", "/api/prompt-templates")
+        self.assertEqual(status, 200)
+        custom_actions = {t["action"] for t in tpls["templates"] if not t["is_builtin"]}
+        self.assertTrue({"planning.conception.system", "planning.conception.directions", "planning.conception.bible"}.issubset(custom_actions))
+
+        status, reset_p = self.api("POST", "/api/studio/conception/save-prompt", {"reset": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(reset_p["saved_prompts"]["system_prompt"], "")
+
+        # 3. 离线六维内投方案预演（允许空书名自动拟定爆款书名）
+        spec = {
+            "channel": "suspense",
+            "channelLabel": "悬疑脑洞",
+            "genre": "诸天无限",
+            "tropes": ["无限流", "规则怪谈"],
+            "goldenFinger": "零点篡改守则一个字，但改掉的字会反噬自身 24 小时",
+            "pov": "first_person",
+            "povLabel": "第一人称主视角",
+            "totalChapters": 300,
+            "totalVolumes": 6,
+            "wordsPerChapter": 3000,
+            "archetype": "高智商布局",
+            "romance": "无CP搞事业",
+            "pacing": "黄金三章快爽强钩子",
+        }
+        status, off_dirs = self.api("POST", "/api/studio/conception/directions", {
+            "title": "",
+            "seed_idea": "末班地铁驶入不存在的零号环线，广告牌全变成致命规则。",
+            "spec": spec,
+            "preset_id": "mystery-rule-closedloop",
+            "force_offline": True,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(off_dirs["source"], "offline")
+        self.assertEqual(len(off_dirs["directions"]), 3)
+        self.assertTrue(all(d["suggested_title"] and len(d["golden_three_chapters"]) == 3 for d in off_dirs["directions"]))
+
+        # 4. 真实（Mock HTTP）策划模型调用：验证自定义提示词透传、<think> 剥离、六维方向 + 企划圣经落库建章
+        captured_prompts: list[str] = []
+
+        class FakeConceptionProvider(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                model = str(payload.get("model") or "planner-pro")
+                msgs = payload.get("messages") or []
+                joined = "\n".join(str(m.get("content") or "") for m in msgs if isinstance(m, dict))
+                captured_prompts.append(joined)
+                if "连接正常" in joined:
+                    content = "连接正常"
+                elif '"overview_bible"' in joined:
+                    bible_json = {
+                        "overview_bible": {
+                            "high_concept": "夜班地铁巡检员靠涂改致命广告牌一个字在零号环线反杀高维监管者。",
+                            "market_positioning": "悬疑规则怪谈+高智商破局，对标顶级无限流留存节奏。",
+                            "golden_finger_design": "红漆涂改笔：每晚改一字，被改掉的字会反噬自身 24 小时。",
+                            "world_and_factions": "零号环线由高维列车长与暗网乘务派系瓜分乘客寿元。",
+                            "volume_escalation": "首卷破零号环线，次卷切入地下枢纽城，终卷掀翻轨道总控。",
+                            "narrative_iron_rules": "全程第一人称「我」强代入，所有破局依赖前文公平线索。",
+                        },
+                        "world_cards": [
+                            {"type": "人物", "name": "周临渊", "aliases": ["老周"], "description": "【身份】地铁夜班巡检员\n【欲望】活着下车并找回失踪妹妹"},
+                            {"type": "人物", "name": "韩铁山", "aliases": ["列车长"], "description": "【身份】零号环线首卷压迫者\n【动机】收割违规乘客补足列车燃料"},
+                            {"type": "人物", "name": "许明珠", "aliases": ["法医乘客"], "description": "【身份】冷静法医\n【秘密】掌握三年前失踪专列验尸记录"},
+                            {"type": "规则", "name": "红漆改字反噬律", "aliases": ["金手指"], "description": "【机制】涂改守则一字即重塑规则\n【硬代价】原字含义反噬自身 24 小时"},
+                            {"type": "地点", "name": "零号环线七号车厢", "aliases": ["诡异车厢"], "description": "【氛围】冷白日光灯闪烁，广告牌血字每十分钟刷新一次"},
+                            {"type": "势力", "name": "轨道清算司", "aliases": ["黑衣乘务"], "description": "【立场】维持高维吞噬秩序的冷酷执律机构"},
+                        ],
+                        "plot_threads": [
+                            {"title": "妹妹的车票编号", "text": "第1章检票机吐出的残票编号与三年前停运列车完全一致。"},
+                            {"title": "红漆笔的旧主人", "text": "笔杆内侧刻着韩铁山年轻时的工号，揭开列车长也曾是反抗者。"},
+                            {"title": "终站不存在的秘密", "text": "零号环线根本没有终点站，除非烧毁第零节动力炉。"},
+                        ],
+                        "chief_editor_audit": {
+                            "score": 89,
+                            "grade": "A",
+                            "summary": "高概念炸裂、反噬代价极有戏剧张力，开局三章悬念密度过关。",
+                            "strengths": ["改字反噬机制极有脑洞", "人物阵营关系紧凑"],
+                            "risks": ["注意每次改字严格兑现反噬，防止开挂失控"],
+                        },
+                        "volumes": [
+                            {
+                                "title": "第 1 卷 零号环线",
+                                "summary": "周临渊被拖入不存在的末班地铁，以红漆改字硬刚列车长韩铁山。",
+                                "chapters": [
+                                    {
+                                        "title": "第 1 章 零点十三分的广告牌",
+                                        "goal": "末班车停电后驶入零号环线，广告牌渗血变成致命守则，周临渊发现红漆笔能改字。",
+                                        "pov": "周临渊（第一人称「我」）",
+                                        "hook": "我刚把「禁看窗外」改成「禁看窗内」，车窗玻璃上却贴出一张我妹妹的脸。",
+                                        "scenes": [
+                                            {"title": "末班车异变", "goal": "抛出致命守则与首个违规者惨死画面", "location": "七号车厢", "pov": "周临渊（第一人称「我」）"},
+                                            {"title": "红漆改字", "goal": "试探涂改一字并初尝反噬代价", "location": "车厢连接处", "pov": "周临渊（第一人称「我」）"},
+                                        ],
+                                    },
+                                    {
+                                        "title": "第 2 章 补票人的算盘",
+                                        "goal": "韩铁山登车查票围猎，周临渊联手法医许明珠利用守则字眼漏洞反将一军。",
+                                        "pov": "周临渊（第一人称「我」）",
+                                        "hook": "韩铁山退走前盯着我的红漆笔低语：那支笔的前任主人昨天刚死在三号车厢。",
+                                        "scenes": [
+                                            {"title": "查票对峙", "goal": "承受高强度规则压迫与话术试探", "location": "七号车厢", "pov": "周临渊（第一人称「我」）"},
+                                            {"title": "漏洞反杀", "goal": "借改字反制查票员并拿到首份关键物证", "location": "驾驶室门外", "pov": "周临渊（第一人称「我」）"},
+                                        ],
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                    content = "<think>正在推演商业立项六维结构与设定卡…</think>\n" + json.dumps(bible_json, ensure_ascii=False)
+                else:
+                    dirs_json = {
+                        "directions": [
+                            {
+                                "suggested_title": "末班地铁改字人",
+                                "title": "红漆改规反杀线",
+                                "tag": "规则怪谈 · 强反转",
+                                "high_concept": "末班车巡检员靠涂改致命守则的一个字反杀列车长，代价是原字反噬自身。",
+                                "core_selling_point": "3秒看懂的极致反差脑洞+高智商文字漏洞博弈。",
+                                "premise": "夜班巡检员周临渊误入零号环线，手握能改写广告牌守则的红漆笔，在列车长韩铁山围猎下杀出血路。",
+                                "protagonist": {"name": "周临渊", "identity": "夜班巡检员", "personality": "冷静狠绝", "desire": "寻回失踪妹妹", "flaw": "极度多疑"},
+                                "antagonist": {"name": "韩铁山", "identity": "零号列车长", "conflict_drive": "收割乘客寿元维持列车"},
+                                "golden_finger": {"name": "红漆涂改笔", "mechanism": "每晚涂改守则一字", "upgrade_path": "单字→词组→条款置换", "hard_cost": "原字反噬自身24小时"},
+                                "world_rule": "午夜零号环线吞噬城市失踪者，守则即法则。",
+                                "location": "零号环线七号车厢",
+                                "conflict": "每改一字救命，都会让自己背上更致命的反噬。",
+                                "hook": "车窗倒影里站着三年前失踪的妹妹。",
+                                "golden_three_chapters": [
+                                    "第1章：首屏300字末班车熄灯，广告牌渗血成守则，初次改字保命。",
+                                    "第2章：列车长查票逼死退路，利用字眼漏洞反杀并结识法医许明珠。",
+                                    "第3章：首战立威抢下残票线索，揭开零号环线没有终点的惊天悬念。",
+                                ],
+                                "foreshadowing": "红漆笔杆内侧刻着列车长韩铁山二十年前的工号。",
+                                "chief_editor_score": 91,
+                                "chief_editor_verdict": "极罕见的高留存脑洞，改字反噬天然制造博弈张力，立刻给签！",
+                            }
+                        ]
+                    }
+                    content = "<think>构思三套商业内投方案…</think>\n" + json.dumps(dirs_json, ensure_ascii=False)
+
+                body = json.dumps({
+                    "id": "chatcmpl-conception",
+                    "object": "chat.completion",
+                    "model": model,
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 50, "completion_tokens": 120, "total_tokens": 170},
+                }, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeConceptionProvider)
+        mock_thread = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+        mock_thread.start()
+        try:
+            mock_base = f"http://127.0.0.1:{mock_srv.server_port}/v1"
+            st_p, probe = self.api("POST", "/api/ai/connections/probe", {
+                "name": "商业策划模型",
+                "base_url": mock_base,
+                "model": "planner-pro-ai",
+                "api_key": "sk-test-conception",
+            })
+            self.assertEqual(st_p, 200)
+            st_c, saved = self.api("POST", "/api/ai/connections", {
+                "verification_token": probe["verification_token"],
+                "name": "商业策划模型",
+            })
+            self.assertEqual(st_c, 200)
+            conn_id = saved["connection"]["id"]
+            self.api("POST", "/api/studio/role-routing", {"editor_connection_id": conn_id})
+
+            captured_prompts.clear()
+            status, ai_dirs = self.api("POST", "/api/studio/conception/directions", {
+                "title": "",
+                "seed_idea": "末班地铁改字求生",
+                "spec": spec,
+                "preset_id": "mystery-rule-closedloop",
+                "custom_prompts": {
+                    "system_prompt": "【自定义商业内投暗号-SYS】严苛总编审稿标准。",
+                    "directions_prompt": "【自定义商业内投暗号-DIR】构思三套高概念方案。",
+                },
+                "force_ai": True,
+            })
+            self.assertEqual(status, 200, f"AI 方向生成失败: {ai_dirs!r}")
+            self.assertEqual(ai_dirs["source"], "ai")
+            self.assertEqual(ai_dirs["model_used"], "planner-pro-ai")
+            self.assertEqual(ai_dirs["directions"][0]["suggested_title"], "末班地铁改字人")
+            self.assertEqual(ai_dirs["directions"][0]["chief_editor_score"], 91)
+            self.assertTrue(any("自定义商业内投暗号-SYS" in p and "自定义商业内投暗号-DIR" in p for p in captured_prompts))
+
+            status, ai_bible = self.api("POST", "/api/studio/conception/bible", {
+                "title": "末班地铁改字人",
+                "seed_idea": "末班地铁改字求生",
+                "spec": spec,
+                "direction": ai_dirs["directions"][0],
+                "counts": {"volumes": 1, "chapters_per_volume": 2, "scenes_per_chapter": 2},
+                "preset_id": "mystery-rule-closedloop",
+                "force_ai": True,
+            })
+            self.assertEqual(status, 200, f"AI 企划圣经失败: {ai_bible!r}")
+            self.assertEqual(ai_bible["source"], "ai")
+            self.assertGreaterEqual(len(ai_bible["world_cards"]), 6)
+            self.assertTrue(any(c["name"] == "周临渊" and c["type"] == "人物" for c in ai_bible["world_cards"]))
+            self.assertTrue(any("立项档案" in c["name"] and c["type"] == "规则" for c in ai_bible["world_cards"]))
+            self.assertEqual(len(ai_bible["plot_threads"]), 3)
+            self.assertEqual(ai_bible["chief_editor_audit"]["score"], 89)
+            self.assertEqual(len(ai_bible["blueprint"]["volumes"][0]["chapters"]), 2)
+
+            # 验证生成的 blueprint 可直接通过原生 PUT /api/blueprint 与 materialize 建章
+            st_bp, cur_bp = self.api("GET", "/api/blueprint")
+            self.assertEqual(st_bp, 200)
+            st_put, saved_bp = self.api("PUT", "/api/blueprint", {
+                "blueprint": ai_bible["blueprint"],
+                "expected_version": cur_bp["version"],
+            })
+            self.assertEqual(st_put, 200, f"保存企划蓝图失败: {saved_bp!r}")
+            st_mat, mat_res = self.api("POST", "/api/blueprint/materialize", {
+                "expected_version": saved_bp["version"],
+            })
+            self.assertEqual(st_mat, 200, f"实体化建章失败: {mat_res!r}")
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+            self.api("POST", "/api/studio/prompt-workshop/restore-all", {})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
