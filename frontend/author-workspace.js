@@ -4527,19 +4527,20 @@ const MoyuStudioBookWizard=(()=>{
   if(s.goldenFinger)parts.push(`【核心金手指/机制】${s.goldenFinger.slice(0,120)}`);
   return parts.join('\n').slice(0,300);
  }
- function resolveWizardMaxTokens(retryLevel=0,configuredMax=0){
-  const userMax=Math.max(0,Math.min(64000,Math.round(Number(configuredMax)||0)));
-  if(retryLevel<0)return 4096;
-  if(retryLevel>=1)return Math.max(userMax,16384);
-  return Math.max(userMax,8192);
+ function resolveWizardMaxTokens(tier=0,configuredMax=0){
+  const userMax=Math.max(0,Math.min(128000,Math.round(Number(configuredMax)||0)));
+  if(tier<=-2)return 4096;
+  if(tier===-1)return 8192;
+  if(tier>=1)return Math.max(userMax,64000);
+  return Math.max(userMax,32768);
  }
  function buildDirectionPrompt(bookTitle,spec,{compact=false}={}){
   const s=normalizeSpec(spec);
   const povMeta=getPovMeta(s.pov);
   const tropeText=s.tropes.length?s.tropes.join('、'):'不限（结合题材自然发挥）';
-  const lengthRule=compact
-   ?'【精简输出硬约束】只输出紧凑合法 JSON 对象，不写任何多余说明；每个字段务必短小精悍（name≤35字，cost≤55字，surprise≤55字，foreshadowing≤50字，3个方向总字数≤600字），严禁冗长导致截断。'
-   :'【输出长度硬约束（防深度思考截断）】只输出紧凑合法的 JSON 对象，不要附加任何解释或 Markdown 废话；每项字段精炼一针见血：name≤45字，cost 控制在 60～100 字，surprise 控制在 60～100 字，foreshadowing 控制在 50～80 字（3个方向总计控制在 950 字以内）。';
+  const formatRule=compact
+   ?'【输出格式】请只输出严格合法的 JSON 对象（不要附加解释性前后缀或 Markdown 围栏）；因当前接口单次输出容量有限，请保持表达凝练清晰以确保 JSON 完整闭合。'
+   :'【输出格式】请只输出严格合法的 JSON 对象，不要附加额外寒暄或 Markdown 围栏；无需刻意压缩字数，请充分展开核心冲突、开局黄金三章钩子反转与贯穿全书的长线伏笔。';
   const lines=[
    `【开书立项构思】作者正在立项一部名为《${bookTitle}》的新书，请严格围绕以下立项设定构思：`,
    `- 频道定位：${s.channelLabel}｜题材大类：${s.genre}`,
@@ -4549,7 +4550,7 @@ const MoyuStudioBookWizard=(()=>{
    `- 主角设定：${s.protagonistName?`暂定主角名「${s.protagonistName}」，`:''}性格底色「${s.archetype}」｜感情线「${s.romance}」｜行文节奏「${s.pacing}」`,
    s.hint?`- 作者补充脑洞：${s.hint}`:'',
    `请返回严格符合 JSON 契约的 directions 数组（3 个截然不同且紧扣上述流派、人称与体量的高吸引力故事方向），每项必须包含 name（格式「方向名：含主角姓名、核心舞台与一句话高概念卖点」）、cost（核心冲突与必须付出的代价）、surprise（开局黄金三章钩子与反转）、foreshadowing（贯穿全书的关键长线伏笔）。`,
-   lengthRule
+   formatRule
   ];
   return lines.filter(Boolean).join('\n');
  }
@@ -4566,8 +4567,7 @@ const MoyuStudioBookWizard=(()=>{
    `【全书篇幅与节奏】全书预计 ${formatBookScaleSummary(s)}；本次先精细展开开局前 ${batchCh} 章细纲，必须为后续卷留足地图升级/主线拓展空间，禁止提前把终极底牌写完。`,
    `【主角与感情线】${s.protagonistName?`主角：${s.protagonistName}；`:''}性格底色：${s.archetype}；感情线：${s.romance}；行文节奏：${s.pacing}。`,
    s.goldenFinger?`【核心金手指/底层规则】${s.goldenFinger}`:'',
-   `【质量红线】人物动机合理不降智，每章结尾留下追读钩子，伏笔前后呼应。`,
-   `【字段精炼防截断】各阶段 JSON 字段保持精炼干脆（单章 goal 与 hook 各控制在 55 字内，单场景 goal 控制在 45 字内），严禁冗长注水导致 JSON 截断。`
+   `【质量红线】人物动机合理不降智，每章结尾留下追读钩子，伏笔前后呼应。`
   ].filter(Boolean).join('\n');
   return {premise,genre:s.genre,audience,tone,contract,counts};
  }
@@ -5210,25 +5210,25 @@ function authorOpenBookWizard({mode='new'}={}){
  let offlineBlueprint=null;
  let pollTimer=null;
  const autoRetriedStages=new Set();
+ const stageRangeTier=new Map();
  const alive=()=>wrap.isConnected;
  const closeWizard=()=>{clearTimeout(pollTimer);wrap.remove()};
  const currentSpec=()=>MoyuStudioBookWizard.normalizeSpec({...spec,bookTitle:title});
  const isTruncationFailure=msg=>/未完整生成|截断|truncated|length/i.test(String(msg||''));
- const isMaxTokensRangeError=msg=>/max_tokens|maximum|range|1至|有效范围|4096/i.test(String(msg||''));
+ const isMaxTokensRangeError=msg=>/max_tokens|max_completion_tokens|maximum|range|1至|有效范围|exceeds|must be <=|less than or equal|4096|8192/i.test(String(msg||''));
 
- async function startWizardPlanningStage(wfId,expectedStage,expectedVersion,retryLevel=0){
-  const maxTokens=MoyuStudioBookWizard.resolveWizardMaxTokens(retryLevel);
+ async function startWizardPlanningStage(wfId,expectedStage,expectedVersion,tier=0){
+  const maxTokens=MoyuStudioBookWizard.resolveWizardMaxTokens(tier,authorSettings?.parameters?.max_tokens);
+  stageRangeTier.set(expectedStage,tier);
   try{
    return await authorJSON(`/api/planning-workflows/${encodeURIComponent(wfId)}/start`,{
     method:'POST',
     body:JSON.stringify({expected_stage:expectedStage,expected_version:expectedVersion,max_tokens:maxTokens})
    });
   }catch(error){
-   if(retryLevel>=0&&isMaxTokensRangeError(error.message)){
-    return authorJSON(`/api/planning-workflows/${encodeURIComponent(wfId)}/start`,{
-     method:'POST',
-     body:JSON.stringify({expected_stage:expectedStage,expected_version:expectedVersion,max_tokens:4096})
-    });
+   const nextTier=tier>=0?-1:(tier===-1?-2:null);
+   if(nextTier!==null&&isMaxTokensRangeError(error.message)){
+    return startWizardPlanningStage(wfId,expectedStage,expectedVersion,nextTier);
    }
    throw error;
   }
@@ -5246,9 +5246,9 @@ function authorOpenBookWizard({mode='new'}={}){
    source_revision_id:fresh.revision_id,source_body_hash:await sha256(fresh.body||''),
    range:{start:0,end:0,quote:''},mode:'structure'};
 
-  const runBrainstormAttempt=async(retryLevel,compact)=>{
+  const runBrainstormAttempt=async(tier,compact)=>{
    const instruction=MoyuStudioBookWizard.buildDirectionPrompt(bookTitle,activeSpec,{compact});
-   const maxTokens=MoyuStudioBookWizard.resolveWizardMaxTokens(retryLevel);
+   const maxTokens=MoyuStudioBookWizard.resolveWizardMaxTokens(tier,authorSettings?.parameters?.max_tokens);
    const queued=await durableOperation('/api/ai/queue','POST',{
     task:'brainstorm',chapter_id:fresh.id,instruction,source,
     material_controls:{},retrieval_profile:retrievalProfile(),reference_selections:[],
@@ -5269,50 +5269,80 @@ function authorOpenBookWizard({mode='new'}={}){
        const chars=Array.from(String(job.result?.text||'').replace(/\s/g,'')).length;
        busyText=chars>0
         ?`AI 正在生成故事方向（已收到 ${chars} 字）…`
-        :(retryLevel>=1?'深度思考模型正在 16,384 扩容模式下精炼构思方向…':'AI 正在深度思考并构思 3 个故事方向（请稍候 10–25 秒）…');
+        :(tier>=1?'深度思考模型正在 64,000 超大配额下充分构思方向…':'AI 正在自由思考并构思 3 个故事方向（已放开字数限制，请稍候 10–25 秒）…');
        renderWizard();
       }
       if(job.status==='success'){
-       return {ok:true,list:MoyuStudioBookWizard.parseDirections(job.result,bookTitle,activeSpec.genre,activeSpec.hint,activeSpec),source:'ai',notice:''};
+       return {ok:true,tier,list:MoyuStudioBookWizard.parseDirections(job.result,bookTitle,activeSpec.genre,activeSpec.hint,activeSpec),source:'ai',notice:''};
       }
       if(['failed','canceled','unknown'].includes(job.status)){
-       return {ok:false,error:job.error||'AI 构思方向未能完成',rawText:job.result?.text||'',status:job.status};
+       return {ok:false,tier,error:job.error||'AI 构思方向未能完成',rawText:job.result?.text||'',status:job.status};
       }
      }
      await new Promise(resolve=>{pollTimer=setTimeout(resolve,850)});
     }
-    return {ok:false,error:'AI 构思等待超时，你可以点击重试或先用离线方向继续',rawText:''};
+    return {ok:false,tier,error:'AI 构思等待超时，你可以点击重试或先用离线方向继续',rawText:''};
    }finally{
     authorPruneWizardBrainstormCandidates();
     authorRefreshAutopilotBar();
    }
   };
 
-  let first=null;
-  try{
-   first=await runBrainstormAttempt(0,false);
-  }catch(err){
-   if(isMaxTokensRangeError(err.message)){
-    busyText='当前模型输出上限较小，正在自动切换至 4,096 精炼模式重新构思…';renderWizard();
-    first=await runBrainstormAttempt(-1,true);
-   }else{throw err}
-  }
+  const runWithAutoRange=async(startTier,compact)=>{
+   let tier=startTier;
+   while(true){
+    try{
+     const res=await runBrainstormAttempt(tier,compact);
+     if(!res||res.aborted||res.ok)return res;
+     const nextTier=tier>=1?null:(tier===0?-1:(tier===-1?-2:null));
+     if(nextTier!==null&&isMaxTokensRangeError(res.error)){
+      const nextCap=MoyuStudioBookWizard.resolveWizardMaxTokens(nextTier);
+      busyText=`当前模型单次输出上限为 ${nextCap.toLocaleString()}，正在自动适配重新构思…`;renderWizard();
+      tier=nextTier;
+      continue;
+     }
+     return res;
+    }catch(err){
+     const nextTier=tier>=1?null:(tier===0?-1:(tier===-1?-2:null));
+     if(nextTier!==null&&isMaxTokensRangeError(err.message)){
+      const nextCap=MoyuStudioBookWizard.resolveWizardMaxTokens(nextTier);
+      busyText=`当前模型单次输出上限为 ${nextCap.toLocaleString()}，正在自动适配重新构思…`;renderWizard();
+      tier=nextTier;
+      continue;
+     }
+     throw err;
+    }
+   }
+  };
+
+  const first=await runWithAutoRange(0,false);
   if(!first||first.aborted)return null;
   if(first.ok)return first;
 
   const firstSalvage=MoyuStudioBookWizard.salvageTruncatedDirections(first.rawText,bookTitle,activeSpec.genre,activeSpec.hint,activeSpec);
   if(isTruncationFailure(first.error)){
-   busyText='检测到深度思考消耗较多额度，正在自动扩容至 16,384 上限精炼重生成…';renderWizard();
+   const canExpand=(first.tier??0)>=0;
+   const retryTier=canExpand?1:first.tier;
+   busyText=canExpand
+    ?'检测到深度思考非常充分，正在自动扩容至 64,000 配额完整重生成…'
+    :'当前模型已达接口硬上限，正在以凝练模式重新生成完整方向…';
+   renderWizard();
    let second=null;
    try{
-    second=await runBrainstormAttempt(1,true);
+    second=await runWithAutoRange(retryTier,!canExpand);
    }catch(err){
     if(isMaxTokensRangeError(err.message)&&firstSalvage.recoveredCount>0){
      return {list:firstSalvage.directions,source:'ai',notice:`已为你保留模型深度构思出的 ${firstSalvage.recoveredCount} 个完整方向，并补齐备选卡片，可直接点选继续。`};
     }
-    if(isMaxTokensRangeError(err.message)){
-     second=await runBrainstormAttempt(-1,true);
+    if(canExpand&&isMaxTokensRangeError(err.message)){
+     second=await runWithAutoRange(0,true);
     }else{throw err}
+   }
+   if(second&&!second.aborted&&!second.ok&&canExpand&&isMaxTokensRangeError(second.error)){
+    if(firstSalvage.recoveredCount>0){
+     return {list:firstSalvage.directions,source:'ai',notice:`已为你保留模型深度构思出的 ${firstSalvage.recoveredCount} 个完整方向，并补齐备选卡片，可直接点选继续。`};
+    }
+    second=await runWithAutoRange(0,true);
    }
    if(!second||second.aborted)return null;
    if(second.ok)return second;
@@ -5338,9 +5368,26 @@ function authorOpenBookWizard({mode='new'}={}){
    if(found){
     workflow=found;
     const stageName=authorPlanningStages.find(([k])=>k===found.stage)?.[1]||'当前阶段';
-    if(found.status==='active'&&found.attempt?.status==='failed'&&isTruncationFailure(found.attempt?.error)&&!autoRetriedStages.has(found.stage)){
+    if(found.status==='active'&&found.attempt?.status==='failed'&&isMaxTokensRangeError(found.attempt?.error)){
+     const curTier=stageRangeTier.has(found.stage)?stageRangeTier.get(found.stage):0;
+     const nextTier=curTier>=0?-1:(curTier===-1?-2:null);
+     if(nextTier!==null){
+      const nextCap=MoyuStudioBookWizard.resolveWizardMaxTokens(nextTier);
+      busyText=`当前模型单次输出上限为 ${nextCap.toLocaleString()}，正在自动适配并重试「${stageName}」…`;renderWizard();
+      try{
+       workflow=await startWizardPlanningStage(found.id,found.stage,found.version,nextTier);
+       renderWizard();
+       pollTimer=setTimeout(()=>pollPlanningWorkflow(workflowId),900);
+       return;
+      }catch(retryErr){
+       if(alive()){busyText='';errorText=retryErr.message;renderWizard()}
+       return;
+      }
+     }
+    }
+    if(found.status==='active'&&found.attempt?.status==='failed'&&isTruncationFailure(found.attempt?.error)&&!autoRetriedStages.has(found.stage)&&(stageRangeTier.get(found.stage)??0)>=0){
      autoRetriedStages.add(found.stage);
-     busyText=`检测到「${stageName}」因深度思考较长被截断，正在自动扩容至 16,384 上限重试…`;renderWizard();
+     busyText=`检测到「${stageName}」深度思考较长，正在自动扩容至 64,000 配额重试…`;renderWizard();
      try{
       workflow=await startWizardPlanningStage(found.id,found.stage,found.version,1);
       renderWizard();
@@ -5351,7 +5398,9 @@ function authorOpenBookWizard({mode='new'}={}){
       return;
      }
     }
-    busyText=['queued','running'].includes(found.attempt?.status)?`AI 正在生成「${stageName}」（已开启防截断长额）…`:'';
+    const activeTier=stageRangeTier.has(found.stage)?stageRangeTier.get(found.stage):0;
+    const activeCap=MoyuStudioBookWizard.resolveWizardMaxTokens(activeTier,authorSettings?.parameters?.max_tokens);
+    busyText=['queued','running'].includes(found.attempt?.status)?`AI 正在生成「${stageName}」（当前思考+输出配额 ${activeCap.toLocaleString()}）…`:'';
     renderWizard();
    }
    if(found&&found.status==='active'&&['queued','running'].includes(found.attempt?.status)){
@@ -7809,7 +7858,7 @@ async function authorMountQuotaCard(host,{withThinkingPreset=false}={}){
  const curMaxTokens=Number(authorSettings?.parameters?.max_tokens||3000);
  const curModel=String(authorSettings?.model||aiStatus?.model||'');
  const looksThinking=/deepseek|r1|qwen|qwq|glm|minimax|o1|o3|reasoner|thinking/i.test(curModel);
- const needBoost=withThinkingPreset&&curMaxTokens<=4000;
+ const needBoost=withThinkingPreset&&curMaxTokens<16000;
  host.innerHTML=`<section class="studio-quota-card" id="studioQuotaCard">
   <div class="studio-quota-metrics">
    <div class="studio-quota-kpi"><small>今日模型调用</small><strong>${q?Number(q.used_runs||0):0}${q?.daily_runs?` / ${Number(q.daily_runs)}`:' 次'}</strong></div>
@@ -7818,9 +7867,9 @@ async function authorMountQuotaCard(host,{withThinkingPreset=false}={}){
    <div class="studio-quota-kpi"><small>当前输出上限</small><strong>${curMaxTokens.toLocaleString()}</strong></div>
   </div>
   ${withThinkingPreset?`<div class="studio-quota-tuning">
-   <span class="studio-quota-tip">${looksThinking&&needBoost?'⚠️ 检测到你正在使用深度思考模型且输出上限偏低（易截断），建议一键调优为 16,000：':'💡 使用 DeepSeek / GLM / Qwen / MiniMax 等思考模型写长章时，建议将输出上限设为 16,000：'}</span>
-   <button type="button" class="ghost-btn" data-thinking-boost="16000">⚡ 一键适配深度思考模型（16,000）</button>
-   <button type="button" class="ghost-btn" data-thinking-boost="3000">恢复标准（3,000）</button>
+   <span class="studio-quota-tip">${looksThinking&&needBoost?'⚠️ 检测到你正在使用深度思考模型且当前全局上限偏低（思考+正文共用额度，易中途截断），建议一键放开至 32,000：':'💡 使用 DeepSeek / GLM / Qwen / MiniMax 等思考模型时，思考过程与正文共用输出上限，建议设为 32,000 不限思考：'}</span>
+   <button type="button" class="ghost-btn" data-thinking-boost="32000">⚡ 一键放开深度思考上限（32,000）</button>
+   <button type="button" class="ghost-btn" data-thinking-boost="8192">普通模型高额（8,192）</button>
   </div>`:''}
  </section>`;
  host.querySelectorAll('[data-thinking-boost]').forEach(btn=>btn.onclick=()=>{
