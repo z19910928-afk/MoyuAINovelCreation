@@ -22,8 +22,8 @@ from typing import Any, Callable, Mapping
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 
-MAX_REQUEST_BYTES = 2_000_000
-MAX_RESPONSE_BYTES = 2_000_000
+MAX_REQUEST_BYTES = 12_000_000
+MAX_RESPONSE_BYTES = 8_000_000
 MAX_LINE_BYTES = 256_000
 MAX_JSON_DEPTH = 24
 FINISH_REASONS = {"stop", "length", "content_filter", "tool_calls", "function_call"}
@@ -32,6 +32,364 @@ TRANSPORT_DEFAULTS = {
     "provider": "openai_compatible", "custom_request_path": "", "models_path": "", "user_agent": "",
 }
 CONNECTION_PROVIDERS = {"openai_compatible", "openai", "deepseek", "qwen", "siliconflow", "ollama"}
+
+_CAPS_LOCK = threading.RLock()
+_DISCOVERED_MODEL_CAPS: dict[tuple[str, str], dict[str, Any]] = {}
+_LEARNED_OUTPUT_CEILINGS: dict[tuple[str, str], int] = {}
+_CONTEXT_CAP_KEYS = (
+    "context_length", "context_window", "max_context_length", "input_token_limit",
+    "max_input_tokens", "max_model_len", "max_seq_len", "num_ctx", "n_ctx", "max_context_tokens",
+)
+_OUTPUT_CAP_KEYS = (
+    "max_output_tokens", "output_token_limit", "max_completion_tokens",
+    "max_tokens", "max_generated_tokens",
+)
+_NESTED_CAP_KEYS = ("top_provider", "limits", "architecture", "model_info", "details")
+_MODEL_SUFFIX_TOKENS_RE = re.compile(r"(?i)(?:^|[-_:/@])(\d+(?:\.\d+)?)\s*([mk])(?:$|[-_:/@])")
+_CEILING_RANGE_RE = re.compile(
+    r"(?:\[\s*\d+\s*,\s*(\d{3,6})\s*\]|"
+    r"(?:<=|less than or equal to|at most|maximum(?: is| of| allowed)?|max(?:imum)?(?: value)?(?: is)?|exceeds?|不超过|上限(?:为|是)?|1\s*[至到~-]\s*)\s*(\d{3,6}))",
+    re.IGNORECASE,
+)
+
+
+def _normalize_service_key(url: str) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlsplit(raw)
+        path = re.sub(r"/(?:chat/completions|responses|messages|models)/?$", "", parsed.path.rstrip("/"))
+        return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{path}"
+    except ValueError:
+        return raw.rstrip("/").lower()
+
+
+def _positive_cap_int(value: Any, low: int, high: int) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if low <= value <= high else None
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        number = int(value)
+        return number if low <= number <= high else None
+    if isinstance(value, str) and value.strip().isdigit():
+        number = int(value.strip())
+        return number if low <= number <= high else None
+    return None
+
+
+def extract_api_model_capabilities(row: Mapping[str, Any] | None) -> dict[str, Any]:
+    """从 /models 响应条目中提取服务商声明的上下文窗口与最大输出上限。"""
+    if not isinstance(row, Mapping):
+        return {}
+    sources: list[Mapping[str, Any]] = [row]
+    for nested_key in _NESTED_CAP_KEYS:
+        nested = row.get(nested_key)
+        if isinstance(nested, Mapping):
+            sources.append(nested)
+    ctx = None
+    out = None
+    for source in sources:
+        if ctx is None:
+            for key in _CONTEXT_CAP_KEYS:
+                if key in source:
+                    ctx = _positive_cap_int(source.get(key), 1_024, 10_000_000)
+                    if ctx is not None:
+                        break
+        if out is None:
+            for key in _OUTPUT_CAP_KEYS:
+                if key in source:
+                    out = _positive_cap_int(source.get(key), 256, 256_000)
+                    if out is not None:
+                        break
+    result: dict[str, Any] = {}
+    if ctx is not None:
+        result["context_window"] = ctx
+    if out is not None:
+        result["max_output_tokens"] = out
+    return result
+
+
+def _cache_discovered_caps(keys: tuple[str, ...], model: str, caps: dict[str, Any]) -> None:
+    if not caps or not model:
+        return
+    clean_model = model.strip().lower()
+    with _CAPS_LOCK:
+        if len(_DISCOVERED_MODEL_CAPS) >= 2048:
+            _DISCOVERED_MODEL_CAPS.clear()
+        for base_key in keys:
+            if base_key:
+                _DISCOVERED_MODEL_CAPS[(base_key, clean_model)] = dict(caps)
+
+
+def _lookup_discovered_caps(model: str, base_url: str = "", endpoint: str = "") -> dict[str, Any]:
+    clean_model = str(model or "").strip().lower()
+    if not clean_model:
+        return {}
+    keys = (_normalize_service_key(endpoint), _normalize_service_key(base_url))
+    with _CAPS_LOCK:
+        for base_key in keys:
+            if base_key and (base_key, clean_model) in _DISCOVERED_MODEL_CAPS:
+                return dict(_DISCOVERED_MODEL_CAPS[(base_key, clean_model)])
+    return {}
+
+
+def _record_learned_output_ceiling(base_url: str, model: str, ceiling: int) -> None:
+    key = (_normalize_service_key(base_url), str(model or "").strip().lower())
+    if not key[1] or not 256 <= ceiling <= 128_000:
+        return
+    with _CAPS_LOCK:
+        if len(_LEARNED_OUTPUT_CEILINGS) >= 512:
+            _LEARNED_OUTPUT_CEILINGS.clear()
+        previous = _LEARNED_OUTPUT_CEILINGS.get(key)
+        _LEARNED_OUTPUT_CEILINGS[key] = min(previous, ceiling) if previous else ceiling
+
+
+def _lookup_learned_output_ceiling(base_url: str, model: str) -> int | None:
+    key = (_normalize_service_key(base_url), str(model or "").strip().lower())
+    if not key[1]:
+        return None
+    with _CAPS_LOCK:
+        return _LEARNED_OUTPUT_CEILINGS.get(key)
+
+
+def format_token_scale(value: int | None) -> str:
+    if not value or value <= 0:
+        return ""
+    if value >= 950_000:
+        millions = value / 1_000_000
+        if abs(millions - round(millions)) < 0.08:
+            return f"{int(round(millions))}M"
+        return f"{millions:.1f}M"
+    if value >= 1_000:
+        if value in {131_072, 128_000}:
+            return "128K"
+        if value in {65_536, 64_000}:
+            return "64K"
+        if value in {32_768, 32_000}:
+            return "32K"
+        if value in {16_384, 16_000}:
+            return "16K"
+        if value in {8_192, 8_000}:
+            return "8K"
+        return f"{int(round(value / 1_000))}K"
+    return str(value)
+
+
+def recommended_retrieval_profile(context_window: int | None) -> dict[str, Any]:
+    """根据模型真实上下文窗口生成不限速全量上下文装载配置。"""
+    ctx = int(context_window or 0)
+    if ctx >= 500_000:
+        return {
+            "max_tokens": 2_400_000, "chapter_top_k": 180, "recent_window": 60,
+            "memory_top_k": 1_000, "record_top_k": 500, "min_relevance": 0.0, "min_term_coverage": 0.0,
+        }
+    if ctx >= 190_000:
+        return {
+            "max_tokens": 520_000, "chapter_top_k": 80, "recent_window": 25,
+            "memory_top_k": 400, "record_top_k": 250, "min_relevance": 0.0, "min_term_coverage": 0.0,
+        }
+    if ctx >= 120_000:
+        return {
+            "max_tokens": 300_000, "chapter_top_k": 50, "recent_window": 15,
+            "memory_top_k": 250, "record_top_k": 160, "min_relevance": 0.0, "min_term_coverage": 0.0,
+        }
+    if ctx >= 60_000:
+        return {
+            "max_tokens": 150_000, "chapter_top_k": 30, "recent_window": 8,
+            "memory_top_k": 120, "record_top_k": 80, "min_relevance": 0.0, "min_term_coverage": 0.0,
+        }
+    if ctx >= 28_000:
+        return {
+            "max_tokens": 64_000, "chapter_top_k": 24, "recent_window": 5,
+            "memory_top_k": 80, "record_top_k": 60, "min_relevance": 0.0, "min_term_coverage": 0.0,
+        }
+    return {
+        "max_tokens": 24_000, "chapter_top_k": 20, "recent_window": 3,
+        "memory_top_k": 60, "record_top_k": 40, "min_relevance": 0.0, "min_term_coverage": 0.0,
+    }
+
+
+def _infer_catalog_capabilities(model: str) -> dict[str, Any] | None:
+    raw = str(model or "").strip().lower()
+    if not raw:
+        return None
+    name = raw.rsplit("/", 1)[-1]
+    suffix_ctx: int | None = None
+    for match in _MODEL_SUFFIX_TOKENS_RE.finditer(raw):
+        amount = float(match.group(1))
+        unit = match.group(2).lower()
+        tokens = int(round(amount * (1_000_000 if unit == "m" else 1_000)))
+        if 8_000 <= tokens <= 10_000_000:
+            suffix_ctx = max(suffix_ctx or 0, tokens)
+    ctx: int | None = None
+    out: int | None = None
+    thinking = any(token in name for token in ("reasoner", "thinking", "r1", "qwq", "glm-z1"))
+    if "deepseek-flash" in name or "deepseek-v4" in name:
+        ctx, out, thinking = 1_000_000, 64_000, True
+    elif "deepseek-reasoner" in name or "deepseek-r1" in name:
+        ctx, out, thinking = 128_000, 64_000, True
+    elif "deepseek-chat" in name or "deepseek-v3" in name:
+        ctx, out = 128_000, 8_192
+    elif any(key in name for key in ("gemini-2.5", "gemini-3", "gemini-1.5-pro", "gemini-2.0-flash", "gemini-flash")):
+        ctx, out = 1_048_576, 65_536
+        if any(key in name for key in ("2.5", "gemini-3", "thinking")):
+            thinking = True
+    elif "gpt-5" in name:
+        ctx, out, thinking = 1_047_576, 64_000, True
+    elif "gpt-4.1" in name:
+        ctx, out = 1_047_576, 32_768
+    elif re.match(r"^o[134](?:$|[-_.])", name):
+        ctx, out, thinking = 200_000, 100_000, True
+    elif "gpt-4o" in name:
+        ctx, out = 128_000, 16_384
+    elif "claude" in name and any(key in name for key in ("1m", "opus-4-6", "opus-4.6", "sonnet-4-6", "sonnet-4.6")):
+        ctx, out, thinking = 1_000_000, 64_000, True
+    elif "claude" in name and any(key in name for key in ("opus-4", "sonnet-4", "3-7", "3.7", "3-5", "3.5")):
+        ctx, out = 200_000, 64_000
+        if "3-5" not in name and "3.5" not in name:
+            thinking = True
+    elif "qwen-long" in name or ("qwen" in name and "1m" in name):
+        ctx, out = 1_000_000, 32_768
+    elif "glm-4-long" in name or "glm-long" in name:
+        ctx, out = 1_000_000, 32_768
+    elif "minimax" in name or "abab6.5s" in name:
+        ctx, out = 1_000_000, 64_000
+        if any(key in name for key in ("m1", "m2", "reason")):
+            thinking = True
+    elif any(key in name for key in ("kimi-k2", "kimi-latest", "moonshot-v1-auto")):
+        ctx, out = 256_000, 32_768
+    elif any(key in name for key in ("qwen3", "qwq", "qwen-max", "qwen-plus", "qwen-turbo", "glm-4", "glm-z1", "doubao")):
+        ctx, out = 131_072, 32_768
+        if any(key in name for key in ("qwen3", "qwq", "glm-z1")):
+            thinking = True
+    if suffix_ctx is not None:
+        ctx = max(ctx or 0, suffix_ctx)
+        if out is None:
+            out = 64_000 if ctx >= 500_000 else 32_768 if ctx >= 120_000 else 8_192
+    if ctx is None and out is None:
+        return None
+    return {"context_window": ctx, "max_output_tokens": out, "is_thinking": thinking}
+
+
+def resolve_model_capabilities(
+    model: str,
+    base_url: str = "",
+    raw_caps: Mapping[str, Any] | None = None,
+    *,
+    endpoint: str = "",
+    custom_context_window: int | None = None,
+    custom_max_output: int | None = None,
+) -> dict[str, Any]:
+    """合并作者自定义、实时 /models 元数据、运行时学到上限与内置模型能力库。"""
+    api_caps = dict(raw_caps) if isinstance(raw_caps, Mapping) else {}
+    cached_caps = _lookup_discovered_caps(model, base_url, endpoint)
+    if cached_caps:
+        api_caps = {**cached_caps, **api_caps}
+    catalog = _infer_catalog_capabilities(model) or {}
+    learned_cap = _lookup_learned_output_ceiling(base_url, model)
+
+    custom_ctx = _positive_cap_int(custom_context_window, 1_024, 10_000_000)
+    custom_out = _positive_cap_int(custom_max_output, 256, 128_000)
+    api_ctx = _positive_cap_int(api_caps.get("context_window"), 1_024, 10_000_000)
+    api_out = _positive_cap_int(api_caps.get("max_output_tokens"), 256, 256_000)
+    cat_ctx = _positive_cap_int(catalog.get("context_window"), 1_024, 10_000_000)
+    cat_out = _positive_cap_int(catalog.get("max_output_tokens"), 256, 128_000)
+
+    context_window = custom_ctx or api_ctx or cat_ctx
+    raw_output = custom_out or api_out or cat_out
+    if raw_output is None and context_window is not None:
+        raw_output = 64_000 if context_window >= 500_000 else 32_768 if context_window >= 120_000 else 8_192
+    max_output_tokens = min(128_000, raw_output) if raw_output is not None else None
+    if learned_cap is not None and max_output_tokens is not None:
+        max_output_tokens = min(max_output_tokens, learned_cap)
+    elif learned_cap is not None:
+        max_output_tokens = learned_cap
+
+    if custom_ctx or custom_out:
+        source = "author_override"
+    elif api_ctx or api_out:
+        source = "provider_api"
+    elif cat_ctx or cat_out:
+        source = "model_catalog"
+    else:
+        source = "unknown"
+
+    is_thinking = bool(catalog.get("is_thinking")) or any(
+        token in str(model or "").lower() for token in ("reasoner", "thinking", "r1", "qwq", "glm-z1", "deepseek-flash")
+    )
+    known = bool(context_window or max_output_tokens)
+    return {
+        "known": known,
+        "context_window": context_window,
+        "max_output_tokens": max_output_tokens,
+        "context_label": format_token_scale(context_window),
+        "output_label": format_token_scale(max_output_tokens),
+        "is_thinking": is_thinking,
+        "source": source,
+        "learned_output_ceiling": learned_cap,
+        "recommended_retrieval_profile": recommended_retrieval_profile(context_window),
+    }
+
+
+def catalog_for_models(models: list[str], base_url: str = "", endpoint: str = "") -> dict[str, dict[str, Any]]:
+    result: dict[str, dict[str, Any]] = {}
+    for model in models:
+        caps = resolve_model_capabilities(model, base_url, endpoint=endpoint)
+        if caps["known"]:
+            result[model] = caps
+    return result
+
+
+def _read_http_error_detail(response: http.client.HTTPResponse, secret: str) -> str:
+    try:
+        raw = response.read(8192)
+    except (OSError, http.client.HTTPException):
+        return ""
+    if not raw:
+        return ""
+    text = raw.decode("utf-8", errors="replace").strip()
+    if not text:
+        return ""
+    detail = ""
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            err = parsed.get("error")
+            if isinstance(err, dict):
+                detail = str(err.get("message") or err.get("detail") or "").strip()
+            elif isinstance(err, str):
+                detail = err.strip()
+            if not detail:
+                detail = str(parsed.get("message") or parsed.get("detail") or "").strip()
+    except ValueError:
+        detail = text
+    detail = re.sub(r"\s+", " ", detail or text).strip()[:300]
+    return _redact(detail, secret)
+
+
+def _parse_max_tokens_ceiling(detail: str, requested: int) -> int | None:
+    text = str(detail or "")
+    if requested <= 4_096:
+        return None
+    if not re.search(r"max_tokens|max_completion_tokens|max_output_tokens", text, re.IGNORECASE):
+        return None
+    if not re.search(r"range|maximum|exceed|<=|less than|at most|valid|invalid|上限|有效范围|1\s*[至到~-]", text, re.IGNORECASE):
+        return None
+    candidates: list[int] = []
+    for match in _CEILING_RANGE_RE.finditer(text):
+        raw_num = match.group(1) or match.group(2)
+        if raw_num and raw_num.isdigit():
+            val = int(raw_num)
+            if 1_024 <= val < requested:
+                candidates.append(val)
+    if candidates:
+        return max(candidates)
+    for tier in (65_536, 32_768, 16_384, 8_192, 4_096):
+        if tier < requested:
+            return tier
+    return None
 _STRING = {"type": "string", "maxLength": 200_000}
 _SHORT_STRING = {"type": "string", "maxLength": 12_000}
 _STRINGS = {"type": "array", "items": _SHORT_STRING, "maxItems": 100}
@@ -527,6 +885,8 @@ def list_models(config: Mapping[str, Any]) -> dict[str, Any]:
             raise ProviderError("服务返回的模型列表格式无效，可继续手动填写模型名称。",
                                 code="invalid_models_response")
         models: list[str] = []
+        redacted_endpoint = _redact(endpoint, secret)
+        cache_keys = (_normalize_service_key(redacted_endpoint), _normalize_service_key(str(config.get("base_url") or "")))
         for row in data:
             model = row.get("id") if isinstance(row, dict) else None
             if (not isinstance(model, str) or not model.strip() or len(model) > 200
@@ -534,9 +894,12 @@ def list_models(config: Mapping[str, Any]) -> dict[str, Any]:
                 raise ProviderError("模型列表包含无效名称，请手动填写模型名称。",
                                     code="invalid_models_response")
             safe = _redact(model, secret)
+            api_caps = extract_api_model_capabilities(row)
+            if api_caps:
+                _cache_discovered_caps(cache_keys, safe, api_caps)
             if safe not in models:
                 models.append(safe)
-        return {"models": sorted(models, key=str.casefold), "endpoint": _redact(endpoint, secret)}
+        return {"models": sorted(models, key=str.casefold), "endpoint": redacted_endpoint}
     except ProviderError:
         raise
     except (OSError, http.client.HTTPException) as error:
@@ -1831,6 +2194,7 @@ def call_chat_completion(
     on_chunk: ChunkCallback | None = None, cancel_event: threading.Event | None = None,
     on_dispatch: DispatchCallback | None = None,
     request_id: str | None = None, schema: Mapping[str, Any] | None = None,
+    _clamped_retry: bool = False,
 ) -> dict[str, Any]:
     """Send once, emit safe chunks immediately, and close on cancel/deadline.
 
@@ -1932,6 +2296,7 @@ def call_chat_completion(
         })
         return exc
 
+    retry_clamped_tokens: int | None = None
     try:
         connection.connect()
         assert_running()
@@ -1958,39 +2323,56 @@ def call_chat_completion(
         header_id = response.getheader("x-request-id", "")
         prepared["request_audit"]["provider_request_id"] = _redact(header_id, secret)[:512]
         if response.status != 200:
-            raise ProviderError(f"模型服务返回 HTTP {response.status}。",
-                                code="provider_http_error", http_status=response.status)
-        content_type = (response.getheader("Content-Type", "").partition(";")[0]).strip().lower()
-        native_sse = content_type == "text/event-stream"
-        if native_sse:
-            if connection.sock:
-                connection.sock.settimeout(idle_timeout)
-            _read_sse(response, accumulator, account, assert_running)
-        else:
-            if content_type not in {"application/json", ""}:
-                raise ProviderError("模型服务返回了不支持的内容类型。", code="invalid_response")
-            pieces: list[bytes] = []
-            while True:
-                assert_running()
-                raw = response.read1(min(65_536, response_limit - state["response_bytes"] + 1))
-                if not raw:
-                    break
-                account(raw)
-                pieces.append(raw)
-            accumulator.payload(_load_json(b"".join(pieces)), sse=False,
-                                event="json-fallback" if stream else "json")
-        assert_running()
-        result = accumulator.result(sse=native_sse, finalize=True)
-        if not result["text"].strip() and result["completion_state"] == "complete":
-            raise ProviderError("模型没有返回正文。", code="empty_response")
-        if stream and not native_sse:
-            result["stream_transport"] = "provider_json_fallback"
-        prepared["request_audit"]["response_bytes"] = state["response_bytes"]
-        result["request_audit"] = prepared["request_audit"]
-        result["requested_model"] = _redact(prepared["payload"]["model"], secret)
-        result["billing_state"] = "usage_reported" if result["usage_state"] == "reported" else "unknown"
-        result["latency_ms"] = round((time.monotonic() - started) * 1000)
-        return result
+            clamped_hint: int | None = None
+            if response.status == 400:
+                detail = _read_http_error_detail(response, secret)
+                if detail:
+                    clamped = _parse_max_tokens_ceiling(detail, max_tokens)
+                    if clamped is not None:
+                        clamped_hint = clamped
+                        _record_learned_output_ceiling(
+                            str(config.get("base_url") or ""), prepared["payload"]["model"], clamped
+                        )
+                        if not _clamped_retry and task not in {"probe", "assistant_chat"}:
+                            retry_clamped_tokens = clamped
+            if retry_clamped_tokens is None:
+                message = (
+                    f"模型服务返回 HTTP 400（max_tokens 超出该接口有效范围，最高允许 {clamped_hint}）。"
+                    if clamped_hint is not None else f"模型服务返回 HTTP {response.status}。"
+                )
+                raise ProviderError(message, code="provider_http_error", http_status=response.status)
+        if retry_clamped_tokens is None:
+            content_type = (response.getheader("Content-Type", "").partition(";")[0]).strip().lower()
+            native_sse = content_type == "text/event-stream"
+            if native_sse:
+                if connection.sock:
+                    connection.sock.settimeout(idle_timeout)
+                _read_sse(response, accumulator, account, assert_running)
+            else:
+                if content_type not in {"application/json", ""}:
+                    raise ProviderError("模型服务返回了不支持的内容类型。", code="invalid_response")
+                pieces: list[bytes] = []
+                while True:
+                    assert_running()
+                    raw = response.read1(min(65_536, response_limit - state["response_bytes"] + 1))
+                    if not raw:
+                        break
+                    account(raw)
+                    pieces.append(raw)
+                accumulator.payload(_load_json(b"".join(pieces)), sse=False,
+                                    event="json-fallback" if stream else "json")
+            assert_running()
+            result = accumulator.result(sse=native_sse, finalize=True)
+            if not result["text"].strip() and result["completion_state"] == "complete":
+                raise ProviderError("模型没有返回正文。", code="empty_response")
+            if stream and not native_sse:
+                result["stream_transport"] = "provider_json_fallback"
+            prepared["request_audit"]["response_bytes"] = state["response_bytes"]
+            result["request_audit"] = prepared["request_audit"]
+            result["requested_model"] = _redact(prepared["payload"]["model"], secret)
+            result["billing_state"] = "usage_reported" if result["usage_state"] == "reported" else "unknown"
+            result["latency_ms"] = round((time.monotonic() - started) * 1000)
+            return result
     except ProviderError as exc:
         if not isinstance(exc, ProviderCanceled) and (cancel.is_set() or state["abort"] == "canceled"):
             exc = ProviderCanceled(partial_result=accumulator.result(sse=native_sse, state="canceled"),
@@ -2022,3 +2404,17 @@ def call_chat_completion(
         if response is not None:
             response.close()
         monitor.join(timeout=1)
+
+    retried = call_chat_completion(
+        config, messages, task=task, response_format=response_format,
+        max_tokens=retry_clamped_tokens, stream=stream, parameters=parameters,
+        on_chunk=on_chunk, cancel_event=cancel_event, on_dispatch=None,
+        request_id=request_id, schema=schema, _clamped_retry=True,
+    )
+    retried["request_audit"] = {
+        **prepared["request_audit"],
+        "provider_clamped_max_tokens": retry_clamped_tokens,
+        "response_bytes": (retried.get("request_audit") or {}).get("response_bytes", 0),
+        "provider_request_id": (retried.get("request_audit") or {}).get("provider_request_id", ""),
+    }
+    return retried

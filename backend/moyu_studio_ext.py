@@ -191,7 +191,12 @@ def _build_snippets(text: str, needle: str, limit: int = 3) -> list[str]:
 
 
 def install(service: Any) -> None:
-    """以幂等方式把 /api/studio/* 路由挂载到 service.Handler。"""
+    """以幂等方式把 /api/studio/* 路由挂载到 service.Handler，并同步放开全量上下文配额上限。"""
+    from . import moyu_context, moyu_model_connections, moyu_provider, moyu_settings
+
+    if isinstance(getattr(service, "CONTEXT_PROFILE_LIMITS", None), dict):
+        service.CONTEXT_PROFILE_LIMITS.update(moyu_context.PROFILE_LIMITS)
+
     handler_cls = service.Handler
     if getattr(handler_cls, "_studio_ext_installed", False):
         return
@@ -203,6 +208,23 @@ def install(service: Any) -> None:
     @service.scoped_request
     def _handle_studio_get(self: Any) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/studio/model-capabilities":
+            try:
+                with service.connect() as conn:
+                    self._transaction_conn = conn
+                    service.ensure_seed(conn)
+                    pid = service.project_id()
+                    pub = moyu_settings.public_settings(conn, pid)
+                    return self.send_json(200, {
+                        "model_capabilities": pub.get("model_capabilities") or {},
+                        "parameters": pub.get("parameters") or {},
+                        "retrieval_profile_limits": {
+                            key: [low, None if high == float("inf") else high]
+                            for key, (low, high) in moyu_context.PROFILE_LIMITS.items()
+                        },
+                    })
+            except Exception as exc:
+                return self.send_json(500, {"error": str(exc)})
         if parsed.path != "/api/studio/recycle-bin":
             return self.send_json(404, {"error": "studio endpoint not found"})
         try:
@@ -276,6 +298,73 @@ def install(service: Any) -> None:
                 service.ensure_seed(conn)
                 pid = service.project_id()
                 bid = service.branch_id()
+
+                if parsed.path == "/api/studio/model-capabilities/sync":
+                    force = bool(data.get("force", False))
+                    custom_ctx = data.get("custom_context_window")
+                    custom_out = data.get("custom_max_output")
+                    target_conn_id = data.get("connection_id")
+                    if custom_ctx is not None:
+                        if isinstance(custom_ctx, bool) or not isinstance(custom_ctx, int) or not 4_096 <= custom_ctx <= 10_000_000:
+                            raise ValueError("自定义上下文窗口必须为 4,096 至 10,000,000 的整数")
+                    if custom_out is not None:
+                        if isinstance(custom_out, bool) or not isinstance(custom_out, int) or not 256 <= custom_out <= 128_000:
+                            raise ValueError("自定义最大输出上限必须为 256 至 128,000 的整数")
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+                    payload = moyu_model_connections._payload(conn, pid)
+                    changed = False
+                    entries = list(payload.get("connections") or [])
+                    active_id = str(target_conn_id or payload.get("default_connection_id") or "")
+                    active_entry = next((item for item in entries if item.get("id") == active_id), None)
+                    if active_entry is not None and (custom_ctx is not None or custom_out is not None or "custom_context_window" in data or "custom_max_output" in data):
+                        updated_entry = dict(active_entry)
+                        if "custom_context_window" in data:
+                            if custom_ctx is None:
+                                updated_entry.pop("_custom_context_window", None)
+                            else:
+                                updated_entry["_custom_context_window"] = custom_ctx
+                        if "custom_max_output" in data:
+                            if custom_out is None:
+                                updated_entry.pop("_custom_max_output", None)
+                            else:
+                                updated_entry["_custom_max_output"] = custom_out
+                        payload["connections"] = [updated_entry if item.get("id") == active_entry.get("id") else item for item in entries]
+                        active_entry = updated_entry
+                        changed = True
+                    if active_entry is not None:
+                        caps = moyu_provider.resolve_model_capabilities(
+                            active_entry.get("model", ""), active_entry.get("base_url", ""),
+                            active_entry.get("_discovered_capabilities"),
+                            custom_context_window=active_entry.get("_custom_context_window"),
+                            custom_max_output=active_entry.get("_custom_max_output"),
+                        )
+                        active_protocol = active_entry.get("api_protocol", "chat_completions")
+                    else:
+                        caps = moyu_provider.resolve_model_capabilities(
+                            payload.get("model", ""), payload.get("base_url", ""),
+                            custom_context_window=custom_ctx, custom_max_output=custom_out,
+                        )
+                        active_protocol = payload.get("api_protocol", "chat_completions")
+                    upgraded_max = None
+                    current_params = dict(payload.get("parameters") or {})
+                    current_max = current_params.get("max_tokens", 3000)
+                    if caps.get("known") and caps.get("max_output_tokens") and (force or current_max <= 4096):
+                        min_allowed = 16 if active_protocol == "responses" else 1
+                        target_max = max(min_allowed, min(128_000, int(caps["max_output_tokens"])))
+                        if current_max != target_max:
+                            payload["parameters"] = {**current_params, "max_tokens": target_max}
+                            upgraded_max = target_max
+                            changed = True
+                    if changed:
+                        moyu_settings._write_settings(conn, pid, payload)
+                    pub = moyu_settings.public_settings(conn, pid)
+                    return self.send_json(200, {
+                        "synced": changed,
+                        "upgraded_max_tokens": upgraded_max,
+                        "capabilities": pub.get("model_capabilities") or caps,
+                        "settings": pub,
+                    })
 
                 if parsed.path == "/api/studio/chapters/reorder":
                     chapter_ids = data.get("chapter_ids")

@@ -336,6 +336,145 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertEqual(res_sse["usage"]["total_tokens"], 32)
         self.assertNotIn("内部隐藏思考", res_sse["text"])
 
+    def test_1m_model_capabilities_full_context_and_http400_autoclamp(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+        from backend import moyu_context, moyu_settings
+
+        # 1. 内置 1M 能力库识别 deepseek-flash 及后缀模型
+        flash_caps = moyu_provider.resolve_model_capabilities("deepseek-flash", "https://api.deepseek.com")
+        self.assertTrue(flash_caps["known"])
+        self.assertEqual(flash_caps["context_window"], 1_000_000)
+        self.assertEqual(flash_caps["max_output_tokens"], 64_000)
+        self.assertEqual(flash_caps["context_label"], "1M")
+        self.assertEqual(flash_caps["recommended_retrieval_profile"]["max_tokens"], 2_400_000)
+        self.assertEqual(flash_caps["recommended_retrieval_profile"]["recent_window"], 60)
+        self.assertEqual(flash_caps["recommended_retrieval_profile"]["chapter_top_k"], 180)
+
+        suffix_caps = moyu_provider.resolve_model_capabilities("my-private-gateway-1m")
+        self.assertTrue(suffix_caps["known"])
+        self.assertEqual(suffix_caps["context_window"], 1_000_000)
+
+        # 2. 1M 全量上下文组装：continue 不截断 2400 字、近章保留整章连续段落
+        prev_body = "【前章开头】" + ("青石巷深处暴雨倾盆，沈清晏拾起残刃。\n\n" * 60) + "【前章结尾】"
+        cur_body = "【本章开头绝不可丢】" + ("刀锋映出烛火，廊下人影骤现。\n\n" * 160) + "【本章末尾】"
+        fake_state = {
+            "project": {"id": "p1", "title": "长篇实测"},
+            "branch_id": "main",
+            "chapters": [
+                {"id": "ch1", "title": "第一章", "body": prev_body},
+                {"id": "ch2", "title": "第二章", "body": cur_body},
+            ],
+            "records": [], "memory": [], "plot": {},
+        }
+        ctx, _ = moyu_context.assemble_context(
+            fake_state, "ch2", task="continue",
+            profile=flash_caps["recommended_retrieval_profile"],
+            revisions={"ch1": "r1", "ch2": "r2"},
+        )
+        self.assertTrue(ctx["current_chapter"]["full_content"])
+        self.assertIn("【本章开头绝不可丢】", ctx["current_chapter"]["body"])
+        self.assertIn("【本章末尾】", ctx["current_chapter"]["body"])
+        self.assertTrue(len(ctx["previous_chapters"]) >= 1)
+        prev_joined = "\n".join(item["excerpt"] for item in ctx["previous_chapters"])
+        self.assertIn("【前章开头】", prev_joined)
+        self.assertIn("【前章结尾】", prev_joined)
+
+        # 3. /models 实时元数据提取 + HTTP 400 max_tokens 超限无感自动降档重试
+        seen_max_tokens: list[int] = []
+
+        class CapTestHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                return
+
+            def do_GET(self):
+                if self.path.endswith("/models"):
+                    payload = json.dumps({
+                        "data": [
+                            {"id": "custom-1m-gateway", "context_length": 1_048_576, "max_output_tokens": 65_536},
+                        ]
+                    }).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                req_max = int(body.get("max_tokens", 0))
+                seen_max_tokens.append(req_max)
+                if req_max > 16_384:
+                    err = json.dumps({
+                        "error": {"message": "Invalid max_tokens value, the valid range of max_tokens is [1, 16384]"}
+                    }).encode("utf-8")
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(err)))
+                    self.end_headers()
+                    self.wfile.write(err)
+                    return
+                ok = json.dumps({
+                    "id": "chatcmpl_cap", "model": body["model"],
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "已按网关最高限额完整输出。"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 12, "total_tokens": 22},
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(ok)))
+                self.end_headers()
+                self.wfile.write(ok)
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), CapTestHandler)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            cap_base = f"http://127.0.0.1:{httpd.server_port}/v1"
+            listed = moyu_provider.list_models({"base_url": cap_base, "api_key": ""})
+            self.assertEqual(listed["models"], ["custom-1m-gateway"])
+            live_caps = moyu_provider.resolve_model_capabilities("custom-1m-gateway", cap_base)
+            self.assertEqual(live_caps["source"], "provider_api")
+            self.assertEqual(live_caps["context_window"], 1_048_576)
+            self.assertEqual(live_caps["max_output_tokens"], 65_536)
+
+            res = moyu_provider.call_chat_completion(
+                {"base_url": cap_base, "model": "custom-1m-gateway", "api_key": ""},
+                [{"role": "user", "content": "继续写"}],
+                task="continue", max_tokens=64_000, stream=False,
+            )
+            self.assertEqual(seen_max_tokens, [64_000, 16_384])
+            self.assertEqual(res["text"], "已按网关最高限额完整输出。")
+            self.assertEqual(res["request_audit"]["provider_clamped_max_tokens"], 16_384)
+            learned_caps = moyu_provider.resolve_model_capabilities("custom-1m-gateway", cap_base)
+            self.assertEqual(learned_caps["max_output_tokens"], 16_384)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+        # 4. /api/studio/model-capabilities/sync 自动把旧默认 3000 升级为 deepseek-flash 的 64000
+        with server.connect() as conn:
+            moyu_settings._write_settings(conn, "default-project", {
+                "base_url": "https://api.deepseek.com",
+                "model": "deepseek-flash",
+                "models": {}, "task_parameters": {}, "styles": {"tone": "", "instructions": ""},
+                "parameters": {"temperature": 0.65, "max_tokens": 3000},
+                "daily_limit": 0, "last_probe": None,
+            })
+        status, info = self.api("GET", "/api/studio/model-capabilities")
+        self.assertEqual(status, 200)
+        self.assertEqual(info["model_capabilities"]["context_window"], 1_000_000)
+        self.assertEqual(info["retrieval_profile_limits"]["max_tokens"][1], 4_000_000)
+
+        status, synced = self.api("POST", "/api/studio/model-capabilities/sync", {"force": False})
+        self.assertEqual(status, 200)
+        self.assertTrue(synced["synced"])
+        self.assertEqual(synced["upgraded_max_tokens"], 64_000)
+        self.assertEqual(synced["settings"]["parameters"]["max_tokens"], 64_000)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

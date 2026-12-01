@@ -139,10 +139,17 @@ def _public_connection(conn: sqlite3.Connection, project: str, entry: dict[str, 
         probe = {**probe, "success": False, "configuration_stale": True,
                  "error_code": "connection_verification_missing",
                  "error": "连接凭据或验证记录已变化，请重新测试后保存。"}
+    capabilities = moyu_provider.resolve_model_capabilities(
+        entry.get("model", ""), entry.get("base_url", ""),
+        entry.get("_discovered_capabilities"),
+        custom_context_window=entry.get("_custom_context_window"),
+        custom_max_output=entry.get("_custom_max_output"),
+    )
     return {
         "id": entry["id"], "name": entry.get("name", ""), "base_url": entry.get("base_url", ""),
         "model": entry.get("model", ""), "api_key_configured": bool(key), "verified": verified,
         "last_probe": probe, "revision": entry.get("revision", 0),
+        "capabilities": capabilities,
         **settings._connection_options(entry),
     }
 
@@ -254,8 +261,11 @@ def list_connection_models(conn: sqlite3.Connection, project: str,
         raise ValueError("远程连接需要填写密钥后获取模型。")
     result = moyu_provider.list_models({
         "base_url": base_url, "api_key": key, **options})
+    capabilities = moyu_provider.catalog_for_models(
+        result["models"], base_url, result.get("endpoint", ""))
     return moyu_provider._redact(
-        {"models": result["models"], "endpoint": result["endpoint"]}, key)
+        {"models": result["models"], "endpoint": result["endpoint"],
+         "model_capabilities": capabilities}, key)
 
 
 def probe_connection(conn: sqlite3.Connection, project: str, data: dict[str, Any],
@@ -393,6 +403,9 @@ def save_connection(conn: sqlite3.Connection, project: str, data: dict[str, Any]
     previous_revision = existing.get("revision", 0) if existing else 0
     if isinstance(previous_revision, bool) or not isinstance(previous_revision, int):
         previous_revision = 0
+    discovered = moyu_provider._lookup_discovered_caps(receipt["model"], receipt["base_url"])
+    if not discovered and existing and isinstance(existing.get("_discovered_capabilities"), dict):
+        discovered = dict(existing["_discovered_capabilities"])
     entry = {
         "id": existing["id"] if existing else "connection_" + uuid.uuid4().hex,
         "name": name or receipt["model"][:100], "base_url": receipt["base_url"], "model": receipt["model"],
@@ -401,6 +414,12 @@ def save_connection(conn: sqlite3.Connection, project: str, data: dict[str, Any]
         **settings._connection_options(receipt),
         "revision": previous_revision + 1,
     }
+    if discovered:
+        entry["_discovered_capabilities"] = discovered
+    if existing and existing.get("_custom_context_window") is not None:
+        entry["_custom_context_window"] = existing["_custom_context_window"]
+    if existing and existing.get("_custom_max_output") is not None:
+        entry["_custom_max_output"] = existing["_custom_max_output"]
     payload["connections"] = [entry if item["id"] == entry["id"] else item for item in entries]
     if existing is None:
         payload["connections"].append(entry)
@@ -409,6 +428,17 @@ def save_connection(conn: sqlite3.Connection, project: str, data: dict[str, Any]
     payload.setdefault("default_connection_id", "")
     payload.setdefault("task_connections", {})
     if use_as_default:
+        caps = moyu_provider.resolve_model_capabilities(
+            entry["model"], entry["base_url"], entry.get("_discovered_capabilities"),
+            custom_context_window=entry.get("_custom_context_window"),
+            custom_max_output=entry.get("_custom_max_output"),
+        )
+        current_params = dict(payload.get("parameters") or {})
+        if (caps.get("known") and caps.get("max_output_tokens")
+                and current_params.get("max_tokens", 3000) == 3000):
+            auto_max = max(16 if entry.get("api_protocol") == "responses" else 1,
+                           min(128_000, int(caps["max_output_tokens"])))
+            payload["parameters"] = {**current_params, "max_tokens": auto_max}
         payload.update(validate_assignments(
             conn, project, payload, {"default_connection_id": entry["id"]}))
         payload["connection_workflow"] = True

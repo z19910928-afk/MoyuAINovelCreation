@@ -31,11 +31,11 @@ DEFAULT_PROFILE = {
     "min_term_coverage": 0.0,
 }
 PROFILE_LIMITS = {
-    "max_tokens": (4_000, 64_000),
-    "chapter_top_k": (0, 50),
-    "recent_window": (0, 10),
-    "memory_top_k": (0, 120),
-    "record_top_k": (0, 80),
+    "max_tokens": (4_000, 4_000_000),
+    "chapter_top_k": (0, 500),
+    "recent_window": (0, 200),
+    "memory_top_k": (0, 2_000),
+    "record_top_k": (0, 1_000),
     "min_relevance": (0.0, math.inf),
     "min_term_coverage": (0.0, 1.0),
 }
@@ -788,17 +788,33 @@ def assemble_context(
         item.update({"relevance": hit["relevance"], "retrieval_reason": hit["retrieval_reason"], "chunk_id": hit["id"]})
         retrieved.append(item)
     excluded = list(retrieval["excluded"])
+    high_capacity = profile_values["max_tokens"] > 64_000
     previous = []
     for source in chapters[max(0, current_number - 1 - profile_values["recent_window"]):current_number - 1]:
         if str(source["id"]) in used_chapters:
             continue
         source_chunks = chapter_chunks(source, revision_map.get(str(source["id"]), ""))
-        for chunk in reversed(source_chunks):
-            decision = scope_decision(chunk, historical_policy, kind="chapter", chapters=by_id, revisions=revision_map)
-            if decision["allowed"]:
-                previous.append(_evidence_item(source, chunk["source_start"], chunk["source_end"], chunk["source_revision_id"], "recency"))
-                break
-            excluded.append({"id": chunk["id"], "kind": "chapter", "reasons": decision["reasons"]})
+        if high_capacity:
+            allowed_spans: list[tuple[int, int, str]] = []
+            for chunk in source_chunks:
+                decision = scope_decision(chunk, historical_policy, kind="chapter", chapters=by_id, revisions=revision_map)
+                if decision["allowed"]:
+                    if allowed_spans and allowed_spans[-1][1] >= chunk["source_start"] - 4:
+                        prev_start, _, prev_rev = allowed_spans[-1]
+                        allowed_spans[-1] = (prev_start, max(allowed_spans[-1][1], chunk["source_end"]), prev_rev)
+                    else:
+                        allowed_spans.append((chunk["source_start"], chunk["source_end"], chunk["source_revision_id"]))
+                else:
+                    excluded.append({"id": chunk["id"], "kind": "chapter", "reasons": decision["reasons"]})
+            for span_start, span_end, span_rev in allowed_spans:
+                previous.append(_evidence_item(source, span_start, span_end, span_rev, "recency"))
+        else:
+            for chunk in reversed(source_chunks):
+                decision = scope_decision(chunk, historical_policy, kind="chapter", chapters=by_id, revisions=revision_map)
+                if decision["allowed"]:
+                    previous.append(_evidence_item(source, chunk["source_start"], chunk["source_end"], chunk["source_revision_id"], "recency"))
+                    break
+                excluded.append({"id": chunk["id"], "kind": "chapter", "reasons": decision["reasons"]})
     warnings: list[dict[str, Any]] = []
     plans: list[dict[str, Any]] = []
     active_terms = set(lexical_terms(query))
@@ -844,13 +860,14 @@ def assemble_context(
     cards = filtered(records, "setting", profile_values["record_top_k"])
     for item in cards:
         item["retrieval_layer"] = "record"
+    structure_limit = 400 if high_capacity else 40
     story_structure = {}
     for name in ("relationships", "timeline", "foreshadowing", "conflicts", "character_states", "plot_threads"):
         kind = {"relationships": "relationship", "character_states": "character_state"}.get(name, name)
-        story_structure[name] = filtered((structure or {}).get(name) or [], kind, 40)
+        story_structure[name] = filtered((structure or {}).get(name) or [], kind, structure_limit)
     plot = {}
     for name, items in (state.get("plot") or {}).items():
-        plot[name] = filtered([{**item, "epistemic_mode": "author_plan"} for item in items], "plan", 40)
+        plot[name] = filtered([{**item, "epistemic_mode": "author_plan"} for item in items], "plan", structure_limit)
     start, end = 0, len(current_body)
     if selection:
         selected_range = selection.get("range", selection)
@@ -863,7 +880,7 @@ def assemble_context(
             raise ValueError("selection revision is stale")
         if selection.get("chapter_hash") and selection["chapter_hash"] != text_hash(current_body):
             raise ValueError("selection manuscript is stale")
-    elif task not in _BODY_TASKS:
+    elif task not in _BODY_TASKS and not high_capacity:
         start = max(0, len(current_body) - 2400)
     current = None
     if chapter:
@@ -893,7 +910,7 @@ def assemble_context(
         "previous_chapters": _controls(previous, material_controls.get("chapters")),
         "retrieved_chapters": _controls(retrieved, material_controls.get("chapters")),
         "current_chapter": current, "story_structure": story_structure, "plot": plot,
-        "author_plans": _controls(plans[:80], material_controls.get("plans")),
+        "author_plans": _controls(plans[:800 if high_capacity else 80], material_controls.get("plans")),
         "material_controls": material_controls,
         "context_policy": "Use cited facts within POV knowledge. Plans have not occurred. Source offsets are Unicode codepoints in the stated revision. Unannotated knowledge is unverified.",
         "context_budget": {

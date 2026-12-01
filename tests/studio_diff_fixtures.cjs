@@ -1319,4 +1319,38 @@ assert.ok(salvaged.directions[0].conflict.includes('替死者'));
 assert.ok(salvaged.directions[0].hook.includes('陈七的墓碑'));
 assert.equal(salvaged.directions[1].tag, '补充备选方案');
 
-console.log('studio full fixtures: ok (49 cases)');
+// 50. MoyuStudioModelCapabilities：1M 模型自动识别（deepseek-flash / 私有 1M 后缀）与未知桩模型隔离
+const capStart = fullSource.indexOf('const MoyuStudioModelCapabilities=(()=>{');
+const capEndMarker = 'globalThis.MoyuStudioModelCapabilities=MoyuStudioModelCapabilities;';
+const capEnd = fullSource.indexOf(capEndMarker);
+assert.ok(capStart >= 0 && capEnd > capStart, 'MoyuStudioModelCapabilities block missing');
+const capSandbox = {globalThis: {}, authorSettings: null, requestedProject: 'default-project', aiStatus: null};
+vm.runInNewContext(fullSource.slice(capStart, capEnd + capEndMarker.length), capSandbox);
+const capsApi = capSandbox.globalThis.MoyuStudioModelCapabilities;
+assert.ok(capsApi, 'MoyuStudioModelCapabilities must be exported');
+const dsFlash = capsApi.resolve('deepseek-flash', 'https://api.deepseek.com');
+assert.equal(dsFlash.known, true);
+assert.equal(dsFlash.contextWindow, 1000000);
+assert.equal(dsFlash.maxOutputTokens, 64000);
+assert.equal(dsFlash.contextLabel, '1M');
+assert.equal(dsFlash.retrievalProfile.max_tokens, 2400000);
+assert.equal(dsFlash.retrievalProfile.recent_window, 60);
+assert.equal(dsFlash.retrievalProfile.chapter_top_k, 180);
+
+const custom1M = capsApi.resolve('my-gateway-1m');
+assert.equal(custom1M.known, true);
+assert.equal(custom1M.contextWindow, 1000000);
+
+const unknownFixture = capsApi.resolve('fixture-unknown-model');
+assert.equal(unknownFixture.known, false);
+assert.equal(unknownFixture.retrievalProfile.max_tokens, 24000);
+
+// 51. MoyuStudioBookWizard.resolveWizardMaxTokens：接入 1M/64K 模型时首轮直接放开 64000，不压抑思考
+assert.equal(wizard.resolveWizardMaxTokens(0, 3000, dsFlash), 64000);
+assert.equal(wizard.resolveWizardMaxTokens(0, 0, {maxOutputTokens: 100000}), 100000);
+
+// 52. 毒舌主编轻量快审不再强压「60 字以内」
+const fastCriticPrompt = ma.composeCriticInstruction({preset: null, chapterTitle: '第1章', fastMode: true});
+assert.ok(!fastCriticPrompt.includes('60 字以内'), 'Fast critic must not impose 60-char artificial cap');
+
+console.log('studio full fixtures: ok (52 cases)');

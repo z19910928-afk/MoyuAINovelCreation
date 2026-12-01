@@ -12,7 +12,8 @@ from . import moyu_prompt_templates
 from . import moyu_records
 from . import moyu_workspace
 from .moyu_provider import (
-    ProviderCanceled, ProviderError, normalize_chat_reply, prepare_chat_request, validate_json,
+    ProviderCanceled, ProviderError, normalize_chat_reply, prepare_chat_request,
+    resolve_model_capabilities, validate_json,
 )
 
 
@@ -282,9 +283,16 @@ def _excerpt(text, limit):
     return text if len(text) <= limit else text[:max(0, limit - len(marker))] + marker
 
 
-def _project_context(api, conn, instruction):
+def _project_context(api, conn, instruction, capabilities=None):
     """Discuss the author's materials without selecting or sending any prose."""
     state = api.state_from_db(conn)
+    ctx_window = int((capabilities or {}).get("context_window") or 0) if (capabilities or {}).get("known") else 0
+    mega_ctx = ctx_window >= 500_000
+    large_ctx = ctx_window >= 120_000
+    overview_budget = 480_000 if mega_ctx else 160_000 if large_ctx else 24_000
+    record_pool_limit = 200 if mega_ctx else 80 if large_ctx else 24
+    record_top_k = 160 if mega_ctx else 60 if large_ctx else 12
+    plot_limit = 60 if mega_ctx else 24 if large_ctx else 6
     terms = set(moyu_context.lexical_terms(instruction))
 
     def relevance(item):
@@ -294,22 +302,25 @@ def _project_context(api, conn, instruction):
 
     records = [
         {**item, "name": _excerpt(item.get("name"), 160),
-         "description": _excerpt(item.get("description"), 1000)}
+         "description": _excerpt(item.get("description"), 4000 if large_ctx else 1000)}
         for item in state.get("records") or []
         if moyu_context.scope_decision(
             item, moyu_context.ScopePolicy(*_scope(api), narrator_mode="omniscient",
                                           allow_plans=True), kind="setting")["allowed"]
     ]
     records.sort(key=relevance)
-    records = records[:24]
+    records = records[:record_pool_limit]
     safe_state = {
         "project": {**state["project"],
-                    "summary": _excerpt(state["project"].get("summary"), 1200)},
+                    "summary": _excerpt(state["project"].get("summary"), 6000 if large_ctx else 1200)},
         "records": records, "plot": {}, "chapters": [], "memory": [],
     }
     blueprint = moyu_workspace.blueprint_row(conn, *_scope(api))
-    limits = {"premise": 400, "genre": 100, "audience": 200, "tone": 300,
-              "contract": 600, "outline": 800}
+    limits = (
+        {"premise": 4000, "genre": 300, "audience": 600, "tone": 600, "contract": 6000, "outline": 12000}
+        if large_ctx else
+        {"premise": 400, "genre": 100, "audience": 200, "tone": 300, "contract": 600, "outline": 800}
+    )
     planned = {key: _excerpt(blueprint["blueprint"].get(key), limit)
                for key, limit in limits.items()}
     guidance = moyu_context.author_guidance(
@@ -320,24 +331,25 @@ def _project_context(api, conn, instruction):
         }
     guidance["outline"] = planned["outline"]
     volumes = blueprint["blueprint"].get("volumes") or []
+    selected_volumes = volumes if large_ctx else volumes[:3]
     guidance["volumes"] = [
-        {"id": item["id"], "title": _excerpt(item.get("title"), 80),
-         "summary": _excerpt(item.get("summary"), 200)}
-        for item in volumes[:3]
+        {"id": item["id"], "title": _excerpt(item.get("title"), 120 if large_ctx else 80),
+         "summary": _excerpt(item.get("summary"), 1200 if large_ctx else 200)}
+        for item in selected_volumes
     ]
     guidance["volumes_omitted"] = max(0, len(volumes) - len(guidance["volumes"]))
     context, _ = moyu_context.assemble_context(
         safe_state, None, instruction=instruction, task="brainstorm", guidance=guidance,
         project_id=api.project_id(), branch_id=api.branch_id(),
-        profile={"max_tokens": 24000 + len(instruction.encode("utf-8")),
+        profile={"max_tokens": overview_budget + len(instruction.encode("utf-8")),
                  "chapter_top_k": 0, "recent_window": 0,
-                 "memory_top_k": 0, "record_top_k": 12})
+                 "memory_top_k": 0, "record_top_k": record_top_k})
     plot_items = [
-        {**item, "stage": stage, "text": _excerpt(item.get("text"), 400),
+        {**item, "stage": stage, "text": _excerpt(item.get("text"), 1500 if large_ctx else 400),
          "epistemic_mode": "author_plan", "use": "planning_only_not_occurred"}
         for stage, items in (state.get("plot") or {}).items() for item in items
     ]
-    context["author_plans"].extend(sorted(plot_items, key=relevance)[:6])
+    context["author_plans"].extend(sorted(plot_items, key=relevance)[:plot_limit])
     context["project_material_selection"] = {
         "mode": "overview_without_manuscript",
         "records_available": len(state.get("records") or []),
@@ -346,7 +358,7 @@ def _project_context(api, conn, instruction):
             context["context_budget"]["truncation"]["removed"]),
     }
     context = moyu_context.fit_budget(
-        context, 24000 + len(instruction.encode("utf-8")),
+        context, overview_budget + len(instruction.encode("utf-8")),
         reserve_bytes=1800 + len(instruction.encode("utf-8")))
     context["chapter_context_included"] = False
     context["project_materials_included"] = True
@@ -414,28 +426,32 @@ def _history_pair(api, row, actions, limit):
             {"role": "assistant", "content": api.json_text(assistant)}], truncated
 
 
-def _messages(api, conn, session_id, context, content):
+def _messages(api, conn, session_id, context, content, capabilities=None):
+    ctx_window = int((capabilities or {}).get("context_window") or 0) if (capabilities or {}).get("known") else 0
+    char_budget = 240_000 if ctx_window >= 500_000 else 96_000 if ctx_window >= 120_000 else 24_000
+    max_turns = 40 if ctx_window >= 500_000 else 24 if ctx_window >= 120_000 else 12
+    per_turn_cap = 24_000 if ctx_window >= 500_000 else 16_000 if ctx_window >= 120_000 else 12_000
     rows = conn.execute(
         "SELECT t.id,t.content,t.reply,t.references_json,j.result_json AS job_result_json "
         "FROM app_agent_chat_turn t JOIN app_ai_job j ON j.id=t.job_id "
         "AND j.project_id=t.project_id AND j.branch_id=t.branch_id "
         "WHERE t.session_id=? AND t.project_id=? AND t.branch_id=? AND t.status='success' "
-        "ORDER BY t.rowid DESC LIMIT 13", (session_id, *_scope(api))).fetchall()
-    history, size, truncated = [], 0, len(rows) > 12
-    for row in rows[:12]:
-        if 24000 - size < 2000:
+        f"ORDER BY t.rowid DESC LIMIT {max_turns + 1}", (session_id, *_scope(api))).fetchall()
+    history, size, truncated = [], 0, len(rows) > max_turns
+    for row in rows[:max_turns]:
+        if char_budget - size < 2000:
             truncated = True
             break
         actions = conn.execute(
             "SELECT * FROM app_agent_chat_action WHERE turn_id=? AND project_id=? AND branch_id=?",
             (row["id"], *_scope(api))).fetchall()
-        pair, shortened = _history_pair(api, row, actions, min(12000, 24000 - size))
+        pair, shortened = _history_pair(api, row, actions, min(per_turn_cap, char_budget - size))
         history[0:0] = pair
         size += sum(len(message["content"]) for message in pair)
         truncated = truncated or shortened
     context["conversation_history"] = {
         "turns_included": len(history) // 2, "truncated": truncated,
-        "character_budget": 24000, "characters_used": size,
+        "character_budget": char_budget, "characters_used": size,
         "policy": "历史摘录只用于讨论，不能作为本次修改正文的来源。",
     }
     material = {key: value for key, value in context.items() if not key.startswith("_")}
@@ -486,16 +502,25 @@ def post_message(api, conn, session_id, data):
     config = connection.provider_settings(conn, api.project_id())
     if not config.get("base_url") or not config.get("model"):
         raise ValueError("请先在设置中配置写作总管的连接，再开始对话。")
+    capabilities = resolve_model_capabilities(config.get("model", ""), config.get("base_url", ""))
+    auto_profile = (
+        capabilities["recommended_retrieval_profile"]
+        if capabilities.get("known") and (capabilities.get("context_window") or 0) >= 120_000
+        else None
+    )
     references = _references(api, conn, data.get("references", []))
     source = None
     if include and chapter_id:
-        context, chapter = api.ai_context(conn, chapter_id, instruction=content, task="summary")
+        context, chapter = api.ai_context(
+            conn, chapter_id, instruction=content, task="summary",
+            retrieval_profile=auto_profile,
+        )
         context["project_materials_included"] = True
         source = api.candidate_source(conn, "summary", chapter)
         context["_chapter_transition_source"] = chapter_transition.capture_source(
             api, conn, chapter_id)
     else:
-        context = _project_context(api, conn, content)
+        context = _project_context(api, conn, content, capabilities=capabilities)
         if references:
             source = references[0]
             chapter_id = source["chapter_id"]
@@ -530,7 +555,7 @@ def post_message(api, conn, session_id, data):
     turn_id = api.uid("chatturn_")
     context["_agent_chat"] = {"chat_session_id": session_id, "chat_turn_id": turn_id}
     context["_source"] = source
-    messages = _messages(api, conn, session_id, context, content)
+    messages = _messages(api, conn, session_id, context, content, capabilities=capabilities)
     max_tokens = api.ai_output_limit(config=config, task="assistant_chat")
     prepared = prepare_chat_request(config, messages, task="assistant_chat",
                                     response_format="json", max_tokens=max_tokens, stream=True)

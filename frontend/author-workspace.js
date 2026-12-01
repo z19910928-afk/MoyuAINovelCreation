@@ -1477,8 +1477,10 @@ function authorRenderSettings(){
    if(authorSettings.default_connection_id===item.id)uses.unshift('默认');
    const unreported=item.verified===true&&connectionIdentity(item)==='unreported';
    const provider=MoyuModelPicker.providers.find(provider=>provider.id===(item.provider||'openai_compatible'))?.label||'自定义兼容服务';
+   const itemCaps=typeof MoyuStudioModelCapabilities!=='undefined'?MoyuStudioModelCapabilities.resolve(item.model,item.base_url,item.capabilities):null;
+   const capPill=itemCaps?.known?`<span class="studio-cap-pill">${esc(itemCaps.contextLabel?`${itemCaps.contextLabel} 上下文`:'')}${itemCaps.contextLabel&&itemCaps.outputLabel?' · ':''}${esc(itemCaps.outputLabel?`${itemCaps.outputLabel} 最大输出`:'')}</span>`:'';
    return `<article class="settings-connection-row" data-model-connection="${esc(item.id)}"><div class="settings-connection-info">
-   <strong>${esc(item.name||item.model)}<span class="settings-connection-state" data-verified="${item.verified===true}" data-identity="${unreported?'unreported':''}">${item.verified===true?(unreported?'连接可用，名称未核实':'已测试并保存'):'待重新验证'}</span></strong>
+   <strong>${esc(item.name||item.model)}<span class="settings-connection-state" data-verified="${item.verified===true}" data-identity="${unreported?'unreported':''}">${item.verified===true?(unreported?'连接可用，名称未核实':'已测试并保存'):'待重新验证'}</span>${capPill}</strong>
    <span>${esc(item.model)} · ${esc(provider)} · ${item.api_protocol==='responses'?'Responses':item.api_protocol==='anthropic_messages'?'Anthropic 原生':'Chat'}</span><small>${esc(item.base_url)}</small>${unreported?`<small class="settings-connection-identity-warning">${identityWarning}</small>`:''}${uses.length?`<small>已用于：${esc(uses.join('、'))}</small>`:''}</div>
    <div class="settings-connection-actions"><button type="button" class="ghost-btn" data-connection-edit="${esc(item.id)}" ${busy?'disabled':''}>编辑</button>
    <button type="button" class="ghost-btn" data-connection-copy="${esc(item.id)}" ${busy?'disabled':''}>添加同服务模型</button>
@@ -1657,6 +1659,17 @@ function authorRenderSettings(){
  form.querySelectorAll('[data-task-parameter],[data-task-model],#modelDefault,#modelReasoning,#modelMaxTokens').forEach(control=>{
   control.addEventListener('input',updateTaskHints);control.addEventListener('change',updateTaskHints);
  });
+ form.querySelector('#modelDefault')?.addEventListener('change',()=>{
+  const picked=connections.find(item=>item.id===form.querySelector('#modelDefault').value);
+  if(!picked||typeof MoyuStudioModelCapabilities==='undefined')return;
+  const caps=MoyuStudioModelCapabilities.resolve(picked.model,picked.base_url,picked.capabilities);
+  const maxInput=form.querySelector('#modelMaxTokens');
+  if(caps.known&&caps.maxOutputTokens&&maxInput&&Number(maxInput.value||3000)<=4096){
+   maxInput.value=String(caps.maxOutputTokens);
+   updateTaskHints();
+   toast(`已根据 ${picked.model} 最大能力（${caps.contextLabel||'长'}上下文）自动填入 ${caps.maxOutputTokens.toLocaleString()} 输出上限`);
+  }
+ });
  const payload=()=>{
   const value=id=>form.querySelector('#'+id).value;
   const nextConnections={};form.querySelectorAll('[data-task-model]').forEach(select=>{
@@ -1695,7 +1708,7 @@ function authorRenderSettings(){
    form.querySelector('.form-error').textContent='请先测试并保存现有模型，再选择默认模型；当前使用的配置仍然保留。';return;
   }
   const sequence=authorBeginSettingsOperation();receipt=null;setBusy(true);
-  try{await saveSettings(sequence);toast('模型与风格设置已经保存');authorRenderSettings()}
+  try{await saveSettings(sequence);try{localStorage.setItem(`moyu:auto-cap-synced:${owner}:${authorSettings?.default_connection_id||authorSettings?.model||''}`,'manual')}catch{}toast('模型与风格设置已经保存');authorRenderSettings()}
   catch(error){if(current(sequence))form.querySelector('.form-error').textContent=error.message}
   finally{setBusy(false)}
  };
@@ -1790,7 +1803,14 @@ function authorRenderSettings(){
    receipt=null;connectionKey.value='';
    const updated=result.connection;
    updateLibrary(result.settings,updated?[...connections.filter(item=>item.id!==updated.id),updated]:connections);
-   if(useAsDefault&&updated){form.querySelector('#modelDefault').value=updated.id;updateTaskHints();updateRoutingStatus()}
+   if(useAsDefault&&updated){
+    form.querySelector('#modelDefault').value=updated.id;
+    const savedMax=result.settings?.parameters?.max_tokens;
+    const maxInput=form.querySelector('#modelMaxTokens');
+    if(savedMax&&maxInput)maxInput.value=String(savedMax);
+    updateTaskHints();updateRoutingStatus();
+    if(typeof authorMountSettingsEnhancements==='function')authorMountSettingsEnhancements();
+   }
    if(updated)fillConnection(updated.id,updated,{discover:false});
    const identity=authorProbeIdentityStatus(updated?.last_probe||approved.probe);
    connectionStatus.textContent=identity==='unreported'?`模型已保存；${identityWarning}。`:'模型已测试并保存，可在下方选择用途。';
@@ -4369,6 +4389,166 @@ function authorBindEditorPresets(){
 }
 
 /* ========== Studio 专业长篇开书立项向导与全书推进条 ========== */
+const MoyuStudioModelCapabilities=(()=>{
+ function formatScale(value){
+  if(typeof MoyuModelPicker!=='undefined'&&typeof MoyuModelPicker.formatScale==='function')return MoyuModelPicker.formatScale(value);
+  const n=Number(value||0);
+  if(!Number.isFinite(n)||n<=0)return '';
+  if(n>=950000){const m=n/1000000;return Math.abs(m-Math.round(m))<0.08?`${Math.round(m)}M`:`${m.toFixed(1)}M`}
+  if(n>=1000){
+   if(n===131072||n===128000)return '128K';
+   if(n===65536||n===64000)return '64K';
+   if(n===32768||n===32000)return '32K';
+   if(n===16384||n===16000)return '16K';
+   if(n===8192||n===8000)return '8K';
+   return `${Math.round(n/1000)}K`;
+  }
+  return String(Math.round(n));
+ }
+ function buildRetrievalProfile(contextWindow){
+  const ctx=Number(contextWindow||0);
+  if(ctx>=500000)return {max_tokens:2400000,chapter_top_k:180,recent_window:60,memory_top_k:1000,record_top_k:500,min_term_coverage:0};
+  if(ctx>=190000)return {max_tokens:520000,chapter_top_k:80,recent_window:25,memory_top_k:400,record_top_k:250,min_term_coverage:0};
+  if(ctx>=120000)return {max_tokens:300000,chapter_top_k:50,recent_window:15,memory_top_k:250,record_top_k:160,min_term_coverage:0};
+  if(ctx>=60000)return {max_tokens:150000,chapter_top_k:30,recent_window:8,memory_top_k:120,record_top_k:80,min_term_coverage:0};
+  if(ctx>=28000)return {max_tokens:64000,chapter_top_k:24,recent_window:5,memory_top_k:80,record_top_k:60,min_term_coverage:0};
+  return {max_tokens:24000,chapter_top_k:20,recent_window:3,memory_top_k:60,record_top_k:40,min_term_coverage:0};
+ }
+ function inferLocal(model){
+  if(typeof MoyuModelPicker!=='undefined'&&typeof MoyuModelPicker.inferCapabilities==='function')return MoyuModelPicker.inferCapabilities(model);
+  const raw=String(model||'').trim().toLowerCase();
+  if(!raw)return {known:false,context_window:null,max_output_tokens:null,is_thinking:false,source:'unknown'};
+  const name=raw.includes('/')?raw.slice(raw.lastIndexOf('/')+1):raw;
+  let suffixCtx=null;
+  for(const match of raw.matchAll(/(?:^|[-_:/@])(\d+(?:\.\d+)?)\s*([mk])(?:$|[-_:/@])/gi)){
+   const tokens=Math.round(Number(match[1])*(match[2].toLowerCase()==='m'?1000000:1000));
+   if(tokens>=8000&&tokens<=10000000)suffixCtx=Math.max(suffixCtx||0,tokens);
+  }
+  let ctx=null,out=null,thinking=/reasoner|thinking|\br1\b|qwq|glm-z1|deepseek-flash/i.test(name);
+  if(/deepseek-flash|deepseek-v4/.test(name)){ctx=1000000;out=64000;thinking=true}
+  else if(/deepseek-reasoner|deepseek-r1/.test(name)){ctx=128000;out=64000;thinking=true}
+  else if(/deepseek-chat|deepseek-v3/.test(name)){ctx=128000;out=8192}
+  else if(/gemini-(?:2\.5|3|1\.5-pro|2\.0-flash|flash)/.test(name)){ctx=1048576;out=65536;if(/2\.5|gemini-3|thinking/.test(name))thinking=true}
+  else if(/gpt-5/.test(name)){ctx=1047576;out=64000;thinking=true}
+  else if(/gpt-4\.1/.test(name)){ctx=1047576;out=32768}
+  else if(/^o[134](?:$|[-_.])/.test(name)){ctx=200000;out=100000;thinking=true}
+  else if(/gpt-4o/.test(name)){ctx=128000;out=16384}
+  else if(/claude/.test(name)&&/(?:1m|opus-4[-.]6|sonnet-4[-.]6)/.test(name)){ctx=1000000;out=64000;thinking=true}
+  else if(/claude/.test(name)&&/(?:opus-4|sonnet-4|3[-.]7|3[-.]5)/.test(name)){ctx=200000;out=64000;if(!/3[-.]5/.test(name))thinking=true}
+  else if(/qwen-long|glm-4-long|glm-long/.test(name)||(/qwen/.test(name)&&/1m/.test(name))){ctx=1000000;out=32768}
+  else if(/minimax|abab6\.5s/.test(name)){ctx=1000000;out=64000;if(/m1|m2|reason/.test(name))thinking=true}
+  else if(/kimi-k2|kimi-latest|moonshot-v1-auto/.test(name)){ctx=256000;out=32768}
+  else if(/qwen3|qwq|qwen-max|qwen-plus|qwen-turbo|glm-4|glm-z1|doubao/.test(name)){ctx=131072;out=32768;if(/qwen3|qwq|glm-z1/.test(name))thinking=true}
+  if(suffixCtx!==null){ctx=Math.max(ctx||0,suffixCtx);if(out===null)out=ctx>=500000?64000:ctx>=120000?32768:8192}
+  const known=!!(ctx||out);
+  return {known,context_window:ctx,max_output_tokens:out?Math.min(128000,out):null,is_thinking:thinking,source:known?'model_catalog':'unknown'};
+ }
+ function resolve(model,baseUrl='',serverCaps=null){
+  const srv=serverCaps&&typeof serverCaps==='object'?serverCaps:null;
+  const local=inferLocal(model);
+  const ctx=Number(srv?.context_window||srv?.contextWindow||local.context_window||0)||null;
+  const rawOut=Number(srv?.max_output_tokens||srv?.maxOutputTokens||local.max_output_tokens||0)||null;
+  const maxOutputTokens=rawOut?Math.min(128000,Math.round(rawOut)):null;
+  const known=Boolean(srv?.known||ctx||maxOutputTokens);
+  const profile=srv?.recommended_retrieval_profile&&typeof srv.recommended_retrieval_profile==='object'
+   ?{...buildRetrievalProfile(ctx),...srv.recommended_retrieval_profile}
+   :buildRetrievalProfile(ctx);
+  return {
+   known,
+   model:String(model||''),
+   contextWindow:ctx,
+   maxOutputTokens,
+   contextLabel:srv?.context_label||formatScale(ctx),
+   outputLabel:srv?.output_label||formatScale(maxOutputTokens),
+   isThinking:Boolean(srv?.is_thinking??local.is_thinking),
+   source:srv?.source||local.source||'unknown',
+   retrievalProfile:profile,
+   approxChars:ctx?Math.round(profile.max_tokens/3):0,
+  };
+ }
+ let cachedServerCaps=null;
+ let cachedServerProject='';
+ function setServerCaps(projectId,caps){
+  cachedServerProject=String(projectId||'');
+  cachedServerCaps=caps&&typeof caps==='object'?caps:null;
+ }
+ function activeCapabilities(){
+  const pid=typeof requestedProject==='string'?requestedProject:'';
+  const model=String(authorSettings?.model||(typeof aiStatus!=='undefined'?aiStatus?.model:'')||'');
+  const baseUrl=String(authorSettings?.base_url||'');
+  const serverCaps=authorSettings?.model_capabilities||(cachedServerProject===pid?cachedServerCaps:null);
+  return resolve(model,baseUrl,serverCaps);
+ }
+ return {formatScale,buildRetrievalProfile,resolve,setServerCaps,activeCapabilities};
+})();
+globalThis.MoyuStudioModelCapabilities=MoyuStudioModelCapabilities;
+
+if(typeof CONTEXT_PROFILE_LIMITS==='object'&&CONTEXT_PROFILE_LIMITS){
+ CONTEXT_PROFILE_LIMITS.max_tokens=[4000,4000000];
+ CONTEXT_PROFILE_LIMITS.chapter_top_k=[0,500];
+ CONTEXT_PROFILE_LIMITS.recent_window=[0,200];
+ CONTEXT_PROFILE_LIMITS.memory_top_k=[0,2000];
+ CONTEXT_PROFILE_LIMITS.record_top_k=[0,1000];
+}
+if(typeof retrievalProfile==='function'){
+ const authorOriginalRetrievalProfile=retrievalProfile;
+ retrievalProfile=function(){
+  const caps=MoyuStudioModelCapabilities.activeCapabilities();
+  const base=caps.known&&caps.retrievalProfile?{...CONTEXT_PROFILE_DEFAULTS,...caps.retrievalProfile}:{...CONTEXT_PROFILE_DEFAULTS};
+  try{
+   const rawText=storage.get(cacheKey(':retrieval-profile'));
+   if(!rawText)return base;
+   const raw=JSON.parse(rawText||'{}');
+   if(!raw||typeof raw!=='object'||!Object.keys(raw).length)return base;
+   const value={...base};
+   for(const key of Object.keys(CONTEXT_PROFILE_LIMITS)){
+    if(!Object.prototype.hasOwnProperty.call(raw,key))continue;
+    const normalized=normalizeProfileValue(key,Number(raw[key]));
+    if(normalized!==null)value[key]=normalized;
+   }
+   return value;
+  }catch{return authorOriginalRetrievalProfile()}
+ };
+}
+
+const authorCapSyncInFlight=new Set();
+async function authorAutoSyncModelCapabilities({force=false}={}){
+ if(!backendOnline||typeof authorJSON!=='function')return null;
+ const owner=requestedProject||state.project?.id||'default-project';
+ const key=`${owner}:${force?'force':'auto'}`;
+ if(authorCapSyncInFlight.has(key))return null;
+ authorCapSyncInFlight.add(key);
+ try{
+  const info=await authorJSON('/api/studio/model-capabilities');
+  if(!info)return null;
+  const caps=info.model_capabilities||{};
+  MoyuStudioModelCapabilities.setServerCaps(owner,caps);
+  const curMax=Number(info.parameters?.max_tokens??3000);
+  const modelKey=String(authorSettings?.default_connection_id||authorSettings?.model||aiStatus?.model||'');
+  const syncMarker=`moyu:auto-cap-synced:${owner}:${modelKey}`;
+  let alreadySynced=false;
+  try{alreadySynced=Boolean(localStorage.getItem(syncMarker))}catch{}
+  if(caps.known&&caps.max_output_tokens&&(force||(!alreadySynced&&curMax<=4096))){
+   const synced=await authorJSON('/api/studio/model-capabilities/sync',{
+    method:'POST',body:JSON.stringify({force})
+   });
+   if(synced?.capabilities)MoyuStudioModelCapabilities.setServerCaps(owner,synced.capabilities);
+   if(synced?.settings){
+    authorSettings=synced.settings;
+    if(view==='settings'&&typeof authorMountSettingsEnhancements==='function')authorMountSettingsEnhancements();
+   }
+   if(synced?.upgraded_max_tokens){
+    try{localStorage.setItem(syncMarker,'auto')}catch{}
+    const c=MoyuStudioModelCapabilities.resolve(authorSettings?.model||aiStatus?.model||'',authorSettings?.base_url||'',synced.capabilities);
+    toast(`🚀 已读取模型 ${c.model||'当前模型'} 能力（${c.contextLabel||'长'}上下文 / ${c.outputLabel||synced.upgraded_max_tokens} 最大输出），已自动按最大能力放开创作配额`);
+   }
+   return synced;
+  }
+  return info;
+ }catch{return null}
+ finally{authorCapSyncInFlight.delete(key)}
+}
+
 const MoyuStudioBookWizard=(()=>{
  const SPEC_KEY_PREFIX='moyu.studio.bookspec.';
  const CHANNELS=[
@@ -4527,12 +4707,13 @@ const MoyuStudioBookWizard=(()=>{
   if(s.goldenFinger)parts.push(`【核心金手指/机制】${s.goldenFinger.slice(0,120)}`);
   return parts.join('\n').slice(0,300);
  }
- function resolveWizardMaxTokens(tier=0,configuredMax=0){
+ function resolveWizardMaxTokens(tier=0,configuredMax=0,modelCaps=null){
   const userMax=Math.max(0,Math.min(128000,Math.round(Number(configuredMax)||0)));
+  const capOut=Math.max(0,Math.min(128000,Math.round(Number(modelCaps?.maxOutputTokens||modelCaps?.max_output_tokens||0)||0)));
   if(tier<=-2)return 4096;
   if(tier===-1)return 8192;
-  if(tier>=1)return Math.max(userMax,64000);
-  return Math.max(userMax,32768);
+  if(tier>=1)return Math.min(128000,Math.max(userMax,capOut,64000));
+  return Math.min(128000,Math.max(userMax,capOut||32768));
  }
  function buildDirectionPrompt(bookTitle,spec,{compact=false}={}){
   const s=normalizeSpec(spec);
@@ -5115,6 +5296,7 @@ if(typeof loadAIStatus==='function'){
  loadAIStatus=async function(){
   const result=await authorOriginalLoadAIStatus();
   authorRefreshAutopilotBar();
+  if(backendOnline)void authorAutoSyncModelCapabilities({force:false});
   return result;
  };
 }
@@ -5218,7 +5400,8 @@ function authorOpenBookWizard({mode='new'}={}){
  const isMaxTokensRangeError=msg=>/max_tokens|max_completion_tokens|maximum|range|1至|有效范围|exceeds|must be <=|less than or equal|4096|8192/i.test(String(msg||''));
 
  async function startWizardPlanningStage(wfId,expectedStage,expectedVersion,tier=0){
-  const maxTokens=MoyuStudioBookWizard.resolveWizardMaxTokens(tier,authorSettings?.parameters?.max_tokens);
+  const caps=MoyuStudioModelCapabilities.activeCapabilities();
+  const maxTokens=MoyuStudioBookWizard.resolveWizardMaxTokens(tier,authorSettings?.parameters?.max_tokens,caps);
   stageRangeTier.set(expectedStage,tier);
   try{
    return await authorJSON(`/api/planning-workflows/${encodeURIComponent(wfId)}/start`,{
@@ -5248,7 +5431,8 @@ function authorOpenBookWizard({mode='new'}={}){
 
   const runBrainstormAttempt=async(tier,compact)=>{
    const instruction=MoyuStudioBookWizard.buildDirectionPrompt(bookTitle,activeSpec,{compact});
-   const maxTokens=MoyuStudioBookWizard.resolveWizardMaxTokens(tier,authorSettings?.parameters?.max_tokens);
+   const caps=MoyuStudioModelCapabilities.activeCapabilities();
+   const maxTokens=MoyuStudioBookWizard.resolveWizardMaxTokens(tier,authorSettings?.parameters?.max_tokens,caps);
    const queued=await durableOperation('/api/ai/queue','POST',{
     task:'brainstorm',chapter_id:fresh.id,instruction,source,
     material_controls:{},retrieval_profile:retrievalProfile(),reference_selections:[],
@@ -5399,7 +5583,7 @@ function authorOpenBookWizard({mode='new'}={}){
      }
     }
     const activeTier=stageRangeTier.has(found.stage)?stageRangeTier.get(found.stage):0;
-    const activeCap=MoyuStudioBookWizard.resolveWizardMaxTokens(activeTier,authorSettings?.parameters?.max_tokens);
+    const activeCap=MoyuStudioBookWizard.resolveWizardMaxTokens(activeTier,authorSettings?.parameters?.max_tokens,MoyuStudioModelCapabilities.activeCapabilities());
     busyText=['queued','running'].includes(found.attempt?.status)?`AI 正在生成「${stageName}」（当前思考+输出配额 ${activeCap.toLocaleString()}）…`:'';
     renderWizard();
    }
@@ -5972,7 +6156,7 @@ const MoyuStudioMultiAgent=(()=>{
  function composeCriticInstruction({preset,customPersona='',chapterTitle='当前章节',fastMode=false}){
   const focus=String(customPersona||preset?.personas?.critic||'').trim()||'逻辑、动机、节奏与设定一致性';
   if(fastMode){
-   return `你现在担任【毒舌主编 · 轻量快审】（流派：${preset?.name||'标准长篇编辑部'}）。审稿侧重：${focus}\n请对《${chapterTitle}》做简明快审：直接给出 3–5 条最关键的逻辑、动机、节奏或设定问题（每条控制在 60 字以内，写清问题与改法）填入 findings 数组，把简短原文定位词填入 evidence 数组，待作者确认项填入 uncertainties 数组；避免冗长逐字复核，直奔重点返回 JSON。`.slice(0,900);
+   return `你现在担任【毒舌主编 · 轻量快审】（流派：${preset?.name||'标准长篇编辑部'}）。审稿侧重：${focus}\n请对《${chapterTitle}》做简明快审：直接给出 3–5 条最关键的逻辑、动机、节奏或设定问题（写清具体问题与改法）填入 findings 数组，把简短原文定位词填入 evidence 数组，待作者确认项填入 uncertainties 数组；直奔重点返回 JSON。`.slice(0,900);
   }
   return `你现在担任【毒舌主编】（流派：${preset?.name||'标准长篇编辑部'}）。审稿侧重：${focus}\n请对《${chapterTitle}》全文做严格审稿，找出逻辑、动机、节奏与设定问题。`.slice(0,900);
  }
@@ -7857,32 +8041,60 @@ async function authorMountQuotaCard(host,{withThinkingPreset=false}={}){
  if(backendOnline){try{q=await authorJSON('/api/ai/quota')}catch{}}
  const curMaxTokens=Number(authorSettings?.parameters?.max_tokens||3000);
  const curModel=String(authorSettings?.model||aiStatus?.model||'');
- const looksThinking=/deepseek|r1|qwen|qwq|glm|minimax|o1|o3|reasoner|thinking/i.test(curModel);
- const needBoost=withThinkingPreset&&curMaxTokens<16000;
+ const caps=MoyuStudioModelCapabilities.activeCapabilities();
+ const activeProfile=typeof retrievalProfile==='function'?retrievalProfile():caps.retrievalProfile;
+ const targetOut=caps.maxOutputTokens||32000;
+ const ctxText=caps.known&&caps.contextWindow
+  ?`${caps.contextLabel}（${caps.contextWindow.toLocaleString()}）`
+  :'未自动识别';
+ const loadText=activeProfile
+  ?`${activeProfile.recent_window} 近章全文 + ${activeProfile.chapter_top_k} 召回`
+  :'标准分层';
+ const sourceNote=caps.source==='provider_api'?'接口实时读取':caps.source==='author_override'?'作者自定义容量':caps.source==='model_catalog'?'模型能力库自动匹配':'可在下方指定容量';
+ const needSync=withThinkingPreset&&caps.known&&curMaxTokens<targetOut;
  host.innerHTML=`<section class="studio-quota-card" id="studioQuotaCard">
   <div class="studio-quota-metrics">
-   <div class="studio-quota-kpi"><small>今日模型调用</small><strong>${q?Number(q.used_runs||0):0}${q?.daily_runs?` / ${Number(q.daily_runs)}`:' 次'}</strong></div>
-   <div class="studio-quota-kpi"><small>今日剩余额度</small><strong>${q?(q.remaining_runs===null?'不限':`${Number(q.remaining_runs)} 次`):'离线'}</strong></div>
-   <div class="studio-quota-kpi"><small>已统计 Token 用量</small><strong>${q?Number(q.used_tokens||q.reported_tokens_lower_bound||0).toLocaleString():'—'}</strong></div>
-   <div class="studio-quota-kpi"><small>当前输出上限</small><strong>${curMaxTokens.toLocaleString()}</strong></div>
+   <div class="studio-quota-kpi"><small>模型上下文窗口 · ${esc(sourceNote)}</small><strong>${esc(ctxText)}</strong></div>
+   <div class="studio-quota-kpi"><small>创作自动装载上下文</small><strong>${esc(loadText)}</strong></div>
+   <div class="studio-quota-kpi"><small>当前单次输出上限</small><strong>${curMaxTokens.toLocaleString()}</strong></div>
+   <div class="studio-quota-kpi"><small>今日调用 / Token 用量</small><strong>${q?Number(q.used_runs||0):0}${q?.daily_runs?` / ${Number(q.daily_runs)}`:' 次'} · ${q?Number(q.used_tokens||q.reported_tokens_lower_bound||0).toLocaleString():'—'}</strong></div>
   </div>
   ${withThinkingPreset?`<div class="studio-quota-tuning">
-   <span class="studio-quota-tip">${looksThinking&&needBoost?'⚠️ 检测到你正在使用深度思考模型且当前全局上限偏低（思考+正文共用额度，易中途截断），建议一键放开至 32,000：':'💡 使用 DeepSeek / GLM / Qwen / MiniMax 等思考模型时，思考过程与正文共用输出上限，建议设为 32,000 不限思考：'}</span>
-   <button type="button" class="ghost-btn" data-thinking-boost="32000">⚡ 一键放开深度思考上限（32,000）</button>
-   <button type="button" class="ghost-btn" data-thinking-boost="8192">普通模型高额（8,192）</button>
+   <span class="studio-quota-tip">${caps.known?(needSync?`🚀 已识别 ${esc(curModel)} 支持 ${esc(caps.contextLabel)} 上下文与 ${targetOut.toLocaleString()} 最大输出，当前输出上限仍偏低，建议一键按模型最大能力拉满：`:`✨ 已接入 ${esc(curModel)}（${esc(caps.contextLabel)} 上下文 / 最大输出 ${targetOut.toLocaleString()}），当前已按模型最大能力自动装载整章与连续近章上下文，不限思考、不压字数。`):'💡 若你接入了私有或中转 1M 长上下文模型，可在右侧直接指定上下文窗口并一键按最大能力拉满：'}</span>
+   <button type="button" class="primary-btn" data-cap-sync-max>🚀 按模型最大能力一键拉满（${targetOut.toLocaleString()}）</button>
+   <button type="button" class="ghost-btn" data-cap-custom-ctx="1000000">设为 1M 上下文</button>
+   <button type="button" class="ghost-btn" data-cap-custom-ctx="256000">256K</button>
+   <button type="button" class="ghost-btn" data-cap-custom-ctx="128000">128K</button>
   </div>`:''}
  </section>`;
- host.querySelectorAll('[data-thinking-boost]').forEach(btn=>btn.onclick=()=>{
-  const val=Number(btn.dataset.thinkingBoost);
-  const adv=document.querySelector('#modelAdvancedParameters');
-  if(adv)adv.open=true;
-  const input=document.querySelector('#modelMaxTokens');
-  if(input){
-   input.value=String(val);
-   input.dispatchEvent(new Event('input',{bubbles:true}));
-   input.dispatchEvent(new Event('change',{bubbles:true}));
-   toast(`已将输出上限填入 ${val.toLocaleString()}，点击下方「保存设置」即可生效`);
-  }
+ host.querySelector('[data-cap-sync-max]')?.addEventListener('click',async()=>{
+  try{
+   storage.set(cacheKey(':retrieval-profile'),'');
+   const synced=backendOnline?await authorJSON('/api/studio/model-capabilities/sync',{method:'POST',body:JSON.stringify({force:true})}):null;
+   if(synced?.settings)authorSettings=synced.settings;
+   if(synced?.capabilities)MoyuStudioModelCapabilities.setServerCaps(requestedProject,synced.capabilities);
+   const finalOut=Number(synced?.settings?.parameters?.max_tokens||targetOut);
+   const input=document.querySelector('#modelMaxTokens');
+   if(input){input.value=String(finalOut);input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}))}
+   authorMountQuotaCard(host,{withThinkingPreset});
+   toast(`已按模型最大能力拉满：上下文自动全量装载，单次输出上限 ${finalOut.toLocaleString()}`);
+  }catch(error){toast(`自动拉满失败：${error.message}`)}
+ });
+ host.querySelectorAll('[data-cap-custom-ctx]').forEach(btn=>btn.onclick=async()=>{
+  const ctxVal=Number(btn.dataset.capCustomCtx);
+  const outVal=ctxVal>=500000?64000:32768;
+  try{
+   storage.set(cacheKey(':retrieval-profile'),'');
+   const synced=backendOnline?await authorJSON('/api/studio/model-capabilities/sync',{
+    method:'POST',body:JSON.stringify({force:true,custom_context_window:ctxVal,custom_max_output:outVal})
+   }):null;
+   if(synced?.settings)authorSettings=synced.settings;
+   if(synced?.capabilities)MoyuStudioModelCapabilities.setServerCaps(requestedProject,synced.capabilities);
+   const input=document.querySelector('#modelMaxTokens');
+   if(input){input.value=String(outVal);input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}))}
+   authorMountQuotaCard(host,{withThinkingPreset});
+   toast(`已将该模型设为 ${MoyuStudioModelCapabilities.formatScale(ctxVal)} 上下文 · ${outVal.toLocaleString()} 最大输出，创作自动全量装载`);
+  }catch(error){toast(`设置模型上下文失败：${error.message}`)}
  });
 }
 function authorMountSettingsEnhancements(){
@@ -8642,7 +8854,42 @@ document.querySelectorAll('.nav-item').forEach(button=>{button.title=button.text
 authorInitCollapsibleNavGroups();
 render();
 scheduleQueue(0);
-setTimeout(()=>{if(backendOnline&&!authorAIModelConfigured()&&typeof loadAIStatus==='function')loadAIStatus().catch(()=>{})},350);
+setTimeout(()=>{if(backendOnline&&typeof loadAIStatus==='function')loadAIStatus().catch(()=>{})},350);
+if(typeof MutationObserver==='function'&&document.body){
+ const authorContextModalObserver=new MutationObserver(records=>{
+  for(const record of records){
+   for(const node of record.addedNodes){
+    if(!(node instanceof Element)||node.dataset.referencePreview!=='1')continue;
+    const modal=node.querySelector('.context-modal');
+    if(!modal)continue;
+    modal.querySelectorAll('input[data-profile]').forEach(input=>{
+     const lim=typeof CONTEXT_PROFILE_LIMITS==='object'?CONTEXT_PROFILE_LIMITS[input.dataset.profile]:null;
+     if(Array.isArray(lim)){input.min=String(lim[0]);input.max=String(lim[1])}
+    });
+    const caps=MoyuStudioModelCapabilities.activeCapabilities();
+    const heading=modal.querySelector('.profile-heading');
+    if(heading&&caps.known&&!heading.querySelector('.studio-cap-pill')){
+     const pill=document.createElement('span');
+     pill.className='studio-cap-pill';
+     pill.textContent=`已按 ${caps.model||'当前模型'}（${caps.contextLabel} 上下文）自动放开上限`;
+     heading.append(pill);
+    }
+    const resetBtn=modal.querySelector('[data-profile-reset]');
+    if(resetBtn){
+     resetBtn.textContent=caps.known?`恢复 ${caps.contextLabel} 最大能力配置`:'恢复默认配置';
+     resetBtn.onclick=()=>{
+      storage.set(cacheKey(':retrieval-profile'),'');
+      const autoProfile=caps.known&&caps.retrievalProfile?caps.retrievalProfile:CONTEXT_PROFILE_DEFAULTS;
+      modal.querySelectorAll('[data-profile]').forEach(input=>{
+       if(autoProfile[input.dataset.profile]!==undefined)input.value=String(autoProfile[input.dataset.profile]);
+      });
+     };
+    }
+   }
+  }
+ });
+ authorContextModalObserver.observe(document.body,{childList:true});
+}
 setInterval(()=>{if(!backendOnline&&!syncInFlight)reconnect()},5000);
 window.addEventListener('online',()=>reconnect());
 document.addEventListener('pointerdown',event=>{

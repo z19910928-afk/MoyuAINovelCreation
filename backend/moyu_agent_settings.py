@@ -192,6 +192,7 @@ def public_settings(conn: sqlite3.Connection, project: str) -> dict[str, Any]:
         "mode": saved["mode"], "connection_id": saved.get("connection_id") or "",
         "connection_scope": "agent_chat",
         "base_url": config["base_url"], "model": config["model"], "parameters": parameters,
+        "model_capabilities": moyu_provider.resolve_model_capabilities(config["model"], config["base_url"]),
         "configured": configured, "is_configured": configured,
         "api_key_configured": bool(config["api_key"]),
         "api_key_masked": "已保存密钥" if config["api_key"] else "",
@@ -370,8 +371,11 @@ def list_models(conn: sqlite3.Connection, project: str, data: dict[str, Any]) ->
     if not key and not local:
         raise ValueError("远程连接需要填写密钥后获取模型。")
     result = moyu_provider.list_models({"base_url": base_url, "api_key": key, **options})
+    capabilities = moyu_provider.catalog_for_models(
+        result["models"], base_url, result.get("endpoint", ""))
     return moyu_provider._redact(
-        {"models": result["models"], "endpoint": result["endpoint"]}, key)
+        {"models": result["models"], "endpoint": result["endpoint"],
+         "model_capabilities": capabilities}, key)
 
 
 def probe_draft(conn: sqlite3.Connection, project: str, data: dict[str, Any],

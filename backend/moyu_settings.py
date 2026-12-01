@@ -16,8 +16,8 @@ from typing import Any
 
 from . import moyu_prompt_templates
 from .moyu_provider import (
-    ProviderError, call_chat_completion, prepare_chat_request, reasoning_field_counts, usage_accounting,
-    transport_options,
+    ProviderError, call_chat_completion, prepare_chat_request, reasoning_field_counts,
+    resolve_model_capabilities, usage_accounting, transport_options,
 )
 
 
@@ -240,6 +240,11 @@ def public_settings(conn: sqlite3.Connection, project: str) -> dict[str, Any]:
         configured = bool(base_url and model)
         key_configured = bool(config["api_key"])
         probe = _public_probe(payload.get("last_probe"))
+    model_capabilities = (
+        selected["capabilities"]
+        if workflow and selected and isinstance(selected.get("capabilities"), dict)
+        else resolve_model_capabilities(model, base_url)
+    )
     result = {
         "base_url": base_url, "model": model,
         "models": payload.get("models") or {}, "styles": payload.get("styles") or {},
@@ -250,6 +255,7 @@ def public_settings(conn: sqlite3.Connection, project: str) -> dict[str, Any]:
         "api_key_masked": "已保存密钥" if key_configured else "",
         "credential_storage": "local_private_file",
         "credential_backup": "密钥不包含在作品备份中，换设备后需重新填写。",
+        "model_capabilities": model_capabilities,
         **library,
         "default_connection_id": payload.get("default_connection_id") or "",
         "task_connections": payload.get("task_connections") or {},
