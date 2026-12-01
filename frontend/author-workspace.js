@@ -4527,19 +4527,29 @@ const MoyuStudioBookWizard=(()=>{
   if(s.goldenFinger)parts.push(`【核心金手指/机制】${s.goldenFinger.slice(0,120)}`);
   return parts.join('\n').slice(0,300);
  }
- function buildDirectionPrompt(bookTitle,spec){
+ function resolveWizardMaxTokens(retryLevel=0,configuredMax=0){
+  const userMax=Math.max(0,Math.min(64000,Math.round(Number(configuredMax)||0)));
+  if(retryLevel<0)return 4096;
+  if(retryLevel>=1)return Math.max(userMax,16384);
+  return Math.max(userMax,8192);
+ }
+ function buildDirectionPrompt(bookTitle,spec,{compact=false}={}){
   const s=normalizeSpec(spec);
   const povMeta=getPovMeta(s.pov);
   const tropeText=s.tropes.length?s.tropes.join('、'):'不限（结合题材自然发挥）';
+  const lengthRule=compact
+   ?'【精简输出硬约束】只输出紧凑合法 JSON 对象，不写任何多余说明；每个字段务必短小精悍（name≤35字，cost≤55字，surprise≤55字，foreshadowing≤50字，3个方向总字数≤600字），严禁冗长导致截断。'
+   :'【输出长度硬约束（防深度思考截断）】只输出紧凑合法的 JSON 对象，不要附加任何解释或 Markdown 废话；每项字段精炼一针见血：name≤45字，cost 控制在 60～100 字，surprise 控制在 60～100 字，foreshadowing 控制在 50～80 字（3个方向总计控制在 950 字以内）。';
   const lines=[
-   `作者正在立项一部名为《${bookTitle}》的新书，请严格围绕以下立项设定构思：`,
+   `【开书立项构思】作者正在立项一部名为《${bookTitle}》的新书，请严格围绕以下立项设定构思：`,
    `- 频道定位：${s.channelLabel}｜题材大类：${s.genre}`,
    `- 核心流派/玩法：${tropeText}${s.goldenFinger?`｜核心金手指或世界规则：${s.goldenFinger}`:''}`,
    `- 叙事人称与视角：${povMeta.label}（${povMeta.desc}）`,
    `- 全书预计篇幅：${formatBookScaleSummary(s)}（请按该体量设计足以支撑全书的长线核心冲突与升级/破局路径）`,
    `- 主角设定：${s.protagonistName?`暂定主角名「${s.protagonistName}」，`:''}性格底色「${s.archetype}」｜感情线「${s.romance}」｜行文节奏「${s.pacing}」`,
    s.hint?`- 作者补充脑洞：${s.hint}`:'',
-   `请返回严格符合 JSON 契约的 directions 数组（3 个截然不同且紧扣上述流派、人称与体量的高吸引力故事方向），每项必须包含 name（格式「方向名：含主角姓名、核心舞台与一句话高概念卖点」）、cost（核心冲突与必须付出的代价）、surprise（开局黄金三章钩子与反转）、foreshadowing（贯穿全书的关键长线伏笔）。`
+   `请返回严格符合 JSON 契约的 directions 数组（3 个截然不同且紧扣上述流派、人称与体量的高吸引力故事方向），每项必须包含 name（格式「方向名：含主角姓名、核心舞台与一句话高概念卖点」）、cost（核心冲突与必须付出的代价）、surprise（开局黄金三章钩子与反转）、foreshadowing（贯穿全书的关键长线伏笔）。`,
+   lengthRule
   ];
   return lines.filter(Boolean).join('\n');
  }
@@ -4556,9 +4566,55 @@ const MoyuStudioBookWizard=(()=>{
    `【全书篇幅与节奏】全书预计 ${formatBookScaleSummary(s)}；本次先精细展开开局前 ${batchCh} 章细纲，必须为后续卷留足地图升级/主线拓展空间，禁止提前把终极底牌写完。`,
    `【主角与感情线】${s.protagonistName?`主角：${s.protagonistName}；`:''}性格底色：${s.archetype}；感情线：${s.romance}；行文节奏：${s.pacing}。`,
    s.goldenFinger?`【核心金手指/底层规则】${s.goldenFinger}`:'',
-   `【质量红线】人物动机合理不降智，每章结尾留下追读钩子，伏笔前后呼应。`
+   `【质量红线】人物动机合理不降智，每章结尾留下追读钩子，伏笔前后呼应。`,
+   `【字段精炼防截断】各阶段 JSON 字段保持精炼干脆（单章 goal 与 hook 各控制在 55 字内，单场景 goal 控制在 45 字内），严禁冗长注水导致 JSON 截断。`
   ].filter(Boolean).join('\n');
   return {premise,genre:s.genre,audience,tone,contract,counts};
+ }
+ function salvageTruncatedDirections(rawText,title,genre='',hint='',spec=null){
+  const text=String(rawText||'').trim();
+  if(!text)return {recoveredCount:0,directions:[]};
+  const keyIdx=text.indexOf('"directions"');
+  const arrStart=text.indexOf('[',keyIdx>=0?keyIdx:0);
+  if(arrStart<0)return {recoveredCount:0,directions:[]};
+  const objects=[];
+  let inStr=false,escaped=false,depth=0,objStart=-1;
+  for(let i=arrStart+1;i<text.length;i+=1){
+   const ch=text[i];
+   if(inStr){
+    if(escaped){escaped=false;continue}
+    if(ch==='\\'){escaped=true;continue}
+    if(ch==='"')inStr=false;
+    continue;
+   }
+   if(ch==='"'){inStr=true;continue}
+   if(ch==='{'){
+    if(depth===0)objStart=i;
+    depth+=1;
+   }else if(ch==='}'){
+    if(depth>0){
+     depth-=1;
+     if(depth===0&&objStart>=0){
+      const snippet=text.slice(objStart,i+1);
+      try{
+       const obj=JSON.parse(snippet);
+       if(obj&&typeof obj==='object'&&(obj.name||obj.title||obj.premise||obj.cost)){
+        objects.push(obj);
+       }
+      }catch{}
+      objStart=-1;
+     }
+    }
+   }else if(ch===']'&&depth===0){
+    break;
+   }
+  }
+  if(!objects.length)return {recoveredCount:0,directions:[]};
+  const parsed=parseDirections({directions:objects},title,genre,hint,spec);
+  for(let idx=objects.length;idx<parsed.length;idx+=1){
+   parsed[idx]={...parsed[idx],tag:'补充备选方案'};
+  }
+  return {recoveredCount:objects.length,directions:parsed};
  }
  function buildSpecRecord(bookTitle,spec,premise=''){
   const s=normalizeSpec(spec);
@@ -4895,12 +4951,54 @@ const MoyuStudioBookWizard=(()=>{
  return {
   CHANNELS,GENRES,TROPES,POVS,TOTAL_SCALES,WORDS_PER_CHAPTER_OPTIONS,SCALES,ARCHETYPES,ROMANCES,PACINGS,
   getPovMeta,getChannelMeta,normalizeSpec,loadBookSpec,saveBookSpec,formatBookScaleSummary,formatPovLabel,
-  suggestTitles,buildSpecSummaryLine,buildSpecDirective,buildDirectionPrompt,buildPlanningInitial,buildSpecRecord,
-  buildOfflineDirections,parseDirections,buildOfflineBlueprint,extractStarterRecords,
+  suggestTitles,buildSpecSummaryLine,buildSpecDirective,resolveWizardMaxTokens,buildDirectionPrompt,buildPlanningInitial,buildSpecRecord,
+  buildOfflineDirections,parseDirections,salvageTruncatedDirections,buildOfflineBlueprint,extractStarterRecords,
   isDefaultPlaceholderChapter,isDefaultPlaceholderRecord,computeChapterStep
  };
 })();
 globalThis.MoyuStudioBookWizard=MoyuStudioBookWizard;
+
+const AUTHOR_WIZARD_RUN_KEY='moyu.studio.wizruns';
+function authorLoadWizardRunIds(){
+ try{
+  const list=JSON.parse(localStorage.getItem(AUTHOR_WIZARD_RUN_KEY)||'[]');
+  return new Set(Array.isArray(list)?list.slice(-80):[]);
+ }catch{return new Set()}
+}
+function authorRegisterWizardRunId(runId){
+ if(!runId)return;
+ const set=authorLoadWizardRunIds();
+ set.add(runId);
+ try{localStorage.setItem(AUTHOR_WIZARD_RUN_KEY,JSON.stringify([...set].slice(-80)))}catch{}
+}
+function authorIsWizardInternalBrainstorm(candidate){
+ if(!candidate||candidate.task!=='brainstorm')return false;
+ const runIds=authorLoadWizardRunIds();
+ if(candidate.ai_run_id&&runIds.has(candidate.ai_run_id))return true;
+ const instr=String(candidate.instruction||'');
+ return instr.includes('【开书立项构思】')||instr.includes('正在立项一部名为《')||instr.includes('想写一部名为《');
+}
+function authorPruneWizardBrainstormCandidates(){
+ if(typeof candidateStore==='undefined'||!(candidateStore instanceof Map))return;
+ let changed=false;
+ for(const [key,item] of [...candidateStore.entries()]){
+  if(authorIsWizardInternalBrainstorm(item)){candidateStore.delete(key);changed=true}
+ }
+ if(typeof aiDraft!=='undefined'&&aiDraft&&authorIsWizardInternalBrainstorm(aiDraft)){
+  aiDraft=null;changed=true;
+  if(typeof rememberCandidateView==='function')rememberCandidateView(null);
+  if(typeof displayCandidate==='function'&&typeof activeCandidate==='function')displayCandidate(activeCandidate());
+ }
+ if(changed&&typeof persistCandidates==='function')persistCandidates();
+}
+if(typeof isWritingCandidate==='function'){
+ const authorOriginalIsWritingCandidate=isWritingCandidate;
+ isWritingCandidate=function(candidate){
+  if(authorIsWizardInternalBrainstorm(candidate))return false;
+  return authorOriginalIsWritingCandidate(candidate);
+ };
+ authorPruneWizardBrainstormCandidates();
+}
 
 let authorAutopilotLongChapter=true;
 function authorAIModelConfigured(){
@@ -5093,49 +5191,129 @@ function authorOpenBookWizard({mode='new'}={}){
  let selectedDirIdx=0;
  let editedPremise='';
  let directionSource='offline';
+ let directionNotice='';
  let busyText='';
  let errorText='';
  let workflow=null;
  let offlineBlueprint=null;
  let pollTimer=null;
+ const autoRetriedStages=new Set();
  const alive=()=>wrap.isConnected;
  const closeWizard=()=>{clearTimeout(pollTimer);wrap.remove()};
  const currentSpec=()=>MoyuStudioBookWizard.normalizeSpec({...spec,bookTitle:title});
+ const isTruncationFailure=msg=>/未完整生成|截断|truncated|length/i.test(String(msg||''));
+ const isMaxTokensRangeError=msg=>/max_tokens|maximum|range|1至|有效范围|4096/i.test(String(msg||''));
+
+ async function startWizardPlanningStage(wfId,expectedStage,expectedVersion,retryLevel=0){
+  const maxTokens=MoyuStudioBookWizard.resolveWizardMaxTokens(retryLevel);
+  try{
+   return await authorJSON(`/api/planning-workflows/${encodeURIComponent(wfId)}/start`,{
+    method:'POST',
+    body:JSON.stringify({expected_stage:expectedStage,expected_version:expectedVersion,max_tokens:maxTokens})
+   });
+  }catch(error){
+   if(retryLevel>=0&&isMaxTokensRangeError(error.message)){
+    return authorJSON(`/api/planning-workflows/${encodeURIComponent(wfId)}/start`,{
+     method:'POST',
+     body:JSON.stringify({expected_stage:expectedStage,expected_version:expectedVersion,max_tokens:4096})
+    });
+   }
+   throw error;
+  }
+ }
 
  async function fetchDirectionsFromAI(bookTitle,activeSpec){
   if(backendOnline&&!authorAIModelConfigured()&&typeof loadAIStatus==='function'){
    try{await loadAIStatus()}catch{}
   }
   const c=chapter()||state.chapters[0];
-  if(!c||!backendOnline||!authorAIModelConfigured())return {list:MoyuStudioBookWizard.buildOfflineDirections(bookTitle,activeSpec.genre,activeSpec.hint,activeSpec),source:'offline'};
+  if(!c||!backendOnline||!authorAIModelConfigured())return {list:MoyuStudioBookWizard.buildOfflineDirections(bookTitle,activeSpec.genre,activeSpec.hint,activeSpec),source:'offline',notice:''};
   if(!await syncBackend())throw new Error('请先处理当前草稿保存提示后再试');
   const fresh=chapter(c.id)||state.chapters[0];
   const source={project_id:requestedProject,branch_id:state.branch_id||'main',chapter_id:fresh.id,
    source_revision_id:fresh.revision_id,source_body_hash:await sha256(fresh.body||''),
    range:{start:0,end:0,quote:''},mode:'structure'};
-  const instruction=MoyuStudioBookWizard.buildDirectionPrompt(bookTitle,activeSpec);
-  const queued=await durableOperation('/api/ai/queue','POST',{
-   task:'brainstorm',chapter_id:fresh.id,instruction,source,
-   material_controls:{},retrieval_profile:retrievalProfile(),reference_selections:[],
-   stream:false,response_format:'json'
-  });
-  const jobId=(queued.job||queued)?.id;
-  if(!jobId)throw new Error('方向构思任务未返回编号');
-  try{
-   for(let attempt=0;attempt<120;attempt+=1){
-    if(!alive())return null;
-    const data=await authorJSON('/api/ai/queue');
-    const job=(data.jobs||[]).find(item=>item.id===jobId);
-    if(job){
-     if(job.status==='success')return {list:MoyuStudioBookWizard.parseDirections(job.result,bookTitle,activeSpec.genre,activeSpec.hint,activeSpec),source:'ai'};
-     if(['failed','canceled','unknown'].includes(job.status))throw new Error(job.error||'AI 构思方向未能完成，可重试或改用离线方向');
+
+  const runBrainstormAttempt=async(retryLevel,compact)=>{
+   const instruction=MoyuStudioBookWizard.buildDirectionPrompt(bookTitle,activeSpec,{compact});
+   const maxTokens=MoyuStudioBookWizard.resolveWizardMaxTokens(retryLevel);
+   const queued=await durableOperation('/api/ai/queue','POST',{
+    task:'brainstorm',chapter_id:fresh.id,instruction,source,
+    material_controls:{},retrieval_profile:retrievalProfile(),reference_selections:[],
+    stream:true,response_format:'json',max_tokens:maxTokens
+   });
+   const jobObj=queued.job||queued;
+   const jobId=jobObj?.id;
+   if(jobObj?.ai_run_id)authorRegisterWizardRunId(jobObj.ai_run_id);
+   if(!jobId)throw new Error('方向构思任务未返回编号');
+   try{
+    for(let attempt=0;attempt<180;attempt+=1){
+     if(!alive())return {aborted:true};
+     const data=await authorJSON('/api/ai/queue');
+     const job=(data.jobs||[]).find(item=>item.id===jobId);
+     if(job){
+      if(job.ai_run_id)authorRegisterWizardRunId(job.ai_run_id);
+      if(job.status==='running'&&attempt>2&&attempt%3===0){
+       const chars=Array.from(String(job.result?.text||'').replace(/\s/g,'')).length;
+       busyText=chars>0
+        ?`AI 正在生成故事方向（已收到 ${chars} 字）…`
+        :(retryLevel>=1?'深度思考模型正在 16,384 扩容模式下精炼构思方向…':'AI 正在深度思考并构思 3 个故事方向（请稍候 10–25 秒）…');
+       renderWizard();
+      }
+      if(job.status==='success'){
+       return {ok:true,list:MoyuStudioBookWizard.parseDirections(job.result,bookTitle,activeSpec.genre,activeSpec.hint,activeSpec),source:'ai',notice:''};
+      }
+      if(['failed','canceled','unknown'].includes(job.status)){
+       return {ok:false,error:job.error||'AI 构思方向未能完成',rawText:job.result?.text||'',status:job.status};
+      }
+     }
+     await new Promise(resolve=>{pollTimer=setTimeout(resolve,850)});
     }
-    await new Promise(resolve=>{pollTimer=setTimeout(resolve,850)});
+    return {ok:false,error:'AI 构思等待超时，你可以点击重试或先用离线方向继续',rawText:''};
+   }finally{
+    authorPruneWizardBrainstormCandidates();
+    authorRefreshAutopilotBar();
    }
-   throw new Error('AI 构思等待超时，你可以点击重试或先用离线方向继续');
-  }finally{
-   if(aiDraft?.job_id===jobId||aiDraft?.task==='brainstorm'){aiDraft=null;authorRefreshAutopilotBar()}
+  };
+
+  let first=null;
+  try{
+   first=await runBrainstormAttempt(0,false);
+  }catch(err){
+   if(isMaxTokensRangeError(err.message)){
+    busyText='当前模型输出上限较小，正在自动切换至 4,096 精炼模式重新构思…';renderWizard();
+    first=await runBrainstormAttempt(-1,true);
+   }else{throw err}
   }
+  if(!first||first.aborted)return null;
+  if(first.ok)return first;
+
+  const firstSalvage=MoyuStudioBookWizard.salvageTruncatedDirections(first.rawText,bookTitle,activeSpec.genre,activeSpec.hint,activeSpec);
+  if(isTruncationFailure(first.error)){
+   busyText='检测到深度思考消耗较多额度，正在自动扩容至 16,384 上限精炼重生成…';renderWizard();
+   let second=null;
+   try{
+    second=await runBrainstormAttempt(1,true);
+   }catch(err){
+    if(isMaxTokensRangeError(err.message)&&firstSalvage.recoveredCount>0){
+     return {list:firstSalvage.directions,source:'ai',notice:`已为你保留模型深度构思出的 ${firstSalvage.recoveredCount} 个完整方向，并补齐备选卡片，可直接点选继续。`};
+    }
+    if(isMaxTokensRangeError(err.message)){
+     second=await runBrainstormAttempt(-1,true);
+    }else{throw err}
+   }
+   if(!second||second.aborted)return null;
+   if(second.ok)return second;
+   const secondSalvage=MoyuStudioBookWizard.salvageTruncatedDirections(second.rawText,bookTitle,activeSpec.genre,activeSpec.hint,activeSpec);
+   const best=secondSalvage.recoveredCount>=firstSalvage.recoveredCount?secondSalvage:firstSalvage;
+   if(best.recoveredCount>0){
+    return {list:best.directions,source:'ai',notice:`深度思考模型回复较长，已自动为你无损抢救出 ${best.recoveredCount} 个完整 AI 方向并补齐备选，可直接选用或点「换一批方向」。`};
+   }
+  }
+  if(firstSalvage.recoveredCount>0){
+   return {list:firstSalvage.directions,source:'ai',notice:`已为你保留模型已生成的 ${firstSalvage.recoveredCount} 个完整方向并补齐备选，可直接点选继续。`};
+  }
+  throw new Error(first.error||'AI 构思方向未能完成，可重试或改用离线方向');
  }
 
  async function pollPlanningWorkflow(workflowId){
@@ -5145,7 +5323,25 @@ function authorOpenBookWizard({mode='new'}={}){
    const data=await authorJSON('/api/planning-workflows');
    if(!alive())return;
    const found=(data.workflows||[]).find(row=>row.id===workflowId);
-   if(found){workflow=found;busyText=['queued','running'].includes(found.attempt?.status)?`AI 正在生成「${authorPlanningStages.find(([k])=>k===found.stage)?.[1]||'当前阶段'}」…`:'';renderWizard()}
+   if(found){
+    workflow=found;
+    const stageName=authorPlanningStages.find(([k])=>k===found.stage)?.[1]||'当前阶段';
+    if(found.status==='active'&&found.attempt?.status==='failed'&&isTruncationFailure(found.attempt?.error)&&!autoRetriedStages.has(found.stage)){
+     autoRetriedStages.add(found.stage);
+     busyText=`检测到「${stageName}」因深度思考较长被截断，正在自动扩容至 16,384 上限重试…`;renderWizard();
+     try{
+      workflow=await startWizardPlanningStage(found.id,found.stage,found.version,1);
+      renderWizard();
+      pollTimer=setTimeout(()=>pollPlanningWorkflow(workflowId),900);
+      return;
+     }catch(retryErr){
+      if(alive()){busyText='';errorText=retryErr.message;renderWizard()}
+      return;
+     }
+    }
+    busyText=['queued','running'].includes(found.attempt?.status)?`AI 正在生成「${stageName}」（已开启防截断长额）…`:'';
+    renderWizard();
+   }
    if(found&&found.status==='active'&&['queued','running'].includes(found.attempt?.status)){
     pollTimer=setTimeout(()=>pollPlanningWorkflow(workflowId),900);
    }
@@ -5225,11 +5421,9 @@ function authorOpenBookWizard({mode='new'}={}){
     method:'POST',
     body:JSON.stringify({initial:initialPayload})
    });
-   workflow=createdWf;step='planning';
-   busyText='AI 正在生成第 1 阶段：故事总纲…';renderWizard();
-   const started=await authorJSON(`/api/planning-workflows/${encodeURIComponent(createdWf.id)}/start`,{
-    method:'POST',body:JSON.stringify({expected_stage:createdWf.stage,expected_version:createdWf.version})
-   });
+   workflow=createdWf;step='planning';autoRetriedStages.clear();
+   busyText='AI 正在生成第 1 阶段：故事总纲（已开启防截断长额）…';renderWizard();
+   const started=await startWizardPlanningStage(createdWf.id,createdWf.stage,createdWf.version,0);
    workflow=started;renderWizard();
    pollPlanningWorkflow(createdWf.id);
   }catch(error){
@@ -5338,6 +5532,7 @@ function authorOpenBookWizard({mode='new'}={}){
     <small>主角：${esc(d.protagonist||'主角')} · 视角：${esc(s.povLabel)} · 舞台：${esc(d.location||'主场景')}</small>
    </button>`).join('');
    bodyHtml=`<div class="studio-wiz-summary-banner">📋 当前立项：<strong>${esc(MoyuStudioBookWizard.buildSpecSummaryLine(s))}</strong></div>
+   ${directionNotice?`<p class="studio-wiz-status" role="status">${esc(directionNotice)}</p>`:''}
    <p class="modal-help">${directionSource==='ai'?'以下是 AI 严格依据你的题材、流派、叙事人称与篇幅构思的 3 个方向，点选一张即可生成大纲：':'当前未连模型，先展示 3 个已融入你立项参数的本地构思模板供体验（配好模型后由真实大模型生成）：'}</p>
    <div class="studio-wiz-dir-list">${dirCards}</div>
    <label class="studio-wiz-field"><span>已选故事核心（可微调，也可直接点下一步）</span><textarea id="wizSelectedPremise" rows="3">${esc(editedPremise)}</textarea></label>
@@ -5374,7 +5569,8 @@ function authorOpenBookWizard({mode='new'}={}){
    ${attempt?.error?`<p class="form-error" role="alert">${esc(attempt.error)}</p>`:''}
    ${errorText?`<p class="form-error" role="alert">${esc(errorText)}</p>`:''}`;
    actionsHtml=`<button type="button" class="ghost-btn" data-wiz-close>后台保留，稍后继续</button>
-    ${failed?`<button type="button" class="ghost-btn" data-wiz-retry-stage ${busyText?'disabled':''}>↻ 重试本阶段</button>`:''}
+    ${failed?`<button type="button" class="ghost-btn" data-wiz-fallback-offline ${busyText?'disabled':''}>⚡ 改用极速骨架立即建章</button>`:''}
+    ${failed?`<button type="button" class="ghost-btn" data-wiz-retry-stage ${busyText?'disabled':''}>↻ 扩容重试本阶段</button>`:''}
     ${ready?`<button type="button" class="primary-btn" data-wiz-confirm-stage ${busyText?'disabled':''}>${nextStageMeta?`✓ 确认${stageMeta[1]}，生成${nextStageMeta[1]}`:'🚀 确认场景，自动建章并写入立项规则卡'}</button>`:''}
     ${workflow.status==='completed'?`<button type="button" class="primary-btn" data-wiz-apply-ai ${busyText?'disabled':''}>🚀 采用规划，自动建章并进入第 1 章</button>`:''}`;
   }
@@ -5448,7 +5644,7 @@ function authorOpenBookWizard({mode='new'}={}){
    try{
     const res=await fetchDirectionsFromAI(title,activeSpec);
     if(!res||!alive())return;
-    directions=res.list;directionSource=res.source;selectedDirIdx=0;editedPremise=directions[0]?.premise||'';
+    directions=res.list;directionSource=res.source;directionNotice=res.notice||'';selectedDirIdx=0;editedPremise=directions[0]?.premise||'';
     busyText='';step='directions';renderWizard();
    }catch(error){
     if(alive()){busyText='';errorText=error.message;renderWizard()}
@@ -5468,7 +5664,7 @@ function authorOpenBookWizard({mode='new'}={}){
    try{
     const res=await fetchDirectionsFromAI(title,{...activeSpec,hint:`${activeSpec.hint}（请换三个完全不同的新脑洞角度）`});
     if(!res||!alive())return;
-    directions=res.list;directionSource=res.source;selectedDirIdx=0;editedPremise=directions[0]?.premise||'';
+    directions=res.list;directionSource=res.source;directionNotice=res.notice||'';selectedDirIdx=0;editedPremise=directions[0]?.premise||'';
     busyText='';renderWizard();
    }catch(error){if(alive()){busyText='';errorText=error.message;renderWizard()}}
   });
@@ -5481,13 +5677,12 @@ function authorOpenBookWizard({mode='new'}={}){
     closeWizard();
    }catch(error){if(alive()){busyText='';errorText=error.message;renderWizard()}}
   });
+  wrap.querySelector('[data-wiz-fallback-offline]')?.addEventListener('click',()=>startPlanningFlow(true));
   wrap.querySelector('[data-wiz-retry-stage]')?.addEventListener('click',async()=>{
    if(!workflow)return;
-   errorText='';busyText='正在重试当前规划阶段…';renderWizard();
+   errorText='';busyText='正在以 16,384 长额重试当前规划阶段…';renderWizard();
    try{
-    workflow=await authorJSON(`/api/planning-workflows/${encodeURIComponent(workflow.id)}/start`,{
-     method:'POST',body:JSON.stringify({expected_stage:workflow.stage,expected_version:workflow.version})
-    });
+    workflow=await startWizardPlanningStage(workflow.id,workflow.stage,workflow.version,1);
     renderWizard();pollPlanningWorkflow(workflow.id);
    }catch(error){if(alive()){busyText='';errorText=error.message;renderWizard()}}
   });
@@ -5505,9 +5700,7 @@ function authorOpenBookWizard({mode='new'}={}){
      closeWizard();
      return;
     }
-    const started=await authorJSON(`/api/planning-workflows/${encodeURIComponent(confirmed.id)}/start`,{
-     method:'POST',body:JSON.stringify({expected_stage:confirmed.stage,expected_version:confirmed.version})
-    });
+    const started=await startWizardPlanningStage(confirmed.id,confirmed.stage,confirmed.version,0);
     workflow=started;renderWizard();pollPlanningWorkflow(confirmed.id);
    }catch(error){if(alive()){busyText='';errorText=error.message;renderWizard()}}
   });

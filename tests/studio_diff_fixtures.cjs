@@ -1290,4 +1290,28 @@ assert.ok(combinedDirective.includes('【叙事人称铁律】') && combinedDire
 assert.ok(combinedDirective.includes('无限流') && combinedDirective.includes('系统流'), 'Saved tropes must inject into writer directive');
 assert.ok(combinedDirective.length <= 780);
 
-console.log('studio full fixtures: ok (46 cases)');
+// 47. MoyuStudioBookWizard.resolveWizardMaxTokens：首轮 8192 / 扩容重试 16384 / 小模型降级 4096
+assert.equal(wizard.resolveWizardMaxTokens(0), 8192);
+assert.equal(wizard.resolveWizardMaxTokens(0, 12000), 12000);
+assert.equal(wizard.resolveWizardMaxTokens(1), 16384);
+assert.equal(wizard.resolveWizardMaxTokens(-1), 4096);
+
+// 48. MoyuStudioBookWizard.buildDirectionPrompt：包含向导隔离标记与防深度思考截断字段长度约束
+const stdDirPrompt = wizard.buildDirectionPrompt('笑傲京华', normSpec);
+assert.ok(stdDirPrompt.startsWith('【开书立项构思】'));
+assert.ok(stdDirPrompt.includes('950 字以内'));
+const compactDirPrompt = wizard.buildDirectionPrompt('笑傲京华', normSpec, {compact: true});
+assert.ok(compactDirPrompt.includes('总字数≤600字') && compactDirPrompt.includes('name≤35字'));
+
+// 49. MoyuStudioBookWizard.salvageTruncatedDirections：还原用户真实 deepseek-flash 半截 JSON，100% 无损抢救已完整方向
+const realTruncatedJson = '{"directions":[{"name":"方向一·债簿长生：李长生在\\"笑傲京华\\"的华山外门当柴房杂役，靠面板加点续命","cost":"每次加点必须挑选替死者，算错一次反噬落到身边活人。","surprise":"第三章结尾，陈七的墓碑上刻的却是李长生自己的名字。","foreshadowing":"面板落款笔迹竟是主角自己的字。"},{"name":"方向二·万死模拟：李长生靠死法模拟器把死亡当成免费排练，用上万次预演堆出一条';
+const salvaged = wizard.salvageTruncatedDirections(realTruncatedJson, '笑傲京华', '玄幻修仙', '', normSpec);
+assert.equal(salvaged.recoveredCount, 1, 'Should cleanly recover the 1 completed direction object before truncation');
+assert.equal(salvaged.directions.length, 3, 'Should pad to 3 selectable cards');
+assert.equal(salvaged.directions[0].title, '方向一·债簿长生');
+assert.ok(salvaged.directions[0].premise.includes('面板加点续命'));
+assert.ok(salvaged.directions[0].conflict.includes('替死者'));
+assert.ok(salvaged.directions[0].hook.includes('陈七的墓碑'));
+assert.equal(salvaged.directions[1].tag, '补充备选方案');
+
+console.log('studio full fixtures: ok (49 cases)');
