@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="model-picker.css?v=20261018-model-config-v012" />
   <link rel="stylesheet" href="consistency-panel.css?v=20261130-studio-v3" />
   <link rel="stylesheet" href="prompt-workshop.css?v=20261201-studio-v4" />
-  <link rel="stylesheet" href="editor-preferences.css?v=20261201-studio-v12" />
+  <link rel="stylesheet" href="editor-preferences.css?v=20261201-studio-v13" />
 </head>
 <body>
   <div class="app-shell">
@@ -21,6 +21,8 @@
       <div class="brand"><span class="brand-mark">墨</span><div><strong>墨屿</strong><small>长篇小说创作台</small></div></div>
       <div class="top-actions">
         <button id="saveState" class="save-state" title="查看保存状态">正在连接本机…</button>
+        <button type="button" class="ghost-btn top-action-btn" id="hubGlobalSettingsBtn" data-hub-only title="配置大模型 API 连接与默认风格">⚙️ 模型连接</button>
+        <button type="button" class="ghost-btn top-action-btn" id="hubRestoreBackupBtn" data-hub-only title="从完整 ZIP 备份包恢复写作项目">📦 恢复备份</button>
         <button type="button" class="ghost-btn top-action-btn theme-switcher-btn" id="themeToggleBtn" title="切换界面主题（现代浅白 / 暖雅宣纸 / 护眼暗夜）" aria-label="切换界面主题">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
           <span class="theme-switcher-label">浅白</span>
@@ -35,11 +37,11 @@
     </header>
     <div class="workspace">
       <aside class="sidebar">
-        <div class="project-card"><span class="eyebrow">当前作品</span><h1 id="projectTitle">未命名长篇</h1><p id="projectMeta">0 章 · 0 字</p><button class="ghost-btn" id="editProjectBtn">编辑作品信息</button></div>
+        <div class="project-card"><span class="eyebrow">当前写作项目</span><h1 id="projectTitle">未命名长篇</h1><p id="projectMeta">0 章 · 0 字</p><button class="ghost-btn" id="editProjectBtn">项目档案管理</button></div>
         <nav class="nav-list" aria-label="主导航">
+          <button class="nav-item studio-back-hub-btn" data-view="library" title="返回项目启动大厅，切换或新建写作项目"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>返回项目大厅</button>
           <div class="nav-group-label" aria-hidden="true">核心创作</div>
-          <button class="nav-item active" data-view="dashboard"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg></span>总览</button>
-          <button class="nav-item" data-view="library"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/></svg></span>作品书架</button>
+          <button class="nav-item active" data-view="dashboard"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg></span>项目管理</button>
           <button class="nav-item" data-view="blueprint"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M7 12h10"/><path d="M10 18h4"/></svg></span>创作规划</button>
           <button class="nav-item" data-view="editor"><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"/></svg></span>创作工作台</button>
 
@@ -78,7 +80,7 @@
   <script src="prompt-workshop.js?v=20261201-studio-v4"></script>
   <script src="model-picker.js?v=20261201-studio-v9"></script>
   <script src="agent-settings.js?v=20261130-studio-v8"></script>
-  <script src="author-workspace.js?v=20261201-studio-v14"></script>
+  <script src="author-workspace.js?v=20261201-studio-v15"></script>
   <script src="knowledge-workspace.js?v=20261018-model-config-v012"></script>
   <script src="writing-inbox.js?v=20261018-model-config-v012"></script>
   <script src="agent-chat.js?v=20261130-studio-v3"></script>

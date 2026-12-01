@@ -102,7 +102,8 @@ async function bootstrap(page, chapters, title) {
   await page.evaluate(async metadata => {
     authorRememberProject(metadata); await authorSwitchProject(metadata.id); view = 'editor'; render();
   }, created.project || created.state.project);
-  await page.waitForFunction(project => backendOnline && requestedProject === project, project);
+  await page.waitForFunction(project => backendOnline && requestedProject === project &&
+    !document.body.classList.contains('is-project-hub'), project);
   await selectChapter(page, state.chapters[0].id);
   const loaded = await api('/api/state', 'GET', undefined, project);
   return {project, branch: loaded.branch_id, chapters: loaded.chapters};
@@ -208,6 +209,12 @@ async function main() {
   page.on('pageerror', error => report.page_errors.push(error.message));
   await page.goto(base);
   await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
+  if (await page.evaluate(() => document.body.classList.contains('is-project-hub'))) {
+    const openBtn = page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+    await openBtn.waitFor({timeout: 15000});
+    await openBtn.click();
+    await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
+  }
 
   await test('聊天确认归档后打开已有下一章，原稿与全部任务字段保持一致', async () => {
     const fixture = await bootstrap(page, [{}, {

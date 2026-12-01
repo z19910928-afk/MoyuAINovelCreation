@@ -109,9 +109,12 @@ async function createMemoryProject(page,width){
  saved.records=[];saved.memory=[];saved.plot={setup:[],develop:[],payoff:[]};
  await api('/api/state','PUT',saved,owner);
  await api('/api/records','POST',{type:'人物',name:'林岚',description:'旧门外的来客。'},owner);
- await page.locator('[data-view="library"]').click();
- await page.locator(`[data-project-open="${owner}"]`).click();await page.locator('[data-view="editor"]').click();
- await page.waitForFunction(id=>requestedProject===id&&backendOnline&&!isDirty()&&!syncInFlight,owner);
+ if(!await page.evaluate(()=>document.body.classList.contains('is-project-hub')||view==='library')){
+  await page.locator('[data-view="library"]').click();
+ }
+ await page.locator(`[data-project-open="${owner}"]`).click();
+ await page.waitForFunction(id=>requestedProject===id&&backendOnline&&!document.body.classList.contains('is-project-hub')&&!isDirty()&&!syncInFlight,owner);
+ await page.locator('[data-view="editor"]').click();
  const row=(await api('/api/writing-agent','POST',{request_id:crypto.randomUUID(),chapter_id:saved.chapters[0].id,
   query:'核对铜钥匙去向，逐项处理章后资料。',mode:'inspect'},owner)).session;
  await page.evaluate(()=>authorLoadAgent());
@@ -134,6 +137,11 @@ async function main(){
  browser=await chromium.launch({headless:true,executablePath:process.env.MOYU_CHROME_PATH||undefined});
  const context=await browser.newContext({viewport:{width:1440,height:1000}}),page=await context.newPage();
  page.on('pageerror',error=>report.page_errors.push(error.message));await page.goto(base);await page.waitForFunction(()=>backendOnline);
+ if(await page.evaluate(()=>document.body.classList.contains('is-project-hub'))){
+  const openBtn=page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+  await openBtn.waitFor({timeout:15000});await openBtn.click();
+  await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
+ }
  let mainSession;
  await test('桌面三栏工作台接入真实章节、人物资料、上下文和专注模式',async()=>{
   await page.locator('[data-view="editor"]').click();

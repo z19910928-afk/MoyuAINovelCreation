@@ -92,9 +92,13 @@ async function openProject(project, viewport = {width: 1440, height: 1000}) {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(base);
   await page.waitForFunction(() => backendOnline, null, {timeout: 15000});
-  await page.locator('[data-view="library"]').click();
+  if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+    await page.locator('[data-view="library"]').click();
+  }
+  await page.locator(`[data-project-open="${project.id}"]`).waitFor({timeout: 15000});
   await page.locator(`[data-project-open="${project.id}"]`).click();
-  await page.waitForFunction(id => requestedProject === id && backendOnline, project.id);
+  await page.waitForFunction(id => requestedProject === id && backendOnline &&
+    !document.body.classList.contains('is-project-hub'), project.id, {timeout: 15000});
   await page.locator('[data-view="editor"]').click();
   await waitSaved(page);
   return {context, page, errors};
@@ -162,12 +166,16 @@ async function savedOpenRecovery(operation, failureMode) {
     return route.continue();
   });
   if (operation === 'new') {
-    await page.locator('[data-view="library"]').click();
+    if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+      await page.locator('[data-view="library"]').click();
+    }
     await page.locator('[data-action="createProject"]').click();
     await page.locator('#newBookTitle').fill(`${operation}-${failureMode}-新作品`);
     await page.locator('.author-form [type="submit"]').click();
   } else if (operation === 'copy') {
-    await page.locator('[data-view="library"]').click();
+    if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+      await page.locator('[data-view="library"]').click();
+    }
     await page.locator(`[data-project-copy="${owner.id}"]`).click();
     await page.locator('.author-form [type="submit"]').click();
   } else {
@@ -536,7 +544,9 @@ async function main() {
     const project = await createProject('Unicode名称新建');
     const workspace = await openProject(project);
     const {page} = workspace;
-    await page.locator('[data-view="library"]').click();
+    if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+      await page.locator('[data-view="library"]').click();
+    }
     await page.locator('[data-action="createProject"]').click();
     let posts = 0;
     page.on('request', request => {
@@ -619,6 +629,44 @@ async function main() {
     assert.equal(providerCalls, callsBefore);
     assert.deepEqual(workspace.errors, []);
     await workspace.context.close();
+  });
+
+  await test('首次打开呈现一级项目大厅，选择项目后进入二级项目管理且可一键返回大厅', async () => {
+    const context = await browser.newContext({viewport: {width: 1440, height: 1000}});
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    try {
+      await page.goto(base);
+      await page.waitForFunction(() => backendOnline, null, {timeout: 15000});
+      assert.equal(await page.evaluate(() => document.body.classList.contains('is-project-hub')), true);
+      assert.equal(await page.locator('.sidebar').isVisible(), false);
+      assert.equal(await page.locator('#agentChat').isVisible(), false);
+      assert.equal(await page.locator('[data-studio-project-hub]').isVisible(), true);
+
+      const openDefault = page.locator('#projectList [data-project-open="default-project"]');
+      await openDefault.waitFor({timeout: 15000});
+      await openDefault.click();
+      await page.waitForFunction(
+        () => !document.body.classList.contains('is-project-hub') && view === 'dashboard',
+        null,
+        {timeout: 15000},
+      );
+      assert.equal(await page.evaluate(() => document.body.classList.contains('is-project-hub')), false);
+      assert.equal(await page.evaluate(() => view), 'dashboard');
+      assert.equal(await page.locator('.studio-pm-profile-card').isVisible(), true);
+      assert.equal(await page.locator('.studio-pm-modules-grid').isVisible(), true);
+      assert.equal(await page.locator('.sidebar').isVisible(), true);
+
+      await page.locator('.sidebar [data-view="library"]').click();
+      await page.waitForFunction(() => document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
+      assert.equal(await page.evaluate(() => document.body.classList.contains('is-project-hub')), true);
+      assert.equal(await page.locator('.sidebar').isVisible(), false);
+      assert.equal(await page.locator('[data-studio-project-hub]').isVisible(), true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
   });
 
   results.provider_calls = providerCalls;

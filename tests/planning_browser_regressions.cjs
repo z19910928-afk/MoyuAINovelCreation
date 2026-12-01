@@ -81,10 +81,13 @@ async function openPage() {
 }
 
 async function switchProject(page, projectId) {
-  await page.locator('[data-view="library"]').click();
+  if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+    await page.locator('[data-view="library"]').click();
+  }
   await page.locator(`[data-project-open="${projectId}"]`).waitFor({timeout: 15000});
   await page.locator(`[data-project-open="${projectId}"]`).click();
-  await page.waitForFunction(id => requestedProject === id, projectId, {timeout: 15000});
+  await page.waitForFunction(id => requestedProject === id &&
+    !document.body.classList.contains('is-project-hub'), projectId, {timeout: 15000});
   await waitSaved(page);
 }
 
@@ -427,6 +430,13 @@ async function main() {
     other.on('pageerror', error => errors.push(error.message));
     await other.goto(base);
     await other.waitForFunction(() => backendOnline === true, null, {timeout: 15000});
+    if (await other.evaluate(() => document.body.classList.contains('is-project-hub'))) {
+      const openBtn = other.locator(`#projectList [data-project-open="${project.id}"]`);
+      await openBtn.waitFor({timeout: 15000});
+      await openBtn.click();
+      await other.waitForFunction(id => requestedProject === id &&
+        !document.body.classList.contains('is-project-hub'), project.id, {timeout: 15000});
+    }
     await other.locator('[data-view="blueprint"]').click();
     await other.locator('[data-blueprint-field="premise"]').waitFor();
     for (const [index, choice] of ['local', 'remote'].entries()) {

@@ -68,6 +68,11 @@ async function main(){
  page.on('pageerror',error=>pageErrors.push(error.message));
  await page.goto(base);
  await page.waitForFunction(()=>backendOnline===true);
+ if(await page.evaluate(()=>document.body.classList.contains('is-project-hub'))){
+  const openBtn=page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+  await openBtn.waitFor({timeout:15000});await openBtn.click();
+  await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
+ }
  await page.locator('[data-view="search"]').click();
 
  await test('后端搜索失败时实际回退到本地草稿并可搜别名',async()=>{

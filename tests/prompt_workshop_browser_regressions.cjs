@@ -79,6 +79,12 @@ async function main(){
  page.on('request',request=>{if(new URL(request.url()).pathname==='/favicon.ico')faviconRequests.push(request.url())});
 
  await page.goto(base+'/',{waitUntil:'networkidle'});
+ await page.waitForFunction(()=>backendOnline===true,null,{timeout:15000});
+ if(await page.evaluate(()=>document.body.classList.contains('is-project-hub'))){
+  const openBtn=page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+  await openBtn.waitFor({timeout:15000});await openBtn.click();
+  await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
+ }
  await page.locator('[data-view="prompts"]').click();
  await page.locator('[data-prompt-root] .prompt-row').first().waitFor();
 

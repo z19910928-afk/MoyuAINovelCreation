@@ -47,6 +47,7 @@ async function saved(page) {
 }
 async function openEditor(page, project = 'default-project') {
   await page.evaluate(id => authorSwitchProject(id), project);
+  await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
   await page.locator('[data-view="editor"]').click();
   if (project === 'default-project') {
     await page.locator('[data-library-tab="chapters"]').click();
@@ -436,8 +437,11 @@ async function main() {
       body: `第${index + 1}章正文保持不变。`,
     }));
     await api('/api/state', 'PUT', book, owner);
-    await page.locator('[data-view="library"]').click();
+    if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+      await page.locator('[data-view="library"]').click();
+    }
     await page.locator(`[data-project-open="${owner}"]`).click();
+    await page.waitForFunction(id => requestedProject === id && !document.body.classList.contains('is-project-hub'), owner, {timeout: 15000});
     await page.locator('[data-view="editor"]').click(); await saved(page);
     for (const viewport of [{width: 1440, height: 1000}, {width: 1280, height: 900}]) {
       await page.setViewportSize(viewport);

@@ -51,6 +51,11 @@ async function open(viewport={width:1440,height:1000}){
  page.on('pageerror',error=>errors.push(error.message));await page.goto(base);
  try{await page.waitForFunction(()=>backendOnline===true)}
  catch(error){throw new Error(`${error.message}; page errors: ${errors.join('; ')}; save status: ${await page.locator('#saveState').innerText()}`)}
+ if(await page.evaluate(()=>document.body.classList.contains('is-project-hub'))){
+  const openBtn=page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+  await openBtn.waitFor({timeout:15000});await openBtn.click();
+  await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
+ }
  await page.locator('[data-view="editor"]').click();
  await page.locator('[data-chat-result="workbenchCandidateSection"]').click();
  return {context,page,errors};
@@ -532,6 +537,11 @@ async function main(){
   await page.evaluate(()=>refreshQueue());
   await page.waitForFunction(id=>candidateStore.get(id)?.terminal_replay_complete,runId,{timeout:15000});
   assert.equal(reads,2);
+  if(await page.evaluate(()=>document.body.classList.contains('is-project-hub'))){
+   const openBtn=page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+   await openBtn.waitFor({timeout:15000});await openBtn.click();
+   await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
+  }
   await page.locator('[data-view="tasks"]').click();
   assert.equal(await page.locator(`[data-task-retry="${jobId}"]`).count(),0);
   await page.locator(`[data-task-open="${runId}"]`).click();
@@ -1429,11 +1439,14 @@ async function main(){
   raceProjects.push({id,title:`竞态作品${label}`,body:`竞态作品${label}专属原稿。`,model:`browser-race-${label}`});
  }
  async function switchThroughLibrary(project){
-  await workspace.page.locator('[data-view="library"]').click();
+  if(!await workspace.page.evaluate(()=>document.body.classList.contains('is-project-hub')||view==='library')){
+   await workspace.page.locator('[data-view="library"]').click();
+  }
   await workspace.page.locator(`[data-project-open="${project.id}"]`).waitFor();
   await workspace.page.locator(`[data-project-open="${project.id}"]`).click();
   await workspace.page.evaluate(()=>authorSwitchChain);
-  await workspace.page.waitForFunction(id=>backendOnline&&requestedProject===id&&state.project.id===id,project.id);
+  await workspace.page.waitForFunction(id=>backendOnline&&requestedProject===id&&state.project.id===id&&
+   !document.body.classList.contains('is-project-hub'),project.id);
   await waitSaved(workspace.page);
  }
  async function assertProject(project){

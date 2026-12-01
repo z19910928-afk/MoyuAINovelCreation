@@ -60,9 +60,12 @@ async function selectChapter(page, id) {
   await page.waitForFunction(value => activeChapter === value && !!document.querySelector('#chapterBody'), id);
 }
 async function openProject(page, id) {
-  await page.locator('[data-view="library"]').click();
+  if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+    await page.locator('[data-view="library"]').click();
+  }
   await page.locator(`[data-project-open="${id}"]`).click();
-  await page.waitForFunction(value => requestedProject === value && backendOnline, id);
+  await page.waitForFunction(value => requestedProject === value && backendOnline &&
+    !document.body.classList.contains('is-project-hub'), id);
   await page.locator('[data-view="editor"]').click();
   await saved(page);
 }
@@ -272,6 +275,7 @@ async function main() {
   });
   await page.goto(base); await page.waitForFunction(() => backendOnline);
   await page.evaluate(() => authorSwitchProject('default-project'));
+  await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
   await page.locator('[data-view="editor"]').click(); await selectChapter(page, first.id); await saved(page);
 
   await test('打开知识关联保留正文 DOM、选区方向与两层滚动', async () => {

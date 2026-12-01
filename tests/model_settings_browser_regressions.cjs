@@ -166,7 +166,13 @@ async function main(){
  page=await browser.newPage({viewport:{width:1440,height:1000}});
  page.on('pageerror',error=>pageErrors.push(error.message));
  await page.route('**/*',route=>route.request().url().startsWith(base)?route.continue():route.abort());
- await page.goto(base);await page.waitForFunction(()=>backendOnline===true);await settingsPage();
+ await page.goto(base);await page.waitForFunction(()=>backendOnline===true);
+ if(await page.evaluate(()=>document.body.classList.contains('is-project-hub'))){
+  const openBtn=page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+  await openBtn.waitFor({timeout:15000});await openBtn.click();
+  await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
+ }
+ await settingsPage();
 
  await test('配置列表为首屏，弹窗取消即清空草稿且参数默认折叠',async()=>{
   assert.equal(await page.locator('#connectionDialog').evaluate(dialog=>dialog.open),false);
@@ -491,9 +497,12 @@ async function main(){
   const created=await api('/api/projects','POST',{title:'旧连接迁移合成作品',goal:50000});
   const project=created.project.id;
   await api('/api/ai/settings','PUT',{base_url:providerBase,model:'legacy-fixture',api_key:secret},project);
-  await page.locator('[data-view="library"]').click();
+  if(!await page.evaluate(()=>document.body.classList.contains('is-project-hub')||view==='library')){
+   await page.locator('[data-view="library"]').click();
+  }
   await page.locator(`[data-project-open="${project}"]`).click();
-  await page.waitForFunction(id=>requestedProject===id&&backendOnline,project);await settingsPage();
+  await page.waitForFunction(id=>requestedProject===id&&backendOnline&&
+   !document.body.classList.contains('is-project-hub'),project);await settingsPage();
   await page.locator('#connectionRegisterLegacy').click();
   assert.equal(await page.locator('#connectionModel').inputValue(),'legacy-fixture');
   assert.equal(await page.locator('#connectionKey').inputValue(),'');

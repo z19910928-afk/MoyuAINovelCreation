@@ -136,6 +136,12 @@ async function launch() {
   await page.waitForURL('moyu://app/', {waitUntil: 'load'});
   await page.waitForFunction(() => typeof backendOnline !== 'undefined' &&
     backendOnline && !!globalThis.MoyuAgentChat);
+  if (await page.evaluate(() => document.body.classList.contains('is-project-hub'))) {
+    const openBtn = page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+    await openBtn.waitFor({timeout: 15000});
+    await openBtn.click();
+    await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
+  }
   await page.locator('[data-view="editor"]').click();
   await page.locator('#chapterBody').waitFor();
   await saved();
@@ -654,6 +660,12 @@ async function main() {
     // Electron cancels this navigation before Playwright receives a completion event.
     await page.goto('moyu://app/');
     await page.waitForFunction(() => backendOnline && !!globalThis.MoyuAgentChat);
+    if (await page.evaluate(() => document.body.classList.contains('is-project-hub'))) {
+      const openBtn = page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+      await openBtn.waitFor({timeout: 15000});
+      await openBtn.click();
+      await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
+    }
     await page.locator('[data-view="editor"]').click();
     await saved();
   });

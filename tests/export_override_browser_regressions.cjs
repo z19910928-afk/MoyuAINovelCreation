@@ -93,6 +93,11 @@ async function main(){
  page.on('pageerror',error=>pageErrors.push(error.message));page.on('download',download=>downloads.push(download.suggestedFilename()));
  await page.route('**/*',route=>route.request().url().startsWith(base)?route.continue():route.abort());
  await page.goto(base);await page.waitForFunction(()=>backendOnline);
+ if(await page.evaluate(()=>document.body.classList.contains('is-project-hub'))){
+  const openBtn=page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+  await openBtn.waitFor({timeout:15000});await openBtn.click();
+  await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
+ }
  await test('没有作者理由时真实页面和下载接口都阻断未审稿文稿',async()=>{
   await blockedExport(page,'markdown',downloads);await blockedExport(page,'epub',downloads);
   assert.equal(downloads.length,0);assert.equal((await publicationEvents()).length,0);

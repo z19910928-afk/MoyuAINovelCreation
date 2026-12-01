@@ -138,9 +138,12 @@ async function frozenRequest(task){
 }
 async function switchProject(identifier){
  await closeConnection();
- await page.locator('[data-view="library"]').click();
+ if(!await page.evaluate(()=>document.body.classList.contains('is-project-hub')||view==='library')){
+  await page.locator('[data-view="library"]').click();
+ }
  await page.locator(`[data-project-open="${identifier}"]`).click();
- await page.waitForFunction(id=>requestedProject===id&&backendOnline===true,identifier);
+ await page.waitForFunction(id=>requestedProject===id&&backendOnline===true&&
+  !document.body.classList.contains('is-project-hub'),identifier);
  project=identifier;await settingsPage();
 }
 async function screenshot(name){
@@ -226,7 +229,13 @@ async function main(){
  page=await browser.newPage({viewport:{width:1440,height:1000}});
  page.on('pageerror',error=>pageErrors.push(error.message));
  await page.route('**/*',route=>route.request().url().startsWith(base)?route.continue():route.abort());
- await page.goto(base);await page.waitForFunction(()=>backendOnline===true);await settingsPage();
+ await page.goto(base);await page.waitForFunction(()=>backendOnline===true);
+ if(await page.evaluate(()=>document.body.classList.contains('is-project-hub'))){
+  const openBtn=page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+  await openBtn.waitFor({timeout:15000});await openBtn.click();
+  await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
+ }
+ await settingsPage();
 
  await test('新连接默认不请求用量统计，模型未测试不能保存或用于写作',async()=>{
   await fillConnection('manual-fixture-model');

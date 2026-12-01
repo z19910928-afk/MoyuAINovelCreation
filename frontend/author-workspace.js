@@ -1,6 +1,106 @@
 'use strict';
 
 let authorProjects=[];
+const AUTHOR_HUB_SESSION_KEY='moyu.studio.enteredProject';
+const AUTHOR_HUB_RECENT_KEY='moyu.studio.lastOpenedMap';
+const AUTHOR_GENRE_PRESETS=['玄幻修仙','系统流','无限流','规则怪谈','都市异能','历史权谋','悬疑推理','古言宫斗','现言甜宠','科幻末世','轻小说吐槽','现实群像'];
+const AUTHOR_CHANNEL_OPTIONS=['','男频连载','女频言情','悬疑脑洞','轻小说二次元','严肃/出版长篇'];
+const AUTHOR_POV_OPTIONS=['','第三人称限知','第一人称主视角','第三人称多视角群像','第三人称全知视角','第二人称实验视角'];
+const AUTHOR_COVER_THEMES=[['ink','青墨（默认）'],['amber','琥珀暖金'],['jade','青瓷松翠'],['crimson','朱砂暗红'],['violet','星夜玄紫'],['slate','冷灰纪实']];
+let authorHubActive=false;
+let authorHubReturnSettings=false;
+let authorHubSummary=null;
+let authorLibrarySearch='';
+let authorHubProfileFetchSeq=0;
+const authorProjectProfiles=new Map();
+
+function authorReadEnteredProject(){
+ if(location.protocol==='file:')return 'offline-file';
+ try{return sessionStorage.getItem(AUTHOR_HUB_SESSION_KEY)||''}catch{return ''}
+}
+function authorReadLastOpenedMap(){
+ try{const raw=JSON.parse(localStorage.getItem(AUTHOR_HUB_RECENT_KEY)||'{}');return raw&&typeof raw==='object'?raw:{}}catch{return {}}
+}
+function authorTouchLastOpened(id){
+ if(!id)return;
+ try{
+  const map=authorReadLastOpenedMap();
+  map[String(id)]=Date.now();
+  localStorage.setItem(AUTHOR_HUB_RECENT_KEY,JSON.stringify(map));
+ }catch{}
+}
+function authorMarkProjectEntered(id){
+ authorHubActive=false;
+ authorHubReturnSettings=false;
+ const target=String(id||requestedProject||state?.project?.id||'default-project');
+ authorTouchLastOpened(target);
+ try{if(location.protocol!=='file:'&&target)sessionStorage.setItem(AUTHOR_HUB_SESSION_KEY,target)}catch{}
+}
+function authorExitToProjectHub(){
+ if(location.protocol==='file:'){view='library';render();return}
+ authorHubActive=true;
+ authorHubReturnSettings=false;
+ try{sessionStorage.removeItem(AUTHOR_HUB_SESSION_KEY)}catch{}
+ view='library';
+ render();
+}
+function authorIsHubMode(){
+ return location.protocol!=='file:'&&authorHubActive&&view==='library';
+}
+function authorProjectProfile(pid=requestedProject){
+ const key=String(pid||requestedProject||state?.project?.id||'default-project');
+ const cached=authorProjectProfiles.get(key)||authorProjects.find(p=>p.id===key)||{};
+ let spec=null;
+ try{if(typeof MoyuStudioBookWizard!=='undefined')spec=MoyuStudioBookWizard.loadBookSpec(key)}catch{}
+ return {
+  channel:String(cached.channel||spec?.channelLabel||'').trim(),
+  pov:String(cached.pov||spec?.povLabel||'').trim(),
+  target_chapters:Number(cached.target_chapters||spec?.totalChapters||0)||0,
+  protagonist:String(cached.protagonist||spec?.protagonistName||'').trim(),
+  tags:Array.isArray(cached.tags)&&cached.tags.length?cached.tags:(Array.isArray(spec?.tropes)?spec.tropes:[]),
+  cover_theme:String(cached.cover_theme||'ink').trim()||'ink',
+  completed_chapters:Number(cached.completed_chapters??(key===requestedProject?state.chapters.filter(c=>c.status==='完成').length:0))||0,
+  record_count:Number(cached.record_count??(key===requestedProject?state.records.length:0))||0,
+  pending_memory_count:Number(cached.pending_memory_count??(key===requestedProject?state.memory.filter(m=>['待确认','candidate'].includes(m.status)).length:0))||0
+ };
+}
+function authorCacheHubProjects(list,summary=null){
+ if(Array.isArray(list)){
+  authorProjects=list;
+  list.forEach(item=>{if(item?.id)authorProjectProfiles.set(item.id,{...(authorProjectProfiles.get(item.id)||{}),...item})});
+ }
+ if(summary&&typeof summary==='object')authorHubSummary=summary;
+}
+async function authorSaveProjectProfile(pid,patch){
+ const id=String(pid||requestedProject||state?.project?.id||'');
+ if(!id||!backendOnline)return null;
+ const res=await authorJSON(`/api/studio/projects/${encodeURIComponent(id)}/profile`,{method:'POST',body:JSON.stringify(patch||{})});
+ if(res?.project?.id){
+  authorProjectProfiles.set(res.project.id,res.project);
+  authorRememberProject(res.project);
+ }
+ return res?.project||null;
+}
+async function authorRefreshHubProfile(pid=requestedProject){
+ if(!backendOnline||location.protocol==='file:')return;
+ const seq=++authorHubProfileFetchSeq;
+ try{
+  const data=await authorJSON('/api/studio/projects/hub');
+  if(seq!==authorHubProfileFetchSeq)return;
+  authorCacheHubProjects(data.projects||[],data.summary||null);
+  if(view==='library')authorRenderProjects();
+  else if(view==='dashboard'&&(!pid||pid===requestedProject))render();
+ }catch{}
+}
+const MoyuStudioProjectHub={
+ isHubMode:authorIsHubMode,
+ enterProject:id=>authorSwitchProject(id),
+ exitToHub:authorExitToProjectHub,
+ profileOf:authorProjectProfile,
+ saveProfile:authorSaveProjectProfile,
+ refreshHub:authorRefreshHubProfile
+};
+globalThis.MoyuStudioProjectHub=MoyuStudioProjectHub;
 let authorBlueprint=null;
 let authorBlueprintVersion=null;
 let authorBlueprintDirty=false;
@@ -576,9 +676,69 @@ function authorFormat(kind){
 }
 
 views.editor=authorEditorView;
-views.library=()=>`${authorPageHead('作品书架','<button type="button" class="ghost-btn" data-action="importBook">📥 导入 TXT / EPUB 拆章</button><button type="button" class="ghost-btn studio-wizard-launch" data-studio-book-wizard>✨ 只写书名 · AI 开书</button><button class="primary-btn" data-action="createProject">＋ 新作品</button>')}
- <div id="studioLibraryFilter" class="studio-filter-bar" role="group" aria-label="按作品状态筛选"></div>
- <div id="projectList" class="book-list"><div class="empty">正在读取作品…</div></div>`;
+views.library=()=>`<div class="studio-hub-shell" data-studio-project-hub>
+ <section class="studio-hub-hero" aria-label="墨屿写作项目启动台">
+  <div class="studio-hub-hero-main">
+   <span class="studio-hub-kicker">一级入口 · 写作项目启动台</span>
+   <h2>选择或创建你的写作项目</h2>
+   <p>先在这里挑选一部作品或开启新书；进入项目后，二级工作台将为你展开该书专属的项目管理、蓝图规划、人物设定与多智能体创作台。</p>
+   <div class="studio-hub-steps" aria-label="两步使用路径">
+    <span class="studio-hub-step is-active">① 选择或创建项目</span>
+    <span class="studio-hub-step-arrow" aria-hidden="true">→</span>
+    <span class="studio-hub-step">② 进入二级项目管理与创作</span>
+   </div>
+  </div>
+  <div class="studio-hub-kpis" id="studioHubHeroKpis">
+   <div class="studio-hub-kpi"><small>写作项目</small><strong>${Math.max(authorProjects.length,state?.project?.id?1:0)} 部</strong></div>
+   <div class="studio-hub-kpi"><small>累计创作</small><strong>${words().toLocaleString()} 字</strong></div>
+   <div class="studio-hub-kpi ${authorAIModelConfigured()?'is-ok':'is-warn'}" data-state="${authorAIModelConfigured()?'ready':'missing'}"><small>大模型状态</small><strong>${esc(authorAIModelConfigured()?(aiStatus?.model||'已连接'):'尚未配置')}</strong></div>
+  </div>
+ </section>
+
+ <section class="studio-hub-section" aria-label="创建新的写作项目">
+  <div class="studio-hub-section-head">
+   <div><h3>开始新创作</h3><p>按你的习惯选择 AI 一条龙开书、手动立项，或把本地书稿直接拆章导入为新项目。</p></div>
+  </div>
+  <div class="studio-hub-create-grid">
+   <article class="studio-hub-create-card is-featured">
+    <span class="studio-hub-create-icon" aria-hidden="true">✨</span>
+    <h3>AI 一条龙开书向导</h3>
+    <p>输入书名或一句话脑洞，自由设定频道、流派（无限流/系统流/规则怪谈等）、第一/第三人称与预估章数，自动搭建全书骨架并进入项目。</p>
+    <div class="studio-hub-create-actions">
+     <button type="button" class="primary-btn studio-wizard-launch" data-studio-book-wizard>✨ 启动 AI 开书向导</button>
+    </div>
+   </article>
+   <article class="studio-hub-create-card">
+    <span class="studio-hub-create-icon" aria-hidden="true">📝</span>
+    <h3>手动新建写作项目</h3>
+    <p>自主填写书名、频道流派、叙事视角、核心主角、预估章节与目标总字数，干净创建新书并直接进入二级项目管理中心。</p>
+    <div class="studio-hub-create-actions">
+     <button type="button" class="primary-btn" data-action="createProject">＋ 新建写作项目</button>
+    </div>
+   </article>
+   <article class="studio-hub-create-card">
+    <span class="studio-hub-create-icon" aria-hidden="true">📥</span>
+    <h3>导入书稿 / 恢复备份</h3>
+    <p>已有现成书稿或历史归档？支持导入 TXT / MD / EPUB 自动识别分章建项，或从完整 ZIP 备份无损恢复作品。</p>
+    <div class="studio-hub-create-actions">
+     <button type="button" class="ghost-btn" data-action="importBook">📥 导入 TXT / EPUB 拆章</button>
+     <button type="button" class="ghost-btn" data-hub-restore-backup>📦 恢复 ZIP 备份</button>
+    </div>
+   </article>
+  </div>
+ </section>
+
+ <section class="studio-hub-section" aria-label="选择已有写作项目">
+  <div class="studio-hub-section-head">
+   <div><h3>选择已有写作项目</h3><p>点击任意作品的「进入项目管理」即可打开该书专属的二级写作管理界面。</p></div>
+   <div class="studio-hub-shelf-controls">
+    <input type="search" id="hubProjectSearch" class="studio-hub-search" value="${esc(authorLibrarySearch)}" placeholder="搜索书名、流派、主角或简介…" aria-label="搜索写作项目" />
+    <div id="studioLibraryFilter" class="studio-filter-bar" role="group" aria-label="按作品状态筛选"></div>
+   </div>
+  </div>
+  <div id="projectList" class="book-list studio-hub-grid"><div class="empty">正在读取写作项目…</div></div>
+ </section>
+</div>`;
 views.tasks=()=>`${authorPageHead('生成任务','<button class="ghost-btn" data-action="refreshTasks">↻</button>')}
  <div id="studioTasksQuotaHost"></div>
  <div id="taskList" class="task-list"><div class="empty">正在读取任务…</div></div>`;
@@ -586,7 +746,7 @@ views.blueprint=()=>`${authorPageHead('创作规划','<button type="button" clas
  <section class="planning-workflow"><div class="planning-heading"><h3>分阶段规划</h3><button class="ghost-btn" data-action="beginPlanning">新规划</button></div>
  <div id="planningWorkflowHost"><div class="empty">正在读取阶段…</div></div></section>
  <div id="blueprintHost"><div class="empty">正在读取规划…</div></div>`;
-views.settings=()=>`${authorPageHead('模型与风格')}<div id="studioSettingsQuotaHost"></div><div id="studioVoiceHost"></div><div id="settingsHost"><div class="empty">正在读取设置…</div></div>
+views.settings=()=>`${authorHubReturnSettings?'<div class="studio-hub-return-banner" data-hub-settings-banner><div><strong>正在从项目启动大厅配置全局模型连接</strong><small>配置完成并测试通过后，返回项目大厅选择或创建写作项目即可立即使用。</small></div><button type="button" class="primary-btn" data-hub-return>← 返回项目大厅</button></div>':''}${authorPageHead('模型与风格')}<div id="studioSettingsQuotaHost"></div><div id="studioVoiceHost"></div><div id="settingsHost"><div class="empty">正在读取设置…</div></div>
  <section id="agentSettingsHost" class="agent-settings-section"></section>`;
 views.backups=()=>`${authorPageHead('备份中心','<button class="ghost-btn" data-action="importBackup">从电脑恢复 ZIP</button><button class="primary-btn" data-action="createBackup">＋ 完整备份</button>')}
  <div class="backup-scope"><strong>完整作品备份</strong><p>包含正文、历史版本、设定、记忆证据、人物关系、时间线、任务和审计记录。</p>
@@ -815,8 +975,16 @@ async function authorLoadPage(){
  }
  try{
   if(which==='library'){
-   const data=await authorJSON('/api/projects');if(token!==authorLoadToken)return;
-   authorProjects=data.projects||[];authorRenderProjects();
+   let data=null;
+   try{
+    data=await authorJSON('/api/studio/projects/hub');
+    if(token!==authorLoadToken)return;
+    authorCacheHubProjects(data.projects||[],data.summary||null);
+   }catch{
+    const fallback=await authorJSON('/api/projects');if(token!==authorLoadToken)return;
+    authorCacheHubProjects(fallback.projects||[],null);
+   }
+   authorRenderProjects();
   }
   if(which==='blueprint'){
    if(authorBlueprintDirty||authorBlueprintLocked()){authorRenderBlueprint();await authorLoadPlanning(owner);return}
@@ -872,27 +1040,125 @@ function authorLoadEditorBlueprint(){
 }
 
 let authorLibraryFilter='all';
+function authorHubFallbackProjects(){
+ if(authorProjects.length)return authorProjects;
+ const fallbackId=requestedProject||state?.project?.id||'default-project';
+ if(!fallbackId||!state?.project)return [];
+ return [{
+  id:fallbackId,
+  title:state.project.title||'未命名长篇',
+  summary:state.project.summary||'',
+  genre:state.project.genre||'',
+  goal:Number(state.project.goal||50000),
+  book_status:state.project.book_status||'writing',
+  archived:0,
+  updated_at:'',
+  branch_id:state.branch_id||'main',
+  chapter_count:Array.isArray(state.chapters)?state.chapters.length:0,
+  characters:words(),
+  completed_chapters:Array.isArray(state.chapters)?state.chapters.filter(c=>c.status==='完成').length:0,
+  record_count:Array.isArray(state.records)?state.records.length:0,
+  pending_memory_count:Array.isArray(state.memory)?state.memory.filter(m=>['待确认','candidate'].includes(m.status)).length:0
+ }];
+}
+function authorFormatHubDate(iso){
+ if(!iso)return '';
+ const dt=new Date(iso);
+ if(Number.isNaN(dt.getTime()))return '';
+ return dt.toLocaleDateString('zh-CN');
+}
 function authorRenderProjects(){
  const host=document.querySelector('#projectList');if(!host)return;
+ const source=authorHubFallbackProjects();
  const filterBar=document.querySelector('#studioLibraryFilter');
- const activeCount=authorProjects.filter(p=>!p.archived).length;
- const archivedCount=authorProjects.filter(p=>p.archived).length;
+ const kpiHost=document.querySelector('#studioHubHeroKpis');
+ const activeCount=source.filter(p=>!p.archived&&p.book_status!=='complete').length;
+ const completeCount=source.filter(p=>!p.archived&&p.book_status==='complete').length;
+ const archivedCount=source.filter(p=>p.archived).length;
+ const totalChars=authorHubSummary?.total_characters??source.filter(p=>!p.archived).reduce((n,p)=>n+Number(p.characters||0),0);
+ const totalChapters=authorHubSummary?.total_chapters??source.filter(p=>!p.archived).reduce((n,p)=>n+Number(p.chapter_count||0),0);
+ const aiReady=authorAIModelConfigured();
+ if(kpiHost){
+  kpiHost.innerHTML=`
+   <div class="studio-hub-kpi"><small>写作项目</small><strong>${source.length} 部</strong></div>
+   <div class="studio-hub-kpi"><small>未归档规模</small><strong>${Number(totalChars||0).toLocaleString()} 字 · ${Number(totalChapters||0)} 章</strong></div>
+   <div class="studio-hub-kpi ${aiReady?'is-ok':'is-warn'}" data-state="${aiReady?'ready':'missing'}" data-hub-kpi-model role="button" tabindex="0" title="点击配置大模型连接"><small>大模型连接</small><strong>${esc(aiReady?(aiStatus?.model||'已连接'):'去配置模型')}</strong></div>`;
+  const modelKpi=kpiHost.querySelector('[data-hub-kpi-model]');
+  if(modelKpi){
+   const openModel=()=>{authorHubReturnSettings=true;authorHubActive=false;view='settings';render()};
+   modelKpi.onclick=openModel;
+   modelKpi.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openModel()}};
+  }
+ }
  if(filterBar){
-  filterBar.innerHTML=[['all','全部作品',authorProjects.length],['active','连载中',activeCount],['archived','已归档',archivedCount]].map(([k,label,cnt])=>
+  filterBar.innerHTML=[['all','全部项目',source.length],['active','连载中',activeCount],['complete','已完稿',completeCount],['archived','已归档',archivedCount]].map(([k,label,cnt])=>
    `<button type="button" class="studio-filter-chip" data-library-filter="${k}" aria-pressed="${authorLibraryFilter===k}">${label}<small>${cnt}</small></button>`
   ).join('');
   filterBar.querySelectorAll('[data-library-filter]').forEach(btn=>btn.onclick=()=>{authorLibraryFilter=btn.dataset.libraryFilter;authorRenderProjects()});
  }
- const list=authorProjects.filter(p=>authorLibraryFilter==='active'?!p.archived:authorLibraryFilter==='archived'?!!p.archived:true)
-  .slice().sort((a,b)=>Number(!!a.archived)-Number(!!b.archived));
- host.innerHTML=list.map(p=>`<article class="book-row ${p.id===requestedProject?'current-book':''}${p.archived?' is-archived-book':''}"><div><h3>${esc(p.title)}</h3>
- <p>${esc(p.genre||'未分类')} · ${Number(p.chapter_count||0)} 章 · ${Number(p.characters||0).toLocaleString()} 字${p.archived?' · 已归档':''}</p>
- <p>${esc(p.summary||'')}</p></div><div class="book-actions"><button class="primary-btn" data-project-open="${safeId(p.id)}">${p.id===requestedProject?'当前作品':'打开'}</button>
- ${p.id===requestedProject?'<button class="ghost-btn" data-project-edit-current>编辑信息</button>':''}
- <button class="ghost-btn" data-project-copy="${safeId(p.id)}">复制</button><button class="ghost-btn" data-project-archive="${safeId(p.id)}" data-archived="${p.archived?'1':'0'}">${p.archived?'恢复':'归档'}</button>
- ${p.archived&&p.id!==requestedProject&&authorProjects.length>1?`<button class="ghost-btn danger-btn" data-project-purge="${safeId(p.id)}">彻底清理</button>`:''}</div></article>`).join('')||'<div class="empty">当前筛选下还没有作品。</div>';
+ const query=String(authorLibrarySearch||'').trim().toLowerCase();
+ const openedMap=authorReadLastOpenedMap();
+ const list=source.filter(p=>{
+  if(authorLibraryFilter==='active'&&(p.archived||p.book_status==='complete'))return false;
+  if(authorLibraryFilter==='complete'&&(p.archived||p.book_status!=='complete'))return false;
+  if(authorLibraryFilter==='archived'&&!p.archived)return false;
+  if(!query)return true;
+  const prof=authorProjectProfile(p.id);
+  const hay=[p.title,p.genre,p.summary,prof.channel,prof.pov,prof.protagonist,...(prof.tags||[])].join(' ').toLowerCase();
+  return hay.includes(query);
+ }).slice().sort((a,b)=>{
+  const archDiff=Number(!!a.archived)-Number(!!b.archived);
+  if(archDiff)return archDiff;
+  return Number(openedMap[b.id]||0)-Number(openedMap[a.id]||0);
+ });
+ host.innerHTML=list.map(p=>{
+  const prof=authorProjectProfile(p.id);
+  const chars=Number(p.characters||0);
+  const goal=Number(p.goal||50000);
+  const pct=goal>0?Math.min(100,Math.round(chars/goal*100)):0;
+  const chapCount=Number(p.chapter_count||0);
+  const doneCount=Number(p.completed_chapters??prof.completed_chapters??0);
+  const recCount=Number(p.record_count??prof.record_count??0);
+  const isRecent=p.id===requestedProject;
+  const isStarterOnly=source.length===1&&p.id==='default-project'&&p.title==='未命名长篇'&&chars<=60;
+  const updatedText=authorFormatHubDate(p.updated_at);
+  const badges=[
+   isRecent?'<span class="studio-hub-pill is-recent">上次创作</span>':'',
+   p.archived?'<span class="studio-hub-pill is-archived">已归档</span>':(p.book_status==='complete'?'<span class="studio-hub-pill is-complete">已完稿</span>':'<span class="studio-hub-pill">连载中</span>'),
+   prof.channel?`<span class="studio-hub-pill is-channel">${esc(prof.channel)}</span>`:'',
+   p.genre?`<span class="studio-hub-pill">${esc(p.genre)}</span>`:'',
+   prof.pov?`<span class="studio-hub-pill is-pov">${esc(prof.pov)}</span>`:''
+  ].filter(Boolean).join('');
+  const metaParts=[
+   prof.protagonist?`主角：${esc(prof.protagonist)}`:'',
+   `${chapCount}${prof.target_chapters?` / 预计 ${prof.target_chapters}`:''} 章（${doneCount} 完成）`,
+   recCount?`${recCount} 张设定卡`:'',
+   updatedText?`更新 ${updatedText}`:''
+  ].filter(Boolean).join(' · ');
+  return `<article class="book-row studio-hub-card ${isRecent?'current-book':''}${p.archived?' is-archived-book':''}" data-project-card="${safeId(p.id)}">
+   <div class="studio-hub-cover-strip" data-cover="${esc(prof.cover_theme||'ink')}"></div>
+   <div class="studio-hub-card-body">
+    <div class="studio-hub-badges">${badges}</div>
+    <h3 class="studio-hub-card-title">${esc(p.title)}</h3>
+    <div class="studio-hub-card-meta">${metaParts}</div>
+    <p class="studio-hub-card-summary">${esc(p.summary||'尚未填写一句话故事简介，点击「档案」或进入二级项目管理中心即可补充。')}</p>
+    <div class="studio-hub-progress">
+     <div><span>${chars.toLocaleString()} / ${goal.toLocaleString()} 字</span><strong>${pct}%</strong></div>
+     <div class="studio-hub-progress-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>
+    </div>
+    ${isStarterOnly?'<p class="studio-hub-starter-tip">这是系统初始空白草稿：你可以直接点「档案」改名开写，或在上方点击「AI 一条龙开书向导」/「新建写作项目」开启正式作品。</p>':''}
+    <div class="book-actions">
+     <button type="button" class="primary-btn" data-project-open="${safeId(p.id)}">${isRecent?'继续进入项目 →':'进入项目管理 →'}</button>
+     <button type="button" class="ghost-btn" data-project-hub-edit="${safeId(p.id)}">档案</button>
+     <button type="button" class="ghost-btn" data-project-copy="${safeId(p.id)}">复制</button>
+     <button type="button" class="ghost-btn" data-project-archive="${safeId(p.id)}" data-archived="${p.archived?'1':'0'}">${p.archived?'恢复':'归档'}</button>
+     ${p.archived&&p.id!==requestedProject&&source.length>1?`<button type="button" class="ghost-btn danger-btn" data-project-purge="${safeId(p.id)}">彻底清理</button>`:''}
+    </div>
+   </div>
+  </article>`;
+ }).join('')||'<div class="empty">当前筛选或搜索条件下还没有匹配的写作项目。</div>';
  host.querySelectorAll('[data-project-open]').forEach(button=>button.onclick=()=>authorSwitchProject(button.dataset.projectOpen));
- host.querySelectorAll('[data-project-edit-current]').forEach(button=>button.onclick=()=>document.querySelector('#editProjectBtn')?.click());
+ host.querySelectorAll('[data-project-hub-edit]').forEach(button=>button.onclick=()=>authorOpenProjectProfileModal(button.dataset.projectHubEdit));
  host.querySelectorAll('[data-project-copy]').forEach(button=>button.onclick=()=>authorDuplicateProject(button.dataset.projectCopy));
  host.querySelectorAll('[data-project-archive]').forEach(button=>button.onclick=()=>authorArchiveProject(button.dataset.projectArchive,button.dataset.archived==='1'));
  host.querySelectorAll('[data-project-purge]').forEach(button=>button.onclick=()=>authorPurgeArchivedProject(button.dataset.projectPurge));
@@ -915,13 +1181,16 @@ function authorSwitchProject(id){
 async function authorPerformProjectSwitch(id){
  if(id===requestedProject){
   const loaded=backendOnline&&state.project.id===id||await hydrate();
-  view='editor';render();return !!loaded&&backendOnline&&requestedProject===id&&state.project.id===id;
+  authorMarkProjectEntered(id);
+  view='dashboard';render();
+  authorRefreshHubProfile(id);
+  return !!loaded&&backendOnline&&requestedProject===id&&state.project.id===id;
  }
  if(backendOnline&&!await syncBackend()){toast('当前草稿需要先保存或合并，切换已暂停');return false}
  if(authorBlueprintDirty&&!await authorSaveBlueprint())return false;
  cacheDraft();persistCandidates();clearTimeout(syncTimer);++authorLoadToken;
  invalidateReferenceScope();
-  authorInvalidatePortablePreview();
+ authorInvalidatePortablePreview();
  for(const controller of streamReaders.values())controller.abort();
  streamReaders.clear();jobSources.clear();clearTimeout(queueTimer);
  backendOnline=false;requestedProject=id;storage.set(CURRENT_PROJECT_KEY,id);
@@ -931,7 +1200,8 @@ async function authorPerformProjectSwitch(id){
  clearTimeout(authorPlanningTimer);authorPlanning=null;authorPlanningRows=[];authorPlanningSelected=null;authorPlanningMissing=false;authorPlanningBusy=false;
  aiDraft=null;aiRunId=null;mergePending=null;saveError='';savedSelection=null;storyLoaded=false;storyLoadedChapter=null;
  storyMap={relationships:[],timeline:[],foreshadowing:[],conflicts:[],character_states:[],knowledge_scope:{}};
- view='dashboard';render();const loaded=await hydrate();if(loaded)await loadAIStatus();scheduleQueue(0);
+ authorMarkProjectEntered(id);
+ view='dashboard';render();const loaded=await hydrate();if(loaded){await loadAIStatus();authorRefreshHubProfile(id)}scheduleQueue(0);
  return !!loaded&&backendOnline&&requestedProject===id&&state.project.id===id;
 }
 
@@ -939,6 +1209,7 @@ function authorRememberProject(project){
  if(!project?.id)throw new Error('作品已经保存，但服务没有返回作品身份，请从书架重新打开');
  const existing=authorProjects.findIndex(item=>item.id===project.id);
  if(existing<0)authorProjects.push(project);else authorProjects[existing]={...authorProjects[existing],...project};
+ authorProjectProfiles.set(project.id,{...(authorProjectProfiles.get(project.id)||{}),...project});
  return project;
 }
 function authorLockCommittedForm(wrap){
@@ -952,11 +1223,40 @@ async function authorOpenCommittedProject(project,wrap,label){
  wrap.querySelector('[type="submit"],[data-import-confirm]').textContent='重新打开作品';
  throw new Error(`${label}已经保存，但暂时无法打开。请重新打开这份作品，原作品继续保留。`);
 }
+function authorGenreChipsHtml(current=''){
+ return `<div class="studio-genre-chips" role="group" aria-label="快捷选择题材流派">${AUTHOR_GENRE_PRESETS.map(g=>`<button type="button" class="studio-genre-chip${current===g?' is-active':''}" data-genre-pick="${esc(g)}" aria-pressed="${current===g}">${esc(g)}</button>`).join('')}</div>`;
+}
+function authorBindGenreChips(wrap,inputSelector){
+ const input=wrap.querySelector(inputSelector);
+ if(!input)return;
+ const sync=()=>{
+  const cur=input.value.trim();
+  wrap.querySelectorAll('[data-genre-pick]').forEach(btn=>{
+   const active=btn.dataset.genrePick===cur;
+   btn.classList.toggle('is-active',active);
+   btn.setAttribute('aria-pressed',String(active));
+  });
+ };
+ wrap.querySelectorAll('[data-genre-pick]').forEach(btn=>btn.onclick=()=>{
+  input.value=btn.dataset.genrePick;sync();
+ });
+ input.addEventListener('input',sync);
+}
 actions.createProject=()=>{
  let createdProject=null;
- return authorForm('新建作品',`<label>作品名<input id="newBookTitle" required></label>
- <label>一句话故事<textarea id="newBookSummary" maxlength="50000"></textarea></label><label>题材<input id="newBookGenre" maxlength="100"></label>
- <label>目标字数<input id="newBookGoal" type="number" value="50000" min="0" max="1000000000"></label>`,async w=>{
+ const wrap=authorForm('新建写作项目',`
+  <label>作品名<input id="newBookTitle" placeholder="例如：深渊回响 / 大宋守夜人" required></label>
+  <div class="studio-project-form-grid">
+   <label>所属频道<select id="newBookChannel">${AUTHOR_CHANNEL_OPTIONS.map(c=>`<option value="${esc(c)}">${esc(c||'不限频道')}</option>`).join('')}</select></label>
+   <label>叙事人称视角<select id="newBookPov">${AUTHOR_POV_OPTIONS.map(p=>`<option value="${esc(p)}">${esc(p||'暂不限定')}</option>`).join('')}</select></label>
+   <label>题材流派<input id="newBookGenre" maxlength="100" placeholder="如：无限流 / 系统流 / 悬疑推理"></label>
+   <label>核心主角<input id="newBookProtagonist" maxlength="80" placeholder="例如：林岚 / 沈砚"></label>
+   <label>预估总章数<input id="newBookChapters" type="number" value="200" min="0" max="100000"></label>
+   <label>目标总字数<input id="newBookGoal" type="number" value="50000" min="0" max="1000000000"></label>
+   <label>封面色系<select id="newBookCoverTheme">${AUTHOR_COVER_THEMES.map(([k,l])=>`<option value="${k}">${l}</option>`).join('')}</select></label>
+  </div>
+  ${authorGenreChipsHtml('')}
+  <label>一句话故事核心<textarea id="newBookSummary" maxlength="50000" placeholder="一句话概括主角、核心矛盾与最大看点…"></textarea></label>`,async w=>{
   if(!createdProject){
    const title=w.querySelector('#newBookTitle').value.trim();if(!title)throw new Error('请给新作品起个名字');
    if(Array.from(title).length>200)throw new Error('作品名不能超过200字');
@@ -966,10 +1266,95 @@ actions.createProject=()=>{
       createdProject=authorRememberProject(data.project||data.state?.project);
      });
    }catch(error){if(!createdProject)throw error}
+   if(createdProject?.id){
+    const ext={
+     channel:w.querySelector('#newBookChannel')?.value||'',
+     pov:w.querySelector('#newBookPov')?.value||'',
+     target_chapters:Math.max(0,Number(w.querySelector('#newBookChapters')?.value)||0),
+     protagonist:w.querySelector('#newBookProtagonist')?.value.trim()||'',
+     cover_theme:w.querySelector('#newBookCoverTheme')?.value||'ink'
+    };
+    if(ext.channel||ext.pov||ext.target_chapters||ext.protagonist||ext.cover_theme!=='ink'){
+     await authorSaveProjectProfile(createdProject.id,ext).catch(()=>{});
+    }
+   }
   }
-  await authorOpenCommittedProject(createdProject,w,'新作品');toast('新作品已打开');
- });
+  await authorOpenCommittedProject(createdProject,w,'新作品');toast('新作品已创建，已进入二级项目管理中心');
+ },'创建并进入项目');
+ authorBindGenreChips(wrap,'#newBookGenre');
+ return wrap;
 };
+function authorOpenProjectProfileModal(targetId=requestedProject){
+ const pid=String(targetId||requestedProject||state?.project?.id||'default-project');
+ const isCurrent=pid===requestedProject||pid===state?.project?.id;
+ const baseItem=isCurrent?state.project:(authorProjects.find(p=>p.id===pid)||authorProjectProfiles.get(pid)||{id:pid,title:'未命名长篇',summary:'',genre:'',goal:50000,book_status:'writing'});
+ const prof=authorProjectProfile(pid);
+ const bodyHtml=`
+  <label>作品名<input id="pTitle" value="${esc(baseItem.title||'')}" maxlength="200" required></label>
+  <div class="studio-project-form-grid">
+   <label>所属频道<select id="pChannel">${AUTHOR_CHANNEL_OPTIONS.map(c=>`<option value="${esc(c)}" ${prof.channel===c?'selected':''}>${esc(c||'不限频道')}</option>`).join('')}</select></label>
+   <label>叙事人称视角<select id="pPov">${AUTHOR_POV_OPTIONS.map(p=>`<option value="${esc(p)}" ${prof.pov===p?'selected':''}>${esc(p||'暂不限定')}</option>`).join('')}</select></label>
+   <label>题材流派<input id="pGenre" value="${esc(baseItem.genre||'')}" maxlength="100" placeholder="如：无限流 / 系统流 / 悬疑"></label>
+   <label>核心主角<input id="pProtagonist" value="${esc(prof.protagonist||'')}" maxlength="80" placeholder="例如：林岚"></label>
+   <label>预估总章数<input id="pTargetChapters" type="number" min="0" max="100000" value="${Number(prof.target_chapters||0)}"></label>
+   <label>目标总字数<input id="pGoal" type="number" min="0" max="1000000000" value="${Number(baseItem.goal||50000)}"></label>
+   <label>连载状态<select id="pBookStatus"><option value="writing" ${(baseItem.book_status||'writing')!=='complete'?'selected':''}>连载中</option><option value="complete" ${baseItem.book_status==='complete'?'selected':''}>已完稿</option></select></label>
+   <label>封面色系<select id="pCoverTheme">${AUTHOR_COVER_THEMES.map(([k,l])=>`<option value="${k}" ${(prof.cover_theme||'ink')===k?'selected':''}>${l}</option>`).join('')}</select></label>
+  </div>
+  ${authorGenreChipsHtml(baseItem.genre||'')}
+  <label>一句话简介<textarea id="pSummary" maxlength="50000">${esc(baseItem.summary||'')}</textarea></label>`;
+ if(isCurrent){
+  const wrap=modal('项目档案与创作规格管理',bodyHtml,w=>{
+   const nextTitle=w.querySelector('#pTitle').value.trim()||'未命名长篇';
+   if(Array.from(nextTitle).length>200){toast('作品名不能超过200字');return false}
+   const nextSummary=w.querySelector('#pSummary').value;
+   const nextGenre=w.querySelector('#pGenre').value.trim();
+   const nextGoal=Math.max(0,Number(w.querySelector('#pGoal').value)||50000);
+   const nextStatus=w.querySelector('#pBookStatus').value==='complete'?'complete':'writing';
+   state.project.title=nextTitle;
+   state.project.summary=nextSummary;
+   state.project.genre=nextGenre;
+   state.project.goal=nextGoal;
+   state.project.book_status=nextStatus;
+   const ext={
+    channel:w.querySelector('#pChannel').value||'',
+    pov:w.querySelector('#pPov').value||'',
+    target_chapters:Math.max(0,Number(w.querySelector('#pTargetChapters').value)||0),
+    protagonist:w.querySelector('#pProtagonist').value.trim(),
+    cover_theme:w.querySelector('#pCoverTheme').value||'ink'
+   };
+   const merged={...(authorProjectProfiles.get(pid)||{}),id:pid,title:nextTitle,summary:nextSummary,genre:nextGenre,goal:nextGoal,book_status:nextStatus,...ext};
+   authorProjectProfiles.set(pid,merged);
+   authorRememberProject(merged);
+   if(backendOnline){
+    authorSaveProjectProfile(pid,ext).then(()=>{if(['dashboard','library'].includes(view))render()}).catch(()=>{});
+   }
+  });
+  authorBindGenreChips(wrap,'#pGenre');
+  return wrap;
+ }
+ const wrap=authorForm('编辑项目档案',bodyHtml,async w=>{
+  const nextTitle=w.querySelector('#pTitle').value.trim();
+  if(!nextTitle)throw new Error('作品名不能为空');
+  if(Array.from(nextTitle).length>200)throw new Error('作品名不能超过200字');
+  await authorSaveProjectProfile(pid,{
+   title:nextTitle,
+   summary:w.querySelector('#pSummary').value,
+   genre:w.querySelector('#pGenre').value.trim(),
+   goal:Math.max(0,Number(w.querySelector('#pGoal').value)||50000),
+   book_status:w.querySelector('#pBookStatus').value==='complete'?'complete':'writing',
+   channel:w.querySelector('#pChannel').value||'',
+   pov:w.querySelector('#pPov').value||'',
+   target_chapters:Math.max(0,Number(w.querySelector('#pTargetChapters').value)||0),
+   protagonist:w.querySelector('#pProtagonist').value.trim(),
+   cover_theme:w.querySelector('#pCoverTheme').value||'ink'
+  });
+  if(view==='library')await authorLoadPage();
+  toast(`《${nextTitle}》项目档案已保存`);
+ },'保存档案');
+ authorBindGenreChips(wrap,'#pGenre');
+ return wrap;
+}
 async function authorDuplicateProject(id){
  const p=authorProjects.find(p=>p.id===id);
  const title=Array.from(p?.title||'作品').slice(0,195).join('')+' · 副本';
@@ -3980,13 +4365,81 @@ globalThis.MoyuStudioWritingLog=MoyuStudioWritingLog;
 views.dashboard=function(){
  const totalWords=words();
  const doneCount=state.chapters.filter(c=>c.status==='完成').length;
+ const pendingMem=state.memory.filter(m=>['待确认','candidate'].includes(m.status)).length;
  const bookPct=state.project.goal?Math.min(100,Math.round(totalWords/state.project.goal*100)):0;
+ const prof=authorProjectProfile(requestedProject);
  const logData=MoyuStudioWritingLog.readData();
  const m=MoyuStudioWritingLog.computeMetrics(logData.days,logData.dailyGoal,state.chapters);
  const resumeChapter=state.chapters.find(c=>c.id===activeChapter)||state.chapters.slice().reverse()[0];
  const recentHtml=state.chapters.slice().reverse().slice(0,5).map(c=>`<div class="chapter-row" data-chapter="${safeId(c.id)}"><div class="chapter-number">${state.chapters.indexOf(c)+1}</div><div><strong>${esc(c.title)}</strong><small>${new Date(c.updated).toLocaleDateString('zh-CN')} · ${Array.from(String(c.body||'').replace(/\s/g,'')).length} 字</small></div><div class="chapter-status">${esc(c.status)}</div></div>`).join('')||'<div class="empty">还没有章节，点右上角开始写第一章。</div>';
  const heatCells=m.cells.map(cell=>`<span class="studio-heat-cell${cell.isToday?' is-today':''}" data-level="${cell.level}" title="${esc(cell.date)} · ${cell.words.toLocaleString()} 字" aria-label="${esc(cell.date)} 写作 ${cell.words} 字"></span>`).join('');
- return `<div class="view-head"><div><h2>创作概览</h2><p>掌握全书字数进度、每日码字节奏与最近章节，一秒回到上次落笔处。</p></div><div class="view-head-actions"><button type="button" class="primary-btn studio-wizard-launch" data-studio-book-wizard>✨ 一键 AI 开书向导</button>${resumeChapter?`<button type="button" class="ghost-btn" data-dashboard-resume="${safeId(resumeChapter.id)}">✍️ 继续写作</button>`:''}${state.project.book_status==='complete'?'':'<button class="ghost-btn" data-action="newChapter">＋ 新建章节</button>'}</div></div>
+ const statusPill=state.project.book_status==='complete'?'<span class="studio-hub-pill is-complete">已完稿</span>':'<span class="studio-hub-pill">连载中</span>';
+ return `<nav class="studio-pm-breadcrumb" aria-label="界面层级">
+  <button type="button" data-hub-return>← 项目启动大厅</button>
+  <span class="studio-pm-breadcrumb-sep" aria-hidden="true">/</span>
+  <span>二级 · 写作项目管理</span>
+  <span class="studio-pm-breadcrumb-sep" aria-hidden="true">/</span>
+  <strong aria-current="page">《${esc(state.project.title)}》</strong>
+ </nav>
+ <div class="view-head"><div><h2>《${esc(state.project.title)}》 · 项目管理</h2><p>集中管理当前写作项目的档案规格、分卷大纲、章节进度、人物记忆与多智能体创作流程。</p></div><div class="view-head-actions">${resumeChapter?`<button type="button" class="primary-btn" data-dashboard-resume="${safeId(resumeChapter.id)}">✍️ 进入正文写作</button>`:''}<button type="button" class="ghost-btn" data-pm-edit-profile>⚙️ 编辑项目档案</button><button type="button" class="ghost-btn studio-wizard-launch" data-studio-book-wizard>✨ AI 开书补全</button>${state.project.book_status==='complete'?'':'<button class="ghost-btn" data-action="newChapter">＋ 新建章节</button>'}</div></div>
+ <section class="studio-pm-profile-card" aria-label="当前写作项目档案与创作规格">
+  <div class="studio-pm-profile-head">
+   <div>
+    <h3>当前项目档案与规格</h3>
+    <div class="studio-pm-tags">
+     ${statusPill}
+     ${prof.channel?`<span class="studio-pm-tag is-accent">${esc(prof.channel)}</span>`:''}
+     ${state.project.genre?`<span class="studio-pm-tag">${esc(state.project.genre)}</span>`:'<span class="studio-pm-tag">未设题材流派</span>'}
+     ${prof.pov?`<span class="studio-pm-tag">${esc(prof.pov)}</span>`:'<span class="studio-pm-tag">未限定人称视角</span>'}
+     ${(prof.tags||[]).slice(0,4).map(t=>`<span class="studio-pm-tag">#${esc(t)}</span>`).join('')}
+    </div>
+   </div>
+   <div class="studio-pm-profile-actions">
+    <button type="button" class="ghost-btn" data-pm-edit-profile>✏️ 修改书名 / 规格</button>
+    <button type="button" class="ghost-btn" data-dashboard-jump="backups">📦 本书备份</button>
+    <button type="button" class="ghost-btn" data-pm-quick-export>🚀 快速导出</button>
+   </div>
+  </div>
+  <div class="studio-pm-specs-grid">
+   <div class="studio-pm-spec"><small>核心主角</small><strong>${esc(prof.protagonist||'未填写')}</strong></div>
+   <div class="studio-pm-spec"><small>叙事人称</small><strong>${esc(prof.pov||'暂未限定')}</strong></div>
+   <div class="studio-pm-spec"><small>章节规划进度</small><strong>${state.chapters.length}${prof.target_chapters?` / ${prof.target_chapters} 章`:' 章'}（${doneCount} 完成）</strong></div>
+   <div class="studio-pm-spec"><small>目标字数完成度</small><strong>${totalWords.toLocaleString()} / ${Number(state.project.goal||0).toLocaleString()}（${bookPct}%）</strong></div>
+  </div>
+  <div class="studio-pm-summary"><strong>一句话故事核心</strong><p>${esc(state.project.summary||'尚未填写本书简介。点击右上角「修改书名 / 规格」补充故事核心、流派与主角信息，便于 AI 长期紧扣主线。')}</p></div>
+ </section>
+ <section class="studio-pm-modules-grid" aria-label="本书五大工程模块总控台">
+  <article class="studio-pm-module-card">
+   <div class="studio-pm-module-head"><span class="studio-pm-module-icon" aria-hidden="true">📐</span><span class="studio-pm-module-badge">蓝图大纲</span></div>
+   <h4>创作规划与分卷</h4>
+   <p>管理总纲、分卷脉络、章纲与场景细纲，一键生成实体章节。</p>
+   <div class="studio-pm-module-actions"><button type="button" class="ghost-btn" data-dashboard-jump="blueprint">打开规划</button></div>
+  </article>
+  <article class="studio-pm-module-card">
+   <div class="studio-pm-module-head"><span class="studio-pm-module-icon" aria-hidden="true">📖</span><span class="studio-pm-module-badge">${doneCount}/${state.chapters.length} 章</span></div>
+   <h4>章节工作台与连写</h4>
+   <p>沉浸式写稿、AI 续写与划词精修、红绿对比采纳、历史版本回溯。</p>
+   <div class="studio-pm-module-actions">${resumeChapter?`<button type="button" class="primary-btn" data-dashboard-resume="${safeId(resumeChapter.id)}">继续写作</button>`:'<button type="button" class="ghost-btn" data-dashboard-jump="editor">打开工作台</button>'}</div>
+  </article>
+  <article class="studio-pm-module-card">
+   <div class="studio-pm-module-head"><span class="studio-pm-module-icon" aria-hidden="true">🗂️</span><span class="studio-pm-module-badge">${state.records.length} 卡 · ${pendingMem} 待审</span></div>
+   <h4>人物设定与记忆中枢</h4>
+   <p>维护人物、势力、道具与长期正典记忆，防止长篇写偏写忘。</p>
+   <div class="studio-pm-module-actions"><button type="button" class="ghost-btn" data-dashboard-jump="world">设定库</button><button type="button" class="ghost-btn" data-dashboard-jump="memory">记忆中枢</button></div>
+  </article>
+  <article class="studio-pm-module-card">
+   <div class="studio-pm-module-head"><span class="studio-pm-module-icon" aria-hidden="true">🤖</span><span class="studio-pm-module-badge">4 专家协作</span></div>
+   <h4>智能体编辑部与提示词</h4>
+   <p>4 位专家协同策划写稿审稿，并可一键切换 8 套 GitHub 大师提示词。</p>
+   <div class="studio-pm-module-actions"><button type="button" class="ghost-btn" data-dashboard-jump="assistant">打开编辑部</button><button type="button" class="ghost-btn" data-dashboard-jump="prompts">提示词工坊</button></div>
+  </article>
+  <article class="studio-pm-module-card">
+   <div class="studio-pm-module-head"><span class="studio-pm-module-icon" aria-hidden="true">🛡️</span><span class="studio-pm-module-badge">审校与交付</span></div>
+   <h4>一致性体检与出版</h4>
+   <p>检测人物状态、时间线与伏笔回收，随时导出 TXT / Word / EPUB。</p>
+   <div class="studio-pm-module-actions"><button type="button" class="ghost-btn" data-dashboard-jump="consistency">全书体检</button><button type="button" class="ghost-btn" data-dashboard-jump="story">节奏诊断</button></div>
+  </article>
+ </section>
  ${authorOnboardingCard()}
  <div class="stats">
   <div class="stat-card"><div class="stat-label">全书总字数</div><div class="stat-value">${totalWords.toLocaleString()}</div><div class="stat-note">全书目标 ${Number(state.project.goal||0).toLocaleString()} 字</div></div>
@@ -4018,6 +4471,9 @@ views.dashboard=function(){
 };
 
 function authorBindDashboardView(){
+ document.querySelectorAll('[data-hub-return]').forEach(btn=>btn.onclick=()=>authorExitToProjectHub());
+ document.querySelectorAll('[data-pm-edit-profile]').forEach(btn=>btn.onclick=()=>authorOpenProjectProfileModal(requestedProject));
+ document.querySelectorAll('[data-pm-quick-export]').forEach(btn=>btn.onclick=()=>document.querySelector('#studioQuickExportBtn')?.click());
  document.querySelectorAll('[data-dashboard-resume]').forEach(btn=>btn.onclick=()=>{
   activeChapter=btn.dataset.dashboardResume;storage.set(cacheKey(':active'),activeChapter);view='editor';render();
  });
@@ -5308,6 +5764,15 @@ async function authorFinalizeWizardBook({blueprint,direction,spec=null,workflowI
  if(cleanSpec&&typeof MoyuStudioTypesetter!=='undefined'){
   MoyuStudioTypesetter.savePrefs({chapterGoal:cleanSpec.wordsPerChapter});
  }
+ if(cleanSpec){
+  await authorSaveProjectProfile(owner,{
+   channel:cleanSpec.channelLabel||'',
+   pov:cleanSpec.povLabel||'',
+   target_chapters:Number(cleanSpec.totalChapters||0),
+   protagonist:cleanSpec.protagonistName||'',
+   tags:Array.isArray(cleanSpec.tropes)?cleanSpec.tropes:[]
+  }).catch(()=>{});
+ }
  let latestVersion=blueprintVersion;
  let appliedBlueprint=blueprint;
  if(workflowId){
@@ -5358,6 +5823,7 @@ async function authorFinalizeWizardBook({blueprint,direction,spec=null,workflowI
   ?(state.chapters.find(c=>!beforeChapterIds.has(c.id))||state.chapters.find(c=>c.status!=='完成')||state.chapters[0])
   :(state.chapters.find(c=>c.status!=='完成')||state.chapters[0]);
  if(targetChapter){activeChapter=targetChapter.id;storage.set(cacheKey(':active'),activeChapter)}
+ authorMarkProjectEntered(owner);
  aiDraft=null;storyLoaded=false;view='editor';render();
  toast(`《${state.project.title}》立项完成！已建立 ${state.chapters.length} 章${createdRecords?`与 ${createdRecords} 张设定/规则卡`:''}，全书叙事人称与流派铁律已自动生效`);
 }
@@ -5606,6 +6072,13 @@ function authorOpenBookWizard({mode='new'}={}){
   if(backendOnline){
    try{
     await syncBackend();
+    await authorSaveProjectProfile(requestedProject,{
+     channel:activeSpec.channelLabel||'',
+     pov:activeSpec.povLabel||'',
+     target_chapters:Number(activeSpec.totalChapters||0),
+     protagonist:activeSpec.protagonistName||'',
+     tags:Array.isArray(activeSpec.tropes)?activeSpec.tropes:[]
+    }).catch(()=>{});
     const specCard=MoyuStudioBookWizard.buildSpecRecord(state.project.title,activeSpec,state.project.summary||'');
     const existed=state.records.find(r=>r.name===specCard.name||(r.aliases||[]).includes('开书立项'));
     if(!existed){
@@ -5617,7 +6090,9 @@ function authorOpenBookWizard({mode='new'}={}){
     }
    }catch{}
   }
-  closeWizard();render();
+  closeWizard();
+  if(authorIsHubMode()){authorMarkProjectEntered(requestedProject);view='dashboard'}
+  render();
   toast(`立项设定已保存：${activeSpec.povLabel} · ${activeSpec.genre}${activeSpec.tropes.length?`（${activeSpec.tropes.join('+')}）`:''}，后续 AI 写作将自动遵循`);
  }
 
@@ -8828,12 +9303,30 @@ render=function(){
  document.querySelectorAll('[data-author-chapter-report]').forEach(dialog=>dialog.remove());
  clearTimeout(authorAgentTimer);authorAgentSequence++;
  authorWorkbenchContextSequence++;
+ if(view==='library'&&location.protocol!=='file:'){
+  authorHubActive=true;
+  try{sessionStorage.removeItem(AUTHOR_HUB_SESSION_KEY)}catch{}
+ }
+ if(view!=='library'&&view!=='settings')authorHubReturnSettings=false;
+ const inHub=authorIsHubMode();
+ document.body.classList.toggle('is-project-hub',inHub);
  document.body.classList.toggle('is-writing-workbench',view==='editor');
  if(view!=='editor'){authorFocusModeActive=false;authorZenModeActive=false}
  document.body.classList.toggle('workbench-focus',view==='editor'&&(authorFocusModeActive||authorZenModeActive));
  document.body.classList.toggle('studio-zen-mode',view==='editor'&&authorZenModeActive);
  document.body.classList.toggle('workbench-library-collapsed',view==='editor'&&authorReadLibraryCollapsed());
  authorOriginalRender();authorBind();
+ if(view==='library'){
+  authorRenderProjects();
+  const hubSearch=document.querySelector('#hubProjectSearch');
+  if(hubSearch){
+   hubSearch.addEventListener('input',()=>{authorLibrarySearch=hubSearch.value;authorRenderProjects()});
+  }
+  document.querySelectorAll('[data-hub-restore-backup]').forEach(btn=>btn.onclick=()=>document.querySelector('#backupFileInput')?.click());
+ }
+ if(view==='settings'){
+  document.querySelectorAll('[data-hub-return]').forEach(btn=>btn.onclick=()=>authorExitToProjectHub());
+ }
  if(view==='dashboard')authorBindDashboardView();
  if(view==='plot')authorBindPlotKanban();
  if(view==='world')authorBindWorldView();
@@ -8846,15 +9339,29 @@ render=function(){
  if(['library','blueprint','settings','backups','references'].includes(view))authorLoadPage();
  globalThis.MoyuAgentChat?.sync();
 };
+document.querySelector('#editProjectBtn').onclick=()=>authorOpenProjectProfileModal(requestedProject);
+document.querySelector('#hubGlobalSettingsBtn')?.addEventListener('click',()=>{
+ authorHubReturnSettings=true;authorHubActive=false;view='settings';render();
+});
+document.querySelector('#hubRestoreBackupBtn')?.addEventListener('click',()=>{
+ document.querySelector('#backupFileInput')?.click();
+});
 document.querySelectorAll('.nav-item').forEach(button=>button.onclick=async()=>{
  if(authorBlueprintDirty&&!await authorSaveBlueprint())return;
+ if(button.dataset.view==='library'){authorExitToProjectHub();return}
  view=button.dataset.view;render();
 });
 document.querySelectorAll('.nav-item').forEach(button=>{button.title=button.textContent.trim();button.setAttribute('aria-label',button.textContent.trim())});
 authorInitCollapsibleNavGroups();
+if(location.protocol!=='file:'&&!authorReadEnteredProject()){
+ authorHubActive=true;
+ view='library';
+}else{
+ authorHubActive=false;
+}
 render();
 scheduleQueue(0);
-setTimeout(()=>{if(backendOnline&&typeof loadAIStatus==='function')loadAIStatus().catch(()=>{})},350);
+setTimeout(()=>{if(backendOnline&&typeof loadAIStatus==='function')loadAIStatus().then(()=>{if(view==='library')authorRenderProjects()}).catch(()=>{});if(backendOnline&&view==='dashboard')authorRefreshHubProfile(requestedProject)},350);
 if(typeof MutationObserver==='function'&&document.body){
  const authorContextModalObserver=new MutationObserver(records=>{
   for(const record of records){

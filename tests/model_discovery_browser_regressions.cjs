@@ -138,7 +138,13 @@ async function main(){
   }
  });
  await page.route('**/*',route=>route.request().url().startsWith(base)?route.continue():route.abort());
- await page.goto(base);await page.waitForFunction(()=>backendOnline===true);await settings(false);
+ await page.goto(base);await page.waitForFunction(()=>backendOnline===true);
+ if(await page.evaluate(()=>document.body.classList.contains('is-project-hub'))){
+  const openBtn=page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+  await openBtn.waitFor({timeout:15000});await openBtn.click();
+  await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
+ }
+ await settings(false);
 
  await test('地址与密钥在模型选择之前，空连接不自动发送请求',async()=>{
   assert.equal(await page.locator('#connectionDialog').evaluate(dialog=>dialog.open),false);
@@ -441,9 +447,12 @@ async function main(){
   const created=await api('/api/projects','POST',{title:'模型发现隔离合成作品',goal:50000});
   await held('/api/ai/connections/models',()=>page.locator('#connectionFetchModels').click(),async()=>{
    await closeConnection();
-   await page.locator('[data-view="library"]').click();
+   if(!await page.evaluate(()=>document.body.classList.contains('is-project-hub')||view==='library')){
+    await page.locator('[data-view="library"]').click();
+   }
    await page.locator(`[data-project-open="${created.project.id}"]`).click();
-   await page.waitForFunction(id=>requestedProject===id&&backendOnline===true,created.project.id);await settings();
+   await page.waitForFunction(id=>requestedProject===id&&backendOnline===true&&
+    !document.body.classList.contains('is-project-hub'),created.project.id);await settings();
   });
   assert.equal(await page.locator('#connectionModel').inputValue(),'');assert.equal(await page.locator('#connectionKey').inputValue(),'');
   assert.equal(await page.locator('#connectionModelList [role="option"]').count(),0);

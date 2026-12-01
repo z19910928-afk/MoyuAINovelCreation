@@ -104,6 +104,12 @@ async function open(viewport) {
     route.request().url().startsWith(base) ? route.continue() : route.abort());
   await page.goto(base);
   await page.waitForFunction(() => backendOnline, null, {timeout: 15000});
+  if (await page.evaluate(() => document.body.classList.contains('is-project-hub'))) {
+    const openBtn = page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+    await openBtn.waitFor({timeout: 15000});
+    await openBtn.click();
+    await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
+  }
   await page.locator('[data-view="editor"]').click();
   await page.locator(`[data-chapter="${chapterId}"]`).click();
   await waitSaved(page);

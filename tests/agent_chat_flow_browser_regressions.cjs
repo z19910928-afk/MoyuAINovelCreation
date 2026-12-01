@@ -144,9 +144,12 @@ async function saved(page) {
   await page.waitForFunction(() => backendOnline && !isDirty() && !syncInFlight && !saveError && !mergePending);
 }
 async function switchProject(page, projectId) {
-  await page.locator('[data-view="library"]').click();
+  if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+    await page.locator('[data-view="library"]').click();
+  }
   await page.locator('[data-project-open="' + projectId + '"]').click();
-  await page.waitForFunction(id => backendOnline && requestedProject === id && state.project.id === id, projectId);
+  await page.waitForFunction(id => backendOnline && requestedProject === id && state.project.id === id &&
+    !document.body.classList.contains('is-project-hub'), projectId);
   await saved(page);
 }
 async function send(page, text) {
@@ -203,6 +206,7 @@ async function main() {
   page.on('pageerror', error => report.page_errors.push(error.message));
   await page.goto(base); await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
   await page.evaluate(() => authorSwitchProject('default-project'));
+  await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
   await page.locator('[data-view="editor"]').click();
 
   await test('持续对话通过真实聊天服务保存，普通讨论不创建写作任务', async () => {

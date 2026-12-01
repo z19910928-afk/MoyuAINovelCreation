@@ -322,7 +322,10 @@ async function openPage(viewport = {width: 1440, height: 1000}, project = 'defau
   });
   await page.goto(base);
   await page.waitForFunction(() => backendOnline, null, {timeout: 15000});
-  if (project !== await page.evaluate(() => requestedProject)) await switchProject(page, project);
+  if (project !== await page.evaluate(() => requestedProject) ||
+      await page.evaluate(() => document.body.classList.contains('is-project-hub'))) {
+    await switchProject(page, project);
+  }
   await waitSaved(page);
   await backupsPage(page);
   return {context, page, errors};
@@ -337,9 +340,13 @@ async function backupsPage(page) {
 }
 
 async function switchProject(page, project) {
-  await page.locator('[data-view="library"]').click();
+  if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+    await page.locator('[data-view="library"]').click();
+  }
+  await page.locator(`[data-project-open="${project}"]`).waitFor({timeout: 15000});
   await page.locator(`[data-project-open="${project}"]`).click();
-  await page.waitForFunction(id => backendOnline && state.project.id === id && requestedProject === id,
+  await page.waitForFunction(id => backendOnline && state.project.id === id && requestedProject === id &&
+    !document.body.classList.contains('is-project-hub'),
     project, {timeout: 15000});
   await waitSaved(page);
 }

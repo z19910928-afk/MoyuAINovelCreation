@@ -185,9 +185,13 @@ async function openProject(project, viewport) {
     route.request().url().startsWith(base) ? route.continue() : route.abort());
   await page.goto(base);
   await page.waitForFunction(() => backendOnline, null, {timeout: 15000});
-  await page.locator('[data-view="library"]').click();
+  if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+    await page.locator('[data-view="library"]').click();
+  }
+  await page.locator(`[data-project-open="${project.id}"]`).waitFor({timeout: 15000});
   await page.locator(`[data-project-open="${project.id}"]`).click();
-  await page.waitForFunction(id => requestedProject === id && backendOnline, project.id);
+  await page.waitForFunction(id => requestedProject === id && backendOnline &&
+    !document.body.classList.contains('is-project-hub'), project.id, {timeout: 15000});
   await page.locator('[data-view="editor"]').click();
   await page.locator(`[data-chapter="${project.chapterId}"]`).click();
   await waitSaved(page);

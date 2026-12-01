@@ -102,7 +102,13 @@ async function main(){
  page=await browser.newPage({viewport:{width:1440,height:1000}});
  page.on('pageerror',error=>report.page_errors.push(error.message));
  await page.route('**/*',route=>route.request().url().startsWith(base)?route.continue():route.abort());
- await page.goto(base);await page.waitForFunction(()=>backendOnline);await page.locator('[data-view="settings"]').click();
+ await page.goto(base);await page.waitForFunction(()=>backendOnline);
+ if(await page.evaluate(()=>document.body.classList.contains('is-project-hub'))){
+  const openBtn=page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+  await openBtn.waitFor({timeout:15000});await openBtn.click();
+  await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
+ }
+ await page.locator('[data-view="settings"]').click();
  await page.locator('#agentConnectionSettings').waitFor();await page.locator('#modelSettings').waitFor();
  let primary,secondary;
  await test('默认总管沿用已验证默认模型，主模型在按需弹窗中测试并保存',async()=>{

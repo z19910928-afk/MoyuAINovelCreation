@@ -49,8 +49,12 @@ async function enterEditor(page){
  await page.locator('[data-view="editor"]').click();await openCandidate(page);
 }
 async function openProject(page,id){
- await page.locator('[data-view="library"]').click();await page.locator(`[data-project-open="${id}"]`).click();
- await page.waitForFunction(project=>backendOnline&&requestedProject===project&&state.project.id===project,id);
+ if(!await page.evaluate(()=>document.body.classList.contains('is-project-hub')||view==='library')){
+  await page.locator('[data-view="library"]').click();
+ }
+ await page.locator(`[data-project-open="${id}"]`).click();
+ await page.waitForFunction(project=>backendOnline&&requestedProject===project&&state.project.id===project&&
+  !document.body.classList.contains('is-project-hub'),id);
  await enterEditor(page);
 }
 async function reloadEditor(page){
@@ -97,7 +101,13 @@ async function main(){
  const page=await context.newPage(),pageErrors=[];
  page.on('pageerror',error=>pageErrors.push(error.message));
  await page.route('**/*',route=>route.request().url().startsWith(base)?route.continue():route.abort());
- await page.goto(base);await page.waitForFunction(()=>backendOnline);await enterEditor(page);
+ await page.goto(base);await page.waitForFunction(()=>backendOnline);
+ if(await page.evaluate(()=>document.body.classList.contains('is-project-hub'))){
+  const openBtn=page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+  await openBtn.waitFor({timeout:15000});await openBtn.click();
+  await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
+ }
+ await enterEditor(page);
  const firstDraft={task:'polish',instruction:'只改对白节奏，保留铜钥匙去向。😀 不增加剧情。'};
  const secondDraft={task:'scene',instruction:'第二章先记录门口相遇的场景出口。'};
  const otherDraft={task:'brainstorm',instruction:'乙书只讨论钟楼，不引用甲书铜钥匙。'};

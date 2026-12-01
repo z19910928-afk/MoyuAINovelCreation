@@ -547,6 +547,249 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         # 收尾恢复出厂，避免影响后续测试进程缓存
         self.api("POST", "/api/studio/prompt-workshop/restore-all", {})
 
+    def test_project_hub_and_profile_lifecycle(self):
+        # 1. 初始项目大厅结构与默认项目扩展字段
+        status, initial_hub = self.api("GET", "/api/studio/projects/hub")
+        self.assertEqual(status, 200)
+        self.assertIn("projects", initial_hub)
+        self.assertIn("summary", initial_hub)
+        default_row = next((p for p in initial_hub["projects"] if p["id"] == "default-project"), None)
+        self.assertIsNotNone(default_row)
+        for field in (
+            "channel", "pov", "target_chapters", "protagonist", "tags",
+            "cover_theme", "completed_chapters", "record_count", "pending_memory_count",
+        ):
+            self.assertIn(field, default_row)
+        self.assertEqual(default_row["cover_theme"], "ink")
+
+        # 2. 创建在写、完稿与归档三部作品并写入章节/设定/待审与已确认记忆
+        status, c_active = self.api("POST", "/api/projects", {"title": "雾港档案", "genre": "悬疑推理"})
+        self.assertEqual(status, 201)
+        p_active = c_active["project"]["id"]
+        h_active = {"X-Moyu-Project": p_active}
+
+        status, st_active = self.api("GET", "/api/state", headers=h_active)
+        self.assertEqual(status, 200)
+        base_record_count = len(st_active["records"])
+        ch1_id = st_active["chapters"][0]["id"]
+        status, _ = self.api("PATCH", f"/api/chapters/{ch1_id}", {
+            "title": "第一章 雾港钟楼",
+            "body": "沈清晏推开钟楼铁门，看见怀表停在三点。",
+            "status": "完成",
+            "expected_head": st_active["head_revision"],
+        }, headers=h_active)
+        self.assertEqual(status, 200)
+
+        status, st_active2 = self.api("GET", "/api/state", headers=h_active)
+        status, ch2 = self.api("POST", "/api/chapters", {
+            "title": "第二章 潮汐草稿",
+            "body": "潮水漫过旧码头石阶。",
+            "status": "草稿",
+            "expected_head": st_active2["head_revision"],
+        }, headers=h_active)
+        self.assertEqual(status, 201)
+
+        status, st_active3 = self.api("GET", "/api/state", headers=h_active)
+        status, ch_del = self.api("POST", "/api/chapters", {
+            "title": "第三章 待删完成章",
+            "body": "这一章稍后移入回收站，不应计入完成章数。",
+            "status": "完成",
+            "expected_head": st_active3["head_revision"],
+        }, headers=h_active)
+        self.assertEqual(status, 201)
+        status, st_active4 = self.api("GET", "/api/state", headers=h_active)
+        status, _ = self.api("DELETE", f"/api/chapters/{ch_del['id']}", {
+            "reason": "回收站不计入完成章统计",
+            "expected_head": st_active4["head_revision"],
+        }, headers=h_active)
+        self.assertEqual(status, 200)
+
+        # 2 条活跃设定 + 1 条已归档设定
+        status, r1 = self.api("POST", "/api/records", {
+            "type": "人物", "name": "沈清晏", "description": "雾港调查员。",
+        }, headers=h_active)
+        self.assertEqual(status, 201)
+        status, r2 = self.api("POST", "/api/records", {
+            "type": "地点", "name": "雾港钟楼", "description": "旧城地标。",
+        }, headers=h_active)
+        self.assertEqual(status, 201)
+        status, r_arch = self.api("POST", "/api/records", {
+            "type": "物品", "name": "废弃道具", "description": "准备归档。",
+        }, headers=h_active)
+        self.assertEqual(status, 201)
+        status, _ = self.api("DELETE", f"/api/records/{r_arch['id']}", {"reason": "归档测试"}, headers=h_active)
+        self.assertEqual(status, 200)
+
+        # 2 条待确认记忆 + 1 条已确认记忆（仅待确认计入 pending_memory_count）
+        for idx in (1, 2):
+            status, _ = self.api("POST", "/api/memory", {
+                "type": "事件", "name": f"待确认线索{idx}", "note": f"待核实线索 {idx}", "status": "待确认",
+            }, headers=h_active)
+            self.assertEqual(status, 201)
+        status, _ = self.api("POST", "/api/memory", {
+            "type": "人物",
+            "name": "沈清晏",
+            "note": "沈清晏进入雾港钟楼",
+            "status": "已确认",
+            "source_chapter_id": ch1_id,
+            "source_quote": "沈清晏推开钟楼铁门，看见怀表停在三点。",
+        }, headers=h_active)
+        self.assertEqual(status, 201)
+
+        # 创建完稿作品与已归档作品
+        status, c_done = self.api("POST", "/api/projects", {"title": "完稿长篇样本", "genre": "历史权谋"})
+        self.assertEqual(status, 201)
+        p_done = c_done["project"]["id"]
+        status, done_prof = self.api("POST", f"/api/studio/projects/{p_done}/profile", {
+            "book_status": "complete",
+            "channel": "严肃/出版长篇",
+            "cover_theme": "amber",
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(done_prof["project"]["book_status"], "complete")
+
+        status, c_arch = self.api("POST", "/api/projects", {"title": "归档旧作样本", "genre": "科幻末世"})
+        self.assertEqual(status, 201)
+        p_arch = c_arch["project"]["id"]
+        h_arch = {"X-Moyu-Project": p_arch}
+        status, st_arch = self.api("GET", "/api/state", headers=h_arch)
+        self.assertEqual(status, 200)
+        status, _ = self.api("PATCH", f"/api/chapters/{st_arch['chapters'][0]['id']}", {
+            "title": "归档章",
+            "body": "这段归档作品的正文字数不应计入活跃汇总。",
+            "expected_head": st_arch["head_revision"],
+        }, headers=h_arch)
+        self.assertEqual(status, 200)
+        status, _ = self.api("PATCH", f"/api/projects/{p_arch}", {"archived": True})
+        self.assertEqual(status, 200)
+
+        # 3. 核验 /api/studio/projects/hub 聚合统计与计数准确性
+        status, hub = self.api("GET", "/api/studio/projects/hub")
+        self.assertEqual(status, 200)
+        by_id = {item["id"]: item for item in hub["projects"]}
+        self.assertEqual(by_id[p_active]["completed_chapters"], 1)
+        self.assertEqual(by_id[p_active]["record_count"], base_record_count + 2)
+        self.assertEqual(by_id[p_active]["pending_memory_count"], 2)
+
+        unarchived = [item for item in hub["projects"] if not item.get("archived")]
+        self.assertEqual(hub["summary"]["total_projects"], 4)
+        self.assertEqual(hub["summary"]["active_projects"], 2)
+        self.assertEqual(hub["summary"]["completed_projects"], 1)
+        self.assertEqual(hub["summary"]["archived_projects"], 1)
+        self.assertEqual(
+            hub["summary"]["total_characters"],
+            sum(int(item.get("characters") or 0) for item in unarchived),
+        )
+        self.assertEqual(
+            hub["summary"]["total_chapters"],
+            sum(int(item.get("chapter_count") or 0) for item in unarchived),
+        )
+        self.assertGreater(int(by_id[p_arch]["characters"]), 0)
+
+        # 4. POST /api/studio/projects/<pid>/profile 全量更新与持久化验证
+        full_payload = {
+            "title": "雾港档案·典藏修订",
+            "summary": "调查员在雾港钟楼追查失踪钟表匠。",
+            "genre": "规则怪谈",
+            "goal": 320000,
+            "book_status": "writing",
+            "channel": "悬疑脑洞",
+            "pov": "第三人称限知",
+            "target_chapters": 120,
+            "protagonist": "沈清晏",
+            "tags": ["规则怪谈", "雾港", "群像"],
+            "cover_theme": "jade",
+        }
+        status, updated_full = self.api("POST", f"/api/studio/projects/{p_active}/profile", full_payload)
+        self.assertEqual(status, 200)
+        self.assertTrue(updated_full["ok"])
+        proj_full = updated_full["project"]
+        for key, expected in full_payload.items():
+            self.assertEqual(proj_full[key], expected, f"字段 {key} 未按全量更新生效")
+
+        # 5. 局部更新不清空未传字段（仅改扩展字段，再仅改核心字段）
+        status, partial_ext = self.api("POST", f"/api/studio/projects/{p_active}/profile", {
+            "pov": "第一人称主视角",
+            "tags": "规则怪谈、多线叙事、规则怪谈",
+        })
+        self.assertEqual(status, 200)
+        p_after_ext = partial_ext["project"]
+        self.assertEqual(p_after_ext["pov"], "第一人称主视角")
+        self.assertEqual(p_after_ext["tags"], ["规则怪谈", "多线叙事"])
+        self.assertEqual(p_after_ext["title"], full_payload["title"])
+        self.assertEqual(p_after_ext["summary"], full_payload["summary"])
+        self.assertEqual(p_after_ext["genre"], full_payload["genre"])
+        self.assertEqual(p_after_ext["goal"], full_payload["goal"])
+        self.assertEqual(p_after_ext["book_status"], full_payload["book_status"])
+        self.assertEqual(p_after_ext["channel"], full_payload["channel"])
+        self.assertEqual(p_after_ext["target_chapters"], full_payload["target_chapters"])
+        self.assertEqual(p_after_ext["protagonist"], full_payload["protagonist"])
+        self.assertEqual(p_after_ext["cover_theme"], full_payload["cover_theme"])
+
+        status, partial_core = self.api("POST", f"/api/studio/projects/{p_active}/profile", {
+            "goal": 450000,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(partial_core["project"]["goal"], 450000)
+        self.assertEqual(partial_core["project"]["title"], full_payload["title"])
+        self.assertEqual(partial_core["project"]["pov"], "第一人称主视角")
+        self.assertEqual(partial_core["project"]["cover_theme"], "jade")
+
+        # 回读 /api/studio/projects/hub 确认已持久化
+        status, hub_persisted = self.api("GET", "/api/studio/projects/hub")
+        self.assertEqual(status, 200)
+        persisted_active = next(item for item in hub_persisted["projects"] if item["id"] == p_active)
+        self.assertEqual(persisted_active["goal"], 450000)
+        self.assertEqual(persisted_active["pov"], "第一人称主视角")
+        self.assertEqual(persisted_active["tags"], ["规则怪谈", "多线叙事"])
+        self.assertEqual(persisted_active["protagonist"], "沈清晏")
+
+        # 6. 更新已归档项目档案时不会覆盖 archived=1
+        status, arch_updated = self.api("POST", f"/api/studio/projects/{p_arch}/profile", {
+            "title": "归档旧作样本·补充备注",
+            "channel": "悬疑脑洞",
+            "cover_theme": "slate",
+        })
+        self.assertEqual(status, 200)
+        self.assertTrue(arch_updated["project"]["archived"])
+        self.assertEqual(arch_updated["project"]["title"], "归档旧作样本·补充备注")
+        with server.connect() as conn:
+            ws_row = conn.execute(
+                "SELECT archived FROM app_workspace WHERE project_id = ?", (p_arch,)
+            ).fetchone()
+            self.assertIsNotNone(ws_row)
+            self.assertEqual(ws_row["archived"], 1)
+
+        # 7. 参数边界校验 -> 400
+        for bad_payload in (
+            {"title": "   "},
+            {"title": "字" * 201},
+            {"book_status": "paused"},
+            {"cover_theme": "neon_invalid"},
+            {"target_chapters": -1},
+        ):
+            status, err = self.api("POST", f"/api/studio/projects/{p_active}/profile", bad_payload)
+            self.assertEqual(status, 400, f"非法载荷应返回 400: {bad_payload!r}, 实际={err!r}")
+
+        # 8. 不存在项目与已清理项目 -> 404
+        status, _ = self.api("POST", "/api/studio/projects/nonexistent-project-id/profile", {"title": "不存在"})
+        self.assertEqual(status, 404)
+
+        status, purged = self.api("DELETE", f"/api/studio/projects/{p_arch}", {"confirm_delete": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(purged["deleted"], p_arch)
+        status, _ = self.api("POST", f"/api/studio/projects/{p_arch}/profile", {"title": "已清理不可改"})
+        self.assertEqual(status, 404)
+
+        status, hub_after_purge = self.api("GET", "/api/studio/projects/hub")
+        self.assertEqual(status, 200)
+        self.assertFalse(any(item["id"] == p_arch for item in hub_after_purge["projects"]))
+
+        # 9. /api/doctor 健康检查
+        status, doctor = self.api("GET", "/api/doctor")
+        self.assertEqual(status, 200)
+        self.assertTrue(doctor.get("ok"), f"doctor 不健康: {doctor!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

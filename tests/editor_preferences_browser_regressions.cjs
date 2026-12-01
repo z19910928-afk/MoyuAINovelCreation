@@ -57,9 +57,12 @@ async function selectChapter(page, id) {
   await page.waitForFunction(value => activeChapter === value && !!document.querySelector('#chapterBody'), id);
 }
 async function openProject(page, id) {
-  await page.locator('[data-view="library"]').click();
+  if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+    await page.locator('[data-view="library"]').click();
+  }
   await page.locator(`[data-project-open="${id}"]`).click();
-  await page.waitForFunction(value => requestedProject === value && backendOnline, id);
+  await page.waitForFunction(value => requestedProject === value && backendOnline &&
+    !document.body.classList.contains('is-project-hub'), id);
   await page.locator('[data-view="editor"]').click(); await saved(page);
 }
 async function position(page) {
@@ -136,6 +139,7 @@ async function main() {
   });
   await page.goto(base); await page.waitForFunction(() => backendOnline);
   await page.evaluate(() => authorSwitchProject('default-project'));
+  await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
   await page.locator('[data-view="editor"]').click(); await selectChapter(page, first.id); await saved(page);
   await page.waitForFunction(() => [...document.styleSheets].some(sheet =>
     sheet.href && new URL(sheet.href).pathname === '/editor-preferences.css'));
@@ -306,6 +310,12 @@ async function main() {
     const blocked = await blockedContext.newPage();
     blocked.on('pageerror', error => report.page_errors.push(error.message));
     await blocked.goto(base); await blocked.waitForFunction(() => backendOnline && !!confirmedState);
+    if (await blocked.evaluate(() => document.body.classList.contains('is-project-hub'))) {
+      const openBtn = blocked.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+      await openBtn.waitFor({timeout: 15000});
+      await openBtn.click();
+      await blocked.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
+    }
     await blocked.locator('[data-view="editor"]').click();
     assert.equal(await blocked.locator('#chapterBody').evaluate(input => getComputedStyle(input).fontSize), '16px');
     await blocked.locator('.editor-reading-settings>summary').click();

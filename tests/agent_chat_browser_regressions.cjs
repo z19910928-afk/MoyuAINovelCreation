@@ -365,6 +365,7 @@ async function main() {
   await page.route('**/api/writing-agent**', writingRoute);
   await page.goto(base); await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
   await page.evaluate(() => authorSwitchProject('default-project'));
+  await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
 
   await test('灵感起问只填写草稿，保留作者输入且不会自动发送', async () => {
     const before = requests.filter(row => row.method === 'POST').length;
@@ -1387,7 +1388,9 @@ async function main() {
   await test('任务与查看结果的迟到读取跨聊天作品分支均不串线或导航', async () => {
     const observations = [];
     report.inline_task_scope_races = observations;
-    await page.locator('[data-view="library"]').click();
+    if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+      await page.locator('[data-view="library"]').click();
+    }
     await page.locator('[data-project-open="' + otherId + '"]').waitFor();
     const syntheticBranch = 'inline-task-synthetic';
     const syntheticState = async route => {

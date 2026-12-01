@@ -134,9 +134,12 @@ async function selectedQuote() {
 
 async function openProject(id) {
   await closeModals();
-  await page.locator('[data-view="library"]').click();
+  if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+    await page.locator('[data-view="library"]').click();
+  }
   await page.locator(`[data-project-open="${id}"]`).click();
-  await page.waitForFunction(project => requestedProject === project && backendOnline && state.project.id === project, id);
+  await page.waitForFunction(project => requestedProject === project && backendOnline && state.project.id === project &&
+    !document.body.classList.contains('is-project-hub'), id);
   await editor();
 }
 
@@ -262,7 +265,14 @@ async function main() {
     const hostname = new URL(route.request().url()).hostname;
     return ['127.0.0.1', 'localhost'].includes(hostname) ? route.continue() : route.abort('blockedbyclient');
   });
-  await page.goto(base);await page.waitForFunction(() => backendOnline);await editor();
+  await page.goto(base);await page.waitForFunction(() => backendOnline);
+  if (await page.evaluate(() => document.body.classList.contains('is-project-hub'))) {
+    const openBtn = page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
+    await openBtn.waitFor({timeout: 15000});
+    await openBtn.click();
+    await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
+  }
+  await editor();
   await page.locator(`[data-chapter="${firstChapter}"]`).click();
   await openCandidate();
   await page.locator('#aiInstruction').fill('生成240至300字，保留当前事件。');

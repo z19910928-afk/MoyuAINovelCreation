@@ -14,6 +14,8 @@ from xml.sax.saxutils import escape as xml_escape
 
 _XML_INVALID_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 _SAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+_TAG_SPLIT_RE = re.compile(r"[,，、]+")
+VALID_COVER_THEMES: tuple[str, ...] = ("ink", "amber", "jade", "crimson", "violet", "slate")
 
 
 def _xml_clean(value: Any) -> str:
@@ -190,6 +192,266 @@ def _build_snippets(text: str, needle: str, limit: int = 3) -> list[str]:
     return snippets
 
 
+def _ensure_project_profile_schema(conn: sqlite3.Connection) -> None:
+    """幂等创建项目扩展档案表（使用单条 execute，避免隐式提交外层事务）。"""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS app_studio_project_profile(
+          project_id TEXT PRIMARY KEY REFERENCES project(id),
+          channel TEXT NOT NULL DEFAULT '',
+          pov TEXT NOT NULL DEFAULT '',
+          target_chapters INTEGER NOT NULL DEFAULT 0,
+          protagonist TEXT NOT NULL DEFAULT '',
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          cover_theme TEXT NOT NULL DEFAULT 'ink',
+          updated_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+
+
+def _decode_tags_json(raw_json: Any) -> list[str]:
+    try:
+        parsed = json.loads(raw_json or "[]")
+    except (TypeError, json.JSONDecodeError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [item.strip() for item in parsed if isinstance(item, str) and item.strip()]
+
+
+def _normalize_profile_tags(raw: Any) -> list[str]:
+    if isinstance(raw, str):
+        parts = _TAG_SPLIT_RE.split(raw)
+    elif isinstance(raw, list):
+        parts = []
+        for item in raw:
+            if not isinstance(item, str):
+                raise ValueError("标签列表项必须为文字")
+            parts.append(item)
+    else:
+        raise ValueError("标签格式无效，请传入列表或逗号/顿号分隔文字")
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in parts:
+        tag = item.strip()
+        if not tag:
+            continue
+        if len(tag) > 24:
+            raise ValueError("单个标签不能超过24字")
+        if tag in seen:
+            continue
+        seen.add(tag)
+        result.append(tag)
+    if len(result) > 12:
+        raise ValueError("标签最多支持 12 项")
+    return result
+
+
+def _validate_project_profile_payload(data: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    if not isinstance(data, dict):
+        raise ValueError("请求参数必须为 JSON 对象")
+    core_updates: dict[str, Any] = {}
+    profile_updates: dict[str, Any] = {}
+
+    if "title" in data and data["title"] is not None:
+        raw_title = data["title"]
+        if not isinstance(raw_title, str):
+            raise ValueError("作品名必须为文字")
+        title = raw_title.strip()
+        if not title:
+            raise ValueError("作品名不能为空")
+        if len(title) > 200:
+            raise ValueError("作品名不能超过200字")
+        core_updates["title"] = title
+
+    if "summary" in data and data["summary"] is not None:
+        raw_summary = data["summary"]
+        if not isinstance(raw_summary, str):
+            raise ValueError("作品简介必须为文字")
+        if len(raw_summary) > 50_000:
+            raise ValueError("作品简介不能超过50000字")
+        core_updates["summary"] = raw_summary
+
+    if "genre" in data and data["genre"] is not None:
+        raw_genre = data["genre"]
+        if not isinstance(raw_genre, str):
+            raise ValueError("题材分类必须为文字")
+        genre = raw_genre.strip()
+        if len(genre) > 100:
+            raise ValueError("题材分类不能超过100字")
+        core_updates["genre"] = genre
+
+    if "goal" in data and data["goal"] is not None:
+        raw_goal = data["goal"]
+        if isinstance(raw_goal, bool) or not isinstance(raw_goal, int) or not 0 <= raw_goal <= 1_000_000_000:
+            raise ValueError("目标字数必须为 0 至 1,000,000,000 的非负整数")
+        core_updates["goal"] = raw_goal
+
+    if "book_status" in data and data["book_status"] is not None:
+        raw_status = data["book_status"]
+        if not isinstance(raw_status, str) or raw_status not in {"writing", "complete"}:
+            raise ValueError("无效的连载状态")
+        core_updates["book_status"] = raw_status
+
+    if "channel" in data and data["channel"] is not None:
+        raw_channel = data["channel"]
+        if not isinstance(raw_channel, str):
+            raise ValueError("发布频道必须为文字")
+        channel = raw_channel.strip()
+        if len(channel) > 40:
+            raise ValueError("发布频道不能超过40字")
+        profile_updates["channel"] = channel
+
+    if "pov" in data and data["pov"] is not None:
+        raw_pov = data["pov"]
+        if not isinstance(raw_pov, str):
+            raise ValueError("叙事视角必须为文字")
+        pov = raw_pov.strip()
+        if len(pov) > 60:
+            raise ValueError("叙事视角不能超过60字")
+        profile_updates["pov"] = pov
+
+    if "target_chapters" in data and data["target_chapters"] is not None:
+        raw_target_chapters = data["target_chapters"]
+        if isinstance(raw_target_chapters, bool) or not isinstance(raw_target_chapters, int) or not 0 <= raw_target_chapters <= 100_000:
+            raise ValueError("目标章数必须为 0 至 100,000 的整数")
+        profile_updates["target_chapters"] = raw_target_chapters
+
+    if "protagonist" in data and data["protagonist"] is not None:
+        raw_protagonist = data["protagonist"]
+        if not isinstance(raw_protagonist, str):
+            raise ValueError("主角名必须为文字")
+        protagonist = raw_protagonist.strip()
+        if len(protagonist) > 80:
+            raise ValueError("主角名不能超过80字")
+        profile_updates["protagonist"] = protagonist
+
+    if "tags" in data and data["tags"] is not None:
+        profile_updates["tags"] = _normalize_profile_tags(data["tags"])
+
+    if "cover_theme" in data and data["cover_theme"] is not None:
+        raw_theme = data["cover_theme"]
+        if not isinstance(raw_theme, str):
+            raise ValueError("封面色系必须为文字")
+        theme = raw_theme.strip()
+        if not theme:
+            theme = "ink"
+        elif theme not in VALID_COVER_THEMES:
+            raise ValueError(f"无效的封面色系，可选：{', '.join(VALID_COVER_THEMES)}")
+        profile_updates["cover_theme"] = theme
+
+    return core_updates, profile_updates
+
+
+def _enriched_project_rows(conn: sqlite3.Connection, service: Any = None) -> list[dict[str, Any]]:
+    """合并基础项目行、扩展档案字段与完成章数/设定卡数/待确认记忆数统计。"""
+    _ensure_project_profile_schema(conn)
+    if service is not None and hasattr(service, "workspace"):
+        base_rows = service.workspace.project_rows(conn)
+    else:
+        from . import moyu_workspace
+        base_rows = moyu_workspace.project_rows(conn)
+
+    profile_map: dict[str, sqlite3.Row] = {
+        row["project_id"]: row
+        for row in conn.execute(
+            "SELECT project_id, channel, pov, target_chapters, protagonist, "
+            "tags_json, cover_theme, updated_at "
+            "FROM app_studio_project_profile"
+        ).fetchall()
+    }
+    completed_map: dict[str, int] = {
+        row["project_id"]: int(row["cnt"])
+        for row in conn.execute(
+            "SELECT n.project_id, COUNT(*) AS cnt "
+            "FROM document_node n "
+            "JOIN app_chapter_meta m ON m.chapter_id = n.id "
+            "WHERE n.kind = 'chapter' AND m.status = '完成' "
+            "AND NOT EXISTS (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id = n.id) "
+            "GROUP BY n.project_id"
+        ).fetchall()
+    }
+    record_map: dict[str, int] = {
+        row["project_id"]: int(row["cnt"])
+        for row in conn.execute(
+            "SELECT project_id, COUNT(*) AS cnt "
+            "FROM entity "
+            "WHERE status <> 'archived' "
+            "GROUP BY project_id"
+        ).fetchall()
+    }
+    pending_memory_map: dict[str, int] = {
+        row["project_id"]: int(row["cnt"])
+        for row in conn.execute(
+            "SELECT project_id, COUNT(*) AS cnt "
+            "FROM candidate_memory "
+            "WHERE status = 'candidate' "
+            "GROUP BY project_id"
+        ).fetchall()
+    }
+
+    enriched: list[dict[str, Any]] = []
+    for item in base_rows:
+        pid = item["id"]
+        profile = profile_map.get(pid)
+        raw_theme = str(profile["cover_theme"] or "ink") if profile else "ink"
+        cover_theme = raw_theme if raw_theme in VALID_COVER_THEMES else "ink"
+        try:
+            target_chapters = (
+                int(profile["target_chapters"])
+                if profile and profile["target_chapters"] is not None
+                else 0
+            )
+        except (TypeError, ValueError):
+            target_chapters = 0
+        enriched.append({
+            **item,
+            "channel": str(profile["channel"] or "") if profile else "",
+            "pov": str(profile["pov"] or "") if profile else "",
+            "target_chapters": target_chapters,
+            "protagonist": str(profile["protagonist"] or "") if profile else "",
+            "tags": _decode_tags_json(profile["tags_json"]) if profile else [],
+            "cover_theme": cover_theme,
+            "profile_updated_at": str(profile["updated_at"] or "") if profile else "",
+            "completed_chapters": completed_map.get(pid, 0),
+            "record_count": record_map.get(pid, 0),
+            "pending_memory_count": pending_memory_map.get(pid, 0),
+        })
+    return enriched
+
+
+def _build_projects_hub_summary(projects: list[dict[str, Any]]) -> dict[str, int]:
+    total_projects = len(projects)
+    archived_projects = sum(1 for item in projects if item.get("archived"))
+    active_projects = sum(
+        1 for item in projects
+        if not item.get("archived") and item.get("book_status") != "complete"
+    )
+    completed_projects = sum(
+        1 for item in projects
+        if not item.get("archived") and item.get("book_status") == "complete"
+    )
+    total_characters = sum(
+        int(item.get("characters") or 0)
+        for item in projects
+        if not item.get("archived")
+    )
+    total_chapters = sum(
+        int(item.get("chapter_count") or 0)
+        for item in projects
+        if not item.get("archived")
+    )
+    return {
+        "total_projects": total_projects,
+        "active_projects": active_projects,
+        "completed_projects": completed_projects,
+        "archived_projects": archived_projects,
+        "total_characters": total_characters,
+        "total_chapters": total_chapters,
+    }
+
+
 def install(service: Any) -> None:
     """以幂等方式把 /api/studio/* 路由挂载到 service.Handler，并同步放开全量上下文配额上限。"""
     from . import moyu_context, moyu_model_connections, moyu_prompt_templates, moyu_provider, moyu_settings
@@ -239,6 +501,19 @@ def install(service: Any) -> None:
                     self._transaction_conn = conn
                     service.ensure_seed(conn)
                     return self.send_json(200, moyu_prompt_templates.export_custom_pack(conn))
+            except Exception as exc:
+                return self.send_json(500, {"error": str(exc)})
+        if parsed.path == "/api/studio/projects/hub":
+            try:
+                with service.connect() as conn:
+                    self._transaction_conn = conn
+                    service.ensure_seed(conn)
+                    projects = _enriched_project_rows(conn, service)
+                    summary = _build_projects_hub_summary(projects)
+                    return self.send_json(200, {
+                        "projects": projects,
+                        "summary": summary,
+                    })
             except Exception as exc:
                 return self.send_json(500, {"error": str(exc)})
         if parsed.path != "/api/studio/recycle-bin":
@@ -514,6 +789,141 @@ def install(service: Any) -> None:
                         "total_replacements": total_replacements,
                         "state": service.state_from_db(conn),
                     })
+
+                profile_prefix = "/api/studio/projects/"
+                profile_suffix = "/profile"
+                if parsed.path.startswith(profile_prefix) and parsed.path.endswith(profile_suffix):
+                    raw_pid = (
+                        parsed.path[len(profile_prefix):-len(profile_suffix)]
+                        if len(parsed.path) > len(profile_prefix) + len(profile_suffix)
+                        else ""
+                    )
+                    target_pid = service.checked_id(raw_pid, "project id")
+                    existing_proj = conn.execute(
+                        "SELECT id FROM project p WHERE p.id = ? "
+                        "AND NOT EXISTS ("
+                        "  SELECT 1 FROM event_log e WHERE e.project_id = p.id AND e.event_type = 'project.purged'"
+                        ")",
+                        (target_pid,),
+                    ).fetchone()
+                    if existing_proj is None:
+                        return self.send_json(404, {"error": "作品不存在"})
+                    core_updates, profile_updates = _validate_project_profile_payload(data)
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+                    _ensure_project_profile_schema(conn)
+                    now_ts = service.now()
+                    if core_updates:
+                        if "title" in core_updates:
+                            conn.execute(
+                                "UPDATE project SET name = ? WHERE id = ?",
+                                (core_updates["title"], target_pid),
+                            )
+                        old_meta = conn.execute(
+                            "SELECT summary, genre, goal, book_status "
+                            "FROM app_project_meta WHERE project_id = ?",
+                            (target_pid,),
+                        ).fetchone()
+                        next_summary = (
+                            core_updates["summary"]
+                            if "summary" in core_updates
+                            else (old_meta["summary"] if old_meta else "")
+                        )
+                        next_genre = (
+                            core_updates["genre"]
+                            if "genre" in core_updates
+                            else (old_meta["genre"] if old_meta else "")
+                        )
+                        next_goal = (
+                            core_updates["goal"]
+                            if "goal" in core_updates
+                            else (old_meta["goal"] if old_meta else 50000)
+                        )
+                        next_book_status = (
+                            core_updates["book_status"]
+                            if "book_status" in core_updates
+                            else (old_meta["book_status"] if old_meta else "writing")
+                        )
+                        conn.execute(
+                            "INSERT INTO app_project_meta("
+                            "  project_id, summary, genre, goal, book_status, updated_at"
+                            ") VALUES(?, ?, ?, ?, ?, ?) "
+                            "ON CONFLICT(project_id) DO UPDATE SET "
+                            "  summary = excluded.summary, genre = excluded.genre, "
+                            "  goal = excluded.goal, book_status = excluded.book_status, "
+                            "  updated_at = excluded.updated_at",
+                            (target_pid, next_summary, next_genre, next_goal, next_book_status, now_ts),
+                        )
+                        conn.execute(
+                            "INSERT INTO app_workspace(project_id, archived, created_at, updated_at) "
+                            "VALUES(?, 0, ?, ?) "
+                            "ON CONFLICT(project_id) DO UPDATE SET updated_at = excluded.updated_at",
+                            (target_pid, now_ts, now_ts),
+                        )
+                    if profile_updates:
+                        old_prof = conn.execute(
+                            "SELECT channel, pov, target_chapters, protagonist, tags_json, cover_theme "
+                            "FROM app_studio_project_profile WHERE project_id = ?",
+                            (target_pid,),
+                        ).fetchone()
+                        next_channel = (
+                            profile_updates["channel"]
+                            if "channel" in profile_updates
+                            else (old_prof["channel"] if old_prof else "")
+                        )
+                        next_pov = (
+                            profile_updates["pov"]
+                            if "pov" in profile_updates
+                            else (old_prof["pov"] if old_prof else "")
+                        )
+                        next_target_chapters = (
+                            profile_updates["target_chapters"]
+                            if "target_chapters" in profile_updates
+                            else (old_prof["target_chapters"] if old_prof else 0)
+                        )
+                        next_protagonist = (
+                            profile_updates["protagonist"]
+                            if "protagonist" in profile_updates
+                            else (old_prof["protagonist"] if old_prof else "")
+                        )
+                        next_tags_json = (
+                            json.dumps(profile_updates["tags"], ensure_ascii=False, separators=(",", ":"))
+                            if "tags" in profile_updates
+                            else (old_prof["tags_json"] if old_prof else "[]")
+                        )
+                        next_cover_theme = (
+                            profile_updates["cover_theme"]
+                            if "cover_theme" in profile_updates
+                            else (old_prof["cover_theme"] if old_prof else "ink")
+                        )
+                        conn.execute(
+                            "INSERT INTO app_studio_project_profile("
+                            "  project_id, channel, pov, target_chapters, protagonist, "
+                            "  tags_json, cover_theme, updated_at"
+                            ") VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+                            "ON CONFLICT(project_id) DO UPDATE SET "
+                            "  channel = excluded.channel, pov = excluded.pov, "
+                            "  target_chapters = excluded.target_chapters, "
+                            "  protagonist = excluded.protagonist, tags_json = excluded.tags_json, "
+                            "  cover_theme = excluded.cover_theme, updated_at = excluded.updated_at",
+                            (
+                                target_pid,
+                                next_channel,
+                                next_pov,
+                                next_target_chapters,
+                                next_protagonist,
+                                next_tags_json,
+                                next_cover_theme,
+                                now_ts,
+                            ),
+                        )
+                    updated_project = next(
+                        (item for item in _enriched_project_rows(conn, service) if item["id"] == target_pid),
+                        None,
+                    )
+                    if updated_project is None:
+                        return self.send_json(404, {"error": "作品不存在"})
+                    return self.send_json(200, {"ok": True, "project": updated_project})
 
                 return self.send_json(404, {"error": "studio endpoint not found"})
         except ValueError as exc:
