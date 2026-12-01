@@ -790,6 +790,101 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(doctor.get("ok"), f"doctor 不健康: {doctor!r}")
 
+    def test_editorial_audit_dual_editor_scoring_and_rewrite_loop(self) -> None:
+        """核验 POST /api/studio/editorial-audit 小编初审 + 主编六维打分、视角越界拦截与重修提分对比。"""
+        status, state = self.api("GET", "/api/state")
+        self.assertEqual(status, 200)
+        pid = state["project"]["id"]
+        ch_id = state["chapters"][0]["id"]
+
+        # 1. 重度 AI 套话 + 天气开头 + 平铺直叙 + 鸡汤结尾 -> 低分退稿预警 (< 68)
+        slop_text = (
+            "清晨的阳光洒在大地上。林岚深吸一口气，心中五味杂陈。"
+            "他的嘴角勾起一抹不易察觉的弧度，修长的手指敲了敲桌面，空气仿佛凝固了。"
+            "不知道过了多久，经过一番努力，事情终于告一段落，他明白未来的路还很长，新的征程开始了。"
+        )
+        status, low_res = self.api("POST", "/api/studio/editorial-audit", {
+            "text": slop_text,
+            "task": "continue",
+            "chapter_id": ch_id,
+            "banned_cliches": ["敲了敲桌面"],
+        })
+        self.assertEqual(status, 200)
+        self.assertTrue(low_res.get("ok"))
+        low_audit = low_res["audit"]
+        self.assertLess(low_audit["total_score"], 68, f"AI套话平庸稿分数过高: {low_audit['total_score']}")
+        self.assertIn(low_audit["grade"], {"C", "D"})
+        self.assertTrue(low_audit["low_score"])
+        self.assertTrue(low_audit["recommend_rewrite"])
+        self.assertEqual(len(low_audit["chief_editor"]["dimensions"]), 6)
+        self.assertEqual(
+            sum(d["score"] for d in low_audit["chief_editor"]["dimensions"])
+            if low_audit["junior_editor"]["status"] != "needs_fix"
+            else min(74, sum(d["score"] for d in low_audit["chief_editor"]["dimensions"])),
+            low_audit["total_score"],
+        )
+        cliche_phrases = {item["phrase"] for item in low_audit["junior_editor"]["cliche_hits"]}
+        self.assertIn("空气仿佛凝固", cliche_phrases)
+        self.assertIn("敲了敲桌面", cliche_phrases)
+        self.assertIn("打回", low_audit["decision_prompt"])
+        self.assertTrue(low_audit["combined_checklist"])
+        self.assertIn("编辑部退稿重修指令", low_audit["compiled_rewrite_prompt"])
+
+        # 2. 高张力主流商业小说正文 + 传入上一稿分数 -> >= 83 分、A/S 级、正数提分对比
+        vivid_text = (
+            "“把账本交出来，不然我现在就打断你的腿！”\n\n"
+            "铁门被人一脚踹开，锈渣扑簌簌掉在林岚肩头。冷风灌进昏暗的库房，夹着浓重的铁锈和潮湿泥水味。\n\n"
+            "林岚没抬头，反手将半截断刀抵在桌面，指节攥得发白，声音冷得像冰水：“陈疤子，你带了七个人来，却忘了算门外那条狗是谁养的？”\n\n"
+            "陈疤子脸色骤变，猛地逼近半步，抬手去抓桌上的铜盒。林岚却先一步踢翻木凳，滚烫的茶水迎面泼去！\n\n"
+            "惨叫声刚起，院外突然炸开一声尖锐的哨响。下一秒，头顶吊灯啪地熄灭，黑暗里有人贴着林岚耳后低笑：“时间到了，你的底牌呢？”"
+        )
+        status, high_res = self.api("POST", "/api/studio/editorial-audit", {
+            "text": vivid_text,
+            "task": "continue",
+            "chapter_id": ch_id,
+            "previous_score": low_audit["total_score"],
+        })
+        self.assertEqual(status, 200)
+        high_audit = high_res["audit"]
+        self.assertGreaterEqual(high_audit["total_score"], 83, f"主流商业精品稿分数偏低: {high_audit['total_score']}")
+        self.assertIn(high_audit["grade"], {"A", "S"})
+        self.assertFalse(high_audit["low_score"])
+        self.assertFalse(high_audit["recommend_rewrite"])
+        self.assertEqual(high_audit["previous_score"], low_audit["total_score"])
+        self.assertGreater(high_audit["score_delta"], 20)
+
+        # 3. 第一人称项目档案设定下，纯第三人称叙述应触发小编视角越界红灯
+        status, _ = self.api("POST", f"/api/studio/projects/{pid}/profile", {
+            "pov": "第一人称主视角",
+            "protagonist": "林岚",
+        })
+        self.assertEqual(status, 200)
+        status, pov_res = self.api("POST", "/api/studio/editorial-audit", {
+            "text": vivid_text,
+            "task": "continue",
+            "chapter_id": ch_id,
+        })
+        self.assertEqual(status, 200)
+        pov_audit = pov_res["audit"]
+        pov_check = next(c for c in pov_audit["junior_editor"]["checks"] if c["key"] == "pov")
+        self.assertEqual(pov_check["status"], "fail")
+        self.assertTrue(pov_audit["recommend_rewrite"])
+        self.assertLessEqual(pov_audit["total_score"], 74)
+
+        # 4. 企划大纲类生成（scene）同样执行小编+主编六维打分
+        status, plan_res = self.api("POST", "/api/studio/editorial-audit", {
+            "text": "1. 开场危机：陈疤子踹门逼账，林岚亮出假账本设局。\n2. 中段反转：暗桩倒戈，双方以生死筹码对峙。\n3. 章尾钩子：停电瞬间神秘雇主现身，倒计时只剩三分钟。",
+            "task": "scene",
+            "chapter_id": ch_id,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(plan_res["audit"]["mode"], "planning")
+        self.assertEqual(len(plan_res["audit"]["chief_editor"]["dimensions"]), 6)
+
+        # 5. 空文本参数边界校验 -> 400
+        status, _ = self.api("POST", "/api/studio/editorial-audit", {"text": "   "})
+        self.assertEqual(status, 400)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

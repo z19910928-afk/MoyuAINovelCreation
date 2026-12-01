@@ -420,6 +420,7 @@ function authorWorkbenchRail(){
  <option value="check">连续性检查</option></select><input id="aiInstruction" maxlength="2000" aria-label="补充要求" placeholder="补充要求">
  <button class="primary-btn" id="aiGenerate">生成候选</button></div><div class="studio-preset-strip" id="studioEditorPresets" aria-label="快捷写作指令"></div><label class="ai-budget-toggle" id="aiBudgetRow" hidden><input type="checkbox" id="aiBudgetContinuation"> 按字数预算多轮续写（约 3,000 字）</label><div class="ai-reference-row" id="aiReferenceTools" aria-live="polite"></div><p class="ai-status" id="aiStatus"></p>
  <textarea class="ai-output" id="aiOutput" aria-label="AI 候选结果">${esc(aiDraft?.text||'')}</textarea>
+ <div id="studioCandidateAuditHost" class="studio-candidate-audit-host" aria-live="polite"></div>
  <div class="ai-result-meta"><span>${esc(aiStatus.model||'未配置模型')}</span><div class="ai-actions">
  <button class="ghost-btn" id="aiCopy" ${aiDraft?'':'disabled'}>复制</button><button class="ghost-btn" id="aiClear">拒绝 / 停止</button>
  <button class="ghost-btn" id="aiOriginal" hidden>回看原候选</button><button class="ghost-btn" id="aiRevise" disabled>整理候选</button>
@@ -550,6 +551,7 @@ function authorBindWorkbench(){
  if(typeof authorRefreshAutopilotBar==='function')authorRefreshAutopilotBar();
  if(typeof authorBindPhase1Craft==='function')authorBindPhase1Craft();
  if(aiDraft)authorRevealWorkbenchSection('workbenchCandidateSection');
+ if(typeof authorSyncLiveTheaterAndAudit==='function')authorSyncLiveTheaterAndAudit(aiDraft);
 }
 
 function authorBindRecordKnowledgeLinks(host){
@@ -617,6 +619,7 @@ function authorEditorView(){
   <div class="studio-outline-head"><strong>本章段落速跳</strong><button type="button" class="ghost-btn" data-outline-close style="height:24px;min-height:24px;padding:0 7px;font-size:11px">收起</button></div>
   <div id="studioOutlineList" class="studio-outline-list"></div>
  </div>
+ <div id="studioLiveTheater" class="studio-live-theater" hidden aria-live="polite"></div>
  <input class="title-input" id="chapterTitle" value="${esc(c.title)}" aria-label="章节标题">
  <textarea class="chapter-editor" id="chapterBody" aria-label="章节正文">${esc(c.body)}</textarea>
  <div class="editor-footer"><span id="liveCount">${Array.from(c.body.replace(/\s/g,'')).length} 字</span><button type="button" class="studio-chapter-goal-pill" data-studio-chapter-goal title="点击调整单章目标字数"></button><span class="studio-reading-meta" id="studioReadingMeta"></span>
@@ -5720,6 +5723,29 @@ function authorRefreshAutopilotBar(){
  host.querySelector('[data-autopilot-action]')?.addEventListener('click',e=>runAction(e.currentTarget.dataset.autopilotAction));
 }
 
+if(typeof generateAI==='function'){
+ const authorOriginalGenerateAI=generateAI;
+ generateAI=async function(...args){
+  const prevDraft=aiDraft;
+  const startedInEditor=view==='editor'&&!aiBusy&&backendOnline;
+  if(startedInEditor){
+   authorTheaterCollapsed=false;
+   if(typeof authorRevealWorkbenchSection==='function')authorRevealWorkbenchSection('workbenchCandidateSection');
+   const taskVal=document.querySelector('#aiTask')?.value||'continue';
+   authorStartTheaterTimer();
+   authorRenderLiveTheaterStreaming({
+    task:taskVal,label:AI_TASK_NAMES[taskVal]||'正文生成',model:aiStatus?.model||'创作助手',
+    text:'',chars:0,progressText:'已下达写作指令，主笔正在构思并准备实时吐字…',canCancel:true
+   });
+  }
+  const res=await authorOriginalGenerateAI.apply(this,args);
+  if(startedInEditor&&aiDraft===prevDraft&&!aiBusy){
+   authorStopTheaterTimer();
+   if(typeof authorSyncLiveTheaterAndAudit==='function')authorSyncLiveTheaterAndAudit(aiDraft);
+  }
+  return res;
+ };
+}
 if(typeof displayCandidate==='function'){
  const authorOriginalDisplayCandidate=displayCandidate;
  displayCandidate=function(candidate){
@@ -5732,6 +5758,7 @@ if(typeof displayCandidate==='function'){
   }
   const result=authorOriginalDisplayCandidate(candidate);
   authorRefreshAutopilotBar();
+  if(typeof authorSyncLiveTheaterAndAudit==='function')authorSyncLiveTheaterAndAudit(candidate);
   return result;
  };
 }
@@ -6444,9 +6471,9 @@ document.addEventListener('click',event=>{
 const MoyuStudioMultiAgent=(()=>{
  const ROLES=[
   {id:'planner',name:'策划总编',icon:'📋',task:'scene',aliases:[],costLabel:'模型 · 场景规划',desc:'拆解本章核心冲突、视角、场景起伏与章尾强钩子，产出分场施工图。',defaultPersona:'注重冲突密度、信息差推进与章尾留钩，避免平铺直叙。'},
-  {id:'lore',name:'设定管家',icon:'🧭',task:null,aliases:[],costLabel:'确定性核查 · 0 费用',desc:'动笔前自动核对人物卡、知识边界、未回收伏笔与全书一致性隐患，给出红线清单。',defaultPersona:'严守已确认设定与角色知情边界，优先标出可能穿帮的细节。'},
-  {id:'writer',name:'执笔作家',icon:'✍️',task:'continue',aliases:[],costLabel:'模型 · 正文执笔',desc:'带着总编施工图与设定铁律执笔成文，专注动作画面、潜台词与情绪张力。',defaultPersona:'用可观察动作和细节表现情绪，句式有节奏感，绝不替主角说教总结。'},
-  {id:'critic',name:'毒舌主编',icon:'🔍',task:'semantic_review',aliases:['check'],costLabel:'模型 · 审稿质检',desc:'正文落盘后独立审查人物 OOC、节奏水词、逻辑漏洞与伏笔断线，给出精修意见。',defaultPersona:'直指节奏拖沓、动机突兀或前后矛盾处，每条意见给具体可改方案。'}
+  {id:'lore',name:'设定管家（小编）',icon:'🧭',task:null,aliases:[],costLabel:'确定性核查 · 0 费用',desc:'动笔前核对设定红线，完稿后协同执行小编初审（去AI味套话、人称视角、设定对齐与排版呼吸感）。',defaultPersona:'严守已确认设定与角色知情边界，优先标出可能穿帮与AI腔细节。'},
+  {id:'writer',name:'执笔作家',icon:'✍️',task:'continue',aliases:[],costLabel:'模型 · 正文执笔',desc:'带着总编施工图与设定铁律实时流式执笔成文，专注动作画面、潜台词与情绪张力。',defaultPersona:'用可观察动作和细节表现情绪，句式有节奏感，绝不替主角说教总结。'},
+  {id:'critic',name:'毒舌主编（终审）',icon:'🔍',task:'semantic_review',aliases:['check'],costLabel:'主编打分 + 模型深审',desc:'按主流商业小说六维标准给每稿百分制打分，分数偏低立刻提示打回重修，也支持一键大模型深度审稿。',defaultPersona:'直指开篇慢热、冲突乏力、AI腔、断章泄气处，每条意见给具体可改方案。'}
  ];
  const TEAM_PRESETS=[
   {id:'webnovel-fast',name:'爽文强节奏编辑部',tagline:'高密度冲突 · 强预期兑现 · 章尾强钩子',
@@ -7213,8 +7240,38 @@ function authorMountMultiAgentDesk(host,{initialChapterId=null,onCloseModal=null
    if(typeof rememberCandidateView==='function')rememberCandidateView(draft);
    if(activeChapter===ch.id&&view==='editor')displayCandidate(draft);
    const chars=Array.from(text.replace(/\s/g,'')).length;
+   const prevScore=typeof sess.editorialAudit?.total_score==='number'?sess.editorialAudit.total_score:null;
+   const localAudit=typeof MoyuStudioEditorialAudit!=='undefined'
+    ?MoyuStudioEditorialAudit.evaluateLocal(text,{task:'continue',chapter:ch,previousScore:prevScore})
+    :null;
+   if(localAudit){
+    sess.editorialAudit=localAudit;
+    draft._editorialAudit=localAudit;
+    if(typeof MoyuStudioEditorialAudit!=='undefined'){
+     MoyuStudioEditorialAudit.enrichFromServer(draft,{chapter:ch,previousScore:prevScore},serverAudit=>{
+      if(!alive())return;
+      sess.editorialAudit=serverAudit;
+      draft._editorialAudit=serverAudit;
+      renderDesk();
+     });
+    }
+    const briefLines=[
+     `【小编初审】${localAudit.junior_editor.summary}`,
+     `【主编终审】${localAudit.total_score} 分（${localAudit.grade}级 · ${localAudit.grade_label}）— ${localAudit.chief_editor.comment}`,
+     ...(localAudit.combined_checklist||[]).slice(0,4).map((it,idx)=>`${idx+1}. ${it.badge}${it.title}：${it.directive}`)
+    ];
+    if(!sess.roles.critic?.memo||sess.roles.critic?.autoDualAudit){
+     sess.roles.critic={
+      state:'done',memo:briefLines.join('\n'),error:'',
+      issuesCount:(localAudit.combined_checklist||[]).filter(i=>i.default_checked).length,
+      hasNativeReview:false,mode:'dual_audit',fallbackNote:'',autoDualAudit:true
+     };
+    }
+   }
    sess.roles.writer={state:'done',memo:text,error:'',chars,aiRunId:draft.ai_run_id};renderDesk();
-   toast(`执笔作家已交稿（${chars.toLocaleString()} 字），可点下方「审阅并采纳本章正文」`);
+   toast(localAudit
+    ?`执笔作家已交稿（${chars.toLocaleString()} 字）· 小编+主编双审 ${localAudit.total_score} 分（${localAudit.grade}级）`
+    :`执笔作家已交稿（${chars.toLocaleString()} 字），可点下方「审阅并采纳本章正文」`);
    return true;
   }catch(error){
    sess.roles.writer={state:'error',memo:sess.roles.writer.memo||'',error:error.message,chars:0};renderDesk();
@@ -7372,6 +7429,7 @@ function authorMountMultiAgentDesk(host,{initialChapterId=null,onCloseModal=null
    <label class="studio-autopilot-toggle" title="执笔作家开启多轮字数预算，目标约 3,000 字"><input type="checkbox" data-ma-long ${cfg.longChapter?'checked':''}><span>执笔约3000字长章</span></label>
   </div>
   <div class="studio-ma-grid">${cardsHtml}</div>
+  <div class="studio-ma-audit-host" data-ma-audit-host>${sess.editorialAudit&&typeof MoyuStudioEditorialAudit!=='undefined'?MoyuStudioEditorialAudit.renderScorecardHTML(sess.editorialAudit,{context:'multi_agent',hasDraft:hasReadyDraft,canAdopt:hasReadyDraft}):''}</div>
   <div class="studio-ma-footer-bar">
    <div class="studio-ma-footer-info">${ch?`当前章节：<strong>${esc(ch.title)}</strong>（正文 ${bodyChars.toLocaleString()} 字）· 接力前三棒消耗 2 次模型调用（未连模型时走离线演练）`:'请先建立章节或用「✨ 一键开书向导」建书'}</div>
    <div class="studio-ma-footer-actions">
@@ -7475,6 +7533,31 @@ function authorMountMultiAgentDesk(host,{initialChapterId=null,onCloseModal=null
    if(globalThis.MoyuAgentChat?.fillDraft?.(prompt,{replace:false}))toast('已把毒舌主编审稿意见带入右侧写作总管');
    else toast('写作总管暂不可用');
   });
+  const maAuditHost=host.querySelector('[data-ma-audit-host]');
+  if(maAuditHost&&sess.editorialAudit&&typeof MoyuStudioEditorialAudit!=='undefined'){
+   MoyuStudioEditorialAudit.bindScorecardEvents(maAuditHost,sess.editorialAudit,{
+    context:'multi_agent',
+    onRewrite:async({notes,audit})=>{
+     const target=currentChapterObj();if(!target||relayBusy)return;
+     const latestCfg=MoyuStudioMultiAgent.loadConfig();
+     sess.extraNote=notes.slice(0,260);
+     sess.roles.critic={...(sess.roles.critic||{}),state:'done',memo:notes,autoDualAudit:true};
+     sess.roles.lore={...(sess.roles.lore||{}),memo:[sess.roles.lore?.memo||'',`【上稿 ${audit.total_score} 分退稿重修指令】\n${notes}`].filter(Boolean).join('\n\n').slice(0,1200)};
+     relayBusy=true;renderDesk();
+     toast(`已按小编+主编审核意见打回执笔作家重修（上稿 ${audit.total_score} 分）…`);
+     try{await runWriter(target,sess,latestCfg)}
+     finally{relayBusy=false;if(alive())renderDesk()}
+    },
+    onDeepLLM:async()=>{
+     const target=currentChapterObj();if(!target||relayBusy)return;
+     const latestCfg=MoyuStudioMultiAgent.loadConfig();
+     relayBusy=true;renderDesk();
+     try{await runCritic(target,sess,latestCfg)}
+     finally{relayBusy=false;if(alive())renderDesk()}
+    },
+    onAdopt:()=>host.querySelector('[data-ma-adopt]')?.click()
+   });
+  }
   const handleFinish=async stayInView=>{
    const target=currentChapterObj();if(!target)return;
    if(!stayInView&&onCloseModal)onCloseModal();
@@ -8198,6 +8281,10 @@ async function authorRunSelectionAiAction(actionKey,selRange){
    range:{start:selRange.start,end:selRange.end,quote:selRange.quote},mode:'replace'
   };
   setStatus('正在流式精修中…');
+  if(typeof authorRevealWorkbenchSection==='function')authorRevealWorkbenchSection('workbenchCandidateSection');
+  if(typeof authorBeginLiveTheaterStream==='function'){
+   authorBeginLiveTheaterStream({task:'polish',label:`划词精修 · ${actionKey}`,model:aiStatus.model||'创作助手',selectionRange:selRange});
+  }
   const queued=await durableOperation('/api/ai/queue','POST',{
    task:'polish',chapter_id:fresh.id,instruction:instruction.slice(0,2000),source,
    material_controls:materialControls(),retrieval_profile:retrievalProfile(),reference_selections:[],
@@ -8213,7 +8300,7 @@ async function authorRunSelectionAiAction(actionKey,selRange){
      headers:{'X-Moyu-Project':requestedProject,'X-Moyu-Branch':state.branch_id||'main'},signal:ctrl.signal
     });
     if(resp.ok&&resp.body){
-     const reader=resp.body.getReader();const dec=new TextDecoder();let liveChars=0,buf='';
+     const reader=resp.body.getReader();const dec=new TextDecoder();let liveChars=0,streamText='',buf='';
      while(true){
       const {done,value}=await reader.read();if(done)break;
       buf+=dec.decode(value,{stream:true});
@@ -8221,7 +8308,18 @@ async function authorRunSelectionAiAction(actionKey,selRange){
       for(const part of parts){
        const dataLine=part.split('\n').find(l=>l.startsWith('data:'));
        if(!dataLine)continue;
-       try{const ev=JSON.parse(dataLine.slice(5));if(typeof ev.text==='string'){liveChars+=ev.text.length;setStatus(`流式精修中… 已生成 ${liveChars} 字`)}}catch{}
+       try{
+        const ev=JSON.parse(dataLine.slice(5));
+        if(typeof ev.text==='string'){
+         streamText+=ev.text;
+         liveChars=Array.from(streamText.replace(/\s/g,'')).length;
+         setStatus(`流式精修中… 已生成 ${liveChars} 字`);
+         if(typeof authorUpdateLiveTheaterStream==='function'){
+          authorUpdateLiveTheaterStream(streamText,{task:'polish',chars:liveChars,jobId:job.id,runId});
+         }
+         const outEl=document.querySelector('#aiOutput');if(outEl)outEl.value=streamText;
+        }
+       }catch{}
       }
      }
     }
@@ -8245,15 +8343,16 @@ async function authorRunSelectionAiAction(actionKey,selRange){
    model:finishedJob.model||aiStatus.model,ai_run_id:finishedJob.ai_run_id,job_id:finishedJob.id,
    source:finishedJob.source||source,complete:true,decision:'pending',last_seq:1
   };
+  draft._selectionOrigin=true;
   candidateStore.set(draft.ai_run_id,draft);persistCandidates();
   aiDraft=draft;aiRunId=draft.ai_run_id;
-  if(typeof showCandidateDifference==='function'){
-   showCandidateDifference(draft,{onApplied:()=>toast('划词精修已精准替换原文')});
-  }else{
-   displayCandidate(draft);authorRevealWorkbenchSection('workbenchCandidateSection');
-  }
+  if(typeof rememberCandidateView==='function')rememberCandidateView(draft);
+  displayCandidate(draft);
+  if(typeof authorRevealWorkbenchSection==='function')authorRevealWorkbenchSection('workbenchCandidateSection');
+  toast('划词精修已完稿并通过小编+主编双审，请在上方直播舱查看打分后决定采纳或打回重修');
  }catch(error){
   setStatus('');
+  if(typeof authorEndLiveTheaterStreamError==='function')authorEndLiveTheaterStreamError(error.message);
   toast(`划词精修失败：${error.message}`);
  }
 }
@@ -9288,6 +9387,990 @@ function authorEnhanceSearchView(){
  actionsHost.append(btn);
 }
 
+/* ========== Studio 实时创作直播舱 + 小编·主编双审打分 + 低分一键打回重修闭环 ========== */
+const MoyuStudioEditorialAudit=(()=>{
+ const AI_CLICHES=[
+  ['瞳孔骤缩','改用倒吸凉气、指节扣死器物或下意识后撤半步等具体生理动作'],
+  ['嘴角勾起一抹','直接写冷笑声、抬眼逼视或压低嗓音的反问，去掉油腻表情包'],
+  ['不易察觉的弧度','用具体微动作或台词停顿代替“不易察觉的弧度”'],
+  ['空气仿佛凝固','改写环境声响突然消失、烛火一顿或旁人呼吸发紧等五感压迫'],
+  ['眼底闪过一丝','改为目光猛地钉在某物上、喉结滚动或话锋骤转'],
+  ['修长的手指','如无剧情必要删去刻板外貌形容，聚焦手指正在做的动作'],
+  ['宛如一潭死水','用冷硬眼神、沉默几秒后抛出的冷话代替陈旧比喻'],
+  ['深吸一口气','用攥紧衣角、抵住桌沿或咽下血腥味等更有张力的缓冲动作'],
+  ['心中五味杂陈','禁止抽象情绪总结，用矛盾动作或吞回半截话呈现内心撕扯'],
+  ['百感交集','禁止抽象概括情绪，拆解为具体触感、记忆闪回或失手动作'],
+  ['不知道过了多久','改为具体时间锚点（如水漏滴了三声、烟灰积到半寸）'],
+  ['总而言之','小说正文严禁论文式过渡词，直接切入下一幕行动'],
+  ['综上所述','小说正文严禁总结报告腔，删除并用事件结果推动'],
+  ['未来的路还很长','严禁尾段鸡汤升华，章末必须停在具体危机、悬念或倒计时上'],
+  ['新的征程','严禁空泛口号收尾，改为下一章必须立刻面对的难题或异变'],
+  ['命运的齿轮','删除网红套话，用具体的蝴蝶效应事件替代'],
+  ['令人不寒而栗','不要直接宣布“恐怖”，写寒毛竖起、冷汗滑落等体感'],
+  ['不由得','减少过滤词，直接呈现人物的反应和动作'],
+  ['不禁','减少过滤词，直接写出人物做了什么'],
+  ['仿佛在诉说','删去虚浮拟人修辞，回到扎实具体的场景画面']
+ ];
+ const META_RE=/(?:<\s*(?:think|analysis|reasoning)\s*>|^\s*(?:#{1,6}\s*)?(?:思考过程|推理过程|创作思路|写作计划|分析|构思正文)\s*[:：]?)/im;
+ const QUOTE_RE=/“([^”]{1,600})”|「([^」]{1,600})」|『([^』]{1,600})』|"([^"\n]{2,600})"/g;
+ const WEATHER_OPEN_RE=/^(?:清晨|早晨|傍晚|夜幕|阳光|微风|细雨|天空|乌云|月亮|暮色|初春|深秋|寒冬|这一天|转眼间|时光荏苒|岁月如梭).{0,26}(?:洒在|降临|拂过|飘落|笼罩|挂在|过去|流逝)/;
+ const OPEN_ACTION_RE=/[“「『？！!?]|砰|哐|咔嚓|轰|叮|滴答|血|刀|剑|枪|火|警报|撞|踹|抓|按住|推开|逼近|冷笑|厉声|死|杀|逃|抢|砸|震|裂|响/;
+ const CONFLICT_TOKENS=['却','突然','猛地','骤然','冷笑','质问','逼近','拦住','反手','打断','撕破','背叛','陷阱','底牌','代价','威胁','赌','抢','杀','死','血','痛','惊','撞','砸','踹','逃','追','藏','破绽','证据','交易','筹码','拒绝','挑衅','算计','反转','失控','警报','危机','崩塌','逼问','对峙','压迫','狠','怒','冷声','喝道','扣住','抵住','刺','劈','躲','挡','轰','炸','碎'];
+ const SENSORY_TOKENS=['血腥','铁锈','潮湿','冰凉','滚烫','刺眼','昏暗','苍白','猩红','漆黑','喘息','咳嗽','嘶哑','低沉','闷响','咔嚓','滴答','呼啸','颤抖','发麻','青筋','冷汗','指节','掌心','喉结','肩头','衣领','靴底','铜','铁','木','烟味','焦味','咸腥','泥水','碎玻璃','灰尘','阴影','火光','月光','寒风','攥紧','按住','扯住','推开','甩开','俯身','侧身','眯眼','皱眉','咬牙'];
+ const ABSTRACT_EMO_RE=/(?:他|她|我)(?:非常|十分|极为|感到|觉得|心里|心中)(?:愤怒|开心|难过|伤心|紧张|害怕|震惊|感动|绝望|兴奋|无奈|愧疚)/g;
+ const FLAT_END_RE=/(?:告一段落|各自(?:回去|散去|休息|安睡)|洗漱睡下|进入了梦乡|充满了希望|期待着明天|一切都(?:结束|恢复了平静)|未来的路还很长|新的(?:一天|开始|征程)|带着微笑(?:离开|睡去))/;
+ const HOOK_END_RE=/[？！?!…]$|(?:就在这时|忽然|突然|下一秒|门外|身后|屏幕|电话|纸条|声音|脚步声|警报|黑影|倒计时|字迹|血迹|不对|等等|是谁|完了|死了|来了|打开|亮起|响起|低声道|冷笑道)/;
+ const OMNI_HOP_RE=/(?:他|男[人子])(?:心想|暗想|心中暗道|不禁想)[^。\n]{0,45}[。，；][^。\n]{0,20}(?:她|女[人子])(?:也|却)?(?:心想|暗想|心中暗道|暗暗觉得)/;
+ const SPEECH_ANCHOR_RE=/(?:按住|攥紧|抬眼|侧头|冷笑|压低|敲了敲|推开|眯起|顿了顿|扫了|盯着|甩|抓|俯身|起身|退后|指尖|喉结|眉头|嗓音|步子|脚步|目光)/g;
+ const PLANNING_TASKS=new Set(['scene','outline','brainstorm','summary','check']);
+
+ const auditCache=new Map();
+ const serverInFlight=new Set();
+ const scoreHistory=new Map();
+
+ function netLen(s){return String(s||'').replace(/\s+/g,'').length}
+ function countSubstr(hay,needle){
+  if(!hay||!needle)return 0;
+  let c=0,pos=0;
+  while((pos=hay.indexOf(needle,pos))!==-1){c++;pos+=needle.length}
+  return c;
+ }
+ function snippetOf(text,needle){
+  const pos=text.indexOf(needle);if(pos<0)return needle;
+  const l=Math.max(0,pos-14),r=Math.min(text.length,pos+needle.length+18);
+  return `${l>0?'…':''}${text.slice(l,r).replace(/\n/g,' ')}${r<text.length?'…':''}`;
+ }
+ function gradeOf(total){
+  if(total>=90)return ['S','主流精品稿'];
+  if(total>=80)return ['A','达标连载稿'];
+  if(total>=70)return ['B','待精修过稿'];
+  if(total>=60)return ['C','偏弱需重修'];
+  return ['D','退稿重修级'];
+ }
+ function dimStatus(score,maxScore){
+  const r=maxScore>0?score/maxScore:0;
+  return r>=0.8?'pass':r>=0.65?'warn':'fail';
+ }
+ function extractGoalKeywords(raw){
+  const stop=new Set(['本章','章节','主角','剧情','推进','完成','内容','故事','继续','展开','需要','应该','进行','一个','我们','他们','自己','因为','所以','如果','通过','以及','还是','没有','已经','开始','之后','之前','核心','目标']);
+  const hits=String(raw||'').match(/[\u4e00-\u9fff]{2,6}/g)||[];
+  const out=[];
+  for(const w of hits){if(!stop.has(w)&&!out.includes(w)){out.push(w);if(out.length>=6)break}}
+  return out;
+ }
+ function activeProjectProfile(){
+  const pid=(typeof requestedProject==='string'&&requestedProject)||state?.project?.id||'';
+  const hubItem=Array.isArray(authorProjects)?authorProjects.find(p=>p.id===pid):null;
+  const localSpec=typeof MoyuStudioBookWizard!=='undefined'&&pid?MoyuStudioBookWizard.loadBookSpec(pid):null;
+  return {
+   pov:hubItem?.pov||localSpec?.pov||'',
+   protagonist:hubItem?.protagonist||localSpec?.protagonist||'',
+   genre:hubItem?.genre||state?.project?.genre||'',
+   channel:hubItem?.channel||localSpec?.channel||''
+  };
+ }
+ function activeBannedCliches(){
+  try{
+   if(typeof MoyuStudioVoiceProfile!=='undefined'){
+    const prof=MoyuStudioVoiceProfile.load();
+    if(Array.isArray(prof?.bannedCliches))return prof.bannedCliches.filter(Boolean);
+   }
+  }catch{}
+  return [];
+ }
+ function historyKey(chapterId,task){
+  const pid=(typeof requestedProject==='string'&&requestedProject)||state?.project?.id||'default';
+  return `${pid}::${chapterId||'none'}::${task||'continue'}`;
+ }
+ function rememberRewriteBaseline(chapterId,task,audit,runId){
+  if(!audit||typeof audit.total_score!=='number')return;
+  const k=historyKey(chapterId,task);
+  const prev=scoreHistory.get(k);
+  const round=(prev?.round||0)+1;
+  scoreHistory.set(k,{score:audit.total_score,grade:audit.grade,runId:runId||'',round,at:Date.now()});
+ }
+ function getRewriteBaseline(chapterId,task,currentRunId){
+  const entry=scoreHistory.get(historyKey(chapterId,task));
+  if(!entry)return null;
+  if(currentRunId&&entry.runId===currentRunId)return null;
+  return entry;
+ }
+
+ function evaluateLocal(text,ctx={}){
+  const raw=String(text||'').trim();
+  const normTask=String(ctx.task||'continue').toLowerCase()||'continue';
+  const isPlanning=PLANNING_TASKS.has(normTask);
+  const ch=ctx.chapter||chapter()||{};
+  const prof=ctx.projectProfile||activeProjectProfile();
+  const recs=Array.isArray(ctx.records)?ctx.records:(Array.isArray(state?.records)?state.records:[]);
+  const customCliches=Array.isArray(ctx.bannedCliches)?ctx.bannedCliches:activeBannedCliches();
+
+  const paragraphs=raw.replace(/\r\n/g,'\n').replace(/\r/g,'\n').split('\n').map(l=>l.trim().replace(/^[\u3000]+/,'')).filter(Boolean);
+  if(!paragraphs.length)paragraphs.push(raw);
+  const chars=netLen(raw);
+  const pLens=paragraphs.map(netLen);
+  const avgPara=Math.round((pLens.reduce((a,b)=>a+b,0)/Math.max(1,pLens.length))*10)/10;
+  const maxPara=Math.max(...pLens,0);
+  const isShortPolish=normTask==='polish'&&chars<180;
+
+  const quoteMatches=[...raw.matchAll(QUOTE_RE)];
+  const quoteChars=quoteMatches.reduce((acc,m)=>acc+netLen(m[0]),0);
+  const dialogueRatio=Math.round((quoteChars/Math.max(1,chars))*1000)/1000;
+  const narrativeText=raw.replace(QUOTE_RE,' ');
+
+  const sentences=raw.split(/[。！？!?…\n]+/).map(s=>s.trim()).filter(s=>netLen(s)>=2);
+  const sLens=sentences.length?sentences.map(netLen):[chars];
+  const avgSent=sLens.reduce((a,b)=>a+b,0)/Math.max(1,sLens.length);
+  const sentStd=Math.round(Math.sqrt(sLens.reduce((a,x)=>a+(x-avgSent)**2,0)/Math.max(1,sLens.length))*10)/10;
+
+  // 一、小编初审
+  const juniorChecks=[],juniorIssues=[],clicheHits=[];
+  const seenCliche=new Set();
+  const dict=[];
+  const seenDict=new Set();
+  for(const w of customCliches){
+   const clean=String(w||'').trim();
+   if(clean&&!seenDict.has(clean)){seenDict.add(clean);dict.push([clean,`作者黑名单禁词「${clean}」，请替换为更鲜活的具体动作或细节`])}
+  }
+  for(const [phrase,advice] of AI_CLICHES){
+   if(!seenDict.has(phrase)){seenDict.add(phrase);dict.push([phrase,advice])}
+  }
+  for(const [phrase,advice] of dict){
+   const cnt=countSubstr(raw,phrase);
+   if(cnt>0&&!seenCliche.has(phrase)){
+    seenCliche.add(phrase);
+    clicheHits.push({phrase,count:cnt,quote:snippetOf(raw,phrase),advice});
+   }
+  }
+  const metaPolluted=META_RE.test(raw);
+  const abstractEmo=raw.match(ABSTRACT_EMO_RE)||[];
+  const totalCliche=clicheHits.reduce((a,b)=>a+b.count,0);
+
+  if(metaPolluted){
+   juniorChecks.push({key:'deslop',label:'去AI味与套话扫描',status:'fail',summary:'检出模型思考/创作思路污染文本，必须清除！'});
+   juniorIssues.push({id:'je-meta-pollution',role:'小编',category:'去AI味',severity:'high',title:'清除模型思考或规划元话语污染',detail:'稿件混入了思考标签或“创作思路/写作计划”元叙述。',quote:'',rewrite_directive:'彻底删除所有思考标记与写作计划说明，只保留纯粹小说正文。'});
+  }else if(totalCliche>=2||(totalCliche>=1&&abstractEmo.length>=1)){
+   const list=clicheHits.slice(0,4).map(h=>`「${h.phrase}」`).join('、');
+   juniorChecks.push({key:'deslop',label:'去AI味与套话扫描',status:totalCliche>=3?'fail':'warn',summary:`命中 ${totalCliche} 处网文 AI 高频套话（${list}）`});
+   juniorIssues.push({id:'je-cliche-slop',role:'小编',category:'去AI味',severity:totalCliche>=3?'high':'medium',title:`清除 ${totalCliche} 处 AI 套话与油腻惯用语`,detail:`检测到 ${list} 等陈词滥调，商业读者极易识别为 AI 腔。`,quote:clicheHits[0]?.quote||'',rewrite_directive:`严禁使用 ${list} 等 AI 套话；改用具体肢体微动作、环境声响或潜台词台词重写这些句子。`});
+  }else if(totalCliche===1||abstractEmo.length>0){
+   const list=clicheHits.slice(0,2).map(h=>`「${h.phrase}」`).join('、')||'抽象情绪直白贴标签';
+   juniorChecks.push({key:'deslop',label:'去AI味与套话扫描',status:'warn',summary:`发现少量套话/直白情绪（${list}），建议打磨`});
+   juniorIssues.push({id:'je-cliche-minor',role:'小编',category:'去AI味',severity:'low',title:`打磨残留套话（${list}）`,detail:'个别句子偏概括或套路，换成具体感官动作会更像真人老作者。',quote:clicheHits[0]?.quote||'',rewrite_directive:`替换掉 ${list}，用“展示而非告知”的动作细节表达人物状态。`});
+  }else{
+   juniorChecks.push({key:'deslop',label:'去AI味与套话扫描',status:'pass',summary:'未命中常见 AI 套话黑名单，语言较干净'});
+  }
+
+  const povSpec=String(ch.pov||prof.pov||'').trim();
+  const povLow=povSpec.toLowerCase();
+  const needFirst=(povSpec.includes('第一人称')||povLow.includes('1st'))&&!povSpec.includes('第三人称');
+  const needThird=(povSpec.includes('第三人称')||povLow.includes('3rd'))&&!povSpec.includes('第一人称');
+  const narrFirst=(narrativeText.match(/我(?![国们军方辈])/g)||[]).length;
+  const omniHop=OMNI_HOP_RE.test(narrativeText);
+
+  if(isPlanning){
+   juniorChecks.push({key:'pov',label:'视角与定位校验',status:'pass',summary:`企划类文本，书目视角基准：${povSpec||'未锁定'}`});
+  }else if(needFirst&&narrFirst===0&&chars>=40){
+   juniorChecks.push({key:'pov',label:'叙事人称与视角核查',status:'fail',summary:`设定为「${povSpec}」，但叙述段完全未出现“我”（疑似串成第三人称）`});
+   juniorIssues.push({id:'je-pov-first-leak',role:'小编',category:'视角越界',severity:'high',title:`人称写串：设定为「${povSpec}」，正文未用“我”叙述`,detail:'引号外叙述缺少第一人称“我”。',quote:'',rewrite_directive:`严格统一为「${povSpec}」，以“我”的所见所闻所感重写叙述段。`});
+  }else if(needThird&&narrFirst>=2){
+   juniorChecks.push({key:'pov',label:'叙事人称与视角核查',status:'fail',summary:`设定为「${povSpec}」，但引号外叙述混入 ${narrFirst} 处“我”`});
+   juniorIssues.push({id:'je-pov-third-leak',role:'小编',category:'视角越界',severity:'high',title:`人称串台：设定为「${povSpec}」，叙述段混入第一人称“我”`,detail:`引号外叙述出现 ${narrFirst} 处“我”。`,quote:'',rewrite_directive:`将引号外所有第一人称“我”的叙述修正为「${povSpec}」，仅保留台词内的“我”。`});
+  }else if(omniHop){
+   juniorChecks.push({key:'pov',label:'叙事人称与视角核查',status:'warn',summary:'疑似同一场景内多人全知“读心”跳视角'});
+   juniorIssues.push({id:'je-pov-headhop',role:'小编',category:'视角控制',severity:'medium',title:'避免同段“上帝读心”跳视角',detail:'建议锁定单一视角人物的感官体验。',quote:'',rewrite_directive:'锁定单一视角人物感官，其余角色内心通过微动作和台词让主角推测。'});
+  }else{
+   juniorChecks.push({key:'pov',label:'叙事人称与视角核查',status:'pass',summary:povSpec?`符合「${povSpec}」视角约束`:'未发现明显人称串台'});
+  }
+
+  const knownNames=[];
+  if(String(prof.protagonist||'').trim())knownNames.push(String(prof.protagonist).trim());
+  for(const rec of recs){
+   const nm=String(rec?.name||'').trim();
+   if(nm.length>=2&&!knownNames.includes(nm))knownNames.push(nm);
+   for(const al of (Array.isArray(rec?.aliases)?rec.aliases:[])){
+    const a=String(al||'').trim();
+    if(a.length>=2&&!knownNames.includes(a))knownNames.push(a);
+   }
+  }
+  const matchedNames=knownNames.filter(n=>raw.includes(n));
+  const goalStr=[ch.chapter_goal,ch.scene_plan,ch.hook].filter(Boolean).join(' ').trim();
+  const goalKws=extractGoalKeywords(goalStr);
+  const matchedGoalKws=goalKws.filter(k=>raw.includes(k));
+  if(!knownNames.length&&!goalKws.length){
+   juniorChecks.push({key:'lore_goal',label:'设定与本章目标对齐',status:'pass',summary:'当前章节未锁定强制词锚，保持设定自由展开'});
+  }else if(knownNames.length&&!matchedNames.length&&chars>=120&&!isShortPolish){
+   const sample=knownNames.slice(0,3).join('、');
+   juniorChecks.push({key:'lore_goal',label:'设定与本章目标对齐',status:'warn',summary:`未提及已建档人物/设定（如 ${sample}）`});
+   juniorIssues.push({id:'je-lore-missing',role:'小编',category:'设定对齐',severity:'medium',title:'强化已有主角与设定卡锚点',detail:`本稿未出现核心人物/设定词（${sample}）。`,quote:'',rewrite_directive:`自然锚定核心人物或设定（如 ${sample}），确保与前文人物关系和本章目标紧密咬合。`});
+  }else if(goalKws.length&&!matchedGoalKws.length&&chars>=150&&!isShortPolish){
+   const sample=goalKws.slice(0,3).join('、');
+   juniorChecks.push({key:'lore_goal',label:'设定与本章目标对齐',status:'warn',summary:`与本章任务卡锚点（${sample}）贴合度偏低`});
+   juniorIssues.push({id:'je-goal-drift',role:'小编',category:'目标对齐',severity:'medium',title:'拉回本章核心任务目标',detail:`本章任务卡强调「${goalStr.slice(0,48)}」，当前段落关联偏弱。`,quote:'',rewrite_directive:`紧扣本章核心目标（${goalStr.slice(0,90)}），确保关键事件实质落地推进。`});
+  }else{
+   const hitLabel=(matchedNames.length?matchedNames:matchedGoalKws).slice(0,3).join('、');
+   juniorChecks.push({key:'lore_goal',label:'设定与本章目标对齐',status:'pass',summary:hitLabel?`已自然锚定设定/目标（命中：${hitLabel}）`:'与当前设定和任务卡契合'});
+  }
+
+  const unclosedQ=countSubstr(raw,'“')!==countSubstr(raw,'”')||countSubstr(raw,'「')!==countSubstr(raw,'」');
+  let repeatedStarts=0;
+  for(let i=2;i<paragraphs.length;i++){
+   const a=paragraphs[i-2].slice(0,2),b=paragraphs[i-1].slice(0,2),cc=paragraphs[i].slice(0,2);
+   if(a.length===2&&a===b&&b===cc)repeatedStarts++;
+  }
+  const fmtProbs=[];
+  if(maxPara>180&&!isPlanning)fmtProbs.push(`存在 ${maxPara} 字超长“砖墙段”（手机端建议单段 ≤ 140 字）`);
+  if(unclosedQ)fmtProbs.push('中文引号未成对闭合');
+  if(repeatedStarts>0)fmtProbs.push('连续 3 段以上段首句式雷同');
+  if(fmtProbs.length){
+   juniorChecks.push({key:'pacing_format',label:'手机端呼吸感与排版',status:!unclosedQ&&maxPara<=240?'warn':'fail',summary:fmtProbs.join('；')});
+   juniorIssues.push({id:'je-format-wall',role:'小编',category:'阅读排版',severity:'medium',title:'优化网文分段呼吸感与标点规范',detail:fmtProbs.join('；')+'。',quote:'',rewrite_directive:'按主流手机连载习惯拆分超长段落（每段 2–4 句、对话独立成段），核对引号成对闭合，错开连续段首主语。'});
+  }else{
+   juniorChecks.push({key:'pacing_format',label:'手机端呼吸感与排版',status:'pass',summary:`共 ${paragraphs.length} 段，均段 ${Math.round(avgPara)} 字，节奏清晰易读`});
+  }
+
+  const jeFail=juniorChecks.filter(c=>c.status==='fail').length;
+  const jeWarn=juniorChecks.filter(c=>c.status==='warn').length;
+  const jeStatus=jeFail>0?'needs_fix':jeWarn>0?'warning':'passed';
+  const jeSummary=jeFail>0
+   ?`小编初审亮红灯：发现 ${jeFail} 项硬伤、${jeWarn} 项提醒，建议先改再审。`
+   :jeWarn>0
+    ?`小编初审通过（附 ${jeWarn} 项优化建议），已转交主编做商业小说六维打分。`
+    :'小编初审全部绿灯：无 AI 套话污染、人称与排版均符合连载规范。';
+
+  // 二、主编六维打分
+  const chiefIssues=[];
+  let dimensions=[];
+  if(isPlanning){
+   const bullets=(raw.match(/(?:^|\n)\s*(?:[-*•\d一二三四五六七八九十]+[\.、\)）]|第[一二三四五六七八九十\d]+[章卷幕场])/g)||[]).length;
+   const cHits=CONFLICT_TOKENS.reduce((a,t)=>a+countSubstr(raw,t),0);
+   const hHits=(raw.match(/悬念|钩子|反转|危机|伏笔|底牌|高潮|爽点|打脸|揭秘|代价|倒计时/g)||[]).length;
+   const sOpen=Math.max(4,Math.min(15,11+(chars>=80?3:0)-(WEATHER_OPEN_RE.test(paragraphs[0])?4:0)));
+   const sConflict=Math.min(25,Math.max(8,10+cHits*2+hHits*2));
+   const sChar=Math.min(20,Math.max(7,10+matchedNames.length*3+((raw.match(/人物|主角|反派|关系|动机|冲突/g)||[]).length>=2?4:0)));
+   const sFresh=Math.max(4,Math.min(15,14-totalCliche*3-(metaPolluted?5:0)));
+   const sStruct=Math.min(10,Math.max(4,5+Math.min(5,bullets+(paragraphs.length>=3?2:0))));
+   const sHook=Math.min(15,Math.max(5,8+Math.min(7,hHits*2+(HOOK_END_RE.test(paragraphs[paragraphs.length-1])?2:0))));
+   dimensions=[
+    {key:'opening_hook',label:'卖点抓力与定位',score:sOpen,max_score:15,status:dimStatus(sOpen,15),comment:sOpen>=12?'核心看点清晰':'卖点切入略平，建议首行点出高概念冲突'},
+    {key:'conflict_drive',label:'冲突密度与爽点',score:sConflict,max_score:25,status:dimStatus(sConflict,25),comment:sConflict>=20?'核心阻碍与反转排布扎实':'戏剧矛盾偏薄，需补强反派压迫与阶段爽点'},
+    {key:'character_dialogue',label:'人物张力与动机',score:sChar,max_score:20,status:dimStatus(sChar,20),comment:sChar>=16?'角色锚点明确':'人物利益纠葛不够锐利，建议写明底线与反差'},
+    {key:'sensory_deslop',label:'去套路与新意度',score:sFresh,max_score:15,status:dimStatus(sFresh,15),comment:sFresh>=12?'表达利落无模板腔':'存在模板套话，需换更具体场景细节'},
+    {key:'rhythm_density',label:'结构清晰与节奏',score:sStruct,max_score:10,status:dimStatus(sStruct,10),comment:sStruct>=8?'层级分明，可直接照图施工':'缺少清晰分场/节点层次，建议拆成可执行节拍'},
+    {key:'ending_hook',label:'章尾钩子与落点',score:sHook,max_score:15,status:dimStatus(sHook,15),comment:sHook>=12?'预留了追读悬念出口':'缺少强追读断章钩子，需补明结尾悬念落点'}
+   ];
+  }else{
+   const firstPara=paragraphs[0];
+   const tailBlock=paragraphs.length>=2?paragraphs.slice(-2).join('\n'):paragraphs[paragraphs.length-1];
+
+   let sOpen=10;
+   if(WEATHER_OPEN_RE.test(firstPara))sOpen-=5;
+   if(OPEN_ACTION_RE.test(firstPara.slice(0,48)))sOpen+=4;
+   if(firstPara.length<=85)sOpen+=1;else if(firstPara.length>170)sOpen-=2;
+   if(AI_CLICHES.some(([p])=>firstPara.includes(p)))sOpen-=2;
+   sOpen=Math.max(3,Math.min(15,sOpen));
+   if(sOpen<12)chiefIssues.push({id:'ce-opening',role:'主编',category:'开篇抓力',severity:sOpen>=8?'medium':'high',title:`开篇切入偏慢（${sOpen}/15）`,detail:'主流连载黄金三行必须立刻抛动作、对话或反常细节，忌天气/铺垫式慢热开场。',quote:firstPara.slice(0,42),rewrite_directive:'删去开篇环境铺垫与慢热过渡，第一句直接用动作碰撞、反常异响或带火药味的台词切入现场。'});
+
+   const cHits=CONFLICT_TOKENS.reduce((a,t)=>a+countSubstr(raw,t),0);
+   const cDensity=cHits/Math.max(1,chars/100);
+   const qMarks=countSubstr(raw,'？')+countSubstr(raw,'?')+countSubstr(raw,'！')+countSubstr(raw,'!');
+   let sConflict=isShortPolish
+    ?(15+Math.min(8,cHits*3)+(qMarks>=1?2:0))
+    :(10+Math.min(11,Math.round(cDensity*4.2))+Math.min(4,qMarks));
+   if(!isShortPolish&&chars<90)sConflict=Math.min(sConflict,14);
+   if(cHits<=1)sConflict=Math.min(sConflict,13);
+   if(metaPolluted)sConflict=Math.min(sConflict,10);
+   sConflict=Math.max(5,Math.min(25,sConflict));
+   if(sConflict<20)chiefIssues.push({id:'ce-conflict',role:'主编',category:'冲突与爽点',severity:sConflict<16?'high':'medium',title:`冲突张力与事件推进不足（${sConflict}/25）`,detail:'中段阻碍、筹码博弈或局势反转偏弱，读者容易觉得像流水账。',quote:'',rewrite_directive:'强化核心矛盾与即时阻力：让对手步步紧逼或突发意外，写出主角破局/反制/拿筹码的具体回合与情绪兑现。'});
+
+   const anchors=(raw.match(SPEECH_ANCHOR_RE)||[]).length;
+   let sChar;
+   if(isShortPolish){
+    sChar=14+(quoteMatches.length?3:0)+(anchors>=1?3:0);
+   }else{
+    if(dialogueRatio>=0.16&&dialogueRatio<=0.62&&quoteMatches.length>=2)sChar=16;
+    else if((dialogueRatio>=0.08&&dialogueRatio<0.16)||(dialogueRatio>0.62&&dialogueRatio<=0.78))sChar=13;
+    else if(quoteMatches.length===1)sChar=12;
+    else sChar=9;
+    if(anchors>=3)sChar+=4;else if(anchors>=1)sChar+=2;
+    if(dialogueRatio>0.72&&anchors<2)sChar-=3;
+   }
+   if(abstractEmo.length)sChar-=Math.min(4,abstractEmo.length*2);
+   sChar=Math.max(5,Math.min(20,sChar));
+   if(sChar<16)chiefIssues.push({id:'ce-dialogue',role:'主编',category:'人物与对话',severity:sChar>=12?'medium':'high',title:`人物活人感与潜台词对话偏弱（${sChar}/20）`,detail:'对话占比偏低或缺少动作神态穿插，人物容易显得像播音员念旁白。',quote:'',rewrite_directive:'增加带潜台词与试探锋芒的人物交锋对话（控制在篇幅 20%–50%），每句重要台词配具体动作/停顿锚点。'});
+
+   const sensHits=SENSORY_TOKENS.reduce((a,t)=>a+countSubstr(raw,t),0);
+   const sensDensity=sensHits/Math.max(1,chars/100);
+   let sSensory=10+Math.min(5,Math.round(sensDensity*2.2))-totalCliche*3-abstractEmo.length*2-(metaPolluted?7:0)-(sensHits===0?3:0);
+   sSensory=Math.max(2,Math.min(15,sSensory));
+   if(sSensory<12)chiefIssues.push({id:'ce-sensory',role:'主编',category:'去AI味质感',severity:sSensory<9?'high':'medium',title:`AI 痕迹偏重或五感细节稀薄（${sSensory}/15）`,detail:'缺乏具象声/光/触/味画面，或混杂了模板情绪词与套话。',quote:clicheHits[0]?.quote||'',rewrite_directive:'删净所有模板套话与抽象情绪词，补足 3 处以上具体五感触觉、声响或冷硬光影细节。'});
+
+   let sRhythm=7;
+   if(isShortPolish){sRhythm=8+(sentStd>=4?2:0)}
+   else{
+    if(avgPara>=22&&avgPara<=105)sRhythm+=2;else if(avgPara>145)sRhythm-=3;
+    if(sentStd>=5)sRhythm+=1;else if(sentStd<2.2&&sentences.length>=4)sRhythm-=2;
+    if(maxPara>180)sRhythm-=2;
+    if(repeatedStarts>0)sRhythm-=1;
+   }
+   sRhythm=Math.max(3,Math.min(10,sRhythm));
+   if(sRhythm<8)chiefIssues.push({id:'ce-rhythm',role:'主编',category:'节奏与呼吸感',severity:'medium',title:`句式节奏或分段呼吸感欠佳（${sRhythm}/10）`,detail:`当前均段 ${Math.round(avgPara)} 字、最长段 ${maxPara} 字，长短句交替张力不够。`,quote:'',rewrite_directive:'调整节奏：紧张动作处切短句加快鼓点，单段控制在 35–95 字内，关键动作或台词单独成行。'});
+
+   const flatEnd=FLAT_END_RE.test(tailBlock);
+   const hookEnd=HOOK_END_RE.test(tailBlock);
+   let sHook=isShortPolish
+    ?(12+(hookEnd?2:0)-(flatEnd?5:0))
+    :(9+(hookEnd?5:0)+(paragraphs[paragraphs.length-1].length<=68&&!flatEnd?1:0)-(flatEnd?6:0));
+   sHook=Math.max(3,Math.min(15,sHook));
+   if(sHook<12)chiefIssues.push({id:'ce-ending-hook',role:'主编',category:'断章钩子',severity:flatEnd?'high':'medium',title:`章末收尾泄气，追读钩子不足（${sHook}/15）`,detail:flatEnd?'结尾出现总结抒情或安稳收尾，读者看完没有立刻点“下一章”的冲动。':'尾段悬念感偏弱，建议把镜头猛然切在危机迫近或关键台词上。',quote:paragraphs[paragraphs.length-1].slice(-46),rewrite_directive:'彻底改写最后两段：严禁“告一段落/充满希望/各自休息”式总结，必须把结尾卡在突发异变、危险曝光或半句惊悚台词上。'});
+
+   dimensions=[
+    {key:'opening_hook',label:'开篇抓力与切入',score:sOpen,max_score:15,status:dimStatus(sOpen,15),comment:sOpen>=12?'切入利落有画面感':'首段偏慢热，建议直接从冲突/异常切入'},
+    {key:'conflict_drive',label:'冲突推进与爽点',score:sConflict,max_score:25,status:dimStatus(sConflict,25),comment:sConflict>=20?'对抗与事件推力足':'缺乏实质阻碍或博弈翻转，张力偏平'},
+    {key:'character_dialogue',label:'人物鲜活与潜台词',score:sChar,max_score:20,status:dimStatus(sChar,20),comment:sChar>=16?'台词有锋芒与动作锚点':'活人感不足，需增加带潜台词的交锋对话'},
+    {key:'sensory_deslop',label:'去AI味与五感质感',score:sSensory,max_score:15,status:dimStatus(sSensory,15),comment:sSensory>=12?'五感扎实，无明显AI腔':'存在AI套话或抽象情绪，需换具象画面'},
+    {key:'rhythm_density',label:'节奏密度与呼吸感',score:sRhythm,max_score:10,status:dimStatus(sRhythm,10),comment:sRhythm>=8?'段长与句式起伏适配手机追读':'段落偏密或句式偏平，需增强短句节奏'},
+    {key:'ending_hook',label:'章末断章钩子',score:sHook,max_score:15,status:dimStatus(sHook,15),comment:sHook>=12?'结尾卡点精准有追读欲':'收尾偏平/泄气，急需加强悬念卡点'}
+   ];
+  }
+
+  let rawTotal=dimensions.reduce((a,d)=>a+d.score,0);
+  if(metaPolluted)rawTotal=Math.min(rawTotal,52);
+  else if(jeFail>0)rawTotal=Math.min(rawTotal,74);
+  const totalScore=Math.max(0,Math.min(100,Math.round(rawTotal)));
+  const [grade,gradeLabel]=gradeOf(totalScore);
+  const passLine=80;
+  const lowScore=totalScore<passLine;
+  const severeLowScore=totalScore<70;
+  const recommendRewrite=lowScore||jeFail>0;
+
+  const combinedChecklist=[...juniorIssues,...chiefIssues].map(it=>({
+   id:it.id,role:it.role,badge:`【${it.role}·${it.category}】`,severity:it.severity,
+   title:it.title,detail:it.detail,quote:it.quote||'',directive:it.rewrite_directive,default_checked:true
+  }));
+  if(!combinedChecklist.length){
+   combinedChecklist.push({
+    id:'ce-polish-s-tier',role:'主编',badge:'【主编·冲刺S级】',severity:'low',
+    title:'精修台词锐度与章尾悬念余韵',
+    detail:'本稿已达主流商业连载精品标准，如需进一步冲刺 S 级可再削去 10% 冗余修饰词。',
+    quote:'',directive:'保持现有剧情与人设不变，进一步收紧句式、放大对手施压感，让章尾最后一句更具冲击力。',default_checked:false
+   });
+  }
+
+  const verdictHeadline=severeLowScore
+   ?`🚨 主编退稿预警：综合 ${totalScore} 分（${grade}级 · ${gradeLabel}），未达主流小说标准！`
+   :lowScore
+    ?`⚠️ 主编提醒：综合 ${totalScore} 分（${grade}级 · ${gradeLabel}），距主流精品线差 ${passLine-totalScore} 分`
+    :recommendRewrite
+     ?`⚠️ 小编红灯拦截：综合 ${totalScore} 分，但存在视角/格式硬伤`
+     :`✅ 主编签发通过：综合 ${totalScore} 分（${grade}级 · ${gradeLabel}）`;
+  const decisionPrompt=severeLowScore
+   ?`当前综合得分仅 ${totalScore} 分（低于 80 分主流连载精品线），存在明显短板。建议不要直接采纳，是否立即打回让 AI 按照小编和主编的审核意见重新改正？`
+   :lowScore
+    ?`当前综合得分 ${totalScore} 分（未达 80 分主流连载精品线），要不要打回去让 AI 按小编与主编的审核意见精修一遍？`
+    :recommendRewrite
+     ?'虽然正文张力达标，但小编初审发现视角或污染硬伤，建议先打回修正后再采纳。'
+     :`已达主流商业连载水准（${totalScore}/100），可直接比较采纳；若想冲刺更高分，也可勾选锦囊继续打磨。`;
+
+  const sortedDims=[...dimensions].sort((a,b)=>(a.score/a.max_score)-(b.score/b.max_score));
+  const strongest=sortedDims[sortedDims.length-1];
+  const w1=sortedDims[0],w2=sortedDims[1];
+  const chiefComment=`按主流商业连载标准评定 ${totalScore} 分（${grade}级）。亮点在「${strongest.label}」（${strongest.score}/${strongest.max_score}）；`
+   +(w1.status!=='pass'
+    ?`主要扣分项在「${w1.label}」（${w1.score}/${w1.max_score}）${w2&&w2.status!=='pass'?`与「${w2.label}」（${w2.score}/${w2.max_score}）。`:'。'}`
+    :'六大维度均衡扎实，具备直接连载追读力。');
+
+  const baseline=ctx.previousScore!=null
+   ?{score:ctx.previousScore,round:1}
+   :getRewriteBaseline(ch.id,normTask,ctx.runId);
+  const prevScore=baseline&&typeof baseline.score==='number'?baseline.score:null;
+  const scoreDelta=prevScore!==null?totalScore-prevScore:null;
+
+  return {
+   source:'local',
+   mode:isPlanning?'planning':'prose',
+   task:normTask,
+   total_score:totalScore,
+   grade,grade_label:gradeLabel,pass_line:passLine,
+   low_score:lowScore,severe_low_score:severeLowScore,recommend_rewrite:recommendRewrite,
+   verdict_headline:verdictHeadline,decision_prompt:decisionPrompt,
+   previous_score:prevScore,score_delta:scoreDelta,rewrite_round:baseline?.round||0,
+   metrics:{net_chars:chars,paragraphs:paragraphs.length,avg_para_len:avgPara,max_para_len:maxPara,dialogue_ratio:dialogueRatio,sentence_std:sentStd,cliche_count:totalCliche},
+   junior_editor:{name:'小编初审 · 责编校对',status:jeStatus,summary:jeSummary,checks:juniorChecks,cliche_hits:clicheHits.slice(0,12),issues:juniorIssues},
+   chief_editor:{name:'主编终审 · 主流商业小说打分',score:totalScore,grade,grade_label:gradeLabel,comment:chiefComment,dimensions,issues:chiefIssues},
+   combined_checklist:combinedChecklist,
+   compiled_rewrite_prompt:compileRewriteNotes({total_score:totalScore,grade,combined_checklist:combinedChecklist},null,'')
+  };
+ }
+
+ function compileRewriteNotes(audit,checkedIds,authorNote=''){
+  const list=Array.isArray(audit?.combined_checklist)?audit.combined_checklist:[];
+  const selected=Array.isArray(checkedIds)&&checkedIds.length
+   ?list.filter(item=>checkedIds.includes(item.id))
+   :list.filter(item=>item.default_checked);
+  const chosen=selected.length?selected:list.slice(0,4);
+  const lines=chosen.slice(0,8).map((item,idx)=>`${idx+1}. ${item.badge}${item.directive}`);
+  const extra=String(authorNote||'').trim();
+  if(extra)lines.push(`${lines.length+1}. 【作者钦定意见】${extra}`);
+  return (`【编辑部退稿重修指令（上稿得分 ${audit?.total_score??0}/100 · ${audit?.grade||'C'}级，目标冲刺 85+ 主流精品线）】\n`
+   +lines.join('\n')
+   +'\n硬性要求：保留原稿有效剧情走向与核心人物设定，逐条落实上述小编与主编整改意见，严禁输出任何思考过程或解释，直接输出重修后的完整内容。').slice(0,1850);
+ }
+
+ function cacheKey(candidate){
+  const txt=String(candidate?.text||'');
+  return `${candidate?.ai_run_id||'local'}::${txt.length}::${txt.slice(-28)}`;
+ }
+
+ function evaluateForCandidate(candidate){
+  if(!candidate||!String(candidate.text||'').trim())return null;
+  const key=cacheKey(candidate);
+  if(auditCache.has(key))return auditCache.get(key);
+  const ch=chapter(candidate.source?.chapter_id)||chapter();
+  const res=evaluateLocal(candidate.text,{task:candidate.task||'continue',chapter:ch,runId:candidate.ai_run_id});
+  auditCache.set(key,res);
+  return res;
+ }
+
+ function enrichFromServer(candidate,ctx={},onUpdated=null){
+  if(!backendOnline||!candidate||!String(candidate.text||'').trim())return;
+  const key=cacheKey(candidate);
+  const existing=auditCache.get(key);
+  if(existing?.source==='server'||serverInFlight.has(key))return;
+  serverInFlight.add(key);
+  const ch=ctx.chapter||chapter(candidate.source?.chapter_id)||chapter();
+  const baseline=ctx.previousScore!=null
+   ?{score:ctx.previousScore,round:1}
+   :getRewriteBaseline(ch?.id,candidate.task||'continue',candidate.ai_run_id);
+  authorJSON('/api/studio/editorial-audit',{
+   method:'POST',
+   headers:{'X-Moyu-Project':requestedProject,'X-Moyu-Branch':state.branch_id||'main'},
+   body:JSON.stringify({
+    text:candidate.text,
+    task:candidate.task||'continue',
+    chapter_id:ch?.id||'',
+    banned_cliches:activeBannedCliches(),
+    previous_score:baseline?.score??null
+   })
+  }).then(resp=>{
+   const srv=resp?.audit;
+   if(!srv||typeof srv.total_score!=='number')return;
+   const cur=auditCache.get(key);
+   const llmItems=(cur?.combined_checklist||[]).filter(i=>i.from_llm);
+   const merged={
+    ...srv,
+    source:'server',
+    rewrite_round:baseline?.round||cur?.rewrite_round||0,
+    combined_checklist:[...llmItems,...(srv.combined_checklist||[])]
+   };
+   auditCache.set(key,merged);
+   candidate._editorialAudit=merged;
+   if(typeof onUpdated==='function')onUpdated(merged);
+  }).catch(()=>{}).finally(()=>serverInFlight.delete(key));
+ }
+
+ function renderScorecardHTML(audit,opts={}){
+  if(!audit)return '';
+  const stateCls=audit.severe_low_score?'is-severe':audit.low_score?'is-low':'is-passed';
+  const bannerCls=audit.severe_low_score?'is-severe':audit.low_score?'is-low':'is-passed';
+  const deltaHtml=typeof audit.score_delta==='number'
+   ?`<span class="studio-score-delta ${audit.score_delta>0?'is-up':audit.score_delta<0?'is-down':'is-flat'}">${audit.score_delta>0?`📈 上稿 ${audit.previous_score} 分 → 本稿 ${audit.total_score} 分（+${audit.score_delta} 分）`:audit.score_delta<0?`📉 上稿 ${audit.previous_score} 分 → 本稿 ${audit.total_score} 分（${audit.score_delta} 分）`:`↔ 与上稿持平（${audit.total_score} 分）`}</span>`
+   :'';
+  const jeChecksHtml=(audit.junior_editor?.checks||[]).map(c=>{
+   const ico=c.status==='pass'?'✓':c.status==='warn'?'!':'✕';
+   return `<span class="studio-je-pill" data-check-status="${esc(c.status)}" title="${esc(c.summary)}">${ico} ${esc(c.label)}</span>`;
+  }).join('');
+  const cliches=audit.junior_editor?.cliche_hits||[];
+  const clicheHtml=cliches.length
+   ?`<div class="studio-je-cliches"><span>命中套话：</span>${cliches.slice(0,6).map(h=>`<code title="${esc(h.advice)}">${esc(h.phrase)} ×${h.count}</code>`).join('')}</div>`
+   :'';
+  const dimsHtml=(audit.chief_editor?.dimensions||[]).map(d=>{
+   const pct=Math.max(4,Math.min(100,Math.round((d.score/Math.max(1,d.max_score))*100)));
+   return `<div class="studio-dim-row" data-dim-status="${esc(d.status)}">
+    <div class="studio-dim-head"><span>${esc(d.label)}</span><span>${d.score}/${d.max_score}</span></div>
+    <div class="studio-dim-bar"><i style="width:${pct}%"></i></div>
+    <div class="studio-dim-comment">${esc(d.comment)}</div>
+   </div>`;
+  }).join('');
+  const checklist=audit.combined_checklist||[];
+  const checklistHtml=checklist.map(item=>`<label class="studio-editorial-check-item" data-severity="${esc(item.severity||'medium')}">
+   <input type="checkbox" data-editorial-check="${esc(item.id)}" ${item.default_checked?'checked':''}>
+   <div><span class="studio-editorial-check-badge">${esc(item.badge)}</span><strong>${esc(item.title)}</strong><small>${esc(item.directive)}</small></div>
+  </label>`).join('');
+  const prefillNote=opts.authorNote??(typeof authorLiveScratchNote==='string'?authorLiveScratchNote:'');
+  const rewriteBtnLabel=audit.recommend_rewrite?'↩️ 打回按审核意见重修':'✨ 按勾选意见再精修';
+  const rewriteBtnCls=audit.recommend_rewrite?'primary-btn studio-editorial-rewrite-btn is-urgent':'ghost-btn studio-editorial-rewrite-btn';
+  const canLLM=typeof authorAIModelConfigured==='function'?authorAIModelConfigured():false;
+  const adoptLabel=opts.selectionOrigin?'✓ 比较并替换选区':'✓ 仍保留并比较采纳';
+  return `<div class="studio-editorial-card ${stateCls}" data-editorial-scorecard data-score="${audit.total_score}" data-grade="${esc(audit.grade)}">
+   <div class="studio-editorial-top">
+    <div class="studio-score-badge grade-${esc(audit.grade)}" aria-label="主编综合评分 ${audit.total_score} 分">
+     <strong>${audit.total_score}</strong><span>${esc(audit.grade)}级 · 满分100</span>
+    </div>
+    <div class="studio-editorial-headline">
+     <h4>${esc(audit.verdict_headline)}</h4>
+     <p>${esc(audit.chief_editor?.comment||'')}</p>
+     ${deltaHtml}
+    </div>
+   </div>
+   <div class="studio-editorial-decision-banner ${bannerCls}">
+    <div><strong>${audit.recommend_rewrite?'📣 编辑部征询作者决定：':'✅ 编辑部放行提示：'}</strong>${esc(audit.decision_prompt)}</div>
+   </div>
+   <div class="studio-editorial-roles">
+    <div class="studio-role-box">
+     <div class="studio-role-box-head"><span>👩‍💻 小编初审 · 责编校对</span><span>${audit.metrics?.net_chars||0} 字 · ${audit.metrics?.paragraphs||0} 段 · 对话占比 ${Math.round((audit.metrics?.dialogue_ratio||0)*100)}%</span></div>
+     <p class="studio-role-summary">${esc(audit.junior_editor?.summary||'')}</p>
+     <div class="studio-je-checks">${jeChecksHtml}</div>
+     ${clicheHtml}
+    </div>
+    <div class="studio-role-box">
+     <div class="studio-role-box-head"><span>👨‍⚖️ 主编终审 · 主流商业小说六维打分（达标线 80 分）</span><span>${audit.source==='server'?'已联动全书档案':'本机实时评定'}</span></div>
+     <div class="studio-editorial-dims">${dimsHtml}</div>
+    </div>
+   </div>
+   <div class="studio-editorial-checklist" role="group" aria-label="小编与主编审核修改意见">${checklistHtml}</div>
+   <div class="studio-editorial-author-note">
+    <label>✍️ 作者补充重修意见（可选，打回时与上方勾选意见一并交给 AI）：</label>
+    <input type="text" data-editorial-author-note maxlength="400" value="${esc(prefillNote)}" placeholder="例如：把反派台词改得更狠一点，最后一段停在门外脚步声突然响起">
+   </div>
+   <div class="studio-editorial-actions">
+    <button type="button" class="${rewriteBtnCls}" data-editorial-rewrite>${rewriteBtnLabel}</button>
+    ${opts.canAdopt?`<button type="button" class="${audit.recommend_rewrite?'ghost-btn':'primary-btn'}" data-editorial-adopt>${adoptLabel}</button>`:''}
+    ${canLLM?`<button type="button" class="ghost-btn" data-editorial-llm-review title="调用已连接的大模型主编对当前稿件做一次深度文学复审，把意见加入上方清单">🧠 召唤大模型主编深审</button>`:''}
+   </div>
+  </div>`;
+ }
+
+ function bindScorecardEvents(host,audit,{context='editor',onRewrite,onDeepLLM,onAdopt}={}){
+  if(!host||!audit)return;
+  const noteInput=host.querySelector('[data-editorial-author-note]');
+  if(noteInput){
+   noteInput.addEventListener('input',()=>{
+    authorLiveScratchNote=noteInput.value;
+    document.querySelectorAll('[data-editorial-author-note],[data-theater-author-note]').forEach(el=>{
+     if(el!==noteInput&&el.value!==noteInput.value)el.value=noteInput.value;
+    });
+   });
+  }
+  host.querySelector('[data-editorial-rewrite]')?.addEventListener('click',async e=>{
+   const btn=e.currentTarget;
+   const checkedIds=[...host.querySelectorAll('[data-editorial-check]:checked')].map(cb=>cb.dataset.editorialCheck);
+   const authorNote=noteInput?.value||'';
+   const notes=compileRewriteNotes(audit,checkedIds,authorNote);
+   if(typeof onRewrite==='function'){
+    btn.disabled=true;
+    try{await onRewrite({checkedIds,authorNote,notes,audit,context})}
+    finally{if(btn.isConnected)btn.disabled=false}
+   }
+  });
+  host.querySelector('[data-editorial-llm-review]')?.addEventListener('click',async e=>{
+   const btn=e.currentTarget;
+   if(typeof onDeepLLM==='function'){
+    btn.disabled=true;
+    const oldTxt=btn.textContent;
+    btn.textContent='🧠 大模型主编审稿中…';
+    try{await onDeepLLM({audit,context})}
+    finally{if(btn.isConnected){btn.disabled=false;btn.textContent=oldTxt}}
+   }
+  });
+  host.querySelector('[data-editorial-adopt]')?.addEventListener('click',()=>{
+   if(typeof onAdopt==='function')onAdopt();
+  });
+ }
+
+ function appendDeepLLMCritiques(candidate,critiques){
+  if(!candidate||!Array.isArray(critiques)||!critiques.length)return null;
+  const key=cacheKey(candidate);
+  const existing=auditCache.get(key)||evaluateForCandidate(candidate);
+  if(!existing)return null;
+  const added=critiques.slice(0,5).map((item,idx)=>({
+   id:`llm-chief-${Date.now()}-${idx}`,
+   role:'大模型主编',
+   badge:'【大模型主编·深审】',
+   severity:'high',
+   title:String(item.title||item.category||'深度审稿指出问题').slice(0,48),
+   detail:String(item.description||item.message||'').slice(0,140),
+   quote:'',
+   directive:String(item.suggestion||item.description||item.message||item.title||'按主编意见精修本段').slice(0,180),
+   default_checked:true,
+   from_llm:true
+  }));
+  const next={
+   ...existing,
+   combined_checklist:[...added,...(existing.combined_checklist||[]).filter(i=>!i.from_llm)]
+  };
+  auditCache.set(key,next);
+  candidate._editorialAudit=next;
+  return next;
+ }
+
+ return {
+  evaluateLocal,evaluateForCandidate,enrichFromServer,compileRewriteNotes,
+  rememberRewriteBaseline,getRewriteBaseline,renderScorecardHTML,bindScorecardEvents,
+  appendDeepLLMCritiques
+ };
+})();
+
+let authorLiveScratchNote='';
+let authorTheaterCollapsed=false;
+let authorTheaterTimer=null;
+let authorTheaterStartedAt=0;
+let authorTheaterManualStream=null;
+
+function authorStopTheaterTimer(){
+ if(authorTheaterTimer){clearInterval(authorTheaterTimer);authorTheaterTimer=null}
+}
+
+function authorStartTheaterTimer(){
+ authorStopTheaterTimer();
+ authorTheaterStartedAt=Date.now();
+ authorTheaterTimer=setInterval(()=>{
+  const el=document.querySelector('[data-theater-elapsed]');
+  if(!el){authorStopTheaterTimer();return}
+  const sec=Math.max(0,Math.floor((Date.now()-authorTheaterStartedAt)/1000));
+  el.textContent=`已耗时 ${sec}s`;
+ },1000);
+}
+
+function authorBeginLiveTheaterStream({task='continue',label='',model='',selectionRange=null}={}){
+ authorTheaterCollapsed=false;
+ authorTheaterManualStream={task,label:label||(AI_TASK_NAMES[task]||'AI 创作'),model:model||aiStatus?.model||'创作助手',text:'',chars:0,selectionRange,active:true};
+ authorStartTheaterTimer();
+ authorRenderLiveTheaterStreaming({
+  task,label:authorTheaterManualStream.label,model:authorTheaterManualStream.model,
+  text:'',chars:0,progressText:'正在连接模型并落笔…',canCancel:false
+ });
+}
+
+function authorUpdateLiveTheaterStream(text,{task='polish',chars=0}={}){
+ if(!authorTheaterManualStream)authorTheaterManualStream={task,label:AI_TASK_NAMES[task]||'划词精修',model:aiStatus?.model||'创作助手',active:true};
+ authorTheaterManualStream.text=text;
+ authorTheaterManualStream.chars=chars||Array.from(String(text||'').replace(/\s/g,'')).length;
+ authorRenderLiveTheaterStreaming({
+  task:authorTheaterManualStream.task,label:authorTheaterManualStream.label,model:authorTheaterManualStream.model,
+  text,chars:authorTheaterManualStream.chars,progressText:`实时流式吐字中 · 已写 ${authorTheaterManualStream.chars} 字`,canCancel:false
+ });
+}
+
+function authorEndLiveTheaterStreamError(message){
+ authorStopTheaterTimer();
+ authorTheaterManualStream=null;
+ const host=document.querySelector('#studioLiveTheater');
+ if(!host)return;
+ host.hidden=false;
+ host.dataset.theaterState='severe';
+ host.innerHTML=`<div class="studio-theater-head"><div class="studio-theater-title"><span class="studio-theater-live-dot"></span><strong>生成未完成</strong></div><div class="studio-theater-head-actions"><button type="button" class="ghost-btn" data-theater-hide>收起</button></div></div><p class="form-error" role="alert" style="margin:0">${esc(message||'任务中断')}</p>`;
+ host.querySelector('[data-theater-hide]')?.addEventListener('click',()=>{host.hidden=true});
+}
+
+function authorRenderLiveTheaterStreaming({task='continue',label='',model='',text='',chars=0,progressText='',canCancel=true}={}){
+ const host=document.querySelector('#studioLiveTheater');
+ if(!host||view!=='editor')return;
+ const taskTitle=label||AI_TASK_NAMES[task]||'正文生成';
+ const elapsed=authorTheaterStartedAt?Math.max(0,Math.floor((Date.now()-authorTheaterStartedAt)/1000)):0;
+ host.hidden=false;
+ host.dataset.theaterState='streaming';
+ const existingStream=host.querySelector('[data-theater-stream-text]');
+ if(existingStream&&host.dataset.theaterMode==='streaming'){
+  existingStream.textContent=text||'正在酝酿开篇第一句…';
+  const box=host.querySelector('.studio-theater-stream-box');
+  if(box)box.scrollTop=box.scrollHeight;
+  const charEl=host.querySelector('[data-theater-chars]');
+  if(charEl)charEl.textContent=`${chars.toLocaleString()} 字`;
+  const progEl=host.querySelector('[data-theater-progress]');
+  if(progEl&&progressText)progEl.textContent=progressText;
+  return;
+ }
+ host.dataset.theaterMode='streaming';
+ host.innerHTML=`<div class="studio-theater-head">
+  <div class="studio-theater-title">
+   <span class="studio-theater-live-dot" aria-hidden="true"></span>
+   <strong>🎬 AI 实时创作直播中 · ${esc(taskTitle)}</strong>
+   <span class="studio-theater-meta-pill">${esc(model||aiStatus?.model||'创作助手')}</span>
+   <span class="studio-theater-meta-pill" data-theater-chars>${chars.toLocaleString()} 字</span>
+   <span class="studio-theater-meta-pill" data-theater-elapsed>已耗时 ${elapsed}s</span>
+  </div>
+  <div class="studio-theater-head-actions">
+   ${canCancel?'<button type="button" class="ghost-btn" data-theater-stop>⏹ 随时叫停保留片段</button>':''}
+   <button type="button" class="ghost-btn" data-theater-toggle>${authorTheaterCollapsed?'展开画面':'收起画面'}</button>
+  </div>
+ </div>
+ <div class="studio-theater-stepper" aria-label="AI创作与双审进度">
+  <span class="studio-theater-step" data-step-state="active"><b>1</b><span>✍️ 主笔实时落笔</span></span>
+  <span class="studio-theater-step" data-step-state="idle"><b>2</b><span>👩‍💻 小编初审校对</span></span>
+  <span class="studio-theater-step" data-step-state="idle"><b>3</b><span>👨‍⚖️ 主编六维打分</span></span>
+  <span class="studio-theater-step" data-step-state="idle"><b>4</b><span>🎯 作者拍板裁决</span></span>
+ </div>
+ <div class="studio-theater-stream-panel" ${authorTheaterCollapsed?'hidden':''}>
+  <div class="studio-theater-meta-pill" data-theater-progress style="width:fit-content">${esc(progressText||'实时流式输出中，完稿后自动送交小编与主编双审打分…')}</div>
+  <div class="studio-theater-stream-box"><span data-theater-stream-text>${esc(text||'正在酝酿开篇第一句…')}</span><span class="studio-stream-cursor" aria-hidden="true">▍</span></div>
+  <div class="studio-theater-live-note">
+   <label for="studioTheaterLiveNoteInput">✍️ 作者边看边批注：</label>
+   <input id="studioTheaterLiveNoteInput" type="text" data-theater-author-note maxlength="400" value="${esc(authorLiveScratchNote)}" placeholder="发现节奏慢、人设偏了或想加反转？现在随手记下，完稿后一键按你的意见重修…">
+  </div>
+ </div>`;
+ const box=host.querySelector('.studio-theater-stream-box');
+ if(box)box.scrollTop=box.scrollHeight;
+ host.querySelector('[data-theater-stop]')?.addEventListener('click',()=>document.querySelector('#aiClear')?.click());
+ host.querySelector('[data-theater-toggle]')?.addEventListener('click',()=>{
+  authorTheaterCollapsed=!authorTheaterCollapsed;
+  const panel=host.querySelector('.studio-theater-stream-panel');
+  if(panel)panel.hidden=authorTheaterCollapsed;
+  const btn=host.querySelector('[data-theater-toggle]');
+  if(btn)btn.textContent=authorTheaterCollapsed?'展开画面':'收起画面';
+ });
+ host.querySelector('[data-theater-author-note]')?.addEventListener('input',e=>{
+  authorLiveScratchNote=e.target.value;
+ });
+}
+
+async function authorExecuteEditorialRewrite(candidate,{notes,audit}){
+ if(!candidate)return;
+ const ch=chapter(candidate.source?.chapter_id)||chapter();
+ const task=candidate.task||'continue';
+ MoyuStudioEditorialAudit.rememberRewriteBaseline(ch?.id,task,audit,candidate.ai_run_id);
+ authorLiveScratchNote='';
+
+ const canNativeRevise=Boolean(
+  backendOnline&&['continue','polish'].includes(task)&&candidate.mode==='provider'
+  &&typeof candidateRevisionReason==='function'&&!candidateRevisionReason(candidate)
+  &&typeof candidateRevisionChild==='function'&&!candidateRevisionChild(candidate)
+ );
+ if(canNativeRevise){
+  try{
+   await ensureCandidateRevisionCurrent(candidate);
+   const candidateHash=await sha256(candidate.originalText);
+   const reqId=crypto.randomUUID();
+   candidate.revision_request={
+    project_id:candidate.source.project_id,branch_id:candidate.source.branch_id,
+    parent_run_id:candidate.ai_run_id,request_id:reqId,notes:notes.slice(0,1950),
+    candidate_hash:candidateHash,status:'submitting'
+   };
+   persistCandidates();
+   authorTheaterCollapsed=false;
+   authorStartTheaterTimer();
+   authorRenderLiveTheaterStreaming({
+    task,label:`按小编+主编意见重修（上稿 ${audit.total_score} 分）`,model:candidate.model||aiStatus?.model,
+    text:'',chars:0,progressText:'已打回重修！主笔正在按审核意见重写…',canCancel:true
+   });
+   const data=await durableOperation(`${API_BASE}/ai/runs/${encodeURIComponent(candidate.ai_run_id)}/revise`,'POST',{
+    candidate_hash:candidateHash,request_id:reqId,notes:notes.slice(0,1950)
+   });
+   const job=data.job;
+   if(!job?.id||!job.ai_run_id)throw new Error('重修任务编号尚未确认，请稍后在生成任务中查看');
+   const child=receiveCandidateJob(job);
+   persistCandidates();
+   if(activeChapter===candidate.source.chapter_id){
+    rememberCandidateView(child);
+    displayCandidate(child);
+   }
+   scheduleQueue(0);
+   toast(`已打回按小编+主编审核意见重修（上稿 ${audit.total_score} 分，原稿保留在「回看原候选」）`);
+   return;
+  }catch(error){
+   toast(`原生重修通道暂不可用（${error.message}），正在自动切换新一轮重修生成…`);
+  }
+ }
+
+ authorTheaterCollapsed=false;
+ if(typeof authorRevealWorkbenchSection==='function')authorRevealWorkbenchSection('workbenchCandidateSection');
+ const taskSel=document.querySelector('#aiTask');
+ if(taskSel&&[...taskSel.options].some(o=>o.value===task)){
+  taskSel.value=task;
+  taskSel.dispatchEvent(new Event('change',{bubbles:true}));
+ }
+ if(task==='polish'&&candidate.source?.mode==='replace'&&candidate.source?.range&&ch){
+  const bodyEl=document.querySelector('#chapterBody');
+  const q=String(candidate.source.range.quote||'');
+  if(bodyEl&&q){
+   const idx=bodyEl.value.indexOf(q);
+   if(idx>=0){
+    bodyEl.setSelectionRange(idx,idx+q.length);
+    if(typeof captureSelection==='function')captureSelection();
+   }
+  }
+ }
+ const prevExcerpt=String(candidate.text||'').replace(/\s+/g,' ').slice(0,220);
+ const fullInstr=`${notes}\n【上稿片段参考（仅作反面纠偏，禁止照抄问题句）】${prevExcerpt}`.slice(0,1950);
+ const instrEl=document.querySelector('#aiInstruction');
+ if(instrEl){
+  instrEl.value=fullInstr;
+  instrEl.dispatchEvent(new Event('input',{bubbles:true}));
+ }
+ toast(`已将小编+主编审核意见填入重修指令，正在重新生成（上稿 ${audit.total_score} 分）…`);
+ await generateAI();
+}
+
+async function authorRunDeepLLMChiefReview(candidate){
+ if(!candidate||!String(candidate.text||'').trim())return;
+ if(!backendOnline||!authorAIModelConfigured())return toast('请先在「模型与风格」连接大模型，再召唤大模型主编深度复审');
+ const ch=chapter(candidate.source?.chapter_id)||chapter();
+ if(!ch)return;
+ const prevDraft=aiDraft;
+ try{
+  const excerpt=String(candidate.text).slice(0,3200);
+  const instruction=`你现在担任主流商业小说【毒舌主编】。请仅针对以下刚生成的候选稿件做深度文学与商业追读力复审，严格返回 JSON（findings 数组，每条含 title、description、suggestion），直指 3–5 条最致命的节奏、冲突、人物动机或 AI 腔问题并给出具体改法：\n\n<candidate>\n${excerpt}\n</candidate>`;
+  const res=await authorMultiAgentEnqueueAndWait('check',ch,instruction,{responseFormat:'json',alive:()=>view==='editor'});
+  if(prevDraft&&aiDraft?.ai_run_id!==prevDraft.ai_run_id){
+   aiDraft=prevDraft;aiRunId=prevDraft.ai_run_id;
+  }
+  const result=res?.job?.result||{};
+  const payload=result.structured||result.payload||result;
+  const rows=Array.isArray(payload?.findings)?payload.findings:Array.isArray(payload?.issues)?payload.issues:[];
+  const critiques=rows.filter(r=>r&&typeof r==='object');
+  if(!critiques.length){
+   const fallbackText=String(result.text||'').trim();
+   if(fallbackText){
+    critiques.push({title:'大模型主编综合深审意见',description:fallbackText.slice(0,160),suggestion:fallbackText.slice(0,180)});
+   }
+  }
+  if(!critiques.length)return toast('大模型主编暂未指出额外硬伤，本稿质量稳健');
+  MoyuStudioEditorialAudit.appendDeepLLMCritiques(candidate,critiques);
+  authorSyncLiveTheaterAndAudit(candidate);
+  toast(`大模型主编已补充 ${critiques.length} 条深度审稿意见，已置顶加入整改清单！`);
+ }catch(error){
+  if(prevDraft&&aiDraft?.ai_run_id!==prevDraft.ai_run_id){aiDraft=prevDraft;aiRunId=prevDraft.ai_run_id}
+  toast(`大模型主编深度复审失败：${error.message}`);
+ }
+}
+
+function authorSyncLiveTheaterAndAudit(candidate){
+ const theater=document.querySelector('#studioLiveTheater');
+ const railHost=document.querySelector('#studioCandidateAuditHost');
+ if(view!=='editor')return;
+ if(!candidate||authorIsWizardInternalBrainstorm(candidate)){
+  if(!authorTheaterManualStream?.active){
+   authorStopTheaterTimer();
+   if(theater)theater.hidden=true;
+  }
+  if(railHost)railHost.innerHTML='';
+  return;
+ }
+ const incomplete=typeof terminalCandidateFailure==='function'&&terminalCandidateFailure(candidate);
+ const decided=['accepted','rejected'].includes(candidate.decision);
+
+ if(!candidate.complete&&!incomplete){
+  authorTheaterManualStream=null;
+  if(!authorTheaterTimer)authorStartTheaterTimer();
+  const txt=String(candidate.text||'');
+  const chars=Array.from(txt.replace(/\s/g,'')).length;
+  const prog=typeof continuationProgress==='function'?continuationProgress(candidate):'';
+  authorRenderLiveTheaterStreaming({
+   task:candidate.task,
+   label:candidate.candidate_revision?`重修中 · ${AI_TASK_NAMES[candidate.task]||'正文'}`:(AI_TASK_NAMES[candidate.task]||'正文生成'),
+   model:candidate.model||aiStatus?.model,
+   text:txt,chars,
+   progressText:prog||(candidate.job_status==='queued'?'排队等待模型响应，马上开始流式落笔…':`实时流式吐字中 · 已收到 ${chars.toLocaleString()} 字`),
+   canCancel:true
+  });
+  if(railHost)railHost.innerHTML='';
+  return;
+ }
+
+ authorStopTheaterTimer();
+ authorTheaterManualStream=null;
+
+ if(incomplete){
+  if(railHost)railHost.innerHTML='';
+  if(theater){
+   theater.hidden=false;
+   theater.dataset.theaterMode='failed';
+   theater.dataset.theaterState='severe';
+   theater.innerHTML=`<div class="studio-theater-head">
+    <div class="studio-theater-title"><span class="studio-theater-live-dot"></span><strong>⚠️ 本次生成未完整结束（已保留片段仅供阅读与复制）</strong></div>
+    <div class="studio-theater-head-actions"><button type="button" class="ghost-btn" data-theater-hide>收起</button></div>
+   </div>`;
+   theater.querySelector('[data-theater-hide]')?.addEventListener('click',()=>{theater.hidden=true});
+  }
+  return;
+ }
+
+ const text=String(candidate.text||'').trim();
+ if(!text||isAnalysisCandidate(candidate)){
+  if(theater)theater.hidden=true;
+  if(railHost)railHost.innerHTML='';
+  return;
+ }
+
+ const audit=MoyuStudioEditorialAudit.evaluateForCandidate(candidate);
+ if(!audit)return;
+ candidate._editorialAudit=audit;
+ MoyuStudioEditorialAudit.enrichFromServer(candidate,{},()=>{
+  if(aiDraft&&aiDraft.ai_run_id===candidate.ai_run_id&&view==='editor'){
+   authorSyncLiveTheaterAndAudit(candidate);
+  }
+ });
+
+ const canAdoptNow=Boolean(candidate.complete&&!decided&&!candidate.truncated&&!candidate.restored_read_only&&!candidate.materials_read_only);
+ const cardHtml=MoyuStudioEditorialAudit.renderScorecardHTML(audit,{
+  context:'editor',
+  canAdopt:canAdoptNow,
+  selectionOrigin:Boolean(candidate._selectionOrigin)
+ });
+
+ const wireCard=container=>{
+  MoyuStudioEditorialAudit.bindScorecardEvents(container,audit,{
+   context:'editor',
+   onRewrite:payload=>authorExecuteEditorialRewrite(candidate,payload),
+   onDeepLLM:()=>authorRunDeepLLMChiefReview(candidate),
+   onAdopt:()=>{
+    if(candidate._selectionOrigin&&typeof showCandidateDifference==='function'){
+     showCandidateDifference(candidate,{onApplied:()=>toast('划词精修已精准替换原文')});
+     return;
+    }
+    authorRevealWorkbenchSection('workbenchCandidateSection');
+    document.querySelector('#aiAdopt')?.click();
+   }
+  });
+ };
+
+ if(railHost){
+  railHost.innerHTML=cardHtml;
+  wireCard(railHost);
+ }
+ if(theater){
+  if(decided){
+   theater.hidden=true;
+  }else{
+   const tState=audit.severe_low_score?'severe':audit.low_score?'low':'passed';
+   const jeStepState=audit.junior_editor?.status==='needs_fix'?'fail':audit.junior_editor?.status==='warning'?'warn':'done';
+   const ceStepState=audit.severe_low_score?'fail':audit.low_score?'warn':'done';
+   const taskTitle=AI_TASK_NAMES[candidate.task]||'AI 内容';
+   theater.hidden=false;
+   theater.dataset.theaterMode='audited';
+   theater.dataset.theaterState=tState;
+   theater.innerHTML=`<div class="studio-theater-head">
+    <div class="studio-theater-title">
+     <span class="studio-theater-live-dot" aria-hidden="true"></span>
+     <strong>📋 ${esc(taskTitle)}已完稿 · 小编+主编联合审核：${audit.total_score} 分（${esc(audit.grade)}级）</strong>
+     <span class="studio-theater-meta-pill">${esc(candidate.model||aiStatus?.model||'创作助手')}</span>
+     <span class="studio-theater-meta-pill">${(audit.metrics?.net_chars||0).toLocaleString()} 字</span>
+    </div>
+    <div class="studio-theater-head-actions">
+     <button type="button" class="ghost-btn" data-theater-open-rail>查看完整候选正文</button>
+     <button type="button" class="ghost-btn" data-theater-toggle>${authorTheaterCollapsed?'展开审稿单':'收起审稿单'}</button>
+    </div>
+   </div>
+   <div class="studio-theater-stepper" aria-label="AI创作与双审进度">
+    <span class="studio-theater-step" data-step-state="done"><b>✓</b><span>✍️ 主笔已交稿</span></span>
+    <span class="studio-theater-step" data-step-state="${jeStepState}"><b>2</b><span>👩‍💻 小编已初审</span></span>
+    <span class="studio-theater-step" data-step-state="${ceStepState}"><b>3</b><span>👨‍⚖️ 主编 ${audit.total_score} 分</span></span>
+    <span class="studio-theater-step" data-step-state="${audit.recommend_rewrite?'warn':'active'}"><b>4</b><span>🎯 ${audit.recommend_rewrite?'待作者决定是否打回':'待作者拍板采纳'}</span></span>
+   </div>
+   <div class="studio-theater-audit-body" ${authorTheaterCollapsed?'hidden':''}>${cardHtml}</div>`;
+   theater.querySelector('[data-theater-open-rail]')?.addEventListener('click',()=>authorRevealWorkbenchSection('workbenchCandidateSection','smooth'));
+   theater.querySelector('[data-theater-toggle]')?.addEventListener('click',()=>{
+    authorTheaterCollapsed=!authorTheaterCollapsed;
+    const body=theater.querySelector('.studio-theater-audit-body');
+    if(body)body.hidden=authorTheaterCollapsed;
+    const btn=theater.querySelector('[data-theater-toggle]');
+    if(btn)btn.textContent=authorTheaterCollapsed?'展开审稿单':'收起审稿单';
+   });
+   wireCard(theater);
+  }
+ }
+}
+
 const authorOriginalRender=render;
 render=function(){
  authorRememberEditorPosition();
@@ -9409,7 +10492,7 @@ document.addEventListener('pointerdown',event=>{
  const settings=document.querySelector('.editor-reading-settings[open]');
  if(settings&&!settings.contains(event.target))settings.open=false;
 });
- document.addEventListener('keydown',event=>{
+document.addEventListener('keydown',event=>{
  const settings=document.querySelector('.editor-reading-settings[open]');
  if(event.key==='Escape'&&settings){settings.open=false;settings.querySelector('summary').focus()}
  else if(event.key==='Escape'&&authorZenModeActive&&view==='editor'){authorSetZenMode(false);toast('已退出专注写作模式')}
