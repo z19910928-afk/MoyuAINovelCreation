@@ -3841,11 +3841,84 @@ dialog[open]{
   line-height:1.55;
   color:var(--muted);
 }
-.studio-theater-quick-adopt{
-  height:28px;
-  min-height:28px;
-  padding:0 10px;
+.studio-right-ai-dock{
+  flex-shrink:0;
+  display:grid;
+  gap:6px;
+  padding:8px 10px;
+  border-bottom:1px solid var(--studio-border);
+  background:color-mix(in oklab,var(--studio-subtle) 58%,var(--studio-surface));
+}
+.studio-right-ai-dock[hidden]{display:none !important}
+.studio-right-ai-dock .studio-autopilot-bar{
+  margin:0;
+  padding:8px 10px;
+  gap:7px;
+  flex-direction:column;
+  align-items:stretch;
+  max-width:none;
+}
+.studio-right-ai-dock .studio-autopilot-main{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+  flex:none;
+}
+.studio-right-ai-dock .studio-autopilot-actions{
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  gap:6px;
+  width:100%;
+}
+.studio-right-ai-dock .studio-autopilot-pri,
+.studio-right-ai-dock .studio-autopilot-sec{
+  min-height:30px;
+  padding:4px 9px;
   font-size:12px;
+  white-space:nowrap;
+}
+.studio-autopilot-quick-tools{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:5px;
+  padding-top:6px;
+  border-top:1px dashed var(--studio-border);
+}
+.studio-autopilot-quick-tools .ghost-btn{
+  min-height:26px;
+  height:26px;
+  padding:0 4px;
+  font-size:11px;
+  white-space:nowrap;
+  background:var(--studio-surface);
+}
+.studio-right-ai-dock .studio-selection-menu{
+  margin:0;
+  padding:7px 8px;
+  gap:4px;
+}
+.studio-right-ai-dock .studio-selection-menu .ghost-btn{
+  height:25px;
+  min-height:25px;
+  padding:0 7px;
+  font-size:11px;
+}
+#workbenchCandidateSection[data-streaming="1"] #aiOutput{
+  display:none;
+}
+#workbenchResults .workbench-results-head [data-workbench-results-close]{
+  display:none !important;
+}
+.studio-right-reopen-pill.is-busy{
+  background:var(--accent-soft);
+  border-color:var(--studio-accent);
+  color:var(--studio-accent);
+}
+@container (max-width:520px){
+  .studio-theater-stepper{
+    grid-template-columns:repeat(2,minmax(0,1fr));
+  }
 }
 .studio-right-reopen-pill{
   position:fixed;
