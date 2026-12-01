@@ -1306,6 +1306,212 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             mock_srv.server_close()
             self.api("POST", "/api/studio/prompt-workshop/restore-all", {})
 
+    def test_ai_editorial_department_executive_verdict_scope_guard_and_rewrite_apply(self) -> None:
+        """核验四级 AI 编辑部：选区越界红灯拦截、总编签发制度持久化，以及 POST /api/studio/editorial-rewrite 靶向返修与原生采纳闭环。"""
+        import hashlib
+        import re
+        import time
+        captured_prompts: list[str] = []
+
+        class FakeRewriteProvider(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                payload = json.loads(raw)
+                model = str(payload.get("model") or "")
+                msgs = payload.get("messages") or []
+                joined = "\n".join(str(m.get("content") or "") for m in msgs if isinstance(m, dict))
+                captured_prompts.append(joined)
+                if "连接测试" in joined:
+                    content = "连接正常"
+                else:
+                    content = (
+                        "瓷片在油绳上蹭出刺耳白痕，却连绳皮都没划破。\n\n"
+                        "“省省吧。”赵三从左边黑影里咳出一口血沫，“桐油泡透的绳，前头那个磨烂了掌心也没割断。”"
+                    )
+                if payload.get("stream"):
+                    chunk1 = json.dumps({
+                        "id": "chatcmpl-ed-rewrite",
+                        "object": "chat.completion.chunk",
+                        "model": model,
+                        "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": None}],
+                    }, ensure_ascii=False)
+                    chunk2 = json.dumps({
+                        "id": "chatcmpl-ed-rewrite",
+                        "object": "chat.completion.chunk",
+                        "model": model,
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    }, ensure_ascii=False)
+                    body = f"data: {chunk1}\n\ndata: {chunk2}\n\ndata: [DONE]\n\n".encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    body = json.dumps({
+                        "id": "chatcmpl-ed-rewrite",
+                        "object": "chat.completion",
+                        "model": model,
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 30, "completion_tokens": 60, "total_tokens": 90},
+                    }, ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeRewriteProvider)
+        mock_thread = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+        mock_thread.start()
+        try:
+            mock_base = f"http://127.0.0.1:{mock_srv.server_port}/v1"
+
+            # 1. 注册 AI 作者与总编模型连接，并保存六工位角色分工 + 自动返修轮数 + 签发分数线
+            st_p, probe = self.api("POST", "/api/ai/connections/probe", {
+                "name": "AI作者主笔模型",
+                "base_url": mock_base,
+                "model": "writer-pro-ai",
+                "api_key": "sk-test-writer",
+            })
+            self.assertEqual(st_p, 200)
+            st_c, saved = self.api("POST", "/api/ai/connections", {
+                "verification_token": probe["verification_token"],
+                "name": "AI作者主笔模型",
+            })
+            self.assertEqual(st_c, 200)
+            conn_writer = str(saved["connection"]["id"])
+
+            st_rr, rr_res = self.api("POST", "/api/studio/role-routing", {
+                "writer_connection_id": conn_writer,
+                "executive_editor_connection_id": conn_writer,
+                "auto_revise_rounds": 2,
+                "pass_score": 85,
+            })
+            self.assertEqual(st_rr, 200, f"保存总编分工失败: {rr_res!r}")
+            self.assertEqual(rr_res["role_routing"]["executive_editor_connection_id"], conn_writer)
+            self.assertEqual(rr_res["role_routing"]["auto_revise_rounds"], 2)
+            self.assertEqual(rr_res["role_routing"]["pass_score"], 85)
+
+            st_get_rr, got_rr = self.api("GET", "/api/studio/role-routing")
+            self.assertEqual(st_get_rr, 200)
+            self.assertEqual(got_rr["role_routing"]["executive_editor_connection_id"], conn_writer)
+            self.assertEqual(got_rr["role_routing"]["auto_revise_rounds"], 2)
+            self.assertEqual(got_rr["role_routing"]["pass_score"], 85)
+
+            # 2. 局部划词润色若擅自膨胀 4 倍（原选区 65 字 -> 420 字），编辑应亮 scope_runaway 红灯且总编退回
+            st_state, state = self.api("GET", "/api/state")
+            self.assertEqual(st_state, 200)
+            ch = state["chapters"][0]
+            ch_id = ch["id"]
+            original_sel = "瓷片在油绳上蹭出白痕。赵三在暗处说：“油绳割不动，前头那人磨破了手也没割断。”"
+            st_upd, upd_state = self.api("PUT", "/api/state", {
+                **state,
+                "chapters": [{**ch, "body": original_sel + "\n\n铁门外传来沉重脚步声。"}, *state["chapters"][1:]],
+            })
+            self.assertEqual(st_upd, 200)
+            fresh_state = upd_state.get("state") if isinstance(upd_state.get("state"), dict) else upd_state
+            fresh_ch = fresh_state["chapters"][0]
+
+            runaway_draft = (original_sel + "\n\n" + "他又继续写了一整段擅自发明的新剧情与系统规则，检测到阵眼七日清零警告。" * 12)
+            st_aud, aud_res = self.api("POST", "/api/studio/editorial-audit", {
+                "text": runaway_draft,
+                "task": "polish",
+                "chapter_id": ch_id,
+                "source_chars": len(re.sub(r"\s+", "", original_sel)),
+                "selection_mode": True,
+                "use_ai_models": False,
+            })
+            self.assertEqual(st_aud, 200, f"选区审稿失败: {aud_res!r}")
+            audit = aud_res["audit"]
+            scope_check = next(c for c in audit["junior_editor"]["checks"] if c["key"] == "scope_runaway")
+            self.assertEqual(scope_check["status"], "fail")
+            self.assertLessEqual(audit["total_score"], 74)
+            self.assertEqual(audit["executive_editor"]["verdict"], "reject_rewrite")
+            self.assertIn("局部选区精修纪律", audit["executive_editor"]["word_budget_rule"])
+            self.assertTrue(audit["executive_editor"]["mandate_prompt"])
+
+            # 3. 通过 POST /api/studio/editorial-rewrite 按总编施工单执行靶向返修，确认高优先级提示词直达 AI 作者且可原生采纳
+            captured_prompts.clear()
+            body_text = fresh_ch["body"]
+            body_hash = hashlib.sha256(body_text.encode("utf-8")).hexdigest()
+            sel_source = {
+                "project_id": state["project"]["id"],
+                "branch_id": state.get("branch_id") or "main",
+                "chapter_id": ch_id,
+                "source_revision_id": fresh_ch["revision_id"],
+                "source_body_hash": body_hash,
+                "range": {"start": 0, "end": len(original_sel), "quote": original_sel},
+                "mode": "replace",
+            }
+            st_rw, rw_res = self.api("POST", "/api/studio/editorial-rewrite", {
+                "chapter_id": ch_id,
+                "task": "polish",
+                "source": sel_source,
+                "rejected_text": runaway_draft,
+                "notes": "原选区 100 字，返修稿严格保持在约 78–145 字\n" + audit["executive_editor"]["mandate_prompt"],
+                "author_note": "砍掉虚假阵眼规则，只精修原选区 100 字油绳与赵三对话",
+                "keep_strengths": audit["executive_editor"]["keep_strengths"],
+                "previous_score": audit["total_score"],
+                "round_index": 2,
+            })
+            self.assertEqual(st_rw, 202, f"靶向返修入队失败: {rw_res!r}")
+            self.assertTrue(rw_res.get("ok"))
+            job_id = rw_res["job"]["id"]
+            run_id = rw_res["job"]["ai_run_id"]
+
+            finished = None
+            for _ in range(40):
+                st_q, q_res = self.api("GET", "/api/ai/queue")
+                self.assertEqual(st_q, 200)
+                found = next((j for j in q_res.get("jobs", []) if j["id"] == job_id), None)
+                if found and found["status"] in {"success", "failed", "canceled"}:
+                    finished = found
+                    break
+                time.sleep(0.15)
+            self.assertIsNotNone(finished, "返修任务未在预期时间内结束")
+            self.assertEqual(finished["status"], "success", f"返修任务执行失败: {finished!r}")
+            self.assertNotIn("100 字", str(finished.get("instruction") or ""), "clean_instruction 不得残留硬字数正则触发词")
+            self.assertTrue(any("总编退稿返修军令" in p and "砍掉虚假阵眼规则" in p for p in captured_prompts))
+
+            rewritten_text = finished["result"]["text"]
+            st_aud2, aud_res2 = self.api("POST", "/api/studio/editorial-audit", {
+                "text": rewritten_text,
+                "task": "polish",
+                "chapter_id": ch_id,
+                "source_chars": len(re.sub(r"\s+", "", original_sel)),
+                "selection_mode": True,
+                "previous_score": audit["total_score"],
+                "use_ai_models": False,
+            })
+            self.assertEqual(st_aud2, 200)
+            audit2 = aud_res2["audit"]
+            scope_check2 = next(c for c in audit2["junior_editor"]["checks"] if c["key"] == "scope_runaway")
+            self.assertEqual(scope_check2["status"], "pass")
+            self.assertGreater(audit2["total_score"], audit["total_score"])
+
+            # 4. 返修候选可直接通过原生 /api/ai/runs/<run_id>/apply 无缝替换原选区
+            st_app, app_res = self.api("POST", f"/api/ai/runs/{run_id}/apply", {
+                **sel_source,
+                "start": 0,
+                "end": len(original_sel),
+                "replacement": rewritten_text,
+                "candidate_hash": hashlib.sha256(rewritten_text.encode("utf-8")).hexdigest(),
+                "decision": "accepted",
+                "expected_head": fresh_state.get("head_revision"),
+                "reason": "总编复审通过采纳",
+            })
+            self.assertEqual(st_app, 200, f"返修稿原生采纳失败: {app_res!r}")
+            self.assertTrue(app_res.get("applied"))
+            self.assertIn("赵三从左边黑影里咳出一口血沫", app_res["chapter"]["body"])
+            self.assertIn("铁门外传来沉重脚步声。", app_res["chapter"]["body"])
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
