@@ -475,6 +475,78 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertEqual(synced["upgraded_max_tokens"], 64_000)
         self.assertEqual(synced["settings"]["parameters"]["max_tokens"], 64_000)
 
+    def test_prompt_workshop_master_suites_render_export_import_and_restore(self):
+        from backend import moyu_prompt_templates
+
+        # 1. 目录返回全部 8 套大师套装与 12 枚写作技法积木
+        status, cat = self.api("GET", "/api/studio/prompt-workshop/catalog")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(cat["suites"]), 8)
+        self.assertEqual(len(cat["snippets"]), 12)
+        self.assertIsNone(cat["active_suite_id"])
+
+        # 2. 逐套逐动作校验变量契约：严禁任何非法或缺失占位符
+        for suite in cat["suites"]:
+            for action, body in suite["templates"].items():
+                check = moyu_prompt_templates.validate_template_variables(action, body)
+                self.assertEqual(check["unknown"], [], f"{suite['id']}/{action} 含非法占位符")
+                self.assertEqual(check["missing"], [], f"{suite['id']}/{action} 缺必填占位符")
+
+        # 3. 一键启用「GitHub 融合旗舰大师套」，确认实时接管后端渲染且 22 条内置出厂模板未动
+        factory_continue = moyu_prompt_templates.builtin_body("ai.task.continue")
+        status, applied = self.api("POST", "/api/studio/prompt-workshop/apply-suite", {
+            "suite_id": "flagship-deslop-serial",
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(applied["active_suite_id"], "flagship-deslop-serial")
+        self.assertIn("Scene-Sequel", moyu_prompt_templates.render("ai.task.continue"))
+        self.assertIn("N1–N10", moyu_prompt_templates.render("ai.system"))
+        self.assertIn("分卷规划", moyu_prompt_templates.render("planning.stage", stage_label="分卷规划"))
+
+        # 验证真实 ai_prompt_preview 可无报错拼装全部核心任务
+        preview = server.ai_prompt_preview(
+            "continue",
+            {"current_chapter": {"id": "ch1", "title": "第1章", "body": "雨夜长街。"}},
+            "自然续写",
+            "text",
+            config={"base_url": "http://127.0.0.1:9/v1", "model": "deepseek-flash", "max_tokens": 64000, "styles": {}},
+        )
+        self.assertIn("Scene-Sequel", preview["system"])
+        self.assertIn("N1–N10", preview["system"])
+
+        # 4. 切换至「起点白金玄幻套」自动替换旧套装覆盖，不残留冗余条目
+        status, switched = self.api("POST", "/api/studio/prompt-workshop/apply-suite", {
+            "suite_id": "qidian-xuanhuan-power",
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(switched["active_suite_id"], "qidian-xuanhuan-power")
+        self.assertIn("玄幻修仙正文续写", moyu_prompt_templates.render("ai.task.continue"))
+        customs = [t for t in switched["templates"] if not t["is_builtin"]]
+        self.assertEqual(len(customs), 7)
+
+        # 5. 导出 JSON 包 → 全部恢复出厂默认 → 导入还原
+        status, exported = self.api("GET", "/api/studio/prompt-workshop/export")
+        self.assertEqual(status, 200)
+        self.assertEqual(exported["format"], "moyu-prompt-pack-v1")
+        self.assertEqual(len(exported["templates"]), 7)
+
+        status, restored = self.api("POST", "/api/studio/prompt-workshop/restore-all", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(restored["removed_custom_count"], 7)
+        self.assertEqual(moyu_prompt_templates.render("ai.task.continue"), factory_continue)
+        self.assertEqual(len(restored["templates"]), 22)
+
+        status, imported = self.api("POST", "/api/studio/prompt-workshop/import", {
+            "templates": exported["templates"],
+            "replace_existing": True,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(imported["imported_count"], 7)
+        self.assertEqual(imported["active_suite_id"], "qidian-xuanhuan-power")
+
+        # 收尾恢复出厂，避免影响后续测试进程缓存
+        self.api("POST", "/api/studio/prompt-workshop/restore-all", {})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

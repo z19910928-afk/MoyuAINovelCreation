@@ -1,23 +1,23 @@
 'use strict';
 /* 墨屿提示词工坊面板（原生脚本，无构建，无框架）。
  *
- * 依赖 app.js 暴露的全局：views / esc / toast。
+ * 依赖 app.js 暴露的全局：views / esc / toast（以及可选 chapter / state / retrievalProfile / materialControls）。
  * 数据面：
- *   GET    /api/prompt-templates          列表
- *   POST   /api/prompt-templates          新建自定义模板
- *   PUT    /api/prompt-templates/{id}     改名称/正文（仅自定义）
- *   DELETE /api/prompt-templates/{id}     删除（仅自定义）
- *   POST   /api/prompt-templates/{id}/reset  恢复出厂正文
+ *   GET    /api/prompt-templates                      列表
+ *   POST   /api/prompt-templates                      新建自定义模板
+ *   PUT    /api/prompt-templates/{id}                 改名称/正文（仅自定义）
+ *   DELETE /api/prompt-templates/{id}                 删除（仅自定义）
+ *   POST   /api/prompt-templates/{id}/reset           恢复出厂正文
+ *   GET    /api/studio/prompt-workshop/catalog        8 套 GitHub 融合大师套装 + 12 枚技法积木 + 变量契约
+ *   POST   /api/studio/prompt-workshop/apply-suite    一键启用整套或单项大师模板
+ *   POST   /api/studio/prompt-workshop/restore-all    一键清除全部自定义覆盖恢复出厂
+ *   GET    /api/studio/prompt-workshop/export         导出自定义提示词 JSON 包
+ *   POST   /api/studio/prompt-workshop/import         导入自定义提示词 JSON 包
  *
- * 内置模板只读：正文与名称不可改、不可删，只能「另存为自定义」或「重置为默认」。
- * 自定义模板与内置模板同动作时，就是该动作的覆盖版本（后端按 is_builtin 优先
- * 应用内置、再让自定义覆盖）。同一动作可以有多条自定义，但渲染时只有 updated_at
- * 最新、rowid 最大的那条生效：列表在内置行标「被覆盖」，并在真正生效的自定义行
- * 标「生效中」，其余自定义行提示本条不生效。
- *
- * 渲染约定：views.prompts 先同步返回骨架，MutationObserver 监听 #main 出现
- * [data-prompt-root] 后再异步取数并重绘。正文以 draftBody 为唯一来源，输入时
- * 只更新 draft 与脏标记，不重建 DOM——否则光标会被打断。
+ * 兼容契约：
+ * - 左侧列表保持 .prompt-row / .prompt-group-head / .prompt-badge--builtin|custom|override|effective
+ *   的原始语义，空库时正好 22 条内置模板、0 覆盖徽章。
+ * - 顶部大师套装舱使用独立类名（.prompt-pack-card / .prompt-pack-active-tag），不污染列表计数与徽章统计。
  */
 (function () {
   const GROUP_ORDER = ['ai.task', 'ai.common', 'chat', 'planning', 'revision', 'probe', 'other'];
@@ -30,12 +30,23 @@
     probe: '连接测试',
     other: '其他'
   };
+  const CREATIVE_DIAG_ACTIONS = new Set([
+    'ai.system', 'ai.task.continue', 'ai.task.polish', 'ai.task.outline',
+    'ai.task.scene', 'ai.task.brainstorm', 'ai.task.semantic_review', 'planning.stage'
+  ]);
+  const PREVIEWABLE_TASKS = new Set([
+    'continue', 'polish', 'outline', 'scene', 'summary', 'check',
+    'brainstorm', 'chapter_analysis', 'semantic_review'
+  ]);
 
   const OFFLINE_TEXT = '无法连接本机服务，提示词工坊暂时不可用。请先启动墨屿本地服务，再点击「刷新」；离线时仍可继续写作，本面板不会改动任何稿件。';
   const BUILTIN_HINT = '内置模板受保护，请另存为自定义模板或重置。';
   const INACTIVE_HINT = '同动作已有生效版本，本条不会生效';
 
   let templates = [];
+  let catalog = { active_suite_id: null, suites: [], snippets: [], action_specs: {} };
+  let packsExpanded = true;
+  let showAllSnippets = false;
   let selectedId = null;
   let creating = false;
   let loading = false;
@@ -50,7 +61,7 @@
   let mountedRoot = null;
   let observer = null;
 
-  /* ---------- 数据读取 ---------- */
+  /* ---------- 数据读取与分析 ---------- */
 
   function groupOf(action) {
     const value = String(action || '');
@@ -92,9 +103,6 @@
     return templates.filter(item => !item.is_builtin && item.action === action);
   }
 
-  /* 后端渲染表按 ORDER BY is_builtin DESC, updated_at, rowid 逐条覆盖写入，
-   * 所以同一动作真正生效的是 updated_at 最新、同时刻 rowid 最大的自定义模板。
-   * 列表接口不返回 rowid，但它按 rowid 升序返回，这里用加载时的下标当代理。 */
   function rowOrder(template) {
     return typeof template._order === 'number' ? template._order : 0;
   }
@@ -120,8 +128,6 @@
     return Boolean(info) && info.active;
   }
 
-  /* 「生效」只在有内置模板的动作上成立：自定义覆盖内置，同动作多条时只有
-   * 最新保存的那条参与渲染。没有内置模板的动作不会被任何流程调用，不标生效。 */
   function effectiveInfo(template) {
     if (!template) return null;
     const action = template.action;
@@ -139,6 +145,116 @@
       winner: winner,
       customs: customs
     };
+  }
+
+  function overriddenActions() {
+    const set = new Set();
+    templates.forEach(item => {
+      if (item.is_builtin) return;
+      if (!templates.some(other => other.is_builtin && other.action === item.action)) return;
+      set.add(item.action);
+    });
+    return set;
+  }
+
+  function formatTime(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    try {
+      return date.toLocaleString('zh-CN', { hour12: false });
+    } catch (error) {
+      return String(value);
+    }
+  }
+
+  function actionSpec(action) {
+    const specs = catalog && catalog.action_specs ? catalog.action_specs : {};
+    return specs[String(action || '').trim()] || null;
+  }
+
+  function checkPlaceholders(action, body) {
+    const spec = actionSpec(action);
+    const matches = Array.from(String(body || '').matchAll(/\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}/g))
+      .map(m => m[1]);
+    const found = [...new Set(matches)];
+    if (!spec) return { known: false, found, allowed: [], required: [], unknown: [], missing: [] };
+    const allowed = Array.isArray(spec.allowed_vars) ? spec.allowed_vars : [];
+    const required = Array.isArray(spec.required_vars) ? spec.required_vars : [];
+    return {
+      known: true,
+      found,
+      allowed,
+      required,
+      unknown: found.filter(v => !allowed.includes(v)),
+      missing: required.filter(v => !found.includes(v))
+    };
+  }
+
+  function evaluateCraftQuality(action, body) {
+    const text = String(body || '');
+    const chars = Array.from(text.replace(/\s+/g, '')).length;
+    const checks = [
+      { key: 'role', label: '人设/边界', pass: /作家|主编|编辑|POV|视角|知情|认知|正典|事实/.test(text) },
+      { key: 'structure', label: '冲突/节拍', pass: /冲突|阻力|代价|节拍|转折|推进|闭环|分场|目标/.test(text) },
+      { key: 'deslop', label: '去AI味', pass: /AI|套话|总结|电报|副词|潜台词|滤镜|瞳孔|仿佛|嘴角|动作节拍|白描/.test(text) },
+      { key: 'hook', label: '钩子/张力', pass: /钩子|悬念|反转|卡点|异变|伏笔|回声|证据/.test(text) },
+      { key: 'depth', label: '细则充分度', pass: chars >= 120 }
+    ];
+    const score = checks.filter(c => c.pass).length;
+    const level = score >= 5 ? '大师级' : score >= 3 ? '进阶可用' : '偏单薄（建议升级大师版）';
+    return { chars, checks, score, total: checks.length, level };
+  }
+
+  function flagshipSuite() {
+    const suites = Array.isArray(catalog.suites) ? catalog.suites : [];
+    return suites.find(s => s.id === 'flagship-deslop-serial') || suites[0] || null;
+  }
+
+  function activeSuite() {
+    const suites = Array.isArray(catalog.suites) ? catalog.suites : [];
+    return suites.find(s => s.id === catalog.active_suite_id) || null;
+  }
+
+  /* ---------- 草稿状态 ---------- */
+
+  function isDirty() {
+    if (creating) {
+      return draftAction.trim() !== '' || draftName.trim() !== '' || draftBody.trim() !== '';
+    }
+    const template = current();
+    if (!template || template.is_builtin) return false;
+    return draftName !== String(template.name) || draftBody !== String(template.body);
+  }
+
+  function syncDraft() {
+    const template = current();
+    draftName = template ? String(template.name) : '';
+    draftBody = template ? String(template.body) : '';
+    if (!creating) draftAction = '';
+  }
+
+  function pickDefault() {
+    const activeContinue = effectiveCustomFor('ai.task.continue');
+    const preferred = activeContinue ||
+      templates.find(item => item.is_builtin && item.action === 'ai.task.continue') ||
+      templates.find(item => item.is_builtin) || templates[0];
+    selectedId = preferred ? preferred.id : null;
+  }
+
+  /* ---------- 片段渲染 ---------- */
+
+  function loadingHtml(text) {
+    return '<div class="prompt-loading" role="status"><span class="prompt-spinner" aria-hidden="true"></span>' +
+      esc(text) + '</div>';
+  }
+
+  function errorHtml(compact) {
+    return '<div class="prompt-state prompt-state--error" role="alert">' +
+      '<strong>暂时读不到提示词模板</strong><p>' + esc(errorText) + '</p>' +
+      '<button type="button" class="ghost-btn" data-prompt-refresh>重新加载</button>' +
+      (compact ? '' : '<p class="prompt-meta">模板保存在本机 SQLite 里，服务恢复后修改仍然在。</p>') +
+      '</div>';
   }
 
   function effectiveStateHtml(template) {
@@ -163,67 +279,6 @@
     return '<p class="prompt-effective' + (info.active ? ' prompt-effective--active' : '') +
       '" data-prompt-effective-state data-prompt-effective="' + state + '">' +
       esc(text) + '</p>';
-  }
-
-  function overriddenActions() {
-    const set = new Set();
-    templates.forEach(item => {
-      if (item.is_builtin) return;
-      if (!templates.some(other => other.is_builtin && other.action === item.action)) return;
-      set.add(item.action);
-    });
-    return set;
-  }
-
-  function formatTime(value) {
-    if (!value) return '';
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return String(value);
-    try {
-      return date.toLocaleString('zh-CN', { hour12: false });
-    } catch (error) {
-      return String(value);
-    }
-  }
-
-  /* ---------- 草稿状态 ---------- */
-
-  function isDirty() {
-    if (creating) {
-      return draftAction.trim() !== '' || draftName.trim() !== '' || draftBody.trim() !== '';
-    }
-    const template = current();
-    if (!template) return false;
-    if (template.is_builtin) return false;
-    return draftName !== String(template.name) || draftBody !== String(template.body);
-  }
-
-  function syncDraft() {
-    const template = current();
-    draftName = template ? String(template.name) : '';
-    draftBody = template ? String(template.body) : '';
-    if (!creating) draftAction = '';
-  }
-
-  function pickDefault() {
-    const preferred = templates.find(item => item.is_builtin && item.action === 'ai.task.continue') ||
-      templates.find(item => item.is_builtin) || templates[0];
-    selectedId = preferred ? preferred.id : null;
-  }
-
-  /* ---------- 片段渲染 ---------- */
-
-  function loadingHtml(text) {
-    return '<div class="prompt-loading" role="status"><span class="prompt-spinner" aria-hidden="true"></span>' +
-      esc(text) + '</div>';
-  }
-
-  function errorHtml(compact) {
-    return '<div class="prompt-state prompt-state--error" role="alert">' +
-      '<strong>暂时读不到提示词模板</strong><p>' + esc(errorText) + '</p>' +
-      '<button type="button" class="ghost-btn" data-prompt-refresh>重新加载</button>' +
-      (compact ? '' : '<p class="prompt-meta">模板保存在本机 SQLite 里，服务恢复后修改仍然在。</p>') +
-      '</div>';
   }
 
   function badgeHtml(template) {
@@ -291,6 +346,104 @@
     }).join('');
   }
 
+  function packsShelfHtml() {
+    const suites = Array.isArray(catalog.suites) ? catalog.suites : [];
+    if (!suites.length) return '';
+    const active = activeSuite();
+    const customCount = templates.filter(t => !t.is_builtin).length;
+    const statusText = active
+      ? '当前已激活全链路大师套装：' + active.name + '（随时可一键切换其他流派或微调任意单条）'
+      : customCount > 0
+        ? '当前正在使用你自定义的 ' + customCount + ' 条提示词覆盖（也可以随时一键切换为下方任一 GitHub 精选大师套装）'
+        : '当前运行在出厂单句精简模板——强烈建议一键启用下方「GitHub 融合旗舰大师套」，立刻激活十维去 AI 味、Deep POV 与强钩子写作能力！';
+    return '<section class="prompt-packs-shelf" data-prompt-packs-shelf>' +
+      '<div class="prompt-packs-head">' +
+        '<div class="prompt-packs-title">' +
+          '<strong>🏆 GitHub 精选 · 大师创作提示词套装库（' + suites.length + ' 套）</strong>' +
+          '<p class="prompt-packs-status">' + esc(statusText) + '</p>' +
+        '</div>' +
+        '<div class="prompt-packs-tools">' +
+          '<button type="button" class="ghost-btn" data-prompt-export' + (customCount ? '' : ' disabled title="先启用套装或新建自定义模板后再导出"') + '>📦 导出包</button>' +
+          '<button type="button" class="ghost-btn" data-prompt-import>📥 导入包</button>' +
+          (customCount ? '<button type="button" class="ghost-btn" data-prompt-restore-all>↺ 全部恢复出厂</button>' : '') +
+          '<button type="button" class="ghost-btn" data-prompt-toggle-packs>' + (packsExpanded ? '收起套装库 ▴' : '展开 8 套大师套装 ▾') + '</button>' +
+        '</div>' +
+      '</div>' +
+      (packsExpanded ? '<div class="prompt-packs-grid">' + suites.map(suite => {
+        const isCurrent = catalog.active_suite_id === suite.id;
+        return '<article class="prompt-pack-card' + (isCurrent ? ' is-applied' : '') + '" data-pack-id="' + esc(suite.id) + '">' +
+          '<div class="prompt-pack-top">' +
+            '<span class="prompt-pack-badge">' + esc(suite.badge) + '</span>' +
+            (isCurrent ? '<span class="prompt-pack-active-tag">✓ 正在生效</span>' : '<span class="prompt-pack-count">覆盖 ' + suite.action_count + ' 个环节</span>') +
+          '</div>' +
+          '<h4 class="prompt-pack-name">' + esc(suite.name) + '</h4>' +
+          '<p class="prompt-pack-channel">' + esc(suite.channel) + '</p>' +
+          '<p class="prompt-pack-summary">' + esc(suite.summary) + '</p>' +
+          '<div class="prompt-pack-tags">' + (suite.tags || []).map(tag => '<span class="prompt-pack-tag">' + esc(tag) + '</span>').join('') + '</div>' +
+          '<p class="prompt-pack-source">方法论来源：' + esc((suite.sources || []).join(' · ')) + '</p>' +
+          '<div class="prompt-pack-actions">' +
+            '<button type="button" class="ghost-btn" data-pack-preview="' + esc(suite.id) + '">👁️ 预览全套</button>' +
+            '<button type="button" class="' + (isCurrent ? 'ghost-btn' : 'primary-btn') + '" data-pack-apply="' + esc(suite.id) + '"' + (busy ? ' disabled' : '') + '>' + (isCurrent ? '重新应用' : '⚡ 一键启用全套') + '</button>' +
+          '</div>' +
+        '</article>';
+      }).join('') + '</div>' : '') +
+    '</section>';
+  }
+
+  function actionGuideHtml(action, body, editable) {
+    const spec = actionSpec(action);
+    const check = checkPlaceholders(action, body);
+    const usage = spec ? spec.usage : '自定义动作：只有对应工作流显式按此动作名调用时才会触发。';
+    const chips = spec && Array.isArray(spec.allowed_vars) && spec.allowed_vars.length
+      ? '<div class="prompt-var-chips"><span>可用占位符' + (editable ? '（点击插入）' : '') + '：</span>' +
+        spec.allowed_vars.map(v => '<button type="button" class="prompt-var-chip" data-insert-var="{{' + esc(v) + '}}"' + (editable ? '' : ' disabled') + '>{{' + esc(v) + '}}</button>').join('') +
+        '</div>'
+      : '<div class="prompt-var-chips"><span>占位符说明：本动作无需手写 {{变量}}，小说上下文与手稿会由系统自动注入。</span></div>';
+    let warnHtml = '';
+    if (check.known && (check.unknown.length || check.missing.length)) {
+      const msgs = [];
+      if (check.unknown.length) {
+        msgs.push('发现本动作不支持的占位符：' + check.unknown.map(v => '{{' + v + '}}').join('、') + '（正式调用 AI 时可能触发缺少变量报错，建议删除）。');
+      }
+      if (check.missing.length) {
+        msgs.push('缺少必填占位符：' + check.missing.map(v => '{{' + v + '}}').join('、') + '（请点击上方胶囊补回，否则渲染会失败）。');
+      }
+      warnHtml = '<p class="prompt-var-warn" data-prompt-var-warn>⚠️ ' + esc(msgs.join(' ')) + '</p>';
+    }
+    return '<div class="prompt-action-guide">' +
+      '<p class="prompt-action-usage"><strong>调用时机：</strong>' + esc(usage) + '</p>' +
+      chips + warnHtml + '</div>';
+  }
+
+  function qualityBarHtml(action, body) {
+    if (!CREATIVE_DIAG_ACTIONS.has(String(action || ''))) return '';
+    const diag = evaluateCraftQuality(action, body);
+    return '<div class="prompt-quality-bar" data-prompt-quality-bar>' +
+      '<div class="prompt-quality-head"><strong>写作指令深度诊断：' + diag.score + ' / ' + diag.total + ' · ' + esc(diag.level) + '</strong><span>' + diag.chars + ' 字</span></div>' +
+      '<div class="prompt-quality-pills">' + diag.checks.map(c =>
+        '<span class="prompt-quality-pill' + (c.pass ? ' is-pass' : '') + '">' + (c.pass ? '✓ ' : '○ ') + esc(c.label) + '</span>'
+      ).join('') + '</div></div>';
+  }
+
+  function snippetsBarHtml(action, editable) {
+    if (!editable) return '';
+    const all = Array.isArray(catalog.snippets) ? catalog.snippets : [];
+    if (!all.length) return '';
+    const relevant = all.filter(item => Array.isArray(item.actions) && item.actions.includes(action));
+    const shown = showAllSnippets || !relevant.length ? all : relevant;
+    return '<div class="prompt-snippets-box" data-prompt-snippets>' +
+      '<div class="prompt-snippets-head">' +
+        '<strong>🧩 GitHub 精选写作技法积木（点击一键追加到正文）</strong>' +
+        (relevant.length && relevant.length < all.length
+          ? '<button type="button" class="ghost-btn prompt-mini-btn" data-prompt-toggle-snippets>' + (showAllSnippets ? '仅看当前动作推荐（' + relevant.length + '）' : '展开全部 12 枚积木') + '</button>'
+          : '') +
+      '</div>' +
+      '<div class="prompt-snippets-grid">' + shown.map(item =>
+        '<button type="button" class="prompt-snippet-chip" data-insert-snippet="' + esc(item.id) + '" title="' + esc(item.summary + '（来源：' + item.source + '）') + '">' +
+        '<span>＋ ' + esc(item.title) + '</span><small>' + esc(item.category) + '</small></button>'
+      ).join('') + '</div></div>';
+  }
+
   function fieldHtml(id, label, inputHtml, hint, hintAttr) {
     return '<div class="prompt-field"><label for="' + id + '">' + esc(label) + '</label>' +
       inputHtml +
@@ -324,12 +477,14 @@
         '<input id="promptAction" data-prompt-action value="' + esc(draftAction) +
         '" placeholder="例如 ai.task.continue" autocomplete="off" spellcheck="false">',
         createActionHint(action), ' data-prompt-action-hint') +
+      actionGuideHtml(action, draftBody, true) +
       fieldHtml('promptName', '名称',
         '<input id="promptName" data-prompt-name value="' + esc(draftName) +
         '" maxlength="120" placeholder="给作者看的名字" autocomplete="off">') +
+      snippetsBarHtml(action, true) +
       fieldHtml('promptBody', '正文',
         '<textarea id="promptBody" data-prompt-body rows="16" spellcheck="false" ' +
-        'placeholder="在这里写提示词正文；占位符用双花括号，例如 {{chapter_text}}">' +
+        'placeholder="在这里写提示词正文；可点击上方「写作技法积木」一键拼装专业创作规则">' +
         esc(draftBody) + '</textarea>') +
       '<div class="prompt-editor-foot"><span class="prompt-dirty" data-prompt-dirty aria-live="polite"></span>' +
       '<div class="prompt-actions">' +
@@ -343,22 +498,28 @@
     const template = current();
     if (!template) {
       return '<div class="prompt-state"><strong>从左侧选择一个模板</strong>' +
-        '<p>内置模板可以直接查看与复制；自定义模板可以修改正文并保存，保存后立即参与渲染。</p></div>';
+        '<p>内置模板可以直接查看与复制；也可以在上方一键启用 GitHub 精选大师创作套装，立刻大幅提升写作质量。</p></div>';
     }
     const builtin = Boolean(template.is_builtin);
     const action = String(template.action);
     const canReset = builtin || Boolean(builtinFor(action));
     const coveredBy = builtin ? customsFor(action) : [];
     const coverageWinner = builtin ? effectiveCustomFor(action) : null;
+    const flagship = flagshipSuite();
+    const canUpgradeSingle = Boolean(flagship && flagship.templates && flagship.templates[action]);
+    const previewTask = action.indexOf('ai.task.') === 0 ? action.slice(8) : (action === 'ai.system' ? 'continue' : '');
+    const canLivePreview = PREVIEWABLE_TASKS.has(previewTask);
     const protection = builtin
-      ? '<p class="prompt-protect" data-prompt-protect>内置模板只读：正文与名称不能直接修改、也不能删除。' +
+      ? '<div class="prompt-protect" data-prompt-protect><p>内置模板只读：正文与名称不能直接修改、也不能删除。' +
         (coveredBy.length
           ? '当前已被自定义模板「' + esc(coverageWinner ? coverageWinner.name : coveredBy[0].name) +
             '」覆盖' +
             (coveredBy.length > 1
               ? '（同动作共 ' + coveredBy.length + ' 条自定义，只有最新保存的那条生效）'
               : '') + '，渲染时用它。'
-          : '需要改动请「另存为自定义」，或「重置为默认」恢复出厂正文。') + '</p>'
+          : '需要改动请「另存为自定义」，或直接一键升级为 GitHub 融合大师版。') + '</p>' +
+        (canUpgradeSingle ? '<button type="button" class="primary-btn prompt-mini-btn" data-prompt-upgrade-single="' + esc(action) + '">✨ 用大师版升级本项</button>' : '') +
+        '</div>'
       : '';
     return '<div class="prompt-editor-inner">' +
       '<div class="prompt-editor-head"><div><h3>' + esc(template.name) + '</h3>' +
@@ -367,17 +528,22 @@
       ' · v' + esc(String(template.version == null ? 1 : template.version)) + '</p>' +
       effectiveStateHtml(template) + '</div>' +
       badgeHtml(template) + '</div>' + protection +
+      actionGuideHtml(action, draftBody, !builtin) +
+      qualityBarHtml(action, draftBody) +
       fieldHtml('promptName', '名称',
         '<input id="promptName" data-prompt-name value="' + esc(draftName) + '" maxlength="120"' +
         (builtin ? ' readonly' : '') + ' autocomplete="off">') +
+      snippetsBarHtml(action, !builtin) +
       fieldHtml('promptBody', '正文',
         '<textarea id="promptBody" data-prompt-body rows="18" spellcheck="false"' +
         (builtin ? ' readonly' : '') + '>' + esc(draftBody) + '</textarea>',
-        builtin ? '只读：复制出来改，或另存为自定义后再改。' : '占位符用双花括号，例如 {{chapter_text}}；渲染时逐个替换。') +
+        builtin ? '只读：可点「用大师版升级本项」或「另存为自定义」后自由精修。' : '修改并点击「保存」后立即在所有写作、润色、大纲与编辑部任务中生效。') +
       (actionError ? '<div class="prompt-state prompt-state--error" role="alert"><strong>' +
         esc(actionError) + '</strong></div>' : '') +
       '<div class="prompt-editor-foot"><span class="prompt-dirty" data-prompt-dirty aria-live="polite"></span>' +
       '<div class="prompt-actions">' +
+      (!builtin && builtinFor(action) ? '<button type="button" class="ghost-btn" data-prompt-compare>🔍 对比出厂原文</button>' : '') +
+      (canLivePreview ? '<button type="button" class="ghost-btn" data-prompt-live-preview="' + esc(previewTask) + '">🧪 结合当前章实测预览</button>' : '') +
       '<button type="button" class="primary-btn" data-prompt-save' +
       (builtin ? ' disabled title="内置模板不可直接修改，请另存为自定义"' : '') + '>保存</button>' +
       (builtin ? '<button type="button" class="ghost-btn" data-prompt-clone>另存为自定义</button>' : '') +
@@ -409,7 +575,7 @@
     if (!root || !root.isConnected) return;
     root.dataset.promptState = busy ? 'busy' : (loading && !templates.length ? 'loading' : (errorText ? 'error' : 'ready'));
     root.setAttribute('aria-busy', busy || (loading && !templates.length) ? 'true' : 'false');
-    root.innerHTML = toolbarHtml() +
+    root.innerHTML = packsShelfHtml() + toolbarHtml() +
       '<div class="prompt-layout">' +
       '<aside class="prompt-list" aria-label="模板列表">' + listHtml() + '</aside>' +
       '<section class="prompt-editor" aria-label="模板编辑">' + editorHtml() + '</section>' +
@@ -417,7 +583,7 @@
     updateControls();
   }
 
-  /* 只改按钮与脏标记，不重建 DOM，避免打断输入。 */
+  /* 只改按钮、脏标记与实时诊断，不重建 DOM，避免打断输入。 */
   function updateControls() {
     const root = mountedRoot;
     if (!root) return;
@@ -435,9 +601,16 @@
     }
     const refresh = root.querySelector('[data-prompt-refresh]');
     if (refresh) refresh.disabled = busy;
+    const activeAction = creating ? draftAction.trim() : (current() ? current().action : '');
+    const qBar = root.querySelector('[data-prompt-quality-bar]');
+    if (qBar && CREATIVE_DIAG_ACTIONS.has(activeAction)) {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = qualityBarHtml(activeAction, draftBody);
+      if (tmp.firstElementChild) qBar.replaceWith(tmp.firstElementChild);
+    }
   }
 
-  /* ---------- 请求 ---------- */
+  /* ---------- 请求与弹窗 ---------- */
 
   function friendlyError(error) {
     const message = String((error && error.message) || error || '').trim();
@@ -477,13 +650,18 @@
     actionError = '';
     renderPanel();
     try {
-      const result = await request('GET', '/api/prompt-templates');
+      const [tplRes, catRes] = await Promise.all([
+        request('GET', '/api/prompt-templates'),
+        request('GET', '/api/studio/prompt-workshop/catalog').catch(() => null)
+      ]);
       if (token !== requestSequence) return;
-      if (!result.response.ok) throw new Error(statusMessage(result.response.status, result.payload));
-      const items = result.payload && Array.isArray(result.payload.templates)
-        ? result.payload.templates.filter(isTemplate) : null;
+      if (!tplRes.response.ok) throw new Error(statusMessage(tplRes.response.status, tplRes.payload));
+      const items = tplRes.payload && Array.isArray(tplRes.payload.templates)
+        ? tplRes.payload.templates.filter(isTemplate) : null;
       if (!items) throw new Error('模板接口没有返回列表');
-      /* 列表接口按 rowid 升序返回，保留下标作为同一 updated_at 时的排序代理。 */
+      if (catRes && catRes.response && catRes.response.ok && catRes.payload && Array.isArray(catRes.payload.suites)) {
+        catalog = catRes.payload;
+      }
       templates = items.map((item, index) => Object.assign({}, item, { _order: index }))
         .sort(compareTemplates);
       loading = false;
@@ -491,7 +669,7 @@
       if (!selectedId && !creating) pickDefault();
       syncDraft();
       renderPanel();
-      if (settings.manual) toast('提示词模板已刷新');
+      if (settings.manual) toast('提示词模板与大师套装已刷新');
     } catch (error) {
       if (token !== requestSequence) return;
       loading = false;
@@ -508,11 +686,7 @@
     try {
       const done = await work();
       busy = false;
-      if (done) {
-        if (successText) toast(successText);
-      }
-      /* work() 里的渲染发生在 busy=true 时，按钮是禁用态；这里同步一次，
-       * 否则创建/保存/删除后工具栏的「刷新」会一直保持禁用。 */
+      if (done && successText) toast(successText);
       updateControls();
       return done;
     } catch (error) {
@@ -521,6 +695,204 @@
       renderPanel();
       return false;
     }
+  }
+
+  async function applySuite(suiteId, onlyAction) {
+    const suite = (catalog.suites || []).find(s => s.id === suiteId);
+    const label = suite ? suite.name : suiteId;
+    return mutate(async () => {
+      const payload = onlyAction ? { suite_id: suiteId, only_action: onlyAction } : { suite_id: suiteId };
+      const result = await request('POST', '/api/studio/prompt-workshop/apply-suite', payload);
+      if (!result.response.ok) {
+        actionError = statusMessage(result.response.status, result.payload);
+        return false;
+      }
+      creating = false;
+      if (result.payload && Array.isArray(result.payload.applied_ids) && result.payload.applied_ids.length) {
+        const preferredId = onlyAction
+          ? result.payload.applied_ids[0]
+          : (result.payload.applied_ids.find(id => id.indexOf('continue') !== -1) || result.payload.applied_ids[0]);
+        selectedId = preferredId;
+      }
+      await load();
+      return true;
+    }, onlyAction ? '已用大师版升级该动作并立即生效' : '已一键启用「' + label + '」，所有写作与润色任务立即生效！');
+  }
+
+  async function restoreAllToBuiltin() {
+    if (!confirm('确认清除全部自定义提示词覆盖，恢复 22 项出厂默认正文？')) return false;
+    return mutate(async () => {
+      const result = await request('POST', '/api/studio/prompt-workshop/restore-all', {});
+      if (!result.response.ok) {
+        actionError = statusMessage(result.response.status, result.payload);
+        return false;
+      }
+      selectedId = null;
+      creating = false;
+      await load();
+      return true;
+    }, '已全部恢复出厂默认模板');
+  }
+
+  async function exportPromptPack() {
+    try {
+      const result = await request('GET', '/api/studio/prompt-workshop/export');
+      if (!result.response.ok) throw new Error(statusMessage(result.response.status, result.payload));
+      const data = result.payload || {};
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = '墨屿提示词包_' + new Date().toISOString().slice(0, 10) + '.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast('已导出 ' + (data.templates ? data.templates.length : 0) + ' 条自定义提示词');
+    } catch (error) {
+      toast('导出失败：' + friendlyError(error));
+    }
+  }
+
+  function openModal(title, bodyHtml, actionsHtml) {
+    document.querySelectorAll('[data-prompt-modal]').forEach(el => el.remove());
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-backdrop';
+    wrap.dataset.promptModal = '1';
+    wrap.innerHTML = '<div class="modal prompt-modal">' +
+      '<div class="prompt-modal-head"><h3>' + esc(title) + '</h3>' +
+      '<button type="button" class="icon-btn" data-prompt-modal-close aria-label="关闭弹窗">×</button></div>' +
+      '<div class="prompt-modal-body">' + bodyHtml + '</div>' +
+      '<div class="modal-actions">' + (actionsHtml || '') +
+      '<button type="button" class="ghost-btn" data-prompt-modal-close>关闭</button></div></div>';
+    document.body.appendChild(wrap);
+    wrap.querySelectorAll('[data-prompt-modal-close]').forEach(btn => { btn.onclick = () => wrap.remove(); });
+    wrap.addEventListener('click', ev => { if (ev.target === wrap) wrap.remove(); });
+    return wrap;
+  }
+
+  function openSuitePreview(suiteId) {
+    const suite = (catalog.suites || []).find(s => s.id === suiteId);
+    if (!suite) return;
+    const entries = Object.entries(suite.templates || {});
+    const bodyHtml = '<p class="modal-help">' + esc(suite.summary) + '（方法论来源：' + esc((suite.sources || []).join(' · ')) + '）</p>' +
+      '<div class="prompt-preview-list">' + entries.map(([act, text]) => {
+        const b = builtinFor(act);
+        const title = b ? b.name : act;
+        return '<details class="prompt-preview-item" open><summary><strong>' + esc(title) + '</strong><code>' + esc(act) + '</code><span>' + Array.from(text.replace(/\s+/g, '')).length + ' 字</span></summary><pre>' + esc(text) + '</pre></details>';
+      }).join('') + '</div>';
+    const wrap = openModal('预览套装：' + suite.name, bodyHtml,
+      '<button type="button" class="primary-btn" data-modal-apply-suite="' + esc(suite.id) + '">⚡ 一键启用整套</button>');
+    wrap.querySelector('[data-modal-apply-suite]').onclick = () => {
+      wrap.remove();
+      void applySuite(suite.id);
+    };
+  }
+
+  function openCompareModal() {
+    const tpl = current();
+    if (!tpl || tpl.is_builtin) return;
+    const base = builtinFor(tpl.action);
+    if (!base) return;
+    const bDiag = evaluateCraftQuality(tpl.action, base.body);
+    const cDiag = evaluateCraftQuality(tpl.action, draftBody);
+    const bodyHtml = '<div class="prompt-compare-grid">' +
+      '<div class="prompt-compare-col"><h4>出厂内置模板（' + bDiag.chars + ' 字 · ' + bDiag.score + '/5）</h4><pre>' + esc(base.body) + '</pre></div>' +
+      '<div class="prompt-compare-col is-enhanced"><h4>当前编辑版本（' + cDiag.chars + ' 字 · ' + cDiag.score + '/5）</h4><pre>' + esc(draftBody) + '</pre></div>' +
+      '</div>';
+    openModal('对比出厂默认：' + tpl.action, bodyHtml);
+  }
+
+  async function openLivePromptPreview(task) {
+    const ch = typeof chapter === 'function' ? chapter() : (typeof state !== 'undefined' && state.chapters && state.chapters[0]) || null;
+    if (!ch) return toast('请先创建或打开一个章节后再预览完整提示词');
+    const wrap = openModal('结合当前章实测预览完整 Prompt（' + task + '）', loadingHtml('正在按当前生效模板与真实章节组装完整 Prompt…'));
+    try {
+      const payload = {
+        task: task,
+        chapter_id: ch.id,
+        instruction: '按当前设定自然推进剧情并保持高可读性。',
+        material_controls: typeof materialControls === 'function' ? materialControls() : {},
+        retrieval_profile: typeof retrievalProfile === 'function' ? retrievalProfile() : {}
+      };
+      const result = await request('POST', '/api/ai/prompt-preview', payload);
+      if (!wrap.isConnected) return;
+      if (!result.response.ok) throw new Error(statusMessage(result.response.status, result.payload));
+      const data = result.payload || {};
+      const sys = String(data.system || '');
+      const usr = String(data.user || '');
+      wrap.querySelector('.prompt-modal-body').innerHTML =
+        '<p class="modal-help">基于章节《' + esc(ch.title || '当前章') + '》实测拼装 · 系统提示词 <strong>' + sys.length + '</strong> 字符 · 完整输入约 <strong>' + Number(data.estimated_tokens || 0).toLocaleString() + '</strong> tokens（不会消耗模型费用）</p>' +
+        '<div class="prompt-preview-list">' +
+          '<details class="prompt-preview-item" open><summary><strong>System 系统提示词（发给大模型的写作大脑）</strong><span>' + sys.length + ' 字符</span></summary><pre>' + esc(sys) + '</pre></details>' +
+          '<details class="prompt-preview-item"><summary><strong>User 上下文与手稿载荷（已含全量上下文）</strong><span>' + usr.length + ' 字符</span></summary><pre>' + esc(usr.slice(0, 12000) + (usr.length > 12000 ? '\n…（后略，共 ' + usr.length + ' 字符）' : '')) + '</pre></details>' +
+        '</div>';
+    } catch (error) {
+      if (wrap.isConnected) {
+        wrap.querySelector('.prompt-modal-body').innerHTML = '<div class="prompt-state prompt-state--error"><strong>实测预览失败</strong><p>' + esc(friendlyError(error)) + '</p></div>';
+      }
+    }
+  }
+
+  function openImportModal() {
+    const bodyHtml = '<p class="modal-help">选择之前导出的墨屿提示词 <code>.json</code> 文件，或直接粘贴 JSON 资产包内容。</p>' +
+      '<div class="prompt-import-box">' +
+        '<input type="file" accept=".json,application/json" data-import-file>' +
+        '<textarea rows="10" data-import-json placeholder=\'{"templates":[{"action":"ai.task.continue","name":"我的续写","body":"..."}]}\'></textarea>' +
+        '<label class="prompt-import-check"><input type="checkbox" data-import-replace> 导入前清空现有自定义模板（保留内置出厂模板）</label>' +
+      '</div>';
+    const wrap = openModal('导入提示词包（JSON）', bodyHtml,
+      '<button type="button" class="primary-btn" data-import-confirm>导入并生效</button>');
+    const fileInput = wrap.querySelector('[data-import-file]');
+    const textArea = wrap.querySelector('[data-import-json]');
+    fileInput.onchange = async () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      textArea.value = await file.text();
+    };
+    wrap.querySelector('[data-import-confirm]').onclick = async () => {
+      let parsed;
+      try {
+        parsed = JSON.parse(textArea.value.trim());
+      } catch {
+        return toast('JSON 格式无效，请检查文件内容');
+      }
+      const list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.templates) ? parsed.templates : null);
+      if (!list || !list.length) return toast('未找到有效的 templates 列表');
+      const replaceExisting = wrap.querySelector('[data-import-replace]').checked;
+      wrap.remove();
+      await mutate(async () => {
+        const res = await request('POST', '/api/studio/prompt-workshop/import', {
+          templates: list,
+          replace_existing: replaceExisting
+        });
+        if (!res.response.ok) {
+          actionError = statusMessage(res.response.status, res.payload);
+          return false;
+        }
+        await load();
+        return true;
+      }, '已导入 ' + list.length + ' 条提示词模板并立即生效');
+    };
+  }
+
+  function insertIntoBody(text, asParagraph) {
+    const textarea = mountedRoot && mountedRoot.querySelector('[data-prompt-body]');
+    if (!textarea || textarea.readOnly) return;
+    const start = typeof textarea.selectionStart === 'number' ? textarea.selectionStart : draftBody.length;
+    const end = typeof textarea.selectionEnd === 'number' ? textarea.selectionEnd : draftBody.length;
+    if (asParagraph) {
+      const prefix = draftBody.trim() ? '\n\n' : '';
+      draftBody = draftBody.trimEnd() + prefix + text;
+      textarea.value = draftBody;
+      textarea.scrollTop = textarea.scrollHeight;
+    } else {
+      draftBody = draftBody.slice(0, start) + text + draftBody.slice(end);
+      textarea.value = draftBody;
+      textarea.setSelectionRange(start + text.length, start + text.length);
+    }
+    textarea.focus();
+    updateControls();
   }
 
   async function saveCurrent() {
@@ -672,7 +1044,54 @@
       select(row.getAttribute('data-prompt-id'));
       return;
     }
+    const packApply = target.closest('[data-pack-apply]');
+    if (packApply) {
+      event.preventDefault();
+      if (!packApply.disabled) void applySuite(packApply.getAttribute('data-pack-apply'));
+      return;
+    }
+    const packPreview = target.closest('[data-pack-preview]');
+    if (packPreview) {
+      event.preventDefault();
+      openSuitePreview(packPreview.getAttribute('data-pack-preview'));
+      return;
+    }
+    const singleUpgrade = target.closest('[data-prompt-upgrade-single]');
+    if (singleUpgrade) {
+      event.preventDefault();
+      const flagship = flagshipSuite();
+      if (flagship) void applySuite(flagship.id, singleUpgrade.getAttribute('data-prompt-upgrade-single'));
+      return;
+    }
+    const snippetBtn = target.closest('[data-insert-snippet]');
+    if (snippetBtn) {
+      event.preventDefault();
+      const sn = (catalog.snippets || []).find(item => item.id === snippetBtn.getAttribute('data-insert-snippet'));
+      if (sn) {
+        insertIntoBody(sn.content, true);
+        toast('已将「' + sn.title + '」拼装进正文，记得点击下方「保存」生效');
+      }
+      return;
+    }
+    const varChip = target.closest('[data-insert-var]');
+    if (varChip) {
+      event.preventDefault();
+      if (!varChip.disabled) insertIntoBody(varChip.getAttribute('data-insert-var'), false);
+      return;
+    }
+    const livePreview = target.closest('[data-prompt-live-preview]');
+    if (livePreview) {
+      event.preventDefault();
+      void openLivePromptPreview(livePreview.getAttribute('data-prompt-live-preview'));
+      return;
+    }
     const map = [
+      ['[data-prompt-toggle-packs]', () => { packsExpanded = !packsExpanded; renderPanel(); }],
+      ['[data-prompt-toggle-snippets]', () => { showAllSnippets = !showAllSnippets; renderPanel(); }],
+      ['[data-prompt-export]', exportPromptPack],
+      ['[data-prompt-import]', openImportModal],
+      ['[data-prompt-restore-all]', restoreAllToBuiltin],
+      ['[data-prompt-compare]', openCompareModal],
       ['[data-prompt-refresh]', () => load({ manual: true })],
       ['[data-prompt-new]', startCreating],
       ['[data-prompt-cancel-create]', cancelCreating],
@@ -734,7 +1153,7 @@
 
   /* 视图骨架：render() 每次重建 #main，这里只做同步占位。 */
   views.prompts = () => '<div class="view-head"><div><h2>提示词工坊</h2>' +
-    '<p>把墨屿调用模型时用的提示词变成可编辑模板：内置模板只读、可重置；改自己的版本不会动到出厂内容。</p></div>' +
+    '<p>融合 GitHub 顶级小说创作提示词工程：内置 8 套全链路大师创作套装与 12 枚写作技法积木，一键启用即可重塑 AI 的文笔、视角、节奏与去 AI 味能力。</p></div>' +
     '<div class="view-head-actions"><button type="button" class="ghost-btn" data-prompt-refresh>↻ 刷新</button></div></div>' +
     '<div class="prompt-workshop" data-prompt-root aria-live="polite"></div>';
 

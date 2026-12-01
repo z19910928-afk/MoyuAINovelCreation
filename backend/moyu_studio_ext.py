@@ -192,7 +192,7 @@ def _build_snippets(text: str, needle: str, limit: int = 3) -> list[str]:
 
 def install(service: Any) -> None:
     """以幂等方式把 /api/studio/* 路由挂载到 service.Handler，并同步放开全量上下文配额上限。"""
-    from . import moyu_context, moyu_model_connections, moyu_provider, moyu_settings
+    from . import moyu_context, moyu_model_connections, moyu_prompt_templates, moyu_provider, moyu_settings
 
     if isinstance(getattr(service, "CONTEXT_PROFILE_LIMITS", None), dict):
         service.CONTEXT_PROFILE_LIMITS.update(moyu_context.PROFILE_LIMITS)
@@ -223,6 +223,22 @@ def install(service: Any) -> None:
                             for key, (low, high) in moyu_context.PROFILE_LIMITS.items()
                         },
                     })
+            except Exception as exc:
+                return self.send_json(500, {"error": str(exc)})
+        if parsed.path == "/api/studio/prompt-workshop/catalog":
+            try:
+                with service.connect() as conn:
+                    self._transaction_conn = conn
+                    service.ensure_seed(conn)
+                    return self.send_json(200, moyu_prompt_templates.prompt_workshop_catalog(conn))
+            except Exception as exc:
+                return self.send_json(500, {"error": str(exc)})
+        if parsed.path == "/api/studio/prompt-workshop/export":
+            try:
+                with service.connect() as conn:
+                    self._transaction_conn = conn
+                    service.ensure_seed(conn)
+                    return self.send_json(200, moyu_prompt_templates.export_custom_pack(conn))
             except Exception as exc:
                 return self.send_json(500, {"error": str(exc)})
         if parsed.path != "/api/studio/recycle-bin":
@@ -365,6 +381,37 @@ def install(service: Any) -> None:
                         "capabilities": pub.get("model_capabilities") or caps,
                         "settings": pub,
                     })
+
+                if parsed.path == "/api/studio/prompt-workshop/apply-suite":
+                    suite_id = str(data.get("suite_id") or "").strip()
+                    only_action = data.get("only_action")
+                    if only_action is not None and not isinstance(only_action, str):
+                        raise ValueError("动作标识必须为文字")
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+                    applied = moyu_prompt_templates.apply_prompt_suite(
+                        conn, suite_id, only_action=only_action
+                    )
+                    conn.commit()
+                    return self.send_json(200, applied)
+
+                if parsed.path == "/api/studio/prompt-workshop/restore-all":
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+                    restored = moyu_prompt_templates.restore_all_builtin_prompts(conn)
+                    conn.commit()
+                    return self.send_json(200, restored)
+
+                if parsed.path == "/api/studio/prompt-workshop/import":
+                    items = data.get("templates")
+                    replace_existing = bool(data.get("replace_existing", False))
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+                    imported = moyu_prompt_templates.import_prompt_pack(
+                        conn, items, replace_existing=replace_existing
+                    )
+                    conn.commit()
+                    return self.send_json(200, imported)
 
                 if parsed.path == "/api/studio/chapters/reorder":
                     chapter_ids = data.get("chapter_ids")

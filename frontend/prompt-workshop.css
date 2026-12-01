@@ -1,67 +1,134 @@
-/* 墨屿提示词工坊面板 —— 原生 CSS，无构建。
-   与 styles.css 的最终主题变量（--card/--line/--ink/--muted/--accent）保持一致。 */
+/* 墨屿提示词工坊面板 —— 原生 CSS，无构建，完整适配浅白 / 暖雅宣纸 / 护眼暗夜三主题。 */
 
 .prompt-workshop{display:grid;gap:14px;min-width:0}
-.prompt-workshop code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;background:#f2f5f6;border-radius:3px;padding:1px 4px;overflow-wrap:anywhere}
+.prompt-workshop code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;background:var(--studio-subtle,#f2f5f6);color:var(--ink);border-radius:4px;padding:1px 5px;overflow-wrap:anywhere}
+
+/* 顶部 GitHub 大师创作提示词套装舱 */
+.prompt-packs-shelf{display:grid;gap:12px;padding:14px 16px;background:var(--studio-surface,var(--card));border:1px solid var(--studio-border,var(--line));border-radius:11px;min-width:0}
+.prompt-packs-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.prompt-packs-title strong{display:block;font-size:14.5px;color:var(--ink)}
+.prompt-packs-status{margin:4px 0 0;font-size:12px;line-height:1.6;color:var(--muted)}
+.prompt-packs-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.prompt-packs-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(255px,1fr));gap:10px}
+.prompt-pack-card{display:flex;flex-direction:column;gap:7px;padding:12px 13px;border-radius:10px;border:1px solid var(--studio-border,var(--line));background:var(--studio-subtle,#f8fafb);transition:border-color .15s ease,box-shadow .15s ease}
+.prompt-pack-card:hover{border-color:var(--accent)}
+.prompt-pack-card.is-applied{border-color:var(--accent);background:color-mix(in oklab,var(--accent-soft) 55%,var(--studio-surface,var(--card)));box-shadow:0 0 0 1px color-mix(in oklab,var(--accent) 28%,transparent)}
+.prompt-pack-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.prompt-pack-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:700;background:var(--accent-soft);color:var(--accent)}
+.prompt-pack-count{font-size:11px;color:var(--muted)}
+.prompt-pack-active-tag{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:700;background:#dcefe2;color:#1c6b3d}
+.prompt-pack-name{margin:0;font-size:13.5px;line-height:1.45;color:var(--ink)}
+.prompt-pack-channel{margin:0;font-size:11.5px;color:var(--accent);font-weight:600}
+.prompt-pack-summary{margin:0;font-size:12px;line-height:1.6;color:var(--muted);flex:1 1 auto}
+.prompt-pack-tags{display:flex;flex-wrap:wrap;gap:4px}
+.prompt-pack-tag{font-size:10.5px;padding:1px 6px;border-radius:5px;border:1px solid var(--studio-border,var(--line));background:var(--studio-surface,var(--card));color:var(--ink)}
+.prompt-pack-source{margin:0;font-size:10.5px;color:var(--muted);opacity:.88;overflow-wrap:anywhere}
+.prompt-pack-actions{display:flex;gap:6px;margin-top:4px}
+.prompt-pack-actions button{flex:1 1 auto;min-height:32px;padding:5px 8px;font-size:12px}
 
 /* 顶部工具条 */
-.prompt-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 14px;background:var(--card);border:1px solid var(--line);border-radius:9px;min-width:0}
-.prompt-search{flex:1 1 220px;min-width:0;height:36px;padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink);font:inherit;font-size:13px}
+.prompt-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 14px;background:var(--studio-surface,var(--card));border:1px solid var(--studio-border,var(--line));border-radius:9px;min-width:0}
+.prompt-search{flex:1 1 220px;min-width:0;height:36px;padding:7px 10px;border:1px solid var(--studio-border,var(--line));border-radius:6px;background:var(--studio-surface,#fff);color:var(--ink);font:inherit;font-size:13px}
 .prompt-search:focus{outline:2px solid var(--accent);outline-offset:1px}
 .prompt-count{font-size:11px;line-height:1.6;color:var(--muted);white-space:nowrap}
 .prompt-toolbar-actions{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
 
 /* 左右两栏：列表 + 编辑 */
-.prompt-layout{display:grid;grid-template-columns:minmax(220px,300px) minmax(0,1fr);gap:14px;align-items:start;min-width:0}
-.prompt-list{display:grid;gap:10px;padding:10px;background:var(--card);border:1px solid var(--line);border-radius:9px;max-height:min(72vh,720px);overflow:auto;min-width:0}
+.prompt-layout{display:grid;grid-template-columns:minmax(220px,305px) minmax(0,1fr);gap:14px;align-items:start;min-width:0}
+.prompt-list{display:grid;gap:10px;padding:10px;background:var(--studio-surface,var(--card));border:1px solid var(--studio-border,var(--line));border-radius:9px;max-height:min(76vh,780px);overflow:auto;min-width:0}
 .prompt-group{display:grid;gap:3px;min-width:0}
 .prompt-group-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 6px 3px;color:var(--muted);font-size:10px;letter-spacing:.06em}
 .prompt-group-head small{font-size:10px;font-variant-numeric:tabular-nums}
 .prompt-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%;min-height:0;height:auto;padding:8px 9px;border:1px solid transparent;border-radius:6px;background:none;color:var(--ink);text-align:left;font:inherit;cursor:pointer}
-.prompt-row:hover{background:#f7f9f9;border-color:var(--line)}
+.prompt-row:hover{background:var(--studio-subtle,#f7f9f9);border-color:var(--studio-border,var(--line))}
 .prompt-row.is-active{background:var(--accent-soft);border-color:var(--accent)}
 .prompt-row:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .prompt-row-main{display:grid;gap:3px;min-width:0;flex:1 1 auto}
 .prompt-row-name{font-size:13px;line-height:1.5;overflow-wrap:anywhere}
 .prompt-row-action{justify-self:start;font-size:10px;color:var(--muted);background:none;padding:0}
 .prompt-row-side{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end;flex:0 0 auto;padding-top:1px}
-.prompt-row-note{font-size:10px;line-height:1.6;color:#8a6420;overflow-wrap:anywhere}
+.prompt-row-note{font-size:10px;line-height:1.6;color:#9a6f1d;overflow-wrap:anywhere}
 
 /* 徽章 */
 .prompt-badge{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:600;line-height:1.6;white-space:nowrap}
-.prompt-badge--builtin{background:#eceff1;color:#5d6b72}
+.prompt-badge--builtin{background:var(--studio-subtle,#eceff1);color:var(--muted,#5d6b72)}
 .prompt-badge--custom{background:var(--accent-soft);color:var(--accent)}
 .prompt-badge--override{background:#fdf0d8;color:#8a6420}
 .prompt-badge--effective{background:#dcefe2;color:#1c6b3d;border:1px solid #b9dcc5}
 .prompt-badge--effective::before{content:"";width:6px;height:6px;flex:0 0 auto;margin-right:4px;border-radius:50%;background:#2f8f57}
 
 /* 编辑区 */
-.prompt-editor{display:grid;gap:0;min-width:0;background:var(--card);border:1px solid var(--line);border-radius:9px}
-.prompt-editor-inner{display:grid;gap:14px;padding:18px 20px;min-width:0}
+.prompt-editor{display:grid;gap:0;min-width:0;background:var(--studio-surface,var(--card));border:1px solid var(--studio-border,var(--line));border-radius:9px}
+.prompt-editor-inner{display:grid;gap:13px;padding:18px 20px;min-width:0}
 .prompt-editor-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
-.prompt-editor-head h3{margin:0;font-size:16px;font-weight:600;line-height:1.5;overflow-wrap:anywhere}
+.prompt-editor-head h3{margin:0;font-size:16px;font-weight:600;line-height:1.5;overflow-wrap:anywhere;color:var(--ink)}
 .prompt-subtitle{margin:4px 0 0;font-size:11px;line-height:1.7;color:var(--muted);overflow-wrap:anywhere}
-.prompt-effective{margin:6px 0 0;font-size:11px;line-height:1.7;color:#8a6420;overflow-wrap:anywhere}
+.prompt-effective{margin:6px 0 0;font-size:11.5px;line-height:1.7;color:#9a6f1d;overflow-wrap:anywhere}
 .prompt-effective--active{color:#1c6b3d}
+.prompt-protect{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0;padding:10px 12px;border:1px solid #e4d3b3;border-radius:7px;background:color-mix(in oklab,#fffaf0 82%,var(--studio-surface,#fff));font-size:12px;line-height:1.7;color:#7a6224;overflow-wrap:anywhere}
+.prompt-protect p{margin:0;flex:1 1 260px}
+.prompt-mini-btn{min-height:28px;padding:4px 10px;font-size:11.5px;white-space:nowrap}
+
+/* 动作说明、变量胶囊与深度诊断 */
+.prompt-action-guide{display:grid;gap:6px;padding:10px 12px;border-radius:8px;border:1px solid var(--studio-border,var(--line));background:var(--studio-subtle,#f7f9f9);font-size:12px}
+.prompt-action-usage{margin:0;line-height:1.6;color:var(--ink)}
+.prompt-var-chips{display:flex;align-items:center;flex-wrap:wrap;gap:6px;color:var(--muted);font-size:11.5px}
+.prompt-var-chip{padding:2px 8px;border-radius:999px;border:1px solid var(--accent);background:var(--accent-soft);color:var(--accent);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;cursor:pointer}
+.prompt-var-chip:disabled{opacity:.65;cursor:default}
+.prompt-var-warn{margin:2px 0 0;padding:6px 9px;border-radius:6px;background:#fff4e5;border:1px solid #f0c36d;color:#8a5300;font-size:11.5px;line-height:1.6}
+
+.prompt-quality-bar{display:grid;gap:6px;padding:9px 12px;border-radius:8px;border:1px solid var(--studio-border,var(--line));background:var(--studio-subtle,#f7f9f9)}
+.prompt-quality-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink)}
+.prompt-quality-head span{color:var(--muted);font-variant-numeric:tabular-nums}
+.prompt-quality-pills{display:flex;flex-wrap:wrap;gap:6px}
+.prompt-quality-pill{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--studio-border,var(--line));background:var(--studio-surface,var(--card));color:var(--muted)}
+.prompt-quality-pill.is-pass{border-color:#9ed4b1;background:#e6f6ec;color:#1b6c3e;font-weight:600}
+
+/* 技法积木条 */
+.prompt-snippets-box{display:grid;gap:8px;padding:10px 12px;border-radius:8px;border:1px dashed var(--studio-border,var(--line));background:var(--studio-subtle,#f7f9f9)}
+.prompt-snippets-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--ink)}
+.prompt-snippets-grid{display:flex;flex-wrap:wrap;gap:6px}
+.prompt-snippet-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:7px;border:1px solid var(--studio-border,var(--line));background:var(--studio-surface,var(--card));color:var(--ink);font-size:11.5px;cursor:pointer;text-align:left}
+.prompt-snippet-chip:hover{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
+.prompt-snippet-chip small{font-size:10px;color:var(--muted);padding:1px 5px;border-radius:4px;background:var(--studio-subtle,#eef2f4)}
+
 .prompt-field{display:grid;gap:6px;min-width:0}
 .prompt-field>label{color:var(--muted);font-size:12px}
-.prompt-field input,.prompt-field textarea{width:100%;min-width:0;padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink);font:inherit;font-size:13px;line-height:1.7}
+.prompt-field input,.prompt-field textarea{width:100%;min-width:0;padding:9px 10px;border:1px solid var(--studio-border,var(--line));border-radius:6px;background:var(--studio-surface,#fff);color:var(--ink);font:inherit;font-size:13px;line-height:1.7}
 .prompt-field input{height:40px}
-.prompt-field textarea{resize:vertical;min-height:220px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere}
+.prompt-field textarea{resize:vertical;min-height:240px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere}
 .prompt-field input:focus,.prompt-field textarea:focus{outline:2px solid var(--accent);outline-offset:1px}
-.prompt-field input[readonly],.prompt-field textarea[readonly]{background:#f7f9f9;color:#39474d;cursor:default}
+.prompt-field input[readonly],.prompt-field textarea[readonly]{background:var(--studio-subtle,#f7f9f9);color:var(--muted);cursor:default}
 .prompt-hint{margin:0;font-size:11px;line-height:1.7;color:var(--muted);overflow-wrap:anywhere}
-.prompt-protect{margin:0;padding:9px 11px;border:1px solid #e4d3b3;border-radius:6px;background:#fffaf0;font-size:12px;line-height:1.75;color:#7a6224;overflow-wrap:anywhere}
 
 /* 底部操作 */
-.prompt-editor-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--line)}
-.prompt-dirty{font-size:11px;line-height:1.7;color:#8a6420;min-height:1em}
+.prompt-editor-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--studio-border,var(--line))}
+.prompt-dirty{font-size:11.5px;line-height:1.7;color:#9a6f1d;min-height:1em}
 .prompt-actions{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+
+/* 弹窗：套装预览 / 出厂对比 / 实测预览 / 导入 */
+.prompt-modal{width:min(900px,94vw);max-height:86vh;display:flex;flex-direction:column;gap:12px}
+.prompt-modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.prompt-modal-head h3{margin:0;font-size:16px}
+.prompt-modal-body{overflow:auto;flex:1 1 auto;min-height:0;display:grid;gap:10px}
+.prompt-preview-list{display:grid;gap:8px}
+.prompt-preview-item{border:1px solid var(--studio-border,var(--line));border-radius:8px;background:var(--studio-subtle,#f8fafb);padding:8px 10px}
+.prompt-preview-item summary{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;list-style:none}
+.prompt-preview-item summary span{margin-left:auto;font-size:11px;color:var(--muted)}
+.prompt-preview-item pre{margin:8px 0 0;padding:10px;border-radius:6px;background:var(--studio-surface,var(--card));border:1px solid var(--studio-border,var(--line));white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.7;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.prompt-compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.prompt-compare-col{display:grid;gap:6px;padding:10px;border-radius:8px;border:1px solid var(--studio-border,var(--line));background:var(--studio-subtle,#f8fafb)}
+.prompt-compare-col.is-enhanced{border-color:var(--accent)}
+.prompt-compare-col h4{margin:0;font-size:13px}
+.prompt-compare-col pre{margin:0;padding:10px;border-radius:6px;background:var(--studio-surface,var(--card));white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.7;max-height:54vh;overflow:auto}
+.prompt-import-box{display:grid;gap:10px}
+.prompt-import-box textarea{width:100%;padding:10px;border-radius:6px;border:1px solid var(--studio-border,var(--line));background:var(--studio-surface,var(--card));color:var(--ink);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.prompt-import-check{display:flex;align-items:center;gap:8px;font-size:12.5px}
 
 /* 加载 / 错误 / 空态 */
 .prompt-loading{display:flex;align-items:center;justify-content:center;gap:9px;padding:22px 16px;font-size:12px;color:var(--muted);text-align:center}
-.prompt-spinner{width:14px;height:14px;flex:0 0 auto;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:prompt-spin .8s linear infinite}
-.prompt-state{display:grid;justify-items:center;gap:8px;padding:24px 20px;border:1px dashed var(--line);border-radius:8px;background:#fff;text-align:center}
+.prompt-spinner{width:14px;height:14px;flex:0 0 auto;border:2px solid var(--studio-border,var(--line));border-top-color:var(--accent);border-radius:50%;animation:prompt-spin .8s linear infinite}
+.prompt-state{display:grid;justify-items:center;gap:8px;padding:24px 20px;border:1px dashed var(--studio-border,var(--line));border-radius:8px;background:var(--studio-surface,#fff);text-align:center}
 .prompt-state strong{font-size:14px;color:var(--ink)}
 .prompt-state p{margin:0;max-width:620px;font-size:12px;line-height:1.75;color:var(--muted);overflow-wrap:anywhere}
 .prompt-state--error{border-color:#e4b6aa;background:#fff8f5}
@@ -71,14 +138,13 @@
 @keyframes prompt-spin{to{transform:rotate(360deg)}}
 
 @media(max-width:900px){
- .prompt-layout{grid-template-columns:minmax(0,1fr)}
+ .prompt-layout,.prompt-compare-grid{grid-template-columns:minmax(0,1fr)}
  .prompt-list{max-height:340px}
 }
 @media(max-width:620px){
  .prompt-editor-inner{padding:14px}
- .prompt-toolbar{padding:10px}
- .prompt-toolbar-actions{margin-left:0;width:100%}
- .prompt-actions{margin-left:0;width:100%}
+ .prompt-toolbar,.prompt-packs-shelf{padding:10px}
+ .prompt-toolbar-actions,.prompt-actions{margin-left:0;width:100%}
 }
 @media(prefers-reduced-motion:reduce){
  .prompt-spinner{animation:none}
