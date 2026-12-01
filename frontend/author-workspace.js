@@ -6263,6 +6263,55 @@ function authorOpenBookWizard({mode='new'}={}){
  const autoRetriedStages=new Set();
  const stageRangeTier=new Map();
  const alive=()=>wrap.isConnected;
+ let lastRenderedStep=null;
+ let pendingAnchor=null;
+ let shellMounted=false;
+ let shellStepperEl=null;
+ let shellBodyEl=null;
+ let shellActionsEl=null;
+ const WIZ_ANCHOR_ATTRS=[
+  'data-wiz-preset','data-wiz-ptab','data-wiz-craft-chip','data-wiz-channel','data-wiz-genre',
+  'data-wiz-trope','data-wiz-pov','data-wiz-total-scale','data-wiz-wpc','data-wiz-scale',
+  'data-wiz-archetype','data-wiz-romance','data-wiz-pacing','data-wiz-pick-title',
+  'data-wiz-title-ideas','data-wiz-random-seed','data-wiz-reset-prompt','data-wiz-save-prompt',
+  'data-wiz-pick','data-wiz-btab','data-wiz-card-check','data-wiz-thread-check'
+ ];
+ const WIZ_ANCHOR_SELECTOR=WIZ_ANCHOR_ATTRS.map(a=>`[${a}]`).join(',');
+ function captureWizAnchor(target){
+  if(!shellBodyEl||!target?.closest)return;
+  const el=target.closest(WIZ_ANCHOR_SELECTOR);
+  if(!el||!shellBodyEl.contains(el))return;
+  const attr=WIZ_ANCHOR_ATTRS.find(a=>el.hasAttribute(a));
+  if(!attr)return;
+  const val=el.getAttribute(attr)??'';
+  const bodyRect=shellBodyEl.getBoundingClientRect();
+  const elRect=el.getBoundingClientRect();
+  pendingAnchor={attr,val,relTop:elRect.top-bodyRect.top,scrollAtCapture:shellBodyEl.scrollTop};
+ }
+ function ensureWizardShell(){
+  if(shellMounted&&shellBodyEl?.isConnected)return;
+  wrap.innerHTML=`<div class="modal studio-wiz-modal studio-wiz-modal-wide">
+   <div class="studio-wiz-head">
+    <div>
+     <h3>${isExtend?'✨ AI 续规划下一卷（带商业立项提示词）':'🎯 AI 故事立项与商业开书工坊'}</h3>
+     <p class="modal-help">内置 6 套商业内投立项提示词（全程可见可自由改写），支持一句话脑洞一键生成三套主编评分内投方案、6–10 张立体设定卡、长线伏笔与开局分场细纲。</p>
+    </div>
+    <button type="button" class="icon-btn" data-wiz-close aria-label="关闭向导">×</button>
+   </div>
+   <ol class="studio-wiz-stepper"></ol>
+   <div class="studio-wiz-body"></div>
+   <div class="modal-actions"></div>
+  </div>`;
+  shellStepperEl=wrap.querySelector('.studio-wiz-stepper');
+  shellBodyEl=wrap.querySelector('.studio-wiz-body');
+  shellActionsEl=wrap.querySelector('.modal-actions');
+  shellBodyEl.addEventListener('click',e=>captureWizAnchor(e.target),true);
+  shellBodyEl.addEventListener('change',e=>captureWizAnchor(e.target),true);
+  shellBodyEl.addEventListener('keydown',e=>{
+   if(e.key==='Enter'||e.key===' ')captureWizAnchor(e.target);
+  },true);
+  shellMounted=true;
+ }
  const stopBusyTicker=()=>{if(busyTickTimer){clearInterval(busyTickTimer);busyTickTimer=null}};
  const startBusyTicker=baseLabel=>{
   stopBusyTicker();
@@ -6726,7 +6775,7 @@ function authorOpenBookWizard({mode='new'}={}){
    ['bible_preview','3. 六维企划圣经 · 建章开书']
   ];
   const activeStepIdx=step==='title'?0:step==='directions'?1:2;
-  const stepperHtml=`<ol class="studio-wiz-stepper">${stepOrder.map(([,label],idx)=>`<li class="${idx<activeStepIdx?'is-done':idx===activeStepIdx?'is-active':''}">${esc(label)}</li>`).join('')}</ol>`;
+  const stepperItemsHtml=stepOrder.map(([,label],idx)=>`<li class="${idx<activeStepIdx?'is-done':idx===activeStepIdx?'is-active':''}">${esc(label)}</li>`).join('');
   let bodyHtml='';
   let actionsHtml='';
 
@@ -6954,15 +7003,46 @@ function authorOpenBookWizard({mode='new'}={}){
     ${workflow.status==='completed'?`<button type="button" class="primary-btn" data-wiz-apply-ai ${busyText?'disabled':''}>🚀 采用规划，自动建章并进入第 1 章</button>`:''}`;
   }
 
-  wrap.innerHTML=`<div class="modal studio-wiz-modal studio-wiz-modal-wide">
-   <div class="studio-wiz-head">
-    <div>
-     <h3>${isExtend?'✨ AI 续规划下一卷（带商业立项提示词）':'🎯 AI 故事立项与商业开书工坊'}</h3>
-     <p class="modal-help">内置 6 套商业内投立项提示词（全程可见可自由改写），支持一句话脑洞一键生成三套主编评分内投方案、6–10 张立体设定卡、长线伏笔与开局分场细纲。</p>
-    </div>
-    <button type="button" class="icon-btn" data-wiz-close aria-label="关闭向导">×</button>
-   </div>
-   ${stepperHtml}<div class="studio-wiz-body">${bodyHtml}</div><div class="modal-actions">${actionsHtml}</div></div>`;
+  ensureWizardShell();
+  const sameStep=lastRenderedStep===step;
+  const prevBodyScroll=sameStep&&shellBodyEl?shellBodyEl.scrollTop:0;
+  const prevCardsScroll=sameStep?(shellBodyEl?.querySelector('.studio-bible-cards-grid')?.scrollTop??null):null;
+  const prevPreviewScroll=sameStep?(shellBodyEl?.querySelector('.studio-wiz-preview')?.scrollTop??null):null;
+  const anchor=sameStep?pendingAnchor:null;
+  pendingAnchor=null;
+
+  if(shellStepperEl)shellStepperEl.innerHTML=stepperItemsHtml;
+  if(shellBodyEl)shellBodyEl.innerHTML=bodyHtml;
+  if(shellActionsEl)shellActionsEl.innerHTML=actionsHtml;
+
+  if(shellBodyEl){
+   if(sameStep){
+    shellBodyEl.scrollTop=prevBodyScroll;
+    if(anchor&&Math.abs(prevBodyScroll-anchor.scrollAtCapture)<=2){
+     const matched=Array.from(shellBodyEl.querySelectorAll(`[${anchor.attr}]`))
+      .find(node=>(node.getAttribute(anchor.attr)??'')===anchor.val);
+     if(matched){
+      const bodyRect=shellBodyEl.getBoundingClientRect();
+      const nextRelTop=matched.getBoundingClientRect().top-bodyRect.top;
+      const delta=nextRelTop-anchor.relTop;
+      if(Math.abs(delta)>1){
+       shellBodyEl.scrollTop=Math.max(0,prevBodyScroll+delta);
+      }
+     }
+    }
+    if(prevCardsScroll!==null){
+     const nextCards=shellBodyEl.querySelector('.studio-bible-cards-grid');
+     if(nextCards)nextCards.scrollTop=prevCardsScroll;
+    }
+    if(prevPreviewScroll!==null){
+     const nextPreview=shellBodyEl.querySelector('.studio-wiz-preview');
+     if(nextPreview)nextPreview.scrollTop=prevPreviewScroll;
+    }
+   }else{
+    shellBodyEl.scrollTop=0;
+   }
+  }
+  lastRenderedStep=step;
 
   // === 通用事件 ===
   wrap.querySelectorAll('[data-wiz-close]').forEach(btn=>btn.onclick=closeWizard);
@@ -11678,8 +11758,13 @@ async function authorMountRoleRoutingCard(host){
  }
 }
 
+let authorLastRenderedView=null;
 const authorOriginalRender=render;
 render=function(){
+ const sameNonEditorView=authorLastRenderedView===view&&view!=='editor';
+ const mainEl=document.querySelector('#main');
+ const prevMainScroll=sameNonEditorView&&mainEl?mainEl.scrollTop:0;
+ const prevWinScroll=sameNonEditorView?(window.scrollY||document.documentElement.scrollTop||0):0;
  authorRememberEditorPosition();
  authorSettingsDispose?.();
  const library=document.querySelector('.workbench-library');
@@ -11737,6 +11822,11 @@ render=function(){
  if(view==='editor')authorLoadEditorBlueprint();
  if(['library','blueprint','settings','backups','references'].includes(view))authorLoadPage();
  globalThis.MoyuAgentChat?.sync();
+ if(sameNonEditorView){
+  if(mainEl&&prevMainScroll>0)mainEl.scrollTop=prevMainScroll;
+  if(prevWinScroll>0)window.scrollTo(0,prevWinScroll);
+ }
+ authorLastRenderedView=view;
 };
 authorInitTopbarChrome();
 window.addEventListener('moyu:main-settings-changed',()=>{
