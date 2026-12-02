@@ -6,7 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 
 const APP_ORIGIN = 'moyu://app';
-const GITHUB_REPO = 'z19910928-afk/ai-creation';
+const GITHUB_REPO = 'z19910928-afk/MoyuAINovelCreation';
 const RELEASES_PAGE_URL = 'https://github.com/' + GITHUB_REPO + '/releases';
 const LATEST_RELEASE_API = 'https://api.github.com/repos/' + GITHUB_REPO + '/releases/latest';
 const TRUSTED_DOWNLOAD_HOSTS = new Set([

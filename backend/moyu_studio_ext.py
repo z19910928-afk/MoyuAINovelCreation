@@ -6435,8 +6435,8 @@ def install(service: Any) -> None:
         "checked_at": "",
         "error": "",
     }
-    _web_releases_url = "https://github.com/z19910928-afk/ai-creation/releases"
-    _web_latest_api = "https://api.github.com/repos/z19910928-afk/ai-creation/releases/latest"
+    _web_releases_url = "https://github.com/z19910928-afk/MoyuAINovelCreation/releases"
+    _web_latest_api = "https://api.github.com/repos/z19910928-afk/MoyuAINovelCreation/releases/latest"
 
     def _read_local_app_version() -> str:
         from pathlib import Path
@@ -6485,7 +6485,7 @@ def install(service: Any) -> None:
             v_latest = _parse_semver_tuple(tag)
             v_cur = _parse_semver_tuple(cur)
             html_url = str(cached.get("html_url") or "")
-            if not html_url.startswith("https://github.com/z19910928-afk/ai-creation/releases"):
+            if not html_url.startswith("https://github.com/z19910928-afk/MoyuAINovelCreation/releases"):
                 html_url = _web_releases_url
             res["latest_tag"] = tag
             res["latest_version"] = ".".join(str(x) for x in v_latest) if v_latest else tag.lstrip("v")

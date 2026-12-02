@@ -77,12 +77,12 @@ test('version comparison and release link validation only trust official GitHub 
   assert.equal(runtime.compareVersions('bad', '0.1.4'), null);
   assert.equal(runtime.isTrustedReleaseURL(runtime.RELEASES_PAGE_URL), true);
   assert.equal(
-    runtime.isTrustedReleaseURL('https://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.4'),
+    runtime.isTrustedReleaseURL('https://github.com/z19910928-afk/MoyuAINovelCreation/releases/tag/v0.1.4'),
     true,
   );
   for (const untrusted of [
-    'http://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.4',
-    'https://github.com.evil.example/z19910928-afk/ai-creation/releases/tag/v0.1.4',
+    'http://github.com/z19910928-afk/MoyuAINovelCreation/releases/tag/v0.1.4',
+    'https://github.com.evil.example/z19910928-afk/MoyuAINovelCreation/releases/tag/v0.1.4',
     'https://github.com/other/repo/releases/tag/v0.1.4',
     'javascript:alert(1)',
     'file:///tmp/release',

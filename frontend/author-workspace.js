@@ -16069,7 +16069,7 @@ var MoyuStudioAppUpdater=(()=>{
    if(!status){
     status={
      desktop:isDesktop,supported:true,packaged:false,can_self_update:false,
-     current_version:'0.1.8',state:'error',release_url:'https://github.com/z19910928-afk/ai-creation/releases',
+     current_version:'0.1.8',state:'error',release_url:'https://github.com/z19910928-afk/MoyuAINovelCreation/releases',
      error:'暂时无法读取当前更新状态，请点击「立即检查更新」重试。',checked_at:''
     };
    }
@@ -16152,7 +16152,7 @@ var MoyuStudioAppUpdater=(()=>{
   if(isDesktop){
    try{await req('/api/desktop/update/open-release','POST',{});return}catch{}
   }
-  const url=status?.release_url||'https://github.com/z19910928-afk/ai-creation/releases';
+  const url=status?.release_url||'https://github.com/z19910928-afk/MoyuAINovelCreation/releases';
   window.open(url,'_blank','noopener,noreferrer');
  }
 

@@ -49,7 +49,7 @@ function startMockServer(handler) {
 
 test('trusted asset and redirect URL validation blocks untrusted hosts and path traversal', () => {
   assert.equal(
-    runtime.isTrustedAssetURL('https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.8/Moyu-0.1.8-mac-arm64.zip'),
+    runtime.isTrustedAssetURL('https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.8/Moyu-0.1.8-mac-arm64.zip'),
     true,
   );
   assert.equal(
@@ -61,9 +61,9 @@ test('trusted asset and redirect URL validation blocks untrusted hosts and path 
     true,
   );
   for (const bad of [
-    'http://github.com/z19910928-afk/ai-creation/releases/download/v0.1.8/Moyu.zip',
+    'http://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.8/Moyu.zip',
     'https://github.com/other/repo/releases/download/v0.1.8/Moyu.zip',
-    'https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.8/../../evil.zip',
+    'https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.8/../../evil.zip',
     'https://evil.example/Moyu.zip',
     'https://objects.githubusercontent.com:8443/abc',
     'https://user:pass@objects.githubusercontent.com/abc',
@@ -78,7 +78,7 @@ test('selectReleaseAssets picks matching platform asset and checksum file', () =
     name,
     size: 12345,
     digest: 'sha256:' + 'a'.repeat(64),
-    browser_download_url: `https://github.com/z19910928-afk/ai-creation/releases/download/v0.1.8/${name}`,
+    browser_download_url: `https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.8/${name}`,
   });
   const payload = {
     tag_name: 'v0.1.8',
@@ -151,7 +151,7 @@ test('updater checks GitHub with ETag 304, rejects tampered SHA-256, and writes 
       }
       const body = JSON.stringify({
         tag_name: 'v0.1.8',
-        html_url: 'https://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.8',
+        html_url: 'https://github.com/z19910928-afk/MoyuAINovelCreation/releases/tag/v0.1.8',
         body: '新增自动更新测试版本',
         published_at: '2026-12-02T12:00:00Z',
         assets: [
@@ -276,7 +276,7 @@ test('real macOS end-to-end download, SHA-256 verify, and atomic app swap upgrad
       res.writeHead(200, {'Content-Type': 'application/json'});
       res.end(JSON.stringify({
         tag_name: 'v0.1.8',
-        html_url: 'https://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.8',
+        html_url: 'https://github.com/z19910928-afk/MoyuAINovelCreation/releases/tag/v0.1.8',
         body: 'macOS 自动替换实测版',
         assets: [
           {

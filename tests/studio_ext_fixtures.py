@@ -2537,7 +2537,7 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertIs(body.get("desktop"), False)
         self.assertIs(body.get("supported"), True)
         self.assertRegex(str(body.get("current_version") or ""), r"^\d+\.\d+\.\d+$")
-        self.assertEqual(body.get("release_url"), "https://github.com/z19910928-afk/ai-creation/releases")
+        self.assertEqual(body.get("release_url"), "https://github.com/z19910928-afk/MoyuAINovelCreation/releases")
 
 
 if __name__ == "__main__":

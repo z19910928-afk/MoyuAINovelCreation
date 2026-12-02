@@ -2,7 +2,7 @@
 
 ## 2026-12-02 · 墨屿 v0.1.8 桌面安装包发布
 
-- 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.8`，新增 [v0.1.8 发布说明](releases/v0.1.8.md)，全面焕新 GitHub 首页 `README.md` 与 4 张新版实拍截图（`readme-memory-hub-graph.png`、`readme-workspace.png`、`readme-prompt-workshop.png`、`readme-book-wizard.png`），并同步更新 `docs/desktop-packaging.md`。
+- 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.8`，正式将 GitHub 仓库更名为 `MoyuAINovelCreation` 并同步自动更新与文档地址，新增 [v0.1.8 发布说明](releases/v0.1.8.md)，全面焕新 GitHub 首页 `README.md` 与 4 张新版 2x 高清实拍截图（`readme-memory-hub-graph.png`、`readme-workspace.png`、`readme-prompt-workshop.png`、`readme-book-wizard.png`），并同步更新 `docs/desktop-packaging.md`。
 - 本次桌面发布完整纳入 `v0.1.7` 之后的全部旗舰级升级：**🕸 记忆中枢（60fps 物理力导向关系星图、双链 Markdown 笔记、常驻红线、2-Hop 记忆注入、章后一键沉淀与沙盒死人复活预检）**、**🍅 五大网文平台爆款立项工坊**、**⚡ 8 套墨屿原创大师提示词与 12 枚去 AI 味技法积木**、**主写作区宽敞流式成稿体验**、**全站原生品牌统一**，以及 **🔄 桌面端 GitHub 自动检查、SHA-256 安全校验与一键原地替换重启更新系统**（含 macOS iCloud 扩展属性打包防误伤修复）。
 - 本次发布仍保持单人本机技术预览范围（无账号权限、非公网多租户）；`Q1` 3000 字续写基准仍为 `7/9 = 77.8%`，严格未修改 22 个核心清单锁定文件的当前字节。
 
@@ -291,7 +291,7 @@ Q1 阶段交付记录；每条的细节见对应专项文档。
 - 重试前核对作品、分支、任务、检查点和规划候选。来源过期、候选变化、历史只读或离开原聊天时停止；并发恢复只提交一次。
 - 修复缺失的历史规划被重复读取或切页后误切到最新规划的问题，保留原选择并要求作者明确操作。
 - 本轮工程验证使用隔离作品和本机模拟服务；不代表文学质量达到第一梯队。详细范围见[任务中断恢复验收](audits/agent-task-recovery-20261021.md)。
-- 0.1.3 已[正式发布](https://github.com/z19910928-afk/ai-creation/releases/tag/v0.1.3)，三平台原生构建与验收全部通过：Mac Apple 芯片、Mac Intel 的包内后台 19/19、真实窗口 10/10、安装后运行 10/10；Windows 为后台 18 通过（1 项 POSIX 专属检查跳过）、窗口 10/10、安装后运行 10/10。本机 Mac Apple 芯片包的构建命令与下载摘要见[本机安装包验收](audits/desktop-v013-local-20261021.md)。
+- 0.1.3 已[正式发布](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/tag/v0.1.3)，三平台原生构建与验收全部通过：Mac Apple 芯片、Mac Intel 的包内后台 19/19、真实窗口 10/10、安装后运行 10/10；Windows 为后台 18 通过（1 项 POSIX 专属检查跳过）、窗口 10/10、安装后运行 10/10。本机 Mac Apple 芯片包的构建命令与下载摘要见[本机安装包验收](audits/desktop-v013-local-20261021.md)。
 
 ## 2026-10-21 · 任务中断后的手动恢复
 
