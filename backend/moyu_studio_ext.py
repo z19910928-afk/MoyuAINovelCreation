@@ -1646,6 +1646,52 @@ def _build_obsidian_wiki_graph(
         if seid:
             custom_by_entity[seid] = cr
 
+    def _extract_role_meta(kind_s: str, desc_s: str) -> tuple[str, str]:
+        if kind_s != "人物":
+            return "", "neutral"
+        m = re.search(r"【(?:定位|身份定位|角色定位)】\s*([^\n，。；;]{1,18})", desc_s)
+        badge = m.group(1).strip() if m else ""
+        probe = f"{badge} {desc_s[:160]}"
+        if re.search(r"(?:主角|男主|女主|主人公|第一主角)", badge or probe[:40]):
+            return badge or "主角", "protagonist"
+        if re.search(r"(?:反派|强敌|宿敌|死敌|对手|BOSS| boss|敌对|追杀|幕后黑手|大反派|仇敌)", badge or probe[:80]):
+            return badge or "反派", "hostile"
+        if re.search(r"(?:搭档|助力|盟友|伙伴|师父|导师|挚友|恋人|红颜|知己|同门|家族|亲人|护道)", badge or probe[:80]):
+            return badge or "助力", "ally"
+        return badge, "neutral"
+
+    def _classify_rel_polarity(rel_label: str, kind_s: str) -> str:
+        if kind_s == "foreshadow":
+            return "foreshadow"
+        if kind_s == "wikilink":
+            return "wikilink"
+        if kind_s == "mention":
+            return "chapter" if rel_label == "出场" else "mention"
+        if re.search(r"(?:敌|仇|反派|宿敌|死敌|对手|强敌|追杀|背叛|压迫|克星|对抗|威胁|冲突)", rel_label):
+            return "hostile"
+        if re.search(r"(?:盟|搭档|助力|友|师|徒|父|母|兄|弟|姐|妹|亲|爱|恋|妻|夫|护|助|效忠|同门|伙伴|结盟)", rel_label):
+            return "ally"
+        if re.search(r"(?:持有|绑定|所属|出身|统治|掌管|规则|克制|机制|归属)", rel_label):
+            return "rule"
+        return "neutral"
+
+    def _make_graph_label(src_kind: str, kind_s: str, title_s: str, ord_i: int = 0) -> str:
+        clean = re.sub(r"^《[^》]{1,24}》\s*", "", title_s).strip() or title_s
+        if src_kind == "plot":
+            clean = re.sub(r"^伏笔[:：]\s*", "", clean)
+            m_br = re.match(r"^【([^】]{2,14})】", clean)
+            if m_br:
+                rest = clean[m_br.end():].strip()
+                return f"{m_br.group(1)}·{rest[:6]}" + ("…" if len(rest) > 6 else "") if rest else m_br.group(1)
+            return clean[:12] + ("…" if len(clean) > 12 else "")
+        if src_kind == "chapter":
+            m_ch = re.match(r"^(第\s*\d+\s*章)\s*(.*)$", clean)
+            if m_ch:
+                short_sub = m_ch.group(2).strip()
+                return f"{m_ch.group(1).replace(' ', '')} {short_sub[:7]}" + ("…" if len(short_sub) > 7 else "") if short_sub else m_ch.group(1).replace(" ", "")
+            return (f"第{ord_i}章 " if ord_i else "") + clean[:9] + ("…" if len(clean) > 9 else "")
+        return clean[:12] + ("…" if len(clean) > 12 else "")
+
     ent_rows = conn.execute(
         "SELECT e.id, e.kind, e.canonical_name, e.aliases_json, COALESCE(m.description, '') AS description, COALESCE(m.updated_at, '') AS updated_at "
         "FROM entity e LEFT JOIN app_entity_meta m ON m.entity_id = e.id "
@@ -1653,7 +1699,7 @@ def _build_obsidian_wiki_graph(
         (project_id,),
     ).fetchall()
     ent_id_to_nid: dict[str, str] = {}
-    for er in ent_rows:
+    for ent_idx, er in enumerate(ent_rows):
         eid = str(er["id"])
         title = str(er["canonical_name"] or "").strip()
         if not title:
@@ -1693,12 +1739,24 @@ def _build_obsidian_wiki_graph(
             pinned = int(custom["pinned"] or 0)
             updated_at = str(custom["updated_at"] or updated_at)
         tags = list(dict.fromkeys([*tags, *_extract_obsidian_tags(md_body)]))
+        role_badge, role_polarity = _extract_role_meta(kind, md_body)
+        is_dead = any(
+            re.search(r"(?:亡故|已死|身死|死亡|陨落|毙命)", f"{ak} {av}")
+            for ak, av in st_map.items()
+        )
+        excerpt = re.sub(r"\s+", " ", re.sub(r"^[#>\-*]+\s*", "", md_body)).strip()[:140]
         nodes[nid] = {
             "id": nid,
             "note_id": note_db_id,
             "source_kind": "entity",
             "source_id": eid,
             "title": title,
+            "graph_label": _make_graph_label("entity", kind, title),
+            "role_badge": role_badge,
+            "role_polarity": role_polarity,
+            "is_dead": is_dead,
+            "excerpt": excerpt,
+            "timeline_order": 0 if kind in {"世界观", "规则"} else (1 + ent_idx * 0.01),
             "type": kind,
             "aliases": aliases,
             "tags": tags,
@@ -1841,39 +1899,102 @@ def _build_obsidian_wiki_graph(
 
     edges: list[dict[str, Any]] = []
     edge_seen: set[tuple[str, str, str]] = set()
+    strong_pairs: set[tuple[str, str]] = set()
     adj: dict[str, set[str]] = {nid: set() for nid in nodes}
     backlinks: dict[str, list[dict[str, Any]]] = {nid: [] for nid in nodes}
     outlinks_map: dict[str, list[dict[str, Any]]] = {nid: [] for nid in nodes}
 
-    def _add_edge(src_id: str, dst_id: str, label: str, kind: str, snippet: str = "") -> None:
+    def _add_edge(
+        src_id: str,
+        dst_id: str,
+        label: str,
+        kind: str,
+        snippet: str = "",
+        *,
+        polarity: str = "",
+        weight: float = 1.0,
+        inferred: bool = False,
+        relation_id: str = "",
+    ) -> None:
         if src_id == dst_id or src_id not in nodes or dst_id not in nodes:
             return
         key = (src_id, dst_id, label)
         if key in edge_seen:
             return
         edge_seen.add(key)
-        edges.append({"from": src_id, "to": dst_id, "label": label, "kind": kind})
+        pol = polarity or _classify_rel_polarity(label, kind)
+        if kind in {"relation", "inferred_relation", "wikilink", "foreshadow"}:
+            strong_pairs.add((min(src_id, dst_id), max(src_id, dst_id)))
+        edges.append({
+            "from": src_id,
+            "to": dst_id,
+            "label": label,
+            "kind": kind,
+            "polarity": pol,
+            "weight": weight,
+            "inferred": bool(inferred),
+            "note": snippet[:120],
+            "relation_id": relation_id,
+        })
         adj[src_id].add(dst_id)
         adj[dst_id].add(src_id)
-        outlinks_map[src_id].append({"id": dst_id, "title": nodes[dst_id]["title"], "type": nodes[dst_id]["type"], "label": label, "kind": kind})
+        outlinks_map[src_id].append({
+            "id": dst_id, "title": nodes[dst_id]["title"], "type": nodes[dst_id]["type"],
+            "label": label, "kind": kind, "polarity": pol, "inferred": bool(inferred), "relation_id": relation_id,
+        })
         backlinks[dst_id].append({
             "id": src_id,
             "title": nodes[src_id]["title"],
             "type": nodes[src_id]["type"],
             "label": label,
             "kind": kind,
+            "polarity": pol,
+            "inferred": bool(inferred),
+            "relation_id": relation_id,
             "snippet": snippet[:120],
         })
 
+    explicit_rel_pairs: set[tuple[str, str]] = set()
     for rr in conn.execute(
-        "SELECT from_entity_id, to_entity_id, relation_type, note FROM app_story_relation "
+        "SELECT id, from_entity_id, to_entity_id, relation_type, note FROM app_story_relation "
         "WHERE project_id = ? AND branch_id = ? AND status != 'archived' LIMIT 120",
         (project_id, branch_id),
     ).fetchall():
         fnid = ent_id_to_nid.get(str(rr["from_entity_id"]))
         tnid = ent_id_to_nid.get(str(rr["to_entity_id"]))
         if fnid and tnid:
-            _add_edge(fnid, tnid, str(rr["relation_type"] or "关联"), "relation", str(rr["note"] or ""))
+            explicit_rel_pairs.add((min(fnid, tnid), max(fnid, tnid)))
+            _add_edge(
+                fnid, tnid, str(rr["relation_type"] or "关联"), "relation", str(rr["note"] or ""),
+                weight=3.0, inferred=False, relation_id=str(rr["id"]),
+            )
+
+    # 语义关系智能推导：对于未手动建立显式关系的设定卡，从【定位】与金手指规则自动补全敌对/搭档/核心机制连线
+    protagonist_nids = [
+        nid for nid, n in nodes.items()
+        if n["source_kind"] == "entity" and n.get("role_polarity") == "protagonist"
+    ]
+    if protagonist_nids:
+        lead_nid = protagonist_nids[0]
+        for nid, n in nodes.items():
+            if nid == lead_nid or n["source_kind"] != "entity":
+                continue
+            pair_k = (min(nid, lead_nid), max(nid, lead_nid))
+            if pair_k in explicit_rel_pairs:
+                continue
+            rpol = str(n.get("role_polarity") or "neutral")
+            rbadge = str(n.get("role_badge") or "").strip()
+            if n["type"] == "人物" and rpol in {"hostile", "ally"}:
+                _add_edge(
+                    nid, lead_nid, rbadge or ("敌对" if rpol == "hostile" else "搭档"),
+                    "inferred_relation", "由设定卡【定位】自动识别，点击可一键转正入账",
+                    polarity=rpol, weight=2.2, inferred=True,
+                )
+            elif n["type"] == "规则" and ("金手指" in n["title"] or "命格" in n["title"] or "系统" in n["title"] or "面板" in n["title"]):
+                _add_edge(
+                    lead_nid, nid, "绑定金手指", "inferred_relation",
+                    "主角核心外挂机制", polarity="rule", weight=2.1, inferred=True,
+                )
 
     for fr in conn.execute(
         "SELECT plot_id, chapter_id, kind, note FROM app_foreshadow_link "
@@ -1884,13 +2005,17 @@ def _build_obsidian_wiki_graph(
         cnid = ch_id_to_nid.get(str(fr["chapter_id"] or ""))
         if pnid and cnid:
             k_cn = {"plant": "埋设于", "develop": "推进于", "payoff": "回收于"}.get(str(fr["kind"] or ""), "关联")
-            _add_edge(cnid, pnid, k_cn, "foreshadow", str(fr["note"] or ""))
+            _add_edge(cnid, pnid, k_cn, "foreshadow", str(fr["note"] or ""), polarity="foreshadow", weight=2.2)
 
     searchable_targets = [
         (nid, n["title"], n["aliases"])
         for nid, n in nodes.items()
         if n["source_kind"] in {"entity", "custom_note"} and len(n["title"]) >= 2
     ]
+
+    unresolved_nodes_map: dict[str, dict[str, Any]] = {}
+    unresolved_edges: list[dict[str, Any]] = []
+    unresolved_edge_seen: set[tuple[str, str]] = set()
 
     for nid, n in nodes.items():
         scan_text = n["markdown_body"]
@@ -1899,9 +2024,53 @@ def _build_obsidian_wiki_graph(
         for wl in _extract_wikilinks(scan_text):
             target_nid = title_index.get(wl.lower())
             if target_nid:
-                _add_edge(nid, target_nid, "双链", "wikilink", f"[[{wl}]]")
+                _add_edge(nid, target_nid, "双链", "wikilink", f"[[{wl}]]", polarity="wikilink", weight=2.6)
+            else:
+                ghost_key = wl.strip().lower()
+                if ghost_key and len(wl.strip()) >= 2:
+                    gnid = f"unresolved:{_safe_filename(wl.strip())[:48] or ghost_key}"
+                    if gnid not in unresolved_nodes_map:
+                        unresolved_nodes_map[gnid] = {
+                            "id": gnid,
+                            "source_kind": "unresolved",
+                            "source_id": "",
+                            "title": wl.strip(),
+                            "graph_label": wl.strip()[:12] + ("…" if len(wl.strip()) > 12 else ""),
+                            "type": "未建双链",
+                            "role_badge": "待建卡",
+                            "role_polarity": "neutral",
+                            "is_dead": False,
+                            "unresolved": True,
+                            "excerpt": f"在笔记中通过 [[{wl.strip()}]] 引用，尚未创建正式双链笔记（双击直接建卡）。",
+                            "aliases": [],
+                            "tags": [],
+                            "properties": {"type": "未建双链", "unresolved": True},
+                            "states": {},
+                            "markdown_body": "",
+                            "pinned": False,
+                            "editable": True,
+                            "degree": 0,
+                            "in_active_chain": False,
+                            "hop": -1,
+                            "timeline_order": 999,
+                            "outlinks": [],
+                            "backlinks": [],
+                        }
+                    if (nid, gnid) not in unresolved_edge_seen:
+                        unresolved_edge_seen.add((nid, gnid))
+                        unresolved_edges.append({
+                            "from": nid, "to": gnid, "label": "待建双链", "kind": "wikilink",
+                            "polarity": "unresolved", "weight": 1.4, "inferred": False, "note": f"[[{wl.strip()}]]",
+                        })
+                        unresolved_nodes_map[gnid]["degree"] += 1
+                        unresolved_nodes_map[gnid]["backlinks"].append({
+                            "id": nid, "title": n["title"], "type": n["type"], "label": "引用待建", "kind": "wikilink", "snippet": f"[[{wl.strip()}]]",
+                        })
         for tnid, ttitle, taliases in searchable_targets:
             if tnid == nid:
+                continue
+            # 两个节点之间已有显式/推导/双链关系时，不再叠加冗余的“提及”毛线废边
+            if n["source_kind"] != "chapter" and (min(nid, tnid), max(nid, tnid)) in strong_pairs:
                 continue
             hit_term = ""
             if ttitle in scan_text:
@@ -1915,7 +2084,49 @@ def _build_obsidian_wiki_graph(
                 pos = scan_text.find(hit_term)
                 snip = scan_text[max(0, pos - 24): pos + len(hit_term) + 42].replace("\n", " ").strip()
                 lbl = "出场" if n["source_kind"] == "chapter" else "提及"
-                _add_edge(nid, tnid, lbl, "mention", snip)
+                _add_edge(nid, tnid, lbl, "mention", snip, weight=1.0)
+
+    tag_nodes_map: dict[str, dict[str, Any]] = {}
+    tag_edges: list[dict[str, Any]] = []
+    for nid, n in nodes.items():
+        if n["source_kind"] == "chapter":
+            continue
+        for tg in (n.get("tags") or []):
+            tclean = str(tg or "").strip().lstrip("#")
+            if not tclean or tclean.startswith("类型/"):
+                continue
+            tnid = f"tag:{tclean}"
+            if tnid not in tag_nodes_map:
+                tag_nodes_map[tnid] = {
+                    "id": tnid,
+                    "source_kind": "tag",
+                    "source_id": tclean,
+                    "title": f"#{tclean}",
+                    "graph_label": f"#{tclean[:10]}",
+                    "type": "标签",
+                    "role_badge": "标签",
+                    "role_polarity": "neutral",
+                    "is_dead": False,
+                    "excerpt": f"包含标签 #{tclean} 的设定与双链笔记聚类节点。",
+                    "aliases": [],
+                    "tags": [tclean],
+                    "properties": {"type": "标签"},
+                    "states": {},
+                    "markdown_body": "",
+                    "pinned": False,
+                    "editable": False,
+                    "degree": 0,
+                    "in_active_chain": False,
+                    "hop": -1,
+                    "timeline_order": 500,
+                    "outlinks": [],
+                    "backlinks": [],
+                }
+            tag_edges.append({
+                "from": nid, "to": tnid, "label": f"#{tclean}", "kind": "tag",
+                "polarity": "tag", "weight": 0.9, "inferred": False, "note": "",
+            })
+            tag_nodes_map[tnid]["degree"] += 1
 
     seed_ids: set[str] = set()
     if current_chapter_id and f"chapter:{current_chapter_id}" in nodes:
@@ -1942,7 +2153,7 @@ def _build_obsidian_wiki_graph(
     active_chain_ids = seed_ids | hop1 | {x for x in hop2 if nodes[x]["source_kind"] != "chapter"}
 
     node_list = []
-    for nid, n in nodes.items():
+    for n_idx, (nid, n) in enumerate(nodes.items()):
         outs = outlinks_map.get(nid, [])
         backs = backlinks.get(nid, [])
         fm_props = dict(n["properties"])
@@ -1951,8 +2162,20 @@ def _build_obsidian_wiki_graph(
         if n["pinned"]:
             fm_props["pinned_to_ai"] = True
         full_md = _render_obsidian_frontmatter(fm_props) + "\n\n" + (n["markdown_body"] or f"# {n['title']}\n")
+        ord_num = int(n.get("ordinal") or 0)
+        default_order = (
+            (10 + ord_num) if n["source_kind"] == "chapter"
+            else (5 + n_idx * 0.05) if n["source_kind"] == "plot"
+            else (3 + n_idx * 0.05)
+        )
         node_list.append({
             **n,
+            "graph_label": n.get("graph_label") or _make_graph_label(n["source_kind"], n["type"], n["title"], ord_num),
+            "role_badge": n.get("role_badge") or "",
+            "role_polarity": n.get("role_polarity") or "neutral",
+            "is_dead": bool(n.get("is_dead", False)),
+            "excerpt": n.get("excerpt") or re.sub(r"\s+", " ", re.sub(r"^[#>\-*]+\s*", "", n["markdown_body"])).strip()[:140],
+            "timeline_order": float(n.get("timeline_order", default_order)),
             "full_markdown": full_md,
             "outlinks": outs,
             "backlinks": backs,
@@ -1963,9 +2186,15 @@ def _build_obsidian_wiki_graph(
 
     orphan_count = sum(1 for item in node_list if item["degree"] == 0 and item["source_kind"] != "chapter")
     open_plot_count = sum(1 for item in node_list if item["source_kind"] == "plot" and item["properties"].get("status") == "open")
+    explicit_rel_count = sum(1 for e in edges if e["kind"] == "relation")
+    inferred_rel_count = sum(1 for e in edges if e["kind"] == "inferred_relation")
     return {
         "nodes": node_list,
         "edges": edges,
+        "unresolved_nodes": list(unresolved_nodes_map.values()),
+        "unresolved_edges": unresolved_edges,
+        "tag_nodes": list(tag_nodes_map.values()),
+        "tag_edges": tag_edges,
         "active_chain_ids": sorted(active_chain_ids),
         "stats": {
             "total_nodes": len(node_list),
@@ -1974,6 +2203,10 @@ def _build_obsidian_wiki_graph(
             "open_foreshadow_count": open_plot_count,
             "orphan_count": orphan_count,
             "pinned_count": sum(1 for item in node_list if item["pinned"]),
+            "explicit_relation_count": explicit_rel_count,
+            "inferred_relation_count": inferred_rel_count,
+            "unresolved_count": len(unresolved_nodes_map),
+            "tag_node_count": len(tag_nodes_map),
         },
     }
 
@@ -6260,6 +6493,99 @@ def install(service: Any) -> None:
                         "data_base64": base64.b64encode(raw_zip).decode("ascii"),
                         **meta,
                     })
+
+                if parsed.path == "/api/studio/wiki/relation":
+                    if not isinstance(data, dict):
+                        raise ValueError("关系参数必须为 JSON 对象")
+                    now_ts = service.now()
+                    cur_cid = str(data.get("chapter_id") or "").strip() or None
+                    if data.get("delete") is True:
+                        rel_id_del = str(data.get("relation_id") or "").strip()
+                        if not rel_id_del:
+                            raise ValueError("缺少待删除的关系编号")
+                        conn.commit()
+                        conn.execute("BEGIN IMMEDIATE")
+                        conn.execute(
+                            "UPDATE app_story_relation SET status = 'archived', updated_at = ? "
+                            "WHERE id = ? AND project_id = ? AND branch_id = ?",
+                            (now_ts, rel_id_del, pid, bid),
+                        )
+                        conn.commit()
+                        graph = _build_obsidian_wiki_graph(conn, service, pid, bid, current_chapter_id=cur_cid, allow_future=True)
+                        return self.send_json(200, {"ok": True, "deleted": rel_id_del, "graph": graph})
+
+                    rel_type = str(data.get("relation_type") or "").strip()[:32]
+                    rel_note = str(data.get("note") or "").strip()[:180]
+                    if not rel_type:
+                        raise ValueError("请填写关系类型（如：宿敌、搭档、师徒、持有）")
+
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+                    ent_rows_r = conn.execute(
+                        "SELECT id, canonical_name, aliases_json FROM entity WHERE project_id = ? AND status != 'archived'",
+                        (pid,),
+                    ).fetchall()
+                    valid_eids = {str(r["id"]) for r in ent_rows_r}
+                    name_map_r: dict[str, str] = {}
+                    for r in ent_rows_r:
+                        nm = str(r["canonical_name"] or "").strip()
+                        if nm:
+                            name_map_r[nm] = str(r["id"])
+                        for al in _decode_tags_json(r["aliases_json"]):
+                            if al and al not in name_map_r:
+                                name_map_r[al] = str(r["id"])
+
+                    def _resolve_or_create_ent(raw_id: str, raw_name: str, default_kind: str = "人物") -> str:
+                        cid_s = str(raw_id or "").strip()
+                        if cid_s.startswith("entity:"):
+                            cid_s = cid_s[7:]
+                        if cid_s and cid_s in valid_eids:
+                            return cid_s
+                        nm_s = str(raw_name or "").strip()[:48]
+                        if not nm_s:
+                            return ""
+                        if nm_s in name_map_r:
+                            return name_map_r[nm_s]
+                        new_eid = f"ent_{uuid.uuid4().hex[:12]}"
+                        conn.execute(
+                            "INSERT INTO entity(id, project_id, kind, canonical_name, aliases_json, status) "
+                            "VALUES(?, ?, ?, ?, '[]', 'active')",
+                            (new_eid, pid, default_kind, nm_s),
+                        )
+                        conn.execute(
+                            "INSERT OR REPLACE INTO app_entity_meta(entity_id, description, updated_at) VALUES(?, ?, ?)",
+                            (new_eid, "在关系图谱中快速建立的设定实体", now_ts),
+                        )
+                        valid_eids.add(new_eid)
+                        name_map_r[nm_s] = new_eid
+                        return new_eid
+
+                    feid = _resolve_or_create_ent(str(data.get("from_entity_id") or ""), str(data.get("from_name") or ""))
+                    teid = _resolve_or_create_ent(str(data.get("to_entity_id") or ""), str(data.get("to_name") or ""))
+                    if not feid or not teid or feid == teid:
+                        conn.rollback()
+                        raise ValueError("请选择两个不同的设定实体建立关系")
+
+                    dup_r = conn.execute(
+                        "SELECT id FROM app_story_relation "
+                        "WHERE project_id = ? AND branch_id = ? AND from_entity_id = ? AND to_entity_id = ? AND relation_type = ? AND status != 'archived'",
+                        (pid, bid, feid, teid, rel_type),
+                    ).fetchone()
+                    if dup_r is not None:
+                        rel_id = str(dup_r["id"])
+                        if rel_note:
+                            conn.execute("UPDATE app_story_relation SET note = ?, updated_at = ? WHERE id = ?", (rel_note, now_ts, rel_id))
+                    else:
+                        rel_id = f"rel_{uuid.uuid4().hex[:12]}"
+                        conn.execute(
+                            "INSERT INTO app_story_relation(id, project_id, branch_id, from_entity_id, to_entity_id, "
+                            "relation_type, note, status, created_at, updated_at, evidence_json) "
+                            "VALUES(?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, '{}')",
+                            (rel_id, pid, bid, feid, teid, rel_type, rel_note, now_ts, now_ts),
+                        )
+                    conn.commit()
+                    graph = _build_obsidian_wiki_graph(conn, service, pid, bid, current_chapter_id=cur_cid, allow_future=True)
+                    return self.send_json(200, {"ok": True, "relation_id": rel_id, "graph": graph})
 
                 if parsed.path == "/api/studio/voice-profile":
                     if not isinstance(data, dict):

@@ -2287,6 +2287,74 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         st_ghost, _ = self.api("GET", "/api/state", headers={"X-Moyu-Project": tmp_pid})
         self.assertEqual(st_ghost, 404, "已彻底清理的项目必须被 resolve_scope 全局拦截，禁止穿透访问")
 
+    def test_v37_obsidian_graph_semantics_ghost_nodes_and_relation_api(self):
+        """v37 回归：角色定位语义关系自动推导、提及废边去重、未建双链幽灵节点、标签节点与图谱直接建/删关系。"""
+        st1, r1 = self.api("POST", "/api/records", {
+            "type": "人物", "name": "李长生", "description": "【定位】主角\n福威镖局扫地杂役，关联 [[辟邪剑谱]] #核心线索",
+        })
+        st2, r2 = self.api("POST", "/api/records", {
+            "type": "人物", "name": "余人彦", "description": "【定位】初期强敌\n上门找李长生麻烦的青城派弟子",
+        })
+        st3, r3 = self.api("POST", "/api/records", {
+            "type": "人物", "name": "周三两", "description": "【定位】关键搭档\n帮李长生算账的老账房",
+        })
+        self.assertEqual((st1, st2, st3), (201, 201, 201))
+
+        st_g, g = self.api("GET", "/api/studio/wiki/graph")
+        self.assertEqual(st_g, 200, f"读取v37语义图谱失败: {g!r}")
+        by_title = {n["title"]: n for n in g["nodes"]}
+        self.assertEqual(by_title["李长生"]["role_polarity"], "protagonist")
+        self.assertEqual(by_title["余人彦"]["role_polarity"], "hostile")
+        self.assertEqual(by_title["周三两"]["role_polarity"], "ally")
+
+        inferred_edges = [e for e in g["edges"] if e["kind"] == "inferred_relation"]
+        self.assertTrue(
+            any(e["from"] == f"entity:{r2['id']}" and e["to"] == f"entity:{r1['id']}" and e["polarity"] == "hostile" for e in inferred_edges),
+            f"应自动推导初期强敌→主角的敌对语义关系: {g['edges']!r}",
+        )
+        self.assertTrue(
+            any(e["from"] == f"entity:{r3['id']}" and e["to"] == f"entity:{r1['id']}" and e["polarity"] == "ally" for e in inferred_edges),
+            f"应自动推导关键搭档→主角的同盟语义关系: {g['edges']!r}",
+        )
+        # 已有语义关系的同一对节点，不再叠加冗余的“提及”弱边
+        self.assertFalse(
+            any(e["kind"] == "mention" and {e["from"], e["to"]} == {f"entity:{r2['id']}", f"entity:{r1['id']}"} for e in g["edges"]),
+            "已有语义关系的两个角色不应再叠加冗余 mention 废边",
+        )
+        # 未建双链幽灵节点 & 标签节点
+        self.assertTrue(
+            any(u["title"] == "辟邪剑谱" and u.get("unresolved") is True for u in g.get("unresolved_nodes", [])),
+            f"应输出未建双链幽灵节点 [[辟邪剑谱]]: {g.get('unresolved_nodes')!r}",
+        )
+        self.assertTrue(
+            any(t["source_id"] == "核心线索" for t in g.get("tag_nodes", [])),
+            f"应输出标签聚类节点 #核心线索: {g.get('tag_nodes')!r}",
+        )
+
+        # 图谱内一键连线建关系（并转正覆盖推导关系）
+        st_rel, rel_res = self.api("POST", "/api/studio/wiki/relation", {
+            "from_entity_id": f"entity:{r2['id']}",
+            "to_entity_id": f"entity:{r1['id']}",
+            "relation_type": "宿敌",
+            "note": "福威镖局结下死仇",
+        })
+        self.assertEqual(st_rel, 200, f"图谱内建关系失败: {rel_res!r}")
+        rel_id = rel_res["relation_id"]
+        g2 = rel_res["graph"]
+        self.assertEqual(g2["stats"]["explicit_relation_count"], 1)
+        self.assertTrue(
+            any(e["kind"] == "relation" and e["label"] == "宿敌" and e["polarity"] == "hostile" and not e["inferred"] for e in g2["edges"]),
+            f"显式关系应立即出现在图谱中: {g2['edges']!r}",
+        )
+
+        # 图谱内归档删除关系
+        st_del, del_res = self.api("POST", "/api/studio/wiki/relation", {
+            "delete": True,
+            "relation_id": rel_id,
+        })
+        self.assertEqual(st_del, 200)
+        self.assertEqual(del_res["graph"]["stats"]["explicit_relation_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
