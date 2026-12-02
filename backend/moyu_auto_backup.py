@@ -13,6 +13,7 @@ import json
 import os
 import sqlite3
 import threading
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -80,13 +81,23 @@ def _ensure_backup_dir(directory: Path) -> Path:
 
 
 def _online_snapshot(source: Path, target: Path) -> None:
-    uri = f"file:{source.as_posix()}?mode=ro"
-    src_conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+    try:
+        src_conn = sqlite3.connect(str(source), timeout=5.0)
+        src_conn.execute("PRAGMA query_only = ON")
+        src_conn.execute("PRAGMA busy_timeout = 5000")
+    except sqlite3.OperationalError:
+        uri = f"file:{urllib.parse.quote(source.as_posix(), safe='/')}?mode=ro"
+        src_conn = sqlite3.connect(uri, uri=True, timeout=5.0)
     try:
         dst_conn = sqlite3.connect(str(target), timeout=5.0)
         try:
             src_conn.backup(dst_conn)
             dst_conn.commit()
+            try:
+                dst_conn.execute("PRAGMA journal_mode = DELETE")
+                dst_conn.commit()
+            except sqlite3.Error:
+                pass
             row = dst_conn.execute("PRAGMA quick_check").fetchone()
             if not row or row[0] != "ok":
                 raise RuntimeError("AUTO_BACKUP_QUICK_CHECK_FAILED")

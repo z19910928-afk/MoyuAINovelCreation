@@ -2100,6 +2100,193 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             mock_srv.shutdown()
             mock_srv.server_close()
 
+    def test_v36_obsidian_wiki_chain_ledger_and_sandbox_precheck(self):
+        """v36 回归：Obsidian 链式双链记忆中枢、Vault 导出、活账本写入、死人复活沙盒拦截及审计 P0 修复。"""
+        import sqlite3
+        from urllib.parse import quote
+
+        st_s, state = self.api("GET", "/api/state")
+        self.assertEqual(st_s, 200)
+        ch0 = state["chapters"][0]
+        ch_id = ch0["id"]
+
+        # 写入正文并建立人物实体，确保本章正文激活链式记忆
+        st_rec1, _ = self.api("POST", "/api/records", {
+            "type": "人物", "name": "陆青河", "description": "持 [[血契玉佩]] 追查玄岳旧案的主角。",
+        })
+        self.assertEqual(st_rec1, 201)
+        st_rec2, _ = self.api("POST", "/api/records", {
+            "type": "人物", "name": "老镖头周伯", "description": "曾在边城护镖的老江湖。",
+        })
+        self.assertEqual(st_rec2, 201)
+
+        st_s2, state2 = self.api("GET", "/api/state")
+        self.assertEqual(st_s2, 200)
+        st_put, _ = self.api("PUT", "/api/state", {
+            **state2,
+            "chapters": [{
+                **state2["chapters"][0],
+                "title": "第 1 章 血契现世",
+                "body": "陆青河握紧怀中冰凉的玉佩，站在雨夜破庙前，想起老镖头周伯临终前托付的遗言。",
+                "pov": "陆青河",
+            }, *state2["chapters"][1:]],
+        })
+        self.assertEqual(st_put, 200)
+
+        # 1. 创建两篇互链 Obsidian 双链笔记（其中一篇常驻锁链 pinned=True）
+        st_n1, n1_res = self.api("POST", "/api/studio/wiki/note", {
+            "title": "玄岳禁地血誓",
+            "type": "规则",
+            "aliases": "禁地铁律,血誓",
+            "markdown_body": "## 铁律\n凡入玄岳禁地者不得动用火器，必须持有 [[血契玉佩]] 并受 [[陆青河]] 见证。\n\n#核心红线 #世界规则",
+            "pinned": True,
+        })
+        self.assertEqual(st_n1, 200, f"创建常驻双链笔记失败: {n1_res!r}")
+        self.assertTrue(n1_res["ok"])
+        self.assertTrue(n1_res["note"]["pinned"])
+
+        st_n2, n2_res = self.api("POST", "/api/studio/wiki/note", {
+            "title": "血契玉佩",
+            "type": "物品",
+            "markdown_body": "## 特性\n与 [[陆青河]] 血脉绑定。\n\n> [!warning] 严禁违背\n> 玉佩一旦碎裂无法二次修复。\n\n#关键法器",
+            "pinned": False,
+        })
+        self.assertEqual(st_n2, 200, f"创建物品双链笔记失败: {n2_res!r}")
+
+        # 2. 拉取全书 Obsidian 图谱与单篇查询，验证反向链接与 2-Hop 在线激活
+        st_g, graph = self.api("GET", f"/api/studio/wiki/graph?chapter_id={quote(ch_id)}")
+        self.assertEqual(st_g, 200, f"获取双链图谱失败: {graph!r}")
+        self.assertGreaterEqual(graph["stats"]["total_nodes"], 4)
+        self.assertGreaterEqual(graph["stats"]["total_edges"], 2)
+        self.assertGreaterEqual(graph["stats"]["pinned_count"], 1)
+        by_title = {n["title"]: n for n in graph["nodes"]}
+        self.assertIn("玄岳禁地血誓", by_title)
+        self.assertIn("血契玉佩", by_title)
+        self.assertTrue(by_title["玄岳禁地血誓"]["in_active_chain"])
+        self.assertTrue(by_title["血契玉佩"]["in_active_chain"])
+        self.assertTrue(
+            any(bl["title"] == "玄岳禁地血誓" for bl in by_title["血契玉佩"]["backlinks"]),
+            f"血契玉佩必须包含来自玄岳禁地血誓的 Backlink: {by_title['血契玉佩']['backlinks']!r}",
+        )
+
+        st_one, one_res = self.api("GET", f"/api/studio/wiki/note?title={quote('玄岳禁地血誓')}")
+        self.assertEqual(st_one, 200)
+        self.assertEqual(one_res["note"]["title"], "玄岳禁地血誓")
+
+        # 3. 写入世界账本（标记老镖头周伯已亡故 + 建立人物关系 + 埋下伏笔 + 记入时间线）
+        st_wl, wl_res = self.api("POST", "/api/studio/world-ledger/commit", {
+            "chapter_id": ch_id,
+            "digest": {
+                "recap": "陆青河雨夜持玉佩赴破庙，查探老镖头周伯遇害真相。",
+                "hook": "庙门外忽然响起玄岳禁地巡夜锣声。",
+                "next_brief": "陆青河须在巡夜人进庙前藏好玉佩。",
+            },
+            "character_states": [
+                {"entity_name": "老镖头周伯", "attribute": "生死状态", "value": "已亡故"},
+            ],
+            "relationships": [
+                {"from": "陆青河", "to": "苏晚晴", "relation_type": "秘密结盟", "note": "共查玄岳旧案"},
+            ],
+            "timeline_events": [
+                {"title": "雨夜破庙验玉佩", "summary": "陆青河确认血契玉佩裂纹指向玄岳禁地", "event_time": "第一夜子时"},
+            ],
+            "foreshadow_updates": [
+                {"action": "埋下", "plot_text": "玉佩背面刻有失踪十年的宗门编号", "note": "首章埋笔"},
+            ],
+        })
+        self.assertEqual(st_wl, 200, f"写入世界账本失败: {wl_res!r}")
+        self.assertEqual(wl_res["committed"]["character_states"], 1)
+        self.assertEqual(wl_res["committed"]["relationships"], 1)
+        self.assertEqual(wl_res["committed"]["timeline_events"], 1)
+        self.assertEqual(wl_res["committed"]["foreshadow_updates"], 1)
+        self.assertTrue(wl_res["committed"]["digest_saved"])
+
+        # 4. 验证 ai_context 自动注入全书活账本 + Obsidian 链式在线记忆，且预算字节计数严格一致
+        with server.connect() as conn:
+            ctx_res = server.ai_context(conn, ch_id, task="continue")
+            ctx = ctx_res[0] if isinstance(ctx_res, tuple) else ctx_res
+        snap_txt = str(ctx.get("story_bible_snapshot") or "")
+        self.assertIn("玄岳禁地血誓", snap_txt, f"续写上下文必须注入常驻链式规则: {snap_txt!r}")
+        self.assertIn("已亡故", snap_txt, f"续写上下文必须注入最新人物状态: {snap_txt!r}")
+        self.assertIn("秘密结盟", snap_txt, f"续写上下文必须注入人物关系网: {snap_txt!r}")
+        ctx_clean = {k: v for k, v in ctx.items() if not str(k).startswith("_")}
+        actual_bytes = len(json.dumps(ctx_clean, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+        self.assertEqual(
+            ctx["context_budget"]["estimated_utf8_bytes"],
+            actual_bytes,
+            "注入 story_bible_snapshot 后必须同步刷新 context_budget.estimated_utf8_bytes",
+        )
+
+        # 5. 验证 Obsidian Vault 打包导出（.md + 00-全书总览.md + .canvas + .base）
+        st_exp, exp_res = self.api("POST", "/api/studio/wiki/export-obsidian", {})
+        self.assertEqual(st_exp, 200, f"导出 Obsidian Vault 失败: {exp_res!r}")
+        raw_zip = base64.b64decode(exp_res["data_base64"])
+        with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+            names = set(zf.namelist())
+            self.assertIn("00-全书总览.md", names)
+            self.assertIn("全书关系图谱.canvas", names)
+            self.assertIn("长篇设定总账本.base", names)
+            canvas_obj = json.loads(zf.read("全书关系图谱.canvas").decode("utf-8"))
+            self.assertGreaterEqual(len(canvas_obj["nodes"]), 4)
+            self.assertGreaterEqual(len(canvas_obj["edges"]), 2)
+            base_txt = zf.read("长篇设定总账本.base").decode("utf-8")
+            self.assertIn("views:", base_txt)
+            moc_txt = zf.read("00-全书总览.md").decode("utf-8")
+            self.assertIn("[[玄岳禁地血誓]]", moc_txt)
+
+        # 6. 验证沙盒死人复活幻觉拦截，且 SAVEPOINT 回滚不污染 assertion 表
+        db_file = self.temp / "studio.sqlite3"
+        with sqlite3.connect(db_file) as raw_conn:
+            assertions_before = raw_conn.execute("SELECT COUNT(*) FROM assertion").fetchone()[0]
+        st_aud, aud_res = self.api("POST", "/api/studio/editorial-audit", {
+            "text": "破庙木门轰然推开，老镖头周伯冷笑道：“陆青河，把玉佩交出来！”说罢老镖头周伯拔剑扑了上来。",
+            "task": "continue",
+            "chapter_id": ch_id,
+            "selection_mode": False,
+            "use_ai_models": False,
+        })
+        self.assertEqual(st_aud, 200, f"死人复活检测接口失败: {aud_res!r}")
+        findings = aud_res["audit"].get("consistency_findings") or []
+        self.assertTrue(
+            any(f.get("category") == "dead_character_revival" for f in findings),
+            f"必须拦截已亡故角色活体出场幻觉: {findings!r}",
+        )
+        with sqlite3.connect(db_file) as raw_conn:
+            assertions_after = raw_conn.execute("SELECT COUNT(*) FROM assertion").fetchone()[0]
+        self.assertEqual(assertions_after, assertions_before, "沙盒检测后不得残留 assertion 脏数据")
+
+        # 7. 验证审计 P0 修复：章节重排只递增 1 次 version + 碎片清理确认门槛 + 已清理项目彻底拦截
+        _, s_before = self.api("GET", "/api/state")
+        st_c2, c2 = self.api("POST", "/api/chapters", {
+            "title": "第 2 章 巡夜来袭",
+            "body": "锣声渐近。",
+            "expected_head": s_before["head_revision"],
+        })
+        self.assertEqual(st_c2, 201)
+        _, s_pre_re = self.api("GET", "/api/state")
+        ver_before = s_pre_re["version"]
+        st_re, re_res = self.api("POST", "/api/studio/chapters/reorder", {
+            "chapter_ids": [c2["id"], ch_id],
+        })
+        self.assertEqual(st_re, 200)
+        self.assertEqual(re_res["version"], ver_before + 1, "章节重排只能递增 1 次 state.version，不能重复 +2")
+        _, s_post_re = self.api("GET", "/api/state")
+        self.assertEqual(s_post_re["version"], re_res["version"])
+
+        st_mc0, _ = self.api("POST", "/api/studio/maintenance/compact-chunks", {})
+        self.assertEqual(st_mc0, 400, "未传 confirm=true 时应拒绝清理")
+        st_mc1, mc1_res = self.api("POST", "/api/studio/maintenance/compact-chunks", {"confirm": True})
+        self.assertEqual(st_mc1, 200)
+        self.assertTrue(mc1_res["ok"])
+
+        st_np, np_res = self.api("POST", "/api/projects", {"title": "待彻底清理项目", "genre": "测试"})
+        self.assertEqual(st_np, 201)
+        tmp_pid = np_res["project"]["id"]
+        self.assertEqual(self.api("PATCH", f"/api/projects/{tmp_pid}", {"archived": True})[0], 200)
+        self.assertEqual(self.api("DELETE", f"/api/studio/projects/{tmp_pid}", {"confirm_delete": True})[0], 200)
+        st_ghost, _ = self.api("GET", "/api/state", headers={"X-Moyu-Project": tmp_pid})
+        self.assertEqual(st_ghost, 404, "已彻底清理的项目必须被 resolve_scope 全局拦截，禁止穿透访问")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -28,13 +28,22 @@ PLANNING_TABLES = {"app_planning_workflow", "app_planning_attempt",
                    "app_planning_event", "app_planning_application"}
 AGENT_TABLES = {"app_agent_session", "app_agent_checkpoint", "app_agent_write"}
 CHAT_TABLES = {"app_agent_chat_session", "app_agent_chat_turn", "app_agent_chat_action"}
+STUDIO_TABLES = {
+    "app_studio_project_profile",
+    "app_studio_role_routing",
+    "app_studio_editorial_policy",
+    "app_studio_voice_profile",
+    "app_studio_wiki_note",
+}
 PLANNING_RESTORE_REASON = "从备份恢复的规划仅供阅读，请重新开始规划；旧模型请求不会自动再次执行。"
 PROJECT_TITLE_LIMIT = 200
 RESTORE_TITLE_SUFFIX = " · 恢复副本"
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 MAX_EXPANDED_BYTES = 256_000_000
 SCHEMA_VERSION = 11
-KNOWN_ADDITIVE_TABLES = {"app_candidate_revision", "app_entity_scope"} | AGENT_TABLES | CHAT_TABLES
+KNOWN_ADDITIVE_TABLES = (
+    {"app_candidate_revision", "app_entity_scope"} | AGENT_TABLES | CHAT_TABLES | STUDIO_TABLES
+)
 # The first complete v1 archive already included all of these tables.
 REQUIRED_TABLES = set("""
 project branch document_node document_revision event_log deletion_event source_span
@@ -159,6 +168,12 @@ UNCHANGED_JSON = {
     ("ai_run", "token_json"), ("ai_run", "cost_json"),
     ("app_manuscript_import", "metadata_json"), ("app_reference_document", "metadata_json"),
     ("app_reference_section", "source_json"),
+    ("app_studio_project_profile", "tags_json"),
+    ("app_studio_voice_profile", "banned_words_json"),
+    ("app_studio_wiki_note", "aliases_json"),
+    ("app_studio_wiki_note", "tags_json"),
+    ("app_studio_wiki_note", "properties_json"),
+    ("app_studio_wiki_note", "outlinks_json"),
 }
 
 

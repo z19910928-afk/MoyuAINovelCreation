@@ -14,7 +14,7 @@ import uuid
 import zipfile
 from collections.abc import Mapping, Sequence
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from xml.sax.saxutils import escape as xml_escape
 
 
@@ -649,7 +649,7 @@ def evaluate_editorial_audit(
 
     # 6) 确定性一致性账本预检（联动 moyu_consistency 沙盒扫描结果）
     cx_list = [dict(f) for f in (consistency_findings or []) if isinstance(f, Mapping)]
-    cx_severe = [f for f in cx_list if str(f.get("severity") or "").lower() in {"blocker", "high"}]
+    cx_severe = [f for f in cx_list if str(f.get("severity") or "").lower() in {"blocker", "critical", "high"}]
     cx_medium = [f for f in cx_list if str(f.get("severity") or "").lower() == "medium"]
     if cx_severe:
         top_titles = "；".join(str(f.get("title") or f.get("category_label") or "设定矛盾")[:36] for f in cx_severe[:2])
@@ -1045,6 +1045,7 @@ def evaluate_editorial_audit(
         "decision_prompt": decision_prompt,
         "score_delta": score_delta,
         "previous_score": previous_score if score_delta is not None else None,
+        "consistency_findings": cx_list,
         "metrics": {
             "net_chars": net_chars,
             "paragraphs": len(paragraphs),
@@ -1324,6 +1325,29 @@ def _ensure_voice_profile_schema(conn: sqlite3.Connection) -> None:
     )
 
 
+def _ensure_wiki_note_schema(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS app_studio_wiki_note(
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES project(id),
+          branch_id TEXT NOT NULL DEFAULT 'main',
+          slug TEXT NOT NULL DEFAULT '',
+          title TEXT NOT NULL,
+          note_type TEXT NOT NULL DEFAULT '人物',
+          aliases_json TEXT NOT NULL DEFAULT '[]',
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          properties_json TEXT NOT NULL DEFAULT '{}',
+          markdown_body TEXT NOT NULL DEFAULT '',
+          outlinks_json TEXT NOT NULL DEFAULT '[]',
+          source_entity_id TEXT NOT NULL DEFAULT '',
+          pinned INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+
+
 def _ensure_studio_db_ready(service: Any, conn: sqlite3.Connection) -> None:
     """按 DB_PATH 缓存单次初始化：开启 SQLite WAL 模式、创建扩展表及热查询索引，消除请求期重复 DDL。"""
     db_key = str(getattr(service, "DB_PATH", "") or "")
@@ -1341,10 +1365,29 @@ def _ensure_studio_db_ready(service: Any, conn: sqlite3.Connection) -> None:
         _ensure_role_routing_schema(conn)
         _ensure_editorial_policy_schema(conn)
         _ensure_voice_profile_schema(conn)
-        try:
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_studio_event_proj_type ON event_log(project_id, event_type)")
-        except sqlite3.DatabaseError:
-            pass
+        _ensure_wiki_note_schema(conn)
+        studio_indexes = (
+            "CREATE INDEX IF NOT EXISTS idx_studio_event_proj_type ON event_log(project_id, event_type)",
+            "CREATE INDEX IF NOT EXISTS idx_studio_wiki_scope ON app_studio_wiki_note(project_id, branch_id, note_type)",
+            "CREATE INDEX IF NOT EXISTS idx_studio_wiki_title ON app_studio_wiki_note(project_id, branch_id, title)",
+            "CREATE INDEX IF NOT EXISTS idx_studio_doc_node_scope ON document_node(project_id, branch_id, kind, ordinal)",
+            "CREATE INDEX IF NOT EXISTS idx_studio_doc_rev_node ON document_revision(document_node_id)",
+            "CREATE INDEX IF NOT EXISTS idx_studio_branch_proj_status ON branch(project_id, status)",
+            "CREATE INDEX IF NOT EXISTS idx_studio_actor_proj_kind ON actor(project_id, kind)",
+            "CREATE INDEX IF NOT EXISTS idx_studio_entity_proj_status ON entity(project_id, status)",
+            "CREATE INDEX IF NOT EXISTS idx_studio_cand_mem_scope ON candidate_memory(project_id, branch_id, status)",
+            "CREATE INDEX IF NOT EXISTS idx_studio_cand_mem_span ON candidate_memory(source_span_id)",
+            "CREATE INDEX IF NOT EXISTS idx_studio_assertion_scope ON assertion(project_id, branch_id, state)",
+            "CREATE INDEX IF NOT EXISTS idx_studio_char_state_scope ON character_state(project_id, branch_id, entity_id)",
+            "CREATE INDEX IF NOT EXISTS idx_studio_source_span_scope ON source_span(project_id, document_node_id, status)",
+            "CREATE INDEX IF NOT EXISTS idx_studio_plot_item_scope ON app_plot_item(project_id, branch_id, stage)",
+            "CREATE INDEX IF NOT EXISTS idx_studio_quota_scope ON app_quota_reservation(project_id, day, status)",
+        )
+        for idx_sql in studio_indexes:
+            try:
+                conn.execute(idx_sql)
+            except sqlite3.DatabaseError:
+                pass
         if db_key:
             _INITIALIZED_DBS.add(db_key)
 
@@ -1470,6 +1513,954 @@ def _sample_audit_excerpt(text: str) -> str:
     )
 
 
+_WIKILINK_RE = re.compile(r"!?\[\[([^\[\]\|#]+?)(?:#[^\[\]\|]+)?(?:\|[^\[\]]+)?\]\]")
+_OBSIDIAN_TAG_RE = re.compile(r"(?:^|[\s，。、；;（(])#([\u4e00-\u9fffA-Za-z0-9_/\-]{1,32})")
+_VALID_WIKI_TYPES: tuple[str, ...] = ("人物", "世界观", "规则", "势力", "地点", "物品", "伏笔", "事件", "章节", "笔记")
+
+
+def _extract_wikilinks(text: str) -> list[str]:
+    if not text:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in _WIKILINK_RE.finditer(text):
+        target = m.group(1).strip()
+        if target and target not in seen:
+            seen.add(target)
+            out.append(target)
+    return out[:60]
+
+
+def _extract_obsidian_tags(text: str) -> list[str]:
+    if not text:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in _OBSIDIAN_TAG_RE.finditer(text):
+        t = m.group(1).strip().strip("/")
+        if t and t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out[:24]
+
+
+def _render_obsidian_frontmatter(props: Mapping[str, Any]) -> str:
+    lines = ["---"]
+    for k, v in props.items():
+        if v is None or v == "" or v == [] or v == {}:
+            continue
+        if isinstance(v, bool):
+            lines.append(f"{k}: {'true' if v else 'false'}")
+        elif isinstance(v, (int, float)):
+            lines.append(f"{k}: {v}")
+        elif isinstance(v, list):
+            lines.append(f"{k}:")
+            for item in v[:20]:
+                s = str(item).replace('"', '\\"').strip()
+                if s:
+                    lines.append(f'  - "{s}"')
+        else:
+            s = str(v).replace("\n", " ").replace('"', '\\"').strip()
+            if s:
+                lines.append(f'{k}: "{s}"')
+    lines.append("---")
+    return "\n".join(lines)
+
+
+def _build_obsidian_wiki_graph(
+    conn: sqlite3.Connection,
+    service: Any,
+    project_id: str,
+    branch_id: str,
+    *,
+    current_chapter_id: str | None = None,
+    current_ordinal: int | None = None,
+    seed_text: str = "",
+    allow_future: bool = True,
+) -> dict[str, Any]:
+    """将全书设定卡、人物状态、人物关系、伏笔、时间线、章节与自定义 Obsidian 双链笔记编织成实时链式知识图谱。"""
+    _ensure_wiki_note_schema(conn)
+    nodes: dict[str, dict[str, Any]] = {}
+    title_index: dict[str, str] = {}
+
+    def _register_title(nid: str, title: str, aliases: Sequence[str] = ()) -> None:
+        t = str(title or "").strip()
+        if t:
+            title_index.setdefault(t.lower(), nid)
+        for al in aliases:
+            a = str(al or "").strip()
+            if a and len(a) >= 2:
+                title_index.setdefault(a.lower(), nid)
+
+    chapter_ord_map: dict[str, int] = {
+        str(r["id"]): int(r["ordinal"] or 0)
+        for r in conn.execute(
+            "SELECT id, ordinal FROM document_node WHERE project_id = ? AND branch_id = ? AND kind = 'chapter' "
+            "AND NOT EXISTS (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id = document_node.id)",
+            (project_id, branch_id),
+        ).fetchall()
+    }
+
+    states_by_entity: dict[str, dict[str, str]] = {}
+    for sr in conn.execute(
+        "SELECT entity_id, attribute, value_json, valid_start, COALESCE(knowledge_scope_json, '{}') AS ks "
+        "FROM character_state WHERE project_id = ? AND branch_id = ? "
+        "AND (valid_end IS NULL OR valid_end = '') ORDER BY rowid DESC LIMIT 120",
+        (project_id, branch_id),
+    ).fetchall():
+        if not allow_future:
+            v_start = str(sr["valid_start"] or "").strip()
+            if current_ordinal is not None and v_start in chapter_ord_map and chapter_ord_map[v_start] >= current_ordinal:
+                continue
+            try:
+                ks = json.loads(sr["ks"] or "{}")
+            except Exception:
+                ks = {}
+            if isinstance(ks, Mapping):
+                avail = str(ks.get("available_from") or "").strip()
+                if current_ordinal is not None and avail and (avail not in chapter_ord_map or chapter_ord_map[avail] >= current_ordinal):
+                    continue
+                if ks.get("private") or ks.get("known_by") or ks.get("entities") or ks.get("characters") or str(ks.get("epistemic_mode") or "") in {"author_plan", "character_belief"}:
+                    continue
+        eid = str(sr["entity_id"])
+        attr = str(sr["attribute"] or "").strip()
+        if not attr:
+            continue
+        raw_v = sr["value_json"]
+        try:
+            v = json.loads(raw_v) if isinstance(raw_v, str) else raw_v
+        except Exception:
+            v = raw_v
+        vs = json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v or "").strip()
+        if vs:
+            states_by_entity.setdefault(eid, {}).setdefault(attr, vs[:80])
+
+    custom_by_entity: dict[str, sqlite3.Row] = {}
+    custom_rows = conn.execute(
+        "SELECT id, slug, title, note_type, aliases_json, tags_json, properties_json, markdown_body, outlinks_json, source_entity_id, pinned, updated_at "
+        "FROM app_studio_wiki_note WHERE project_id = ? AND branch_id = ? ORDER BY pinned DESC, updated_at DESC, rowid DESC",
+        (project_id, branch_id),
+    ).fetchall()
+    for cr in custom_rows:
+        seid = str(cr["source_entity_id"] or "").strip()
+        if seid:
+            custom_by_entity[seid] = cr
+
+    ent_rows = conn.execute(
+        "SELECT e.id, e.kind, e.canonical_name, e.aliases_json, COALESCE(m.description, '') AS description, COALESCE(m.updated_at, '') AS updated_at "
+        "FROM entity e LEFT JOIN app_entity_meta m ON m.entity_id = e.id "
+        "WHERE e.project_id = ? AND e.status != 'archived' ORDER BY e.rowid ASC LIMIT 200",
+        (project_id,),
+    ).fetchall()
+    ent_id_to_nid: dict[str, str] = {}
+    for er in ent_rows:
+        eid = str(er["id"])
+        title = str(er["canonical_name"] or "").strip()
+        if not title:
+            continue
+        nid = f"entity:{eid}"
+        ent_id_to_nid[eid] = nid
+        aliases = _decode_tags_json(er["aliases_json"])
+        desc = str(er["description"] or "").strip()
+        kind = str(er["kind"] or "其他").strip()
+        custom = custom_by_entity.get(eid)
+        props: dict[str, Any] = {"type": kind, "aliases": aliases, "status": "active"}
+        st_map = states_by_entity.get(eid) or {}
+        if st_map:
+            props.update(st_map)
+        md_body = desc
+        tags = [f"类型/{kind}"]
+        pinned = 1 if ("立项档案" in title or "世界观" in title or kind == "规则") else 0
+        updated_at = str(er["updated_at"] or "")
+        note_db_id = ""
+        if custom is not None:
+            note_db_id = str(custom["id"])
+            if str(custom["markdown_body"] or "").strip():
+                md_body = str(custom["markdown_body"])
+            try:
+                cprops = json.loads(custom["properties_json"] or "{}")
+                if isinstance(cprops, dict):
+                    props.update(cprops)
+            except Exception:
+                pass
+            ctags = _decode_tags_json(custom["tags_json"])
+            if ctags:
+                tags = list(dict.fromkeys([*tags, *ctags]))
+            calias = _decode_tags_json(custom["aliases_json"])
+            if calias:
+                aliases = list(dict.fromkeys([*aliases, *calias]))
+                props["aliases"] = aliases
+            pinned = int(custom["pinned"] or 0)
+            updated_at = str(custom["updated_at"] or updated_at)
+        tags = list(dict.fromkeys([*tags, *_extract_obsidian_tags(md_body)]))
+        nodes[nid] = {
+            "id": nid,
+            "note_id": note_db_id,
+            "source_kind": "entity",
+            "source_id": eid,
+            "title": title,
+            "type": kind,
+            "aliases": aliases,
+            "tags": tags,
+            "properties": props,
+            "states": st_map,
+            "markdown_body": md_body,
+            "pinned": bool(pinned),
+            "editable": True,
+            "updated_at": updated_at,
+        }
+        _register_title(nid, title, aliases)
+
+    for cr in custom_rows:
+        seid = str(cr["source_entity_id"] or "").strip()
+        if seid and seid in ent_id_to_nid:
+            continue
+        cid_db = str(cr["id"])
+        title = str(cr["title"] or "").strip()
+        if not title:
+            continue
+        nid = f"note:{cid_db}"
+        aliases = _decode_tags_json(cr["aliases_json"])
+        md_body = str(cr["markdown_body"] or "")
+        ntype = str(cr["note_type"] or "笔记").strip()
+        try:
+            props = json.loads(cr["properties_json"] or "{}")
+            if not isinstance(props, dict):
+                props = {}
+        except Exception:
+            props = {}
+        props.setdefault("type", ntype)
+        if aliases:
+            props["aliases"] = aliases
+        tags = list(dict.fromkeys([f"类型/{ntype}", *_decode_tags_json(cr["tags_json"]), *_extract_obsidian_tags(md_body)]))
+        nodes[nid] = {
+            "id": nid,
+            "note_id": cid_db,
+            "source_kind": "custom_note",
+            "source_id": cid_db,
+            "title": title,
+            "type": ntype,
+            "aliases": aliases,
+            "tags": tags,
+            "properties": props,
+            "states": {},
+            "markdown_body": md_body,
+            "pinned": bool(int(cr["pinned"] or 0)),
+            "editable": True,
+            "updated_at": str(cr["updated_at"] or ""),
+        }
+        _register_title(nid, title, aliases)
+
+    plot_id_to_nid: dict[str, str] = {}
+    for pr in conn.execute(
+        "SELECT id, stage, text, updated_at FROM app_plot_item "
+        "WHERE project_id = ? AND branch_id = ? AND archived = 0 ORDER BY rowid DESC LIMIT 60",
+        (project_id, branch_id),
+    ).fetchall():
+        pl_id = str(pr["id"])
+        ptxt = str(pr["text"] or "").strip()
+        if not ptxt:
+            continue
+        stage = str(pr["stage"] or "setup")
+        stage_cn = {"setup": "已埋设", "develop": "推进中", "payoff": "已回收"}.get(stage, stage)
+        short_title = f"伏笔：{ptxt[:22]}" + ("…" if len(ptxt) > 22 else "")
+        nid = f"plot:{pl_id}"
+        plot_id_to_nid[pl_id] = nid
+        nodes[nid] = {
+            "id": nid,
+            "note_id": "",
+            "source_kind": "plot",
+            "source_id": pl_id,
+            "title": short_title,
+            "type": "伏笔",
+            "aliases": [],
+            "tags": ["类型/伏笔", f"伏笔/{stage_cn}"],
+            "properties": {"type": "伏笔", "stage": stage_cn, "status": "open" if stage != "payoff" else "closed"},
+            "states": {},
+            "markdown_body": f"> [!warning] 伏笔状态：{stage_cn}\n> {ptxt}",
+            "pinned": stage != "payoff",
+            "editable": False,
+            "updated_at": str(pr["updated_at"] or ""),
+        }
+        _register_title(nid, short_title)
+
+    ch_id_to_nid: dict[str, str] = {}
+    ch_bodies: dict[str, str] = {}
+    ch_rows = conn.execute(
+        "SELECT dn.id, dn.title, dn.ordinal, COALESCE(m.chapter_goal, '') AS goal, "
+        "COALESCE(m.recap, '') AS recap, COALESCE(m.hook, '') AS hook, COALESCE(m.next_brief, '') AS next_brief, "
+        "COALESCE(m.status, '草稿') AS status, COALESCE(m.updated_at, '') AS updated_at "
+        "FROM document_node dn LEFT JOIN app_chapter_meta m ON m.chapter_id = dn.id "
+        "WHERE dn.project_id = ? AND dn.branch_id = ? AND dn.kind = 'chapter' "
+        "AND NOT EXISTS (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id = dn.id) "
+        "ORDER BY dn.ordinal ASC, dn.rowid ASC LIMIT 120",
+        (project_id, branch_id),
+    ).fetchall()
+    for r in ch_rows:
+        cid = str(r["id"])
+        ord_i = int(r["ordinal"] or 0)
+        if not allow_future and current_ordinal is not None and ord_i > current_ordinal:
+            continue
+        rev = conn.execute(
+            "SELECT canonical_text FROM document_revision WHERE document_node_id = ? AND branch_id = ? ORDER BY rowid DESC LIMIT 1",
+            (cid, branch_id),
+        ).fetchone()
+        body_s = _decode_rev_blob(rev["canonical_text"]) if rev is not None else ""
+        ch_bodies[cid] = body_s
+        nid = f"chapter:{cid}"
+        ch_id_to_nid[cid] = nid
+        md_lines = []
+        if r["goal"]:
+            md_lines.append(f"> [!info] 本章目标\n> {str(r['goal']).strip()}")
+        if r["recap"]:
+            md_lines.append(f"## 剧情回顾\n{str(r['recap']).strip()}")
+        if r["hook"]:
+            md_lines.append(f"## 断章钩子\n{str(r['hook']).strip()}")
+        if r["next_brief"]:
+            md_lines.append(f"## 下章交接\n{str(r['next_brief']).strip()}")
+        if not md_lines and body_s:
+            md_lines.append(f"## 正文节选\n{body_s[:260]}")
+        nodes[nid] = {
+            "id": nid,
+            "note_id": "",
+            "source_kind": "chapter",
+            "source_id": cid,
+            "title": str(r["title"] or f"第 {ord_i} 章"),
+            "type": "章节",
+            "ordinal": ord_i,
+            "aliases": [f"第{ord_i}章", f"第 {ord_i} 章"],
+            "tags": ["类型/章节", f"状态/{r['status']}"],
+            "properties": {"type": "章节", "ordinal": ord_i, "status": str(r["status"]), "words": len(re.sub(r"\s+", "", body_s))},
+            "states": {},
+            "markdown_body": "\n\n".join(md_lines),
+            "pinned": False,
+            "editable": False,
+            "updated_at": str(r["updated_at"] or ""),
+        }
+        _register_title(nid, str(r["title"] or ""), [f"第{ord_i}章"])
+
+    edges: list[dict[str, Any]] = []
+    edge_seen: set[tuple[str, str, str]] = set()
+    adj: dict[str, set[str]] = {nid: set() for nid in nodes}
+    backlinks: dict[str, list[dict[str, Any]]] = {nid: [] for nid in nodes}
+    outlinks_map: dict[str, list[dict[str, Any]]] = {nid: [] for nid in nodes}
+
+    def _add_edge(src_id: str, dst_id: str, label: str, kind: str, snippet: str = "") -> None:
+        if src_id == dst_id or src_id not in nodes or dst_id not in nodes:
+            return
+        key = (src_id, dst_id, label)
+        if key in edge_seen:
+            return
+        edge_seen.add(key)
+        edges.append({"from": src_id, "to": dst_id, "label": label, "kind": kind})
+        adj[src_id].add(dst_id)
+        adj[dst_id].add(src_id)
+        outlinks_map[src_id].append({"id": dst_id, "title": nodes[dst_id]["title"], "type": nodes[dst_id]["type"], "label": label, "kind": kind})
+        backlinks[dst_id].append({
+            "id": src_id,
+            "title": nodes[src_id]["title"],
+            "type": nodes[src_id]["type"],
+            "label": label,
+            "kind": kind,
+            "snippet": snippet[:120],
+        })
+
+    for rr in conn.execute(
+        "SELECT from_entity_id, to_entity_id, relation_type, note FROM app_story_relation "
+        "WHERE project_id = ? AND branch_id = ? AND status != 'archived' LIMIT 120",
+        (project_id, branch_id),
+    ).fetchall():
+        fnid = ent_id_to_nid.get(str(rr["from_entity_id"]))
+        tnid = ent_id_to_nid.get(str(rr["to_entity_id"]))
+        if fnid and tnid:
+            _add_edge(fnid, tnid, str(rr["relation_type"] or "关联"), "relation", str(rr["note"] or ""))
+
+    for fr in conn.execute(
+        "SELECT plot_id, chapter_id, kind, note FROM app_foreshadow_link "
+        "WHERE project_id = ? AND branch_id = ? LIMIT 120",
+        (project_id, branch_id),
+    ).fetchall():
+        pnid = plot_id_to_nid.get(str(fr["plot_id"]))
+        cnid = ch_id_to_nid.get(str(fr["chapter_id"] or ""))
+        if pnid and cnid:
+            k_cn = {"plant": "埋设于", "develop": "推进于", "payoff": "回收于"}.get(str(fr["kind"] or ""), "关联")
+            _add_edge(cnid, pnid, k_cn, "foreshadow", str(fr["note"] or ""))
+
+    searchable_targets = [
+        (nid, n["title"], n["aliases"])
+        for nid, n in nodes.items()
+        if n["source_kind"] in {"entity", "custom_note"} and len(n["title"]) >= 2
+    ]
+
+    for nid, n in nodes.items():
+        scan_text = n["markdown_body"]
+        if n["source_kind"] == "chapter":
+            scan_text = scan_text + "\n" + ch_bodies.get(n["source_id"], "")[:12000]
+        for wl in _extract_wikilinks(scan_text):
+            target_nid = title_index.get(wl.lower())
+            if target_nid:
+                _add_edge(nid, target_nid, "双链", "wikilink", f"[[{wl}]]")
+        for tnid, ttitle, taliases in searchable_targets:
+            if tnid == nid:
+                continue
+            hit_term = ""
+            if ttitle in scan_text:
+                hit_term = ttitle
+            else:
+                for al in taliases:
+                    if len(al) >= 2 and al in scan_text:
+                        hit_term = al
+                        break
+            if hit_term:
+                pos = scan_text.find(hit_term)
+                snip = scan_text[max(0, pos - 24): pos + len(hit_term) + 42].replace("\n", " ").strip()
+                lbl = "出场" if n["source_kind"] == "chapter" else "提及"
+                _add_edge(nid, tnid, lbl, "mention", snip)
+
+    seed_ids: set[str] = set()
+    if current_chapter_id and f"chapter:{current_chapter_id}" in nodes:
+        seed_ids.add(f"chapter:{current_chapter_id}")
+    if seed_text:
+        for wl in _extract_wikilinks(seed_text):
+            tnid = title_index.get(wl.lower())
+            if tnid:
+                seed_ids.add(tnid)
+        for tnid, ttitle, taliases in searchable_targets:
+            if ttitle in seed_text or any(len(al) >= 2 and al in seed_text for al in taliases):
+                seed_ids.add(tnid)
+    for nid, n in nodes.items():
+        if n["pinned"]:
+            seed_ids.add(nid)
+
+    hop1: set[str] = set()
+    for sid in seed_ids:
+        hop1.update(adj.get(sid, set()))
+    hop2: set[str] = set()
+    for h1 in hop1:
+        if nodes[h1]["source_kind"] != "chapter":
+            hop2.update(adj.get(h1, set()))
+    active_chain_ids = seed_ids | hop1 | {x for x in hop2 if nodes[x]["source_kind"] != "chapter"}
+
+    node_list = []
+    for nid, n in nodes.items():
+        outs = outlinks_map.get(nid, [])
+        backs = backlinks.get(nid, [])
+        fm_props = dict(n["properties"])
+        if n["tags"]:
+            fm_props["tags"] = n["tags"]
+        if n["pinned"]:
+            fm_props["pinned_to_ai"] = True
+        full_md = _render_obsidian_frontmatter(fm_props) + "\n\n" + (n["markdown_body"] or f"# {n['title']}\n")
+        node_list.append({
+            **n,
+            "full_markdown": full_md,
+            "outlinks": outs,
+            "backlinks": backs,
+            "degree": len(outs) + len(backs),
+            "in_active_chain": nid in active_chain_ids,
+            "hop": 0 if nid in seed_ids else (1 if nid in hop1 else (2 if nid in active_chain_ids else -1)),
+        })
+
+    orphan_count = sum(1 for item in node_list if item["degree"] == 0 and item["source_kind"] != "chapter")
+    open_plot_count = sum(1 for item in node_list if item["source_kind"] == "plot" and item["properties"].get("status") == "open")
+    return {
+        "nodes": node_list,
+        "edges": edges,
+        "active_chain_ids": sorted(active_chain_ids),
+        "stats": {
+            "total_nodes": len(node_list),
+            "total_edges": len(edges),
+            "active_chain_count": len(active_chain_ids),
+            "open_foreshadow_count": open_plot_count,
+            "orphan_count": orphan_count,
+            "pinned_count": sum(1 for item in node_list if item["pinned"]),
+        },
+    }
+
+
+def _build_obsidian_vault_zip(
+    conn: sqlite3.Connection,
+    service: Any,
+    project_id: str,
+    branch_id: str,
+) -> tuple[str, bytes, dict[str, int]]:
+    """严格遵循 obsidianmd/obsidian-skills 规范打包导出 Obsidian Vault（.md 双链 + .canvas 关系图谱 + .base 结构化总账本）。"""
+    proj = conn.execute("SELECT name FROM project WHERE id = ?", (project_id,)).fetchone()
+    book_title = str(proj["name"] if proj else "未命名作品").strip() or "未命名作品"
+    safe_book = _safe_filename(book_title)
+    graph = _build_obsidian_wiki_graph(conn, service, project_id, branch_id, allow_future=True)
+    nodes = graph["nodes"]
+    edges = graph["edges"]
+
+    folder_by_type = {
+        "人物": "01-人物",
+        "势力": "02-世界观与规则",
+        "世界观": "02-世界观与规则",
+        "规则": "02-世界观与规则",
+        "地点": "02-世界观与规则",
+        "物品": "02-世界观与规则",
+        "伏笔": "03-伏笔与线索",
+        "事件": "03-伏笔与线索",
+        "章节": "04-章节记忆",
+    }
+
+    buf = io.BytesIO()
+    node_rel_paths: dict[str, str] = {}
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        moc_groups: dict[str, list[str]] = {}
+        for n in nodes:
+            folder = folder_by_type.get(n["type"], "05-自定义双链笔记")
+            fname = _safe_filename(n["title"])[:64] or _safe_filename(n["id"])
+            rel_path = f"{folder}/{fname}.md"
+            if rel_path in node_rel_paths.values():
+                rel_path = f"{folder}/{fname}-{n['id'][-4:]}.md"
+            node_rel_paths[n["id"]] = rel_path
+            moc_groups.setdefault(folder, []).append(f"- [[{n['title']}]]（{n['type']} · {n['degree']} 关联）")
+
+            sections = [n["full_markdown"].rstrip()]
+            if n.get("states"):
+                st_lines = "\n".join(f"- **{k}**：{v}" for k, v in n["states"].items())
+                sections.append(f"## 当前实时状态\n{st_lines}")
+            if n.get("outlinks"):
+                ol_lines = "\n".join(f"- {ol['label']} → [[{ol['title']}]]" for ol in n["outlinks"][:24])
+                sections.append(f"## 关联出链\n{ol_lines}")
+            if n.get("backlinks"):
+                bl_lines = "\n".join(
+                    f"- [[{bl['title']}]]（{bl['label']}）" + (f"：{bl['snippet']}" if bl.get("snippet") else "")
+                    for bl in n["backlinks"][:24]
+                )
+                sections.append(f"## 反向链接（Backlinks）\n{bl_lines}")
+            zf.writestr(rel_path, "\n\n".join(sections) + "\n")
+
+        moc_md = [
+            _render_obsidian_frontmatter({
+                "title": f"{book_title} · 全书链式记忆总览",
+                "type": "MOC",
+                "tags": ["墨屿", "全书总览"],
+                "nodes": len(nodes),
+                "links": len(edges),
+            }),
+            f"# 《{book_title}》全书链式记忆总览（MOC）",
+            "> [!tip] 使用说明\n> 将本压缩包解压后作为 Obsidian 仓库（Vault）直接打开，即可使用「关系图谱」、[[双向链接]]、[[全书关系图谱.canvas]] 画布与 [[长篇设定总账本.base]] 表格视图。",
+        ]
+        for folder in sorted(moc_groups.keys()):
+            moc_md.append(f"## {folder}\n" + "\n".join(moc_groups[folder]))
+        zf.writestr("00-全书总览.md", "\n\n".join(moc_md) + "\n")
+
+        color_by_type = {"人物": "4", "伏笔": "3", "规则": "5", "世界观": "5", "势力": "1", "地点": "2", "章节": "6"}
+        canvas_nodes = []
+        col_buckets: dict[str, list[dict[str, Any]]] = {}
+        for n in nodes[:80]:
+            col_buckets.setdefault(folder_by_type.get(n["type"], "05-自定义双链笔记"), []).append(n)
+        for col_idx, folder in enumerate(sorted(col_buckets.keys())):
+            for row_idx, n in enumerate(col_buckets[folder]):
+                canvas_nodes.append({
+                    "id": re.sub(r"[^a-zA-Z0-9_-]", "_", n["id"]),
+                    "type": "file",
+                    "file": node_rel_paths[n["id"]],
+                    "x": col_idx * 340,
+                    "y": row_idx * 170,
+                    "width": 260,
+                    "height": 120,
+                    "color": color_by_type.get(n["type"], "4"),
+                })
+        valid_cids = {cn["id"] for cn in canvas_nodes}
+        canvas_edges = []
+        for idx, e in enumerate(edges[:160]):
+            fid = re.sub(r"[^a-zA-Z0-9_-]", "_", e["from"])
+            tid = re.sub(r"[^a-zA-Z0-9_-]", "_", e["to"])
+            if fid in valid_cids and tid in valid_cids:
+                canvas_edges.append({
+                    "id": f"edge_{idx + 1}",
+                    "fromNode": fid,
+                    "toNode": tid,
+                    "label": str(e.get("label") or ""),
+                })
+        zf.writestr(
+            "全书关系图谱.canvas",
+            json.dumps({"nodes": canvas_nodes, "edges": canvas_edges}, ensure_ascii=False, indent=2),
+        )
+
+        base_yaml = (
+            "filters:\n"
+            "  and:\n"
+            '    - file.ext == "md"\n'
+            '    - type != "MOC"\n'
+            "views:\n"
+            "  - type: table\n"
+            '    name: "全书人物与世界设定账本"\n'
+            "    order:\n"
+            "      - file.name\n"
+            "      - type\n"
+            "      - status\n"
+            "      - pinned_to_ai\n"
+            "      - tags\n"
+            "  - type: table\n"
+            '    name: "未回收伏笔清单"\n'
+            "    filters:\n"
+            "      and:\n"
+            '        - type == "伏笔"\n'
+            '        - status == "open"\n'
+            "    order:\n"
+            "      - file.name\n"
+            "      - stage\n"
+            "      - tags\n"
+        )
+        zf.writestr("长篇设定总账本.base", base_yaml)
+
+    return f"{safe_book}_Obsidian链式记忆库.zip", buf.getvalue(), {
+        "notes": len(nodes),
+        "links": len(edges),
+        "canvas_nodes": len(canvas_nodes),
+    }
+
+
+def _extract_modern_draft_states(
+    text: str,
+    name_to_ent: Mapping[str, tuple[str, str]],
+) -> list[dict[str, str]]:
+    """从现代中文网文白话正文中抽取已登记人物的状态变化（生死/伤势/境界/位置/持物），用于沙盒预检与完章沉淀兜底。"""
+    if not text or not name_to_ent:
+        return []
+    person_names = sorted(
+        {nm for nm, (_, kd) in name_to_ent.items() if kd == "人物" and len(nm) >= 2},
+        key=len,
+        reverse=True,
+    )[:40]
+    if not person_names:
+        return []
+    sentences = [s.strip() for s in re.split(r"[。！？!?；;\n]+", text[:16000]) if len(s.strip()) >= 4]
+    found: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def _add(en: str, attr: str, val: str, quote: str) -> None:
+        key = (en, attr, val)
+        if key in seen or len(found) >= 16:
+            return
+        seen.add(key)
+        found.append({"entity_name": en, "attribute": attr, "value": val[:60], "quote": quote[:120]})
+
+    death_re = re.compile(r"(?:当场身死|气绝身亡|断了气|咽了气|毙命|陨落|惨死|死在|已死|身亡)")
+    neg_death_re = re.compile(r"(?:没死|未死|差点死|险些丧命|装死|假死|以为.{0,6}死|如果.{0,6}死|死不了)")
+    injury_re = re.compile(r"(?:身受重伤|重伤吐血|吐出一口鲜血|昏迷不醒|断了一臂|废了丹田|身中剧毒|血流不止)")
+    realm_re = re.compile(
+        r"(?:突破(?:到|至)?|晋升(?:为|到)?|踏入|迈入|修为(?:达到|暴涨至|跌落至))\s*"
+        r"([一二三四五六七八九十百千万0-9SABCDEF]+(?:阶|重|境|层|品|级|星)?[\u4e00-\u9fff]{1,8})"
+    )
+    loc_re = re.compile(r"(?:来到|抵达|赶到|潜入|逃到|身处|走进)\s*([\u4e00-\u9fff0-9]{2,10}(?:城|宗|派|殿|阁|府|村|镇|山|谷|岛|站|院|楼|街|港|关|区|室|馆|司|局|塔))")
+    item_re = re.compile(r"(?:获得|得到|收起|握紧|拔出|觉醒了|激活了)\s*[「《“]?([\u4e00-\u9fffA-Za-z0-9+]{2,14})[」》”]?")
+
+    for sent in sentences:
+        matched_persons = [nm for nm in person_names if nm in sent]
+        if not matched_persons:
+            continue
+        actor = matched_persons[0]
+        if death_re.search(sent) and not neg_death_re.search(sent):
+            _add(actor, "生死状态", "已亡故", sent)
+        elif injury_re.search(sent):
+            m_inj = injury_re.search(sent)
+            _add(actor, "伤势状态", m_inj.group(0) if m_inj else "重伤", sent)
+        m_rm = realm_re.search(sent)
+        if m_rm:
+            _add(actor, "当前境界", m_rm.group(1), sent)
+        m_loc = loc_re.search(sent)
+        if m_loc:
+            _add(actor, "当前位置", m_loc.group(1), sent)
+        m_it = item_re.search(sent)
+        if m_it and not re.search(r"^(?:一个|一阵|一丝|一句|一点|这|那|他|她)", m_it.group(1)):
+            _add(actor, "持有物品/能力", m_it.group(1), sent)
+    return found
+
+
+def _build_story_bible_snapshot(
+    conn: sqlite3.Connection,
+    service: Any,
+    project_id: str,
+    branch_id: str,
+    *,
+    current_chapter_id: str | None = None,
+    current_ordinal: int | None = None,
+    allow_future: bool = False,
+) -> dict[str, Any]:
+    """聚合全书活账本（平台铁律/总纲/人物状态/关系网/时间线/全量未回收伏笔/前章回顾），供续写、返修、滚动章纲与审稿共享。"""
+    snap: dict[str, Any] = {
+        "platform": "",
+        "premise": "",
+        "contract": "",
+        "current_volume": "",
+        "character_states": [],
+        "relationships": [],
+        "timeline": [],
+        "open_foreshadowing": [],
+        "recent_recaps": [],
+        "obsidian_chain": [],
+        "voice_banned_words": [],
+    }
+    try:
+        prof = conn.execute(
+            "SELECT channel, pov, protagonist, platform, preset_id "
+            "FROM app_studio_project_profile WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+        if prof:
+            plat_id = _resolve_platform_id(
+                {"platform": prof["platform"], "channelLabel": prof["channel"]},
+                preset_id=str(prof["preset_id"] or ""),
+            )
+            plat = _platform_profile(plat_id)
+            snap["platform"] = f"{plat['label']}" + (f" · {prof['channel']}" if prof["channel"] else "") + (f" · 视角：{prof['pov']}" if prof["pov"] else "")
+    except Exception:
+        pass
+
+    try:
+        bp_row = conn.execute(
+            "SELECT payload_json FROM app_blueprint WHERE project_id = ? AND branch_id = ?",
+            (project_id, branch_id),
+        ).fetchone()
+        if bp_row and bp_row["payload_json"]:
+            bp_obj = json.loads(bp_row["payload_json"])
+            snap["premise"] = str(bp_obj.get("premise") or "").strip()[:320]
+            snap["contract"] = str(bp_obj.get("contract") or "").strip()[:360]
+            vols = bp_obj.get("volumes") if isinstance(bp_obj.get("volumes"), list) else []
+            if vols:
+                picked_vol = None
+                if current_ordinal is not None and current_ordinal > 0:
+                    acc = 0
+                    for v in vols:
+                        if not isinstance(v, Mapping):
+                            continue
+                        chs = v.get("chapters") if isinstance(v.get("chapters"), list) else []
+                        acc += max(1, len(chs))
+                        if current_ordinal <= acc:
+                            picked_vol = v
+                            break
+                if picked_vol is None:
+                    picked_vol = vols[-1] if allow_future else vols[0]
+                if isinstance(picked_vol, Mapping):
+                    vt = str(picked_vol.get("title") or "").strip()
+                    vs = str(picked_vol.get("summary") or "").strip()[:260]
+                    if vt or vs:
+                        snap["current_volume"] = f"{vt}：{vs}" if vt and vs else (vt or vs)
+    except Exception:
+        pass
+
+    try:
+        ent_name_map: dict[str, str] = {}
+        for er in conn.execute(
+            "SELECT id, canonical_name FROM entity WHERE project_id = ? AND status != 'archived'",
+            (project_id,),
+        ).fetchall():
+            ent_name_map[str(er["id"])] = str(er["canonical_name"] or "")
+
+        chapter_ord_map: dict[str, int] = {
+            str(r["id"]): int(r["ordinal"] or 0)
+            for r in conn.execute(
+                "SELECT id, ordinal FROM document_node WHERE project_id = ? AND branch_id = ? AND kind = 'chapter'",
+                (project_id, branch_id),
+            ).fetchall()
+        }
+        cs_rows = conn.execute(
+            "SELECT entity_id, attribute, value_json, valid_start, valid_end, COALESCE(knowledge_scope_json, '{}') AS knowledge_scope_json "
+            "FROM character_state WHERE project_id = ? AND branch_id = ? "
+            "AND (valid_end IS NULL OR valid_end = '') "
+            "ORDER BY rowid DESC LIMIT 36",
+            (project_id, branch_id),
+        ).fetchall()
+        seen_cs: set[tuple[str, str]] = set()
+        for r in cs_rows:
+            if not allow_future:
+                v_start = str(r["valid_start"] or "").strip()
+                if current_ordinal is not None and v_start in chapter_ord_map and chapter_ord_map[v_start] >= current_ordinal:
+                    continue
+                try:
+                    kscope = json.loads(r["knowledge_scope_json"] or "{}")
+                except Exception:
+                    kscope = {}
+                if isinstance(kscope, Mapping):
+                    avail_from = str(kscope.get("available_from") or "").strip()
+                    if current_ordinal is not None and avail_from and (avail_from not in chapter_ord_map or chapter_ord_map[avail_from] >= current_ordinal):
+                        continue
+                    if (
+                        kscope.get("private")
+                        or kscope.get("known_by")
+                        or kscope.get("entities")
+                        or kscope.get("characters")
+                        or str(kscope.get("epistemic_mode") or "") in {"author_plan", "character_belief"}
+                    ):
+                        continue
+            en = ent_name_map.get(str(r["entity_id"]), "")
+            attr = str(r["attribute"] or "").strip()
+            if not en or not attr or (en, attr) in seen_cs:
+                continue
+            seen_cs.add((en, attr))
+            raw_v = r["value_json"]
+            try:
+                val = json.loads(raw_v) if isinstance(raw_v, str) else raw_v
+            except Exception:
+                val = raw_v
+            val_s = json.dumps(val, ensure_ascii=False) if isinstance(val, (dict, list)) else str(val or "")
+            if val_s.strip():
+                snap["character_states"].append(f"{en}｜{attr}：{val_s.strip()[:60]}")
+            if len(snap["character_states"]) >= 16:
+                break
+
+        rel_rows = conn.execute(
+            "SELECT from_entity_id, to_entity_id, relation_type, note "
+            "FROM app_story_relation WHERE project_id = ? AND branch_id = ? AND status != 'archived' "
+            "ORDER BY rowid DESC LIMIT 16",
+            (project_id, branch_id),
+        ).fetchall()
+        for r in rel_rows:
+            fn = ent_name_map.get(str(r["from_entity_id"]), "")
+            tn = ent_name_map.get(str(r["to_entity_id"]), "")
+            rt = str(r["relation_type"] or "").strip()
+            nt = str(r["note"] or "").strip()[:50]
+            if fn and tn and rt:
+                snap["relationships"].append(f"{fn} → {tn}（{rt}" + (f"：{nt}" if nt else "") + "）")
+
+        tl_rows = conn.execute(
+            "SELECT title, event_time, chapter_id, summary, status, ordinal "
+            "FROM app_timeline_event WHERE project_id = ? AND branch_id = ? "
+            "AND (? = 1 OR status != 'planned') "
+            "ORDER BY ordinal DESC, rowid DESC LIMIT 20",
+            (project_id, branch_id, 1 if allow_future else 0),
+        ).fetchall()
+        kept_tl: list[str] = []
+        for r in reversed(tl_rows):
+            if not allow_future and current_ordinal is not None:
+                tcid = str(r["chapter_id"] or "").strip()
+                if tcid and (tcid not in chapter_ord_map or chapter_ord_map[tcid] >= current_ordinal):
+                    continue
+            tt = str(r["title"] or "").strip()
+            et = str(r["event_time"] or "").strip()
+            sm = str(r["summary"] or "").strip()[:70]
+            if tt:
+                kept_tl.append((f"[{et}] " if et else "") + tt + (f"：{sm}" if sm else ""))
+        snap["timeline"] = kept_tl[-10:]
+    except Exception:
+        pass
+
+    try:
+        plot_rows = conn.execute(
+            "SELECT id, stage, text FROM app_plot_item "
+            "WHERE project_id = ? AND branch_id = ? AND archived = 0 AND stage IN ('setup', 'develop') "
+            "ORDER BY rowid DESC LIMIT 12",
+            (project_id, branch_id),
+        ).fetchall()
+        for pr in plot_rows:
+            ptxt = str(pr["text"] or "").strip()[:100]
+            if ptxt:
+                stage_lb = "已埋" if pr["stage"] == "setup" else "推进中"
+                snap["open_foreshadowing"].append(f"[{stage_lb}] {ptxt}")
+    except Exception:
+        pass
+
+    try:
+        ch_rows = conn.execute(
+            "SELECT dn.id, dn.title, dn.ordinal, COALESCE(m.recap, '') AS recap, COALESCE(m.next_brief, '') AS next_brief "
+            "FROM document_node dn LEFT JOIN app_chapter_meta m ON m.chapter_id = dn.id "
+            "WHERE dn.project_id = ? AND dn.branch_id = ? AND dn.kind = 'chapter' "
+            "AND NOT EXISTS (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id = dn.id) "
+            "ORDER BY dn.ordinal ASC, dn.rowid ASC",
+            (project_id, branch_id),
+        ).fetchall()
+        eligible = []
+        for r in ch_rows:
+            if current_chapter_id and str(r["id"]) == str(current_chapter_id):
+                break
+            if current_ordinal is not None and int(r["ordinal"] or 0) >= current_ordinal:
+                break
+            rc = str(r["recap"] or "").strip()
+            nb = str(r["next_brief"] or "").strip()
+            if rc or nb:
+                eligible.append(f"《{r['title']}》：{rc[:90]}" + (f"（下章衔接：{nb[:60]}）" if nb else ""))
+        snap["recent_recaps"] = eligible[-6:]
+    except Exception:
+        pass
+
+    try:
+        vp = _read_voice_profile(conn, project_id)
+        if vp.get("banned_words"):
+            snap["voice_banned_words"] = list(vp["banned_words"][:20])
+    except Exception:
+        pass
+
+    # 融入 Obsidian 2-Hop 链式在线记忆：把常驻锁链笔记与当前章节直接关联的 [[双链]] 知识子图注入活账本
+    try:
+        cur_seed = ""
+        if current_chapter_id:
+            crow = conn.execute(
+                "SELECT dn.title, COALESCE(m.chapter_goal, '') AS goal, COALESCE(m.scene_plan, '') AS sp "
+                "FROM document_node dn LEFT JOIN app_chapter_meta m ON m.chapter_id = dn.id WHERE dn.id = ?",
+                (current_chapter_id,),
+            ).fetchone()
+            if crow:
+                cur_seed = f"{crow['title']} {crow['goal']} {crow['sp']}"
+        wg = _build_obsidian_wiki_graph(
+            conn,
+            service,
+            project_id,
+            branch_id,
+            current_chapter_id=current_chapter_id,
+            current_ordinal=current_ordinal,
+            seed_text=cur_seed,
+            allow_future=allow_future,
+        )
+        chain_lines: list[str] = []
+        active_nodes = [
+            n for n in wg["nodes"]
+            if n.get("in_active_chain") and n.get("source_kind") in {"custom_note", "entity"}
+        ]
+        active_nodes.sort(key=lambda x: (0 if x.get("pinned") else 1, 0 if x.get("source_kind") == "custom_note" else 1, x.get("hop", 9)))
+        for n in active_nodes[:10]:
+            links_preview = "、".join(f"[[{ol['title']}]]" for ol in (n.get("outlinks") or [])[:4])
+            body_snip = " ".join(str(n.get("markdown_body") or "").split())[:95]
+            if n.get("source_kind") == "custom_note" or n.get("pinned") or links_preview:
+                line = f"[[{n['title']}]]（{n['type']}）"
+                if links_preview:
+                    line += f" → {links_preview}"
+                if body_snip:
+                    line += f"｜{body_snip}"
+                chain_lines.append(line)
+        snap["obsidian_chain"] = chain_lines[:8]
+    except Exception:
+        pass
+    return snap
+
+
+def _format_story_bible_text(snap: Mapping[str, Any], *, max_chars: int = 2200) -> str:
+    """将全书活账本格式化为紧凑高信息密度文本，严格控字。"""
+    if not isinstance(snap, Mapping):
+        return ""
+    blocks: list[str] = []
+    if snap.get("platform"):
+        blocks.append(f"【目标平台与视角】{snap['platform']}")
+    if snap.get("premise"):
+        blocks.append(f"【全书主线】{snap['premise']}")
+    if snap.get("contract"):
+        blocks.append(f"【叙事铁律】{snap['contract']}")
+    if snap.get("current_volume"):
+        blocks.append(f"【当前卷进度】{snap['current_volume']}")
+    if snap.get("character_states"):
+        blocks.append("【活跃人物状态账本（严禁吃书/死人复活）】\n" + "\n".join(f"- {x}" for x in snap["character_states"][:14]))
+    if snap.get("relationships"):
+        blocks.append("【核心人物关系网】\n" + "\n".join(f"- {x}" for x in snap["relationships"][:12]))
+    if snap.get("timeline"):
+        blocks.append("【已发生时间线】\n" + "\n".join(f"- {x}" for x in snap["timeline"][:8]))
+    if snap.get("open_foreshadowing"):
+        blocks.append("【全书未回收伏笔（可呼应推进，严禁遗忘）】\n" + "\n".join(f"- {x}" for x in snap["open_foreshadowing"][:10]))
+    if snap.get("recent_recaps"):
+        blocks.append("【前文章节脉络回顾】\n" + "\n".join(f"- {x}" for x in snap["recent_recaps"][-6:]))
+    if snap.get("obsidian_chain"):
+        blocks.append("【Obsidian 链式在线记忆（2-Hop 双向关联，严禁违背）】\n" + "\n".join(f"- {x}" for x in snap["obsidian_chain"][:8]))
+    if snap.get("voice_banned_words"):
+        blocks.append("【作者禁用词红线】" + "、".join(snap["voice_banned_words"][:18]))
+    text = "\n".join(blocks).strip()
+    if len(text) > max_chars:
+        text = text[: max_chars - 1] + "…"
+    return text
+
+
 def _sandbox_consistency_precheck(
     conn: sqlite3.Connection,
     service: Any,
@@ -1483,12 +2474,14 @@ def _sandbox_consistency_precheck(
     task_name: str,
     selection_mode: bool,
 ) -> dict[str, Any]:
-    """在 SQLite SAVEPOINT 沙盒内运行确定性一致性预检，并读取人物实时状态与未回收伏笔（零数据库污染）。"""
+    """在 SQLite SAVEPOINT 沙盒内运行真·确定性一致性与防幻觉预检（零数据库污染）。"""
     result: dict[str, Any] = {
         "score": 100.0,
         "findings": [],
         "active_states": [],
         "open_plots": [],
+        "relationships": [],
+        "timeline": [],
     }
     try:
         try:
@@ -1500,7 +2493,7 @@ def _sandbox_consistency_precheck(
             plot_rows = conn.execute(
                 "SELECT id, stage, text FROM app_plot_item "
                 "WHERE project_id = ? AND branch_id = ? AND archived = 0 AND stage IN ('setup', 'develop') "
-                "ORDER BY rowid DESC LIMIT 10",
+                "ORDER BY rowid DESC LIMIT 12",
                 (project_id, branch_id),
             ).fetchall()
             result["open_plots"] = [
@@ -1510,6 +2503,38 @@ def _sandbox_consistency_precheck(
         except Exception:
             result["open_plots"] = []
 
+        snap_meta = _build_story_bible_snapshot(
+            conn, service, project_id, branch_id,
+            current_chapter_id=str((chapter_dict or {}).get("id") or "") or None,
+            allow_future=False,
+        )
+        result["relationships"] = list(snap_meta.get("relationships") or [])
+        result["timeline"] = list(snap_meta.get("timeline") or [])
+
+        # 确定性死人复活幻觉拦截：检查库内标记已亡故人物是否在本稿作为活人主动对话/行动
+        deterministic_findings: list[dict[str, Any]] = []
+        if candidate_text.strip() and result["active_states"]:
+            dead_names: list[str] = []
+            for st in result["active_states"]:
+                attr_s = str(st.get("attribute") or "")
+                val_s = str(st.get("value") if st.get("value") is not None else st.get("value_json") or "")
+                en_s = str(st.get("entity_name") or "").strip()
+                if en_s and len(en_s) >= 2 and re.search(r"(?:亡故|已死|身死|死亡|陨落|毙命)", f"{attr_s} {val_s}"):
+                    dead_names.append(en_s)
+            mem_ctx_re = re.compile(r"(?:回忆|想起|梦到|墓碑|牌位|遗物|死前|生前|祭拜|坟前|昔日|当年)")
+            act_ctx_re = re.compile(r"(?:笑道|冷笑|说道|开口|转身|走进|拍案|喝道|抬手|拔剑|挥手|盯着|怒道)")
+            for dname in set(dead_names):
+                for sent in re.split(r"[。！？!?\n]+", candidate_text):
+                    if dname in sent and act_ctx_re.search(sent) and not mem_ctx_re.search(sent):
+                        deterministic_findings.append({
+                            "severity": "critical",
+                            "category": "dead_character_revival",
+                            "category_label": "死人复活幻觉",
+                            "title": f"已亡故角色「{dname}」在正文中异常活体出场",
+                            "detail": f"世界账本记录「{dname}」已亡故，但本稿出现其主动言行：「{sent.strip()[:70]}」。如属回忆请明确写清时空线索。",
+                        })
+                        break
+
         sp_name = "studio_cx_" + uuid.uuid4().hex[:12]
         conn.execute(f"SAVEPOINT {sp_name}")
         try:
@@ -1517,14 +2542,9 @@ def _sandbox_consistency_precheck(
             rev_id = str((chapter_dict or {}).get("revision_id") or "")
             if cid and rev_id and candidate_text.strip() and not selection_mode:
                 try:
-                    ext = moyu_extract.extract_chapter_report(
-                        candidate_text[:12000],
-                        chapter_id=cid,
-                        provider="dry-run",
-                    )
                     ent_rows = conn.execute(
                         "SELECT id, kind, canonical_name, aliases_json FROM entity "
-                        "WHERE project_id = ? AND status = 'active' LIMIT 120",
+                        "WHERE project_id = ? AND status = 'active' LIMIT 160",
                         (project_id,),
                     ).fetchall()
                     name_to_ent: dict[str, tuple[str, str]] = {}
@@ -1535,11 +2555,41 @@ def _sandbox_consistency_precheck(
                         for al in _decode_tags_json(er["aliases_json"]):
                             if al and al not in name_to_ent:
                                 name_to_ent[al] = (er["id"], er["kind"])
+
+                    raw_states: list[dict[str, Any]] = []
+                    try:
+                        ext = moyu_extract.extract_chapter_report(
+                            candidate_text[:12000],
+                            chapter_id=cid,
+                            provider="dry-run",
+                        )
+                        if isinstance(ext, Mapping):
+                            for ast in (ext.get("assertions") or []):
+                                if not isinstance(ast, Mapping):
+                                    continue
+                                subj = str(ast.get("subject") or ast.get("entity_name") or "").strip()
+                                pred = str(ast.get("predicate") or ast.get("attribute") or "").strip()
+                                obj = ast.get("object") if ast.get("object") is not None else ast.get("value")
+                                if isinstance(obj, Mapping):
+                                    pred = str(obj.get("attribute") or pred).strip()
+                                    obj = obj.get("value")
+                                if subj and pred and obj is not None:
+                                    raw_states.append({
+                                        "entity_name": subj,
+                                        "attribute": pred,
+                                        "value": obj,
+                                        "quote": str(ast.get("quote") or ast.get("evidence") or "沙盒新稿片段")[:120],
+                                    })
+                            for st in (ext.get("character_states") or []):
+                                if isinstance(st, Mapping):
+                                    raw_states.append(dict(st))
+                    except Exception:
+                        pass
+
+                    raw_states.extend(_extract_modern_draft_states(candidate_text, name_to_ent))
                     ts = service.now()
-                    raw_states = (ext.get("character_states") if isinstance(ext, Mapping) else None) or []
-                    for st in raw_states[:8]:
-                        if not isinstance(st, Mapping):
-                            continue
+                    inserted_pairs: set[tuple[str, str, str]] = set()
+                    for st in raw_states[:14]:
                         en = str(st.get("entity_name") or st.get("character") or "").strip()
                         attr = str(st.get("attribute") or "").strip()[:60]
                         val = st.get("value")
@@ -1548,9 +2598,14 @@ def _sandbox_consistency_precheck(
                         eid, ekind = name_to_ent[en]
                         if ekind != "人物":
                             continue
+                        val_str = str(val).strip()
+                        if not val_str or (eid, attr, val_str) in inserted_pairs:
+                            continue
+                        inserted_pairs.add((eid, attr, val_str))
                         aid = "tmp_ast_" + uuid.uuid4().hex[:12]
                         csid = "tmp_cs_" + uuid.uuid4().hex[:12]
-                        ev_json = json.dumps([{"chapter_id": cid, "source": "draft_sandbox"}], ensure_ascii=False)
+                        quote_s = str(st.get("quote") or "沙盒新稿提取")[:120]
+                        ev_json = json.dumps([{"chapter_id": cid, "quote": quote_s, "source": "draft_sandbox"}], ensure_ascii=False)
                         conn.execute(
                             "INSERT INTO assertion(id,project_id,branch_id,subject_entity_id,predicate,"
                             "object_json,epistemic_mode,state,valid_start,valid_end,confidence,"
@@ -1558,7 +2613,7 @@ def _sandbox_consistency_precheck(
                             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (
                                 aid, project_id, branch_id, eid, "has_attribute",
-                                json.dumps({"attribute": attr, "value": val}, ensure_ascii=False),
+                                json.dumps({"attribute": attr, "value": val_str}, ensure_ascii=False),
                                 "world_truth", "canon", None, None, 0.9, None, ev_json, "sandbox", ts,
                             ),
                         )
@@ -1568,16 +2623,23 @@ def _sandbox_consistency_precheck(
                             "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                             (
                                 csid, project_id, branch_id, eid, attr,
-                                json.dumps(val, ensure_ascii=False), None, None, None, "{}", aid,
+                                json.dumps(val_str, ensure_ascii=False), None, None, None, "{}", aid,
                             ),
                         )
                 except Exception:
                     pass
             cx_report = moyu_consistency.analyze(conn, project_id, branch_id)
+            merged_findings = list(deterministic_findings)
             if isinstance(cx_report, Mapping):
-                result["score"] = float(cx_report.get("score", 100.0))
+                cx_score = float(cx_report.get("score", 100.0))
                 raw_findings = cx_report.get("findings") if isinstance(cx_report.get("findings"), list) else []
-                result["findings"] = [dict(f) for f in raw_findings[:10] if isinstance(f, Mapping)]
+                merged_findings.extend(dict(f) for f in raw_findings[:10] if isinstance(f, Mapping))
+                if deterministic_findings:
+                    cx_score = max(0.0, cx_score - 18.0 * len(deterministic_findings))
+                result["score"] = cx_score
+            elif deterministic_findings:
+                result["score"] = max(0.0, 100.0 - 18.0 * len(deterministic_findings))
+            result["findings"] = merged_findings[:12]
         finally:
             try:
                 conn.execute(f"ROLLBACK TO {sp_name}")
@@ -1801,6 +2863,8 @@ def _fuse_ai_editorial_audit(
     current_prefix: str = "",
     chapter_position_tag: str = "",
     active_states_text: str = "",
+    world_relations_text: str = "",
+    timeline_text: str = "",
     open_plots_text: str = "",
     consistency_text: str = "",
     voice_guidance: str = "",
@@ -1854,6 +2918,10 @@ def _fuse_ai_editorial_audit(
         extra_anchors.append(f"【本章续写点前文末尾（严查章内衔接重复或矛盾）】\n{current_prefix[:650]}")
     if active_states_text:
         extra_anchors.append(f"【人物实时状态账本（伤势/筹码/位置/状态不可吃书）】\n{active_states_text[:700]}")
+    if world_relations_text:
+        extra_anchors.append(f"【核心人物关系网（不可把敌友关系写乱）】\n{world_relations_text[:500]}")
+    if timeline_text:
+        extra_anchors.append(f"【已发生时间线（不可前后倒置）】\n{timeline_text[:450]}")
     if open_plots_text:
         extra_anchors.append(f"【全书未回收伏笔账本】\n{open_plots_text[:500]}")
     if consistency_text:
@@ -2282,6 +3350,7 @@ def _enriched_project_rows(conn: sqlite3.Connection, service: Any = None) -> lis
         for row in conn.execute(
             "SELECT n.project_id, COUNT(*) AS cnt "
             "FROM document_node n "
+            "JOIN branch b ON b.id = n.branch_id AND b.project_id = n.project_id AND b.status = 'active' "
             "JOIN app_chapter_meta m ON m.chapter_id = n.id "
             "WHERE n.kind = 'chapter' AND m.status = '完成' "
             "AND NOT EXISTS (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id = n.id) "
@@ -2300,10 +3369,13 @@ def _enriched_project_rows(conn: sqlite3.Connection, service: Any = None) -> lis
     pending_memory_map: dict[str, int] = {
         row["project_id"]: int(row["cnt"])
         for row in conn.execute(
-            "SELECT project_id, COUNT(*) AS cnt "
-            "FROM candidate_memory "
-            "WHERE status = 'candidate' "
-            "GROUP BY project_id"
+            "SELECT cm.project_id, COUNT(*) AS cnt "
+            "FROM candidate_memory cm "
+            "JOIN branch b ON b.id = cm.branch_id AND b.project_id = cm.project_id AND b.status = 'active' "
+            "LEFT JOIN source_span ss ON ss.id = cm.source_span_id "
+            "WHERE cm.status = 'candidate' "
+            "AND (ss.document_node_id IS NULL OR NOT EXISTS (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id = ss.document_node_id)) "
+            "GROUP BY cm.project_id"
         ).fetchall()
     }
 
@@ -4651,7 +5723,7 @@ def _build_conception_chapters_messages(
         f"{bible_block}\n"
         f"作品：《{title}》｜目标平台：{plat['label']}｜规格：{_format_conception_spec_summary(spec)}｜所属卷：{volume_title}｜目标视角：{pov_label}\n"
         f"请精准输出连续 {count} 章（从第 {start_ordinal} 章到第 {end_ordinal} 章）的可执行章纲与每章 2 个分场施工点。\n\n"
-        f"已锁定上下文与依据：\n{context_summary[:4500]}\n"
+        f"已锁定上下文与依据：\n{context_summary[:6000]}\n"
         f"{refine_block}\n"
         "请只输出一个合法 JSON 对象（不要 Markdown 代码块、不要解释），格式如下：\n"
         "{\n"
@@ -4725,6 +5797,113 @@ def install(service: Any) -> None:
     if isinstance(getattr(service, "CONTEXT_PROFILE_LIMITS", None), dict):
         service.CONTEXT_PROFILE_LIMITS.update(moyu_context.PROFILE_LIMITS)
 
+    # 幂等装饰 service.ai_context：在不修改 server.py 且不触碰 author_guidance / _material_source 的前提下，
+    # 仅在预算有足够安全余量时为正文续写/润色动态挂载「全书活账本（story_bible_snapshot）」，杜绝长篇失忆与吃伏笔。
+    orig_ai_context = getattr(service, "ai_context", None)
+    if callable(orig_ai_context) and not getattr(orig_ai_context, "_studio_bible_wrapped", False):
+        def _wrapped_ai_context(
+            conn: sqlite3.Connection,
+            chapter_id: Any,
+            material_controls: Any = None,
+            retrieval_profile: Any = None,
+            *,
+            instruction: str = "",
+            task: str = "continue",
+            selection: Any = None,
+            reference_selections: Any = getattr(service, "_UNSET", None),
+        ):
+            context, chapter = orig_ai_context(
+                conn,
+                chapter_id,
+                material_controls,
+                retrieval_profile,
+                instruction=instruction,
+                task=task,
+                selection=selection,
+                reference_selections=reference_selections,
+            )
+            if (
+                isinstance(context, dict)
+                and task in {"continue", "polish"}
+                and isinstance(context.get("context_budget"), dict)
+            ):
+                try:
+                    pid_cur = service.project_id()
+                    bid_cur = service.branch_id()
+                    meta = context["context_budget"]
+                    allowance = int(meta.get("max_context_utf8_bytes") or 0)
+                    reserve_bytes = int(meta.get("prompt_reserve_bytes") or 1800)
+                    cur_bytes = int(meta.get("estimated_utf8_bytes") or 0)
+                    slack = allowance - cur_bytes - 180
+                    if slack >= 420:
+                        cur_ord = None
+                        cur_cid = str((chapter or {}).get("id") or chapter_id or "") or None
+                        if cur_cid:
+                            ord_row = conn.execute(
+                                "SELECT ordinal FROM document_node WHERE id = ?",
+                                (cur_cid,),
+                            ).fetchone()
+                            if ord_row is not None and ord_row["ordinal"] is not None:
+                                cur_ord = int(ord_row["ordinal"])
+                        snap = _build_story_bible_snapshot(
+                            conn,
+                            service,
+                            pid_cur,
+                            bid_cur,
+                            current_chapter_id=cur_cid,
+                            current_ordinal=cur_ord,
+                            allow_future=False,
+                        )
+                        # 仅当项目真实存在活账本内容时才挂载，空项目零侵入
+                        has_real_ledger = bool(
+                            snap.get("platform")
+                            or snap.get("character_states")
+                            or snap.get("relationships")
+                            or snap.get("timeline")
+                            or snap.get("open_foreshadowing")
+                            or snap.get("recent_recaps")
+                            or snap.get("obsidian_chain")
+                            or snap.get("voice_banned_words")
+                        )
+                        if has_real_ledger:
+                            max_bible_bytes = min(int(slack * 0.55), 3600)
+                            # UTF-8 中文按约 3 字节估算字符预算并二次按字节精确裁切
+                            bible_txt = _format_story_bible_text(snap, max_chars=max(120, max_bible_bytes // 3))
+                            while bible_txt and len(bible_txt.encode("utf-8")) > max_bible_bytes:
+                                bible_txt = bible_txt[: max(60, int(len(bible_txt) * 0.85))] + "…"
+                            if bible_txt:
+                                hidden_keys = {k: context.pop(k) for k in list(context.keys()) if str(k).startswith("_")}
+                                old_meta_tuple = (
+                                    meta.get("estimated_chars"),
+                                    meta.get("estimated_tokens"),
+                                    meta.get("estimated_utf8_bytes"),
+                                )
+                                context["story_bible_snapshot"] = bible_txt
+                                try:
+                                    for _ in range(6):
+                                        encoded = json.dumps(context, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+                                        sz = len(encoded.encode("utf-8"))
+                                        prev_t = (meta.get("estimated_chars"), meta.get("estimated_tokens"), meta.get("estimated_utf8_bytes"))
+                                        meta["estimated_chars"] = len(encoded)
+                                        meta["estimated_tokens"] = sz + reserve_bytes
+                                        meta["estimated_utf8_bytes"] = sz
+                                        if prev_t == (meta["estimated_chars"], meta["estimated_tokens"], meta["estimated_utf8_bytes"]):
+                                            break
+                                    if int(meta.get("estimated_utf8_bytes") or 0) > allowance:
+                                        context.pop("story_bible_snapshot", None)
+                                        meta["estimated_chars"], meta["estimated_tokens"], meta["estimated_utf8_bytes"] = old_meta_tuple
+                                except Exception:
+                                    context.pop("story_bible_snapshot", None)
+                                    meta["estimated_chars"], meta["estimated_tokens"], meta["estimated_utf8_bytes"] = old_meta_tuple
+                                finally:
+                                    context.update(hidden_keys)
+                except Exception:
+                    pass
+            return context, chapter
+
+        _wrapped_ai_context._studio_bible_wrapped = True  # type: ignore[attr-defined]
+        service.ai_context = _wrapped_ai_context
+
     handler_cls = service.Handler
     if getattr(handler_cls, "_studio_ext_installed", False):
         return
@@ -4736,6 +5915,50 @@ def install(service: Any) -> None:
     @service.scoped_request
     def _handle_studio_get(self: Any) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/studio/wiki/graph":
+            try:
+                with _db_session(service) as conn:
+                    self._transaction_conn = conn
+                    _ensure_studio_db_ready(service, conn)
+                    pid = service.project_id()
+                    bid = service.branch_id()
+                    qs = parse_qs(parsed.query)
+                    cur_cid = (qs.get("chapter_id") or [""])[0].strip() or None
+                    seed_q = (qs.get("seed") or [""])[0].strip()[:400]
+                    graph = _build_obsidian_wiki_graph(
+                        conn, service, pid, bid,
+                        current_chapter_id=cur_cid,
+                        seed_text=seed_q,
+                        allow_future=True,
+                    )
+                    return self.send_json(200, {"ok": True, **graph})
+            except Exception as exc:
+                return self.send_json(500, {"error": str(exc)})
+        if parsed.path == "/api/studio/wiki/note":
+            try:
+                with _db_session(service) as conn:
+                    self._transaction_conn = conn
+                    _ensure_studio_db_ready(service, conn)
+                    pid = service.project_id()
+                    bid = service.branch_id()
+                    qs = parse_qs(parsed.query)
+                    want_id = (qs.get("id") or [""])[0].strip()
+                    want_title = (qs.get("title") or [""])[0].strip()
+                    graph = _build_obsidian_wiki_graph(conn, service, pid, bid, allow_future=True)
+                    picked = None
+                    if want_id:
+                        picked = next((n for n in graph["nodes"] if n["id"] == want_id), None)
+                    if picked is None and want_title:
+                        low = want_title.lower()
+                        picked = next(
+                            (n for n in graph["nodes"] if n["title"].lower() == low or any(a.lower() == low for a in (n.get("aliases") or []))),
+                            None,
+                        )
+                    if picked is None:
+                        return self.send_json(404, {"error": "未找到对应的链式记忆笔记"})
+                    return self.send_json(200, {"ok": True, "note": picked, "stats": graph["stats"]})
+            except Exception as exc:
+                return self.send_json(500, {"error": str(exc)})
         if parsed.path == "/api/studio/voice-profile":
             try:
                 with _db_session(service) as conn:
@@ -4876,7 +6099,7 @@ def install(service: Any) -> None:
                     "FROM app_deleted_node d "
                     "JOIN document_node n ON n.id = d.chapter_id "
                     "LEFT JOIN document_revision r ON r.id = ("
-                    "  SELECT rr.id FROM document_revision rr WHERE rr.document_node_id = n.id "
+                    "  SELECT rr.id FROM document_revision rr WHERE rr.document_node_id = n.id AND rr.branch_id = n.branch_id "
                     "  ORDER BY rr.rowid DESC LIMIT 1"
                     ") "
                     "WHERE n.project_id = ? AND n.branch_id = ? AND n.kind = 'chapter' "
@@ -4936,6 +6159,107 @@ def install(service: Any) -> None:
                 service.ensure_seed(conn)
                 pid = service.project_id()
                 bid = service.branch_id()
+
+                if parsed.path == "/api/studio/wiki/note":
+                    if not isinstance(data, dict):
+                        raise ValueError("双链笔记参数必须为 JSON 对象")
+                    _ensure_wiki_note_schema(conn)
+                    now_ts = service.now()
+                    if data.get("delete") is True:
+                        target_nid = str(data.get("note_id") or data.get("id") or "").strip()
+                        if target_nid.startswith("note:"):
+                            target_nid = target_nid[5:]
+                        if not target_nid:
+                            raise ValueError("缺少待删除的笔记编号")
+                        conn.commit()
+                        conn.execute("BEGIN IMMEDIATE")
+                        conn.execute(
+                            "DELETE FROM app_studio_wiki_note WHERE id = ? AND project_id = ? AND branch_id = ?",
+                            (target_nid, pid, bid),
+                        )
+                        conn.commit()
+                        return self.send_json(200, {"ok": True, "deleted": target_nid})
+
+                    title_in = str(data.get("title") or "").strip()[:80]
+                    if not title_in:
+                        raise ValueError("笔记标题不能为空")
+                    ntype_in = str(data.get("type") or data.get("note_type") or "笔记").strip()
+                    if ntype_in not in _VALID_WIKI_TYPES:
+                        ntype_in = "笔记"
+                    md_in = str(data.get("markdown_body") or data.get("body") or "").strip()[:24000]
+                    raw_aliases = data.get("aliases")
+                    aliases_list = (
+                        [str(x).strip()[:32] for x in raw_aliases[:12] if str(x).strip()]
+                        if isinstance(raw_aliases, list)
+                        else [s.strip()[:32] for s in _TAG_SPLIT_RE.split(str(raw_aliases or "")) if s.strip()][:12]
+                    )
+                    raw_tags = data.get("tags")
+                    tags_list = (
+                        [str(x).strip().lstrip("#")[:32] for x in raw_tags[:16] if str(x).strip()]
+                        if isinstance(raw_tags, list)
+                        else [s.strip().lstrip("#")[:32] for s in _TAG_SPLIT_RE.split(str(raw_tags or "")) if s.strip()][:16]
+                    )
+                    tags_list = list(dict.fromkeys([*tags_list, *_extract_obsidian_tags(md_in)]))[:24]
+                    props_in = data.get("properties") if isinstance(data.get("properties"), dict) else {}
+                    outlinks_in = _extract_wikilinks(md_in)
+                    pinned_in = 1 if data.get("pinned") else 0
+                    source_eid = str(data.get("source_entity_id") or "").strip()[:80]
+                    note_id_in = str(data.get("note_id") or "").strip()[:80]
+                    if note_id_in.startswith("note:"):
+                        note_id_in = note_id_in[5:]
+
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+                    if not note_id_in and source_eid:
+                        ex = conn.execute(
+                            "SELECT id FROM app_studio_wiki_note WHERE project_id = ? AND branch_id = ? AND source_entity_id = ?",
+                            (pid, bid, source_eid),
+                        ).fetchone()
+                        if ex is not None:
+                            note_id_in = str(ex["id"])
+                    if not note_id_in:
+                        note_id_in = f"wn_{uuid.uuid4().hex[:12]}"
+                    slug = _safe_filename(title_in)[:64] or note_id_in
+                    conn.execute(
+                        "INSERT INTO app_studio_wiki_note("
+                        "  id, project_id, branch_id, slug, title, note_type, aliases_json, tags_json, "
+                        "  properties_json, markdown_body, outlinks_json, source_entity_id, pinned, updated_at"
+                        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(id) DO UPDATE SET "
+                        "  slug = excluded.slug, title = excluded.title, note_type = excluded.note_type, "
+                        "  aliases_json = excluded.aliases_json, tags_json = excluded.tags_json, "
+                        "  properties_json = excluded.properties_json, markdown_body = excluded.markdown_body, "
+                        "  outlinks_json = excluded.outlinks_json, pinned = excluded.pinned, updated_at = excluded.updated_at",
+                        (
+                            note_id_in, pid, bid, slug, title_in, ntype_in,
+                            json.dumps(aliases_list, ensure_ascii=False),
+                            json.dumps(tags_list, ensure_ascii=False),
+                            json.dumps(props_in, ensure_ascii=False),
+                            md_in,
+                            json.dumps(outlinks_in, ensure_ascii=False),
+                            source_eid, pinned_in, now_ts,
+                        ),
+                    )
+                    if source_eid:
+                        conn.execute(
+                            "UPDATE app_entity_meta SET description = ?, updated_at = ? WHERE entity_id = ?",
+                            (md_in[:4000], now_ts, source_eid),
+                        )
+                    conn.commit()
+                    graph = _build_obsidian_wiki_graph(conn, service, pid, bid, allow_future=True)
+                    saved_nid = f"entity:{source_eid}" if source_eid else f"note:{note_id_in}"
+                    saved_node = next((n for n in graph["nodes"] if n["id"] == saved_nid), None)
+                    return self.send_json(200, {"ok": True, "note": saved_node, "graph": graph})
+
+                if parsed.path == "/api/studio/wiki/export-obsidian":
+                    filename, raw_zip, meta = _build_obsidian_vault_zip(conn, service, pid, bid)
+                    return self.send_json(200, {
+                        "ok": True,
+                        "filename": filename,
+                        "mime_type": "application/zip",
+                        "data_base64": base64.b64encode(raw_zip).decode("ascii"),
+                        **meta,
+                    })
 
                 if parsed.path == "/api/studio/voice-profile":
                     if not isinstance(data, dict):
@@ -5020,8 +6344,158 @@ def install(service: Any) -> None:
                     auto_recap = cur_ch["recap"].strip() or (f"{first_p[:70]}……{last_p[-70:]}" if len(body_val) > 160 else body_val[:140])
                     auto_hook = cur_ch["hook"].strip() or last_p[:110]
                     auto_next = cur_ch["next_brief"].strip() or (f"承接《{cur_ch['title']}》尾段悬念（{last_p[-60:]}）继续推进。" if last_p else "")
+
+                    # 同步提炼本章世界账本变动（人物状态/关系/时间线/伏笔推进/新实体），默认先走零成本现代白话规则抽取，若显式请求且已配模型则增强提炼
+                    ent_rows_dig = conn.execute(
+                        "SELECT id, kind, canonical_name, aliases_json FROM entity "
+                        "WHERE project_id = ? AND status != 'archived' LIMIT 160",
+                        (pid,),
+                    ).fetchall()
+                    name_to_ent_dig: dict[str, tuple[str, str]] = {}
+                    for er in ent_rows_dig:
+                        nm = str(er["canonical_name"] or "").strip()
+                        if nm:
+                            name_to_ent_dig[nm] = (er["id"], er["kind"])
+                        for al in _decode_tags_json(er["aliases_json"]):
+                            if al and al not in name_to_ent_dig:
+                                name_to_ent_dig[al] = (er["id"], er["kind"])
+
+                    ledger_states = _extract_modern_draft_states(body_val, name_to_ent_dig)
+                    ledger_relations: list[dict[str, str]] = []
+                    ledger_timeline: list[dict[str, str]] = []
+                    ledger_foreshadow: list[dict[str, str]] = []
+                    ledger_new_entities: list[dict[str, str]] = []
+                    use_ai_digest = bool(data.get("use_ai", False))
+                    digest_source = "heuristic"
+
+                    # 规则兜底：如正文满 200 字，自动生成 1 条关键时间线事件，并扫描是否呼应已有未回收伏笔
+                    if len(body_val) >= 120:
+                        ledger_timeline.append({
+                            "title": f"《{cur_ch['title']}》关键推进",
+                            "event_time": f"第 {ord_num} 章",
+                            "summary": (auto_recap or first_p)[:120],
+                        })
+                    open_plots_dig = conn.execute(
+                        "SELECT id, stage, text FROM app_plot_item "
+                        "WHERE project_id = ? AND branch_id = ? AND archived = 0 AND stage IN ('setup', 'develop') "
+                        "ORDER BY rowid DESC LIMIT 12",
+                        (pid, bid),
+                    ).fetchall()
+                    for op in open_plots_dig:
+                        pt = str(op["text"] or "").strip()
+                        tokens = [w for w in re.findall(r"[\u4e00-\u9fff]{2,5}", pt) if w not in {"主角", "反派", "发现", "开始", "之后", "自己", "因为", "所以", "突然"}]
+                        hits = [w for w in tokens[:8] if w in body_val]
+                        if len(hits) >= 2:
+                            ledger_foreshadow.append({
+                                "plot_id": str(op["id"]),
+                                "plot_text": pt[:90],
+                                "action": "develop",
+                                "note": f"本章正文提及「{'、'.join(hits[:3])}」，推进了该条伏笔。",
+                            })
+
+                    if use_ai_digest and len(body_val) >= 80:
+                        try:
+                            settings_payload_dig = moyu_model_connections._payload(conn, pid)
+                            rr_dig = _read_role_routing(conn, pid, settings_payload_dig)
+                            dig_cfg = _resolve_role_runtime_config(
+                                conn, pid, settings_payload_dig,
+                                rr_dig.get("editor_connection_id") or rr_dig.get("junior_editor_connection_id") or "",
+                                "summary", moyu_model_connections,
+                            )
+                            has_saved_dig = bool(settings_payload_dig.get("connections") or settings_payload_dig.get("model"))
+                            if dig_cfg and dig_cfg.get("base_url") and not _is_synthetic_test_config(dig_cfg, has_saved_settings=has_saved_dig):
+                                known_names = [str(er["canonical_name"]) for er in ent_rows_dig[:30] if er["canonical_name"]]
+                                plot_ctx = "\n".join(f"- [{p['id']}] {str(p['text'] or '')[:80]}" for p in open_plots_dig[:8])
+                                sys_dig = (
+                                    "你是长篇小说【世界账本记录官】，负责在作者写完一章后精准提炼章节回顾与世界观变化，防止后续章节失忆、吃设定或漏伏笔。"
+                                    "严格只输出合法 JSON 对象，禁止 Markdown 围栏与多余说明。"
+                                )
+                                usr_dig = (
+                                    f"章节：《{cur_ch['title']}》（第 {ord_num} 章）\n"
+                                    f"已知核心设定/人物：{('、'.join(known_names)) or '暂无'}\n"
+                                    f"未回收伏笔清单：\n{plot_ctx or '暂无'}\n\n"
+                                    f"本章正文：\n<<<\n{_sample_audit_excerpt(body_val)}\n>>>\n\n"
+                                    "请提取严格 JSON（无变化的数组留空 []，绝不胡编）：\n"
+                                    '{"recap":"80-160字本章精准剧情摘要","hook":"本章结尾悬念钩子","next_brief":"下一章必须承接的局面与任务",'
+                                    '"character_states":[{"entity_name":"人物名","attribute":"生死状态|伤势状态|当前境界|当前位置|持有物品/能力","value":"最新状态","quote":"原文依据短句"}],'
+                                    '"relationships":[{"from":"人物A","to":"人物B","relation_type":"宿敌|盟友|师徒|上下级|暧昧|反目","note":"本章关系变化说明"}],'
+                                    '"timeline_events":[{"title":"12字内关键事件名","event_time":"时间标记","summary":"一句话经过"}],'
+                                    '"foreshadow_updates":[{"plot_id":"已有伏笔id或空","plot_text":"伏笔内容","action":"setup|develop|payoff","note":"本章推进或新埋说明"}],'
+                                    '"new_entities":[{"kind":"人物|地点|物品|势力|规则","name":"新出场关键名称","description":"一句话定位"}]}'
+                                )
+                                conn.commit()
+                                ai_dig_res = _invoke_conception_json(
+                                    dig_cfg, sys_dig, usr_dig, moyu_provider,
+                                    max_tokens=1600, temperature=0.25, timeout_s=45.0,
+                                )
+                                parsed_dig = ai_dig_res.get("parsed") if isinstance(ai_dig_res, Mapping) else None
+                                if isinstance(parsed_dig, Mapping):
+                                    digest_source = "ai"
+                                    if str(parsed_dig.get("recap") or "").strip():
+                                        auto_recap = str(parsed_dig["recap"]).strip()
+                                    if str(parsed_dig.get("hook") or "").strip():
+                                        auto_hook = str(parsed_dig["hook"]).strip()
+                                    if str(parsed_dig.get("next_brief") or "").strip():
+                                        auto_next = str(parsed_dig["next_brief"]).strip()
+                                    if isinstance(parsed_dig.get("character_states"), list) and parsed_dig["character_states"]:
+                                        ledger_states = [
+                                            {
+                                                "entity_name": str(x.get("entity_name") or "").strip()[:32],
+                                                "attribute": str(x.get("attribute") or "状态").strip()[:32],
+                                                "value": str(x.get("value") or "").strip()[:80],
+                                                "quote": str(x.get("quote") or "").strip()[:120],
+                                            }
+                                            for x in parsed_dig["character_states"][:8]
+                                            if isinstance(x, Mapping) and str(x.get("entity_name") or "").strip() and str(x.get("value") or "").strip()
+                                        ]
+                                    if isinstance(parsed_dig.get("relationships"), list):
+                                        ledger_relations = [
+                                            {
+                                                "from": str(x.get("from") or "").strip()[:32],
+                                                "to": str(x.get("to") or "").strip()[:32],
+                                                "relation_type": str(x.get("relation_type") or "关联").strip()[:24],
+                                                "note": str(x.get("note") or "").strip()[:100],
+                                            }
+                                            for x in parsed_dig["relationships"][:6]
+                                            if isinstance(x, Mapping) and str(x.get("from") or "").strip() and str(x.get("to") or "").strip()
+                                        ]
+                                    if isinstance(parsed_dig.get("timeline_events"), list) and parsed_dig["timeline_events"]:
+                                        ledger_timeline = [
+                                            {
+                                                "title": str(x.get("title") or "").strip()[:48],
+                                                "event_time": str(x.get("event_time") or f"第 {ord_num} 章").strip()[:32],
+                                                "summary": str(x.get("summary") or "").strip()[:140],
+                                            }
+                                            for x in parsed_dig["timeline_events"][:4]
+                                            if isinstance(x, Mapping) and str(x.get("title") or "").strip()
+                                        ]
+                                    if isinstance(parsed_dig.get("foreshadow_updates"), list):
+                                        ledger_foreshadow = [
+                                            {
+                                                "plot_id": str(x.get("plot_id") or "").strip()[:80],
+                                                "plot_text": str(x.get("plot_text") or "").strip()[:120],
+                                                "action": str(x.get("action") or "develop").strip() if str(x.get("action") or "").strip() in {"setup", "develop", "payoff"} else "develop",
+                                                "note": str(x.get("note") or "").strip()[:120],
+                                            }
+                                            for x in parsed_dig["foreshadow_updates"][:6]
+                                            if isinstance(x, Mapping) and (str(x.get("plot_id") or "").strip() or str(x.get("plot_text") or "").strip())
+                                        ]
+                                    if isinstance(parsed_dig.get("new_entities"), list):
+                                        ledger_new_entities = [
+                                            {
+                                                "kind": str(x.get("kind") or "人物").strip() if str(x.get("kind") or "").strip() in {"人物", "地点", "物品", "势力", "规则", "世界观", "其他"} else "其他",
+                                                "name": str(x.get("name") or "").strip()[:36],
+                                                "description": str(x.get("description") or "").strip()[:160],
+                                            }
+                                            for x in parsed_dig["new_entities"][:6]
+                                            if isinstance(x, Mapping) and str(x.get("name") or "").strip() and str(x.get("name") or "").strip() not in name_to_ent_dig
+                                        ]
+                        except Exception:
+                            pass
+
                     return self.send_json(200, {
                         "ok": True,
+                        "source": digest_source,
                         "chapter_id": cur_ch["id"],
                         "ordinal": ord_num,
                         "total_chapters": total_chs,
@@ -5033,6 +6507,275 @@ def install(service: Any) -> None:
                             "hook": auto_hook[:220],
                             "next_brief": auto_next[:300],
                         },
+                        "ledger_updates": {
+                            "character_states": ledger_states,
+                            "relationships": ledger_relations,
+                            "timeline_events": ledger_timeline,
+                            "foreshadow_updates": ledger_foreshadow,
+                            "new_entities": ledger_new_entities,
+                        },
+                    })
+
+                if parsed.path == "/api/studio/world-ledger/commit":
+                    if not isinstance(data, dict):
+                        raise ValueError("世界账本写入参数必须为 JSON 对象")
+                    target_cid = str(data.get("chapter_id") or "").strip() or None
+                    cur_ch_wl, _, ord_wl, _ = _single_chapter_bundle(conn, service, pid, bid, target_cid)
+                    cid_wl = str(cur_ch_wl["id"]) if cur_ch_wl else None
+                    now_ts = service.now()
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+
+                    ent_rows_wl = conn.execute(
+                        "SELECT id, kind, canonical_name, aliases_json FROM entity WHERE project_id = ? AND status != 'archived'",
+                        (pid,),
+                    ).fetchall()
+                    name_to_id: dict[str, str] = {}
+                    for er in ent_rows_wl:
+                        nm = str(er["canonical_name"] or "").strip()
+                        if nm:
+                            name_to_id[nm] = str(er["id"])
+                        for al in _decode_tags_json(er["aliases_json"]):
+                            if al and al not in name_to_id:
+                                name_to_id[al] = str(er["id"])
+
+                    counts = {"entities": 0, "character_states": 0, "relationships": 0, "timeline_events": 0, "foreshadow_updates": 0, "digest_saved": False}
+
+                    def _ensure_entity_id(ename: str, default_kind: str = "人物", desc: str = "") -> str:
+                        clean = str(ename or "").strip()[:48]
+                        if not clean:
+                            return ""
+                        if clean in name_to_id:
+                            return name_to_id[clean]
+                        new_eid = f"ent_{uuid.uuid4().hex[:12]}"
+                        conn.execute(
+                            "INSERT INTO entity(id, project_id, kind, canonical_name, aliases_json, status) "
+                            "VALUES(?, ?, ?, ?, '[]', 'active')",
+                            (new_eid, pid, default_kind, clean),
+                        )
+                        conn.execute(
+                            "INSERT OR REPLACE INTO app_entity_meta(entity_id, description, updated_at) VALUES(?, ?, ?)",
+                            (new_eid, desc[:300], now_ts),
+                        )
+                        name_to_id[clean] = new_eid
+                        counts["entities"] += 1
+                        return new_eid
+
+                    # 1. 可选落盘本章 recap/hook/next_brief（不递增 state.version，避免 409）
+                    dig_in = data.get("digest") if isinstance(data.get("digest"), Mapping) else None
+                    if dig_in and cid_wl:
+                        meta_row = conn.execute("SELECT chapter_id FROM app_chapter_meta WHERE chapter_id = ?", (cid_wl,)).fetchone()
+                        if meta_row is not None:
+                            updates_sql: list[str] = []
+                            updates_val: list[Any] = []
+                            for col, lim in (("recap", 360), ("hook", 220), ("next_brief", 300), ("chapter_goal", 400), ("scene_plan", 400), ("pov", 120)):
+                                val_s = str(dig_in.get(col) or "").strip()[:lim]
+                                if val_s:
+                                    updates_sql.append(f"{col} = ?")
+                                    updates_val.append(val_s)
+                            if updates_sql:
+                                updates_sql.append("updated_at = ?")
+                                updates_val.append(now_ts)
+                                updates_val.append(cid_wl)
+                                conn.execute(f"UPDATE app_chapter_meta SET {', '.join(updates_sql)} WHERE chapter_id = ?", updates_val)
+                                counts["digest_saved"] = True
+
+                    # 2. 新设定实体
+                    for ne in (data.get("new_entities") if isinstance(data.get("new_entities"), list) else [])[:12]:
+                        if not isinstance(ne, Mapping):
+                            continue
+                        nm = str(ne.get("name") or "").strip()[:48]
+                        if not nm or nm in name_to_id:
+                            continue
+                        kd = str(ne.get("kind") or "人物").strip()
+                        if kd not in {"人物", "地点", "物品", "势力", "规则", "世界观", "其他"}:
+                            kd = "其他"
+                        _ensure_entity_id(nm, kd, str(ne.get("description") or "").strip())
+
+                    # 3. 人物状态变化（同实体同属性旧状态自动标记 valid_end，保留历史演进轨迹）
+                    for st in (data.get("character_states") if isinstance(data.get("character_states"), list) else [])[:16]:
+                        if not isinstance(st, Mapping):
+                            continue
+                        en = str(st.get("entity_name") or "").strip()[:48]
+                        attr = str(st.get("attribute") or "").strip()[:60]
+                        val = str(st.get("value") or "").strip()[:120]
+                        if not en or not attr or not val:
+                            continue
+                        eid = _ensure_entity_id(en, "人物", f"在《{cur_ch_wl['title'] if cur_ch_wl else '正文'}》中记录状态：{attr}={val}")
+                        if not eid:
+                            continue
+                        conn.execute(
+                            "UPDATE character_state SET valid_end = ? "
+                            "WHERE project_id = ? AND branch_id = ? AND entity_id = ? AND attribute = ? "
+                            "AND (valid_end IS NULL OR valid_end = '')",
+                            (f"第 {ord_wl} 章" if ord_wl else now_ts, pid, bid, eid, attr),
+                        )
+                        csid = f"cs_{uuid.uuid4().hex[:12]}"
+                        conn.execute(
+                            "INSERT INTO character_state(id, project_id, branch_id, entity_id, attribute, "
+                            "value_json, event_id, valid_start, valid_end, knowledge_scope_json, source_assertion_id) "
+                            "VALUES(?, ?, ?, ?, ?, ?, NULL, ?, NULL, '{}', NULL)",
+                            (csid, pid, bid, eid, attr, json.dumps(val, ensure_ascii=False), f"第 {ord_wl} 章" if ord_wl else None),
+                        )
+                        counts["character_states"] += 1
+
+                    # 4. 人物关系（按 from/to/relation_type 去重更新）
+                    for rel in (data.get("relationships") if isinstance(data.get("relationships"), list) else [])[:12]:
+                        if not isinstance(rel, Mapping):
+                            continue
+                        fn = str(rel.get("from") or "").strip()[:48]
+                        tn = str(rel.get("to") or "").strip()[:48]
+                        rt = str(rel.get("relation_type") or "").strip()[:32]
+                        nt = str(rel.get("note") or "").strip()[:160]
+                        if not fn or not tn or fn == tn or not rt:
+                            continue
+                        feid = _ensure_entity_id(fn, "人物")
+                        teid = _ensure_entity_id(tn, "人物")
+                        if not feid or not teid or feid == teid:
+                            continue
+                        dup = conn.execute(
+                            "SELECT id FROM app_story_relation "
+                            "WHERE project_id = ? AND branch_id = ? AND from_entity_id = ? AND to_entity_id = ? AND relation_type = ? AND status != 'archived'",
+                            (pid, bid, feid, teid, rt),
+                        ).fetchone()
+                        if dup is not None:
+                            if nt:
+                                conn.execute("UPDATE app_story_relation SET note = ?, updated_at = ? WHERE id = ?", (nt, now_ts, dup["id"]))
+                        else:
+                            rid = f"rel_{uuid.uuid4().hex[:12]}"
+                            conn.execute(
+                                "INSERT INTO app_story_relation(id, project_id, branch_id, from_entity_id, to_entity_id, "
+                                "relation_type, note, status, created_at, updated_at, evidence_json) "
+                                "VALUES(?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, '{}')",
+                                (rid, pid, bid, feid, teid, rt, nt, now_ts, now_ts),
+                            )
+                        counts["relationships"] += 1
+
+                    # 5. 时间线事件
+                    max_ord_row = conn.execute(
+                        "SELECT COALESCE(MAX(ordinal), 0) FROM app_timeline_event WHERE project_id = ? AND branch_id = ?",
+                        (pid, bid),
+                    ).fetchone()
+                    next_tl_ord = int(max_ord_row[0] or 0)
+                    for ev in (data.get("timeline_events") if isinstance(data.get("timeline_events"), list) else [])[:8]:
+                        if not isinstance(ev, Mapping):
+                            continue
+                        tt = str(ev.get("title") or "").strip()[:80]
+                        if not tt:
+                            continue
+                        et = str(ev.get("event_time") or (f"第 {ord_wl} 章" if ord_wl else "")).strip()[:48]
+                        sm = str(ev.get("summary") or "").strip()[:240]
+                        dup_tl = conn.execute(
+                            "SELECT id FROM app_timeline_event WHERE project_id = ? AND branch_id = ? AND title = ? AND COALESCE(chapter_id, '') = ?",
+                            (pid, bid, tt, cid_wl or ""),
+                        ).fetchone()
+                        if dup_tl is None:
+                            next_tl_ord += 1
+                            tlid = f"tl_{uuid.uuid4().hex[:12]}"
+                            conn.execute(
+                                "INSERT INTO app_timeline_event(id, project_id, branch_id, title, event_time, chapter_id, "
+                                "entity_ids_json, summary, status, ordinal, created_at, updated_at, evidence_json) "
+                                "VALUES(?, ?, ?, ?, ?, ?, '[]', ?, 'occurred', ?, ?, ?, '{}')",
+                                (tlid, pid, bid, tt, et, cid_wl, sm, next_tl_ord, now_ts, now_ts),
+                            )
+                            counts["timeline_events"] += 1
+
+                    # 6. 伏笔埋设 / 推进 / 回收（同步 app_plot_item + app_foreshadow_link）
+                    for fs in (data.get("foreshadow_updates") if isinstance(data.get("foreshadow_updates"), list) else [])[:10]:
+                        if not isinstance(fs, Mapping):
+                            continue
+                        plot_id = str(fs.get("plot_id") or "").strip()[:80]
+                        plot_text = str(fs.get("plot_text") or "").strip()[:200]
+                        raw_action = str(fs.get("action") or "develop").strip()
+                        action_map = {
+                            "setup": "setup", "plant": "setup", "埋下": "setup", "埋设": "setup",
+                            "develop": "develop", "推进": "develop",
+                            "payoff": "payoff", "回收": "payoff", "收束": "payoff", "揭晓": "payoff",
+                        }
+                        action = action_map.get(raw_action.lower(), action_map.get(raw_action, "develop"))
+                        note_s = str(fs.get("note") or "").strip()[:200]
+                        if plot_id:
+                            exists_p = conn.execute(
+                                "SELECT id FROM app_plot_item WHERE id = ? AND project_id = ? AND branch_id = ?",
+                                (plot_id, pid, bid),
+                            ).fetchone()
+                            if exists_p is not None:
+                                conn.execute(
+                                    "UPDATE app_plot_item SET stage = ?, updated_at = ? WHERE id = ?",
+                                    (action, now_ts, plot_id),
+                                )
+                            else:
+                                plot_id = ""
+                        if not plot_id and plot_text:
+                            plot_id = f"plot_{uuid.uuid4().hex[:12]}"
+                            conn.execute(
+                                "INSERT INTO app_plot_item(id, project_id, branch_id, stage, text, created_at, updated_at, archived) "
+                                "VALUES(?, ?, ?, ?, ?, ?, ?, 0)",
+                                (plot_id, pid, bid, action, plot_text, now_ts, now_ts),
+                            )
+                        if plot_id:
+                            link_kind = "plant" if action == "setup" else action
+                            flid = f"fl_{uuid.uuid4().hex[:12]}"
+                            conn.execute(
+                                "INSERT INTO app_foreshadow_link(id, project_id, branch_id, plot_id, chapter_id, kind, note, created_at, updated_at, evidence_json) "
+                                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')",
+                                (flid, pid, bid, plot_id, cid_wl, link_kind, note_s or plot_text, now_ts, now_ts),
+                            )
+                            counts["foreshadow_updates"] += 1
+
+                    conn.commit()
+                    return self.send_json(200, {"ok": True, "committed": counts})
+
+                if parsed.path == "/api/studio/maintenance/compact-chunks":
+                    # 显式安全运维：只清理已终态、有 result_json 或已 purged 项目的整组历史流式 chunk，严格排除多轮续写失败断点
+                    if not isinstance(data, dict) or data.get("confirm") is not True:
+                        raise ValueError("请传 confirm=true 确认执行历史流式碎片清理")
+                    keep_recent = max(0, min(50, int(data.get("keep_recent_runs", 5))))
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+                    keep_rows = conn.execute(
+                        "SELECT id FROM ai_run ORDER BY started_at DESC, rowid DESC LIMIT ?",
+                        (keep_recent,),
+                    ).fetchall() if keep_recent > 0 else []
+                    keep_ids = {str(r["id"]) for r in keep_rows}
+                    cand_runs = conn.execute(
+                        "SELECT r.id, r.project_id, r.status AS r_status, COALESCE(r.consent_json, '') AS consent_json, "
+                        "COALESCE(j.status, '') AS j_status, COALESCE(j.result_json, '') AS result_json "
+                        "FROM ai_run r LEFT JOIN app_ai_job j ON j.ai_run_id = r.id "
+                        "WHERE EXISTS (SELECT 1 FROM app_ai_chunk c WHERE c.ai_run_id = r.id)"
+                    ).fetchall()
+                    purged_pids = {
+                        str(r["project_id"])
+                        for r in conn.execute("SELECT DISTINCT project_id FROM event_log WHERE event_type = 'project.purged'").fetchall()
+                    }
+                    purge_run_ids: list[str] = []
+                    for r in cand_runs:
+                        rid = str(r["id"])
+                        if rid in keep_ids:
+                            continue
+                        is_purged = str(r["project_id"]) in purged_pids
+                        r_done = str(r["r_status"]) in {"success", "failed", "canceled"}
+                        j_done = str(r["j_status"]) in {"", "success", "failed", "canceled"}
+                        if not (is_purged or (r_done and j_done)):
+                            continue
+                        if str(r["r_status"]) in {"failed", "canceled"} and "budgeted_continuation" in str(r["consent_json"]):
+                            continue
+                        if not is_purged and not str(r["result_json"]).strip() and str(r["r_status"]) == "success":
+                            continue
+                        purge_run_ids.append(rid)
+                    deleted_chunks = 0
+                    for rid in purge_run_ids:
+                        cur_del = conn.execute("DELETE FROM app_ai_chunk WHERE ai_run_id = ?", (rid,))
+                        deleted_chunks += int(cur_del.rowcount or 0)
+                    conn.commit()
+                    try:
+                        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    except sqlite3.DatabaseError:
+                        pass
+                    return self.send_json(200, {
+                        "ok": True,
+                        "compacted_runs": len(purge_run_ids),
+                        "deleted_chunks": deleted_chunks,
                     })
 
                 if parsed.path == "/api/studio/model-capabilities/sync":
@@ -5473,6 +7216,10 @@ def install(service: Any) -> None:
                             "ORDER BY rowid DESC LIMIT 8",
                             (pid, bid),
                         ).fetchall()
+                        roll_bible = _build_story_bible_snapshot(
+                            conn, service, pid, bid, allow_future=True
+                        )
+                        roll_ledger_txt = _format_story_bible_text(roll_bible, max_chars=2400)
                         ctx_parts = [
                             f"【全书题材与梗概】{spec.get('genre') or ''}｜{str(bp_obj.get('premise') or (proj_row['summary'] if proj_row else '') or '')[:500]}",
                             f"【创作契约与基调】{str(bp_obj.get('contract') or bp_obj.get('tone') or '')[:450]}",
@@ -5481,7 +7228,7 @@ def install(service: Any) -> None:
                                 f"- [{rr['kind']}] {rr['canonical_name']}：{str(rr['description'] or '')[:120]}"
                                 for rr in rec_rows[:10]
                             ),
-                            "【未回收伏笔】\n" + ("\n".join(f"- {pr['text'][:120]}" for pr in plot_rows) or "（暂无）"),
+                            (f"【全书世界活账本（状态/关系/时间线/未回收伏笔/前章脉络）】\n{roll_ledger_txt}" if roll_ledger_txt else "【未回收伏笔】\n" + ("\n".join(f"- {pr['text'][:120]}" for pr in plot_rows) or "（暂无）")),
                             "【最近章节进展与最新正文尾段】\n" + ("\n".join(recent_lines) or "（刚开书，暂无已写章节）"),
                         ]
                         context_summary = "\n\n".join(ctx_parts)
@@ -5561,17 +7308,29 @@ def install(service: Any) -> None:
                         raise ValueError("动作标识必须为文字")
                     conn.commit()
                     conn.execute("BEGIN IMMEDIATE")
-                    applied = moyu_prompt_templates.apply_prompt_suite(
-                        conn, suite_id, only_action=only_action
-                    )
-                    conn.commit()
+                    try:
+                        applied = moyu_prompt_templates.apply_prompt_suite(
+                            conn, suite_id, only_action=only_action
+                        )
+                        conn.commit()
+                    except Exception:
+                        conn.rollback()
+                        moyu_prompt_templates._refresh(conn)
+                        raise
+                    moyu_prompt_templates._refresh(conn)
                     return self.send_json(200, applied)
 
                 if parsed.path == "/api/studio/prompt-workshop/restore-all":
                     conn.commit()
                     conn.execute("BEGIN IMMEDIATE")
-                    restored = moyu_prompt_templates.restore_all_builtin_prompts(conn)
-                    conn.commit()
+                    try:
+                        restored = moyu_prompt_templates.restore_all_builtin_prompts(conn)
+                        conn.commit()
+                    except Exception:
+                        conn.rollback()
+                        moyu_prompt_templates._refresh(conn)
+                        raise
+                    moyu_prompt_templates._refresh(conn)
                     return self.send_json(200, restored)
 
                 if parsed.path == "/api/studio/prompt-workshop/import":
@@ -5579,10 +7338,16 @@ def install(service: Any) -> None:
                     replace_existing = bool(data.get("replace_existing", False))
                     conn.commit()
                     conn.execute("BEGIN IMMEDIATE")
-                    imported = moyu_prompt_templates.import_prompt_pack(
-                        conn, items, replace_existing=replace_existing
-                    )
-                    conn.commit()
+                    try:
+                        imported = moyu_prompt_templates.import_prompt_pack(
+                            conn, items, replace_existing=replace_existing
+                        )
+                        conn.commit()
+                    except Exception:
+                        conn.rollback()
+                        moyu_prompt_templates._refresh(conn)
+                        raise
+                    moyu_prompt_templates._refresh(conn)
                     return self.send_json(200, imported)
 
                 if parsed.path == "/api/studio/chapters/reorder":
@@ -5601,13 +7366,12 @@ def install(service: Any) -> None:
                             "UPDATE document_node SET ordinal = ? WHERE id = ? AND project_id = ? AND branch_id = ?",
                             (ordinal, cid, pid, bid),
                         )
-                    conn.execute(
-                        "UPDATE app_state_version SET version = version + 1 WHERE project_id = ?",
-                        (pid,),
-                    )
                     head = conn.execute("SELECT head_revision FROM branch WHERE id = ?", (bid,)).fetchone()[0]
+                    # append_event 内部已递增 app_state_version.version，不再手工重复 +1 避免引发前端保存 409
                     service.append_event(conn, pid, "chapters.reordered", {"chapter_ids": chapter_ids}, head)
-                    return self.send_json(200, {"chapters": service.chapter_rows(conn)})
+                    ver_row = conn.execute("SELECT version FROM app_state_version WHERE project_id = ?", (pid,)).fetchone()
+                    latest_ver = int(ver_row["version"]) if ver_row is not None else 0
+                    return self.send_json(200, {"chapters": service.chapter_rows(conn), "version": latest_ver})
 
                 if parsed.path in {"/api/studio/export/docx", "/api/studio/export/txt-zip"}:
                     state = service.state_from_db(conn)
@@ -5668,22 +7432,33 @@ def install(service: Any) -> None:
                         })
                     conn.commit()
                     conn.execute("BEGIN IMMEDIATE")
-                    matched_ids = {item["chapter_id"] for item in matches}
+                    # 在写锁内重读最新章节正文，杜绝并发保存被旧快照静默覆写
+                    fresh_selected = _select_chapters(service, conn, data.get("chapter_ids"))
                     updated_chapters = 0
-                    for ch in selected:
-                        if ch["id"] not in matched_ids:
+                    actual_matches = []
+                    actual_total = 0
+                    for ch in fresh_selected:
+                        cur_body = str(ch.get("body") or "")
+                        cur_title = str(ch.get("title") or "")
+                        c_cnt = cur_body.count(find_text) + (cur_title.count(find_text) if include_titles else 0)
+                        if c_cnt <= 0:
                             continue
-                        next_body = str(ch.get("body") or "").replace(find_text, replace_text)
-                        next_title = str(ch.get("title") or "")
-                        if include_titles:
-                            next_title = next_title.replace(find_text, replace_text)
+                        actual_total += c_cnt
+                        actual_matches.append({
+                            "chapter_id": ch["id"],
+                            "title": cur_title,
+                            "count": c_cnt,
+                            "snippets": _build_snippets(cur_body, find_text, limit=3),
+                        })
+                        next_body = cur_body.replace(find_text, replace_text)
+                        next_title = cur_title.replace(find_text, replace_text) if include_titles else cur_title
                         if service.update_chapter(conn, ch["id"], {"title": next_title, "body": next_body}):
                             updated_chapters += 1
                     return self.send_json(200, {
                         "preview_only": False,
-                        "matches": matches,
+                        "matches": actual_matches,
                         "updated_chapters": updated_chapters,
-                        "total_replacements": total_replacements,
+                        "total_replacements": actual_total,
                         "state": service.state_from_db(conn),
                     })
 
@@ -5926,7 +7701,13 @@ def install(service: Any) -> None:
                     )
                     open_plots_txt = "\n".join(
                         f"- [{'埋设' if p.get('stage') == 'setup' else '推进中'}] {p.get('text') or ''}"
-                        for p in (cx_pre.get("open_plots") or [])[:10]
+                        for p in (cx_pre.get("open_plots") or [])[:12]
+                    )
+                    world_relations_txt = "\n".join(
+                        f"- {r}" for r in (cx_pre.get("relationships") or [])[:12]
+                    )
+                    timeline_txt = "\n".join(
+                        f"- {t}" for t in (cx_pre.get("timeline") or [])[:8]
                     )
                     cx_findings_txt = "\n".join(
                         f"- [{str(f.get('severity') or '').upper()}·{f.get('category_label') or '一致性'}] {f.get('title') or ''}：{str(f.get('detail') or '')[:110]}"
@@ -6011,11 +7792,13 @@ def install(service: Any) -> None:
                             current_prefix=current_prefix_txt,
                             chapter_position_tag=ch_pos_tag,
                             active_states_text=active_states_txt,
+                            world_relations_text=world_relations_txt,
+                            timeline_text=timeline_txt,
                             open_plots_text=open_plots_txt,
                             consistency_text=cx_findings_txt,
                             voice_guidance=voice_guide_txt,
                         )
-                    # 安全打通：现稿全文通过总编签发且无未决人工语义审稿阻断时，同步点亮底栏「审稿：已通过」（不递增 state.version，零 409 风险）
+                    # 安全打通：现稿全文通过总编签发且无未决人工语义审稿阻断时，加写锁重验最新非删章 hash 后回写（零竞态、零 409）
                     chapter_review_sync = None
                     if (
                         not selection_mode
@@ -6028,40 +7811,65 @@ def install(service: Any) -> None:
                     ):
                         try:
                             cid_sync = str(chapter_dict["id"])
-                            sem_gate = moyu_analysis.review_publication_gate(conn, {"project_id": pid, "branch_id": bid}, cid_sync)
-                            if not (sem_gate.get("issues") or []):
-                                checked_at = service.now()
-                                fp_now = service.review_fingerprint(conn, cid_sync)
-                                rev_payload = {
-                                    "chapter_id": cid_sync,
-                                    "status": "passed",
-                                    "score": int(audit["total_score"]),
-                                    "grade": str(audit.get("grade") or "A"),
-                                    "blocking": [],
-                                    "warnings": [],
-                                    "checked_at": checked_at,
-                                    "source_hash": chapter_dict["body_hash"],
-                                    "fingerprint": fp_now,
-                                    "review_kind": "studio_editorial_eic",
-                                    "verdict_headline": str(audit.get("verdict_headline") or ""),
-                                    "checks": {
-                                        "characters": int((audit.get("metrics") or {}).get("net_chars") or 0),
-                                        "semantic_review_issues": 0,
-                                    },
-                                }
-                                conn.execute(
-                                    "UPDATE app_chapter_meta SET review_status = ?, review_json = ?, reviewed_at = ?, updated_at = ? "
-                                    "WHERE chapter_id = ?",
-                                    ("passed", service.json_text(rev_payload), checked_at, checked_at, cid_sync),
-                                )
-                                conn.commit()
-                                chapter_review_sync = {
-                                    "chapter_id": cid_sync,
-                                    "review_status": "passed",
-                                    "reviewed_at": checked_at,
-                                    "review": rev_payload,
-                                }
+                            conn.commit()
+                            conn.execute("BEGIN IMMEDIATE")
+                            live_rev = conn.execute(
+                                "SELECT dr.content_hash FROM document_node dn "
+                                "JOIN document_revision dr ON dr.document_node_id = dn.id AND dr.branch_id = dn.branch_id "
+                                "WHERE dn.id = ? AND dn.project_id = ? AND dn.branch_id = ? "
+                                "AND NOT EXISTS (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id = dn.id) "
+                                "ORDER BY dr.rowid DESC LIMIT 1",
+                                (cid_sync, pid, bid),
+                            ).fetchone()
+                            if live_rev is not None and str(live_rev["content_hash"] or "") == str(chapter_dict["body_hash"]):
+                                sem_gate = moyu_analysis.review_publication_gate(conn, {"project_id": pid, "branch_id": bid}, cid_sync)
+                                if not (sem_gate.get("issues") or []):
+                                    checked_at = service.now()
+                                    fp_now = service.review_fingerprint(conn, cid_sync)
+                                    rev_payload = {
+                                        "chapter_id": cid_sync,
+                                        "status": "passed",
+                                        "score": int(audit["total_score"]),
+                                        "grade": str(audit.get("grade") or "A"),
+                                        "blocking": [],
+                                        "warnings": [],
+                                        "checked_at": checked_at,
+                                        "source_hash": chapter_dict["body_hash"],
+                                        "fingerprint": fp_now,
+                                        "review_kind": "studio_editorial_eic",
+                                        "verdict_headline": str(audit.get("verdict_headline") or ""),
+                                        "checks": {
+                                            "characters": int((audit.get("metrics") or {}).get("net_chars") or 0),
+                                            "semantic_review_issues": 0,
+                                        },
+                                    }
+                                    cur_upd = conn.execute(
+                                        "UPDATE app_chapter_meta SET review_status = ?, review_json = ?, reviewed_at = ?, updated_at = ? "
+                                        "WHERE chapter_id = ?",
+                                        ("passed", service.json_text(rev_payload), checked_at, checked_at, cid_sync),
+                                    )
+                                    if cur_upd.rowcount == 0:
+                                        conn.execute(
+                                            "INSERT OR IGNORE INTO app_chapter_meta(chapter_id, status, review_status, review_json, reviewed_at, updated_at) "
+                                            "VALUES(?, '草稿', ?, ?, ?, ?)",
+                                            (cid_sync, "passed", service.json_text(rev_payload), checked_at, checked_at),
+                                        )
+                                    conn.commit()
+                                    chapter_review_sync = {
+                                        "chapter_id": cid_sync,
+                                        "review_status": "passed",
+                                        "reviewed_at": checked_at,
+                                        "review": rev_payload,
+                                    }
+                                else:
+                                    conn.rollback()
+                            else:
+                                conn.rollback()
                         except Exception:
+                            try:
+                                conn.rollback()
+                            except Exception:
+                                pass
                             chapter_review_sync = None
                     resp_payload: dict[str, Any] = {"ok": True, "audit": audit}
                     if chapter_review_sync is not None:
@@ -6223,6 +8031,14 @@ def install(service: Any) -> None:
                                 mem_lines.append(f"- {mn}：{mt}" if mn else f"- {mt}")
                     if mem_lines:
                         user_parts.append("【已确认正典记忆与人物状态】\n" + "\n".join(mem_lines))
+                    rw_bible_snap = _build_story_bible_snapshot(
+                        conn, service, pid, bid,
+                        current_chapter_id=chapter_id,
+                        allow_future=False,
+                    )
+                    rw_bible_txt = _format_story_bible_text(rw_bible_snap, max_chars=1000 if is_replace else 2200)
+                    if rw_bible_txt:
+                        user_parts.append(f"【全书世界活账本（返修严禁违背人物状态/敌友关系/时间线/未回收伏笔）】\n{rw_bible_txt}")
                     if voice_rw.get("sample_text") or voice_rw.get("banned_words"):
                         vp_rw_parts: list[str] = []
                         if voice_rw.get("banned_words"):
@@ -6442,6 +8258,10 @@ def install(service: Any) -> None:
                     return self.send_json(200, {"ok": True, "project": updated_project})
 
                 return self.send_json(404, {"error": "studio endpoint not found"})
+        except LookupError as exc:
+            return self.send_json(404, {"error": str(exc)})
+        except sqlite3.IntegrityError as exc:
+            return self.send_json(409, {"error": str(exc)})
         except ValueError as exc:
             return self.send_json(400, {"error": str(exc)})
         except Exception as exc:
@@ -6491,8 +8311,14 @@ def install(service: Any) -> None:
                             (row["id"], now_ts, "project purged by author"),
                         )
                     conn.execute("UPDATE entity SET status = 'archived' WHERE project_id = ?", (pid,))
+                    conn.execute("UPDATE app_plot_item SET archived = 1 WHERE project_id = ?", (pid,))
                     conn.execute("DELETE FROM app_model_settings WHERE project_id = ?", (pid,))
                     conn.execute("DELETE FROM app_agent_connection WHERE project_id = ?", (pid,))
+                    for studio_tbl in ("app_studio_project_profile", "app_studio_role_routing", "app_studio_editorial_policy", "app_studio_voice_profile", "app_studio_wiki_note"):
+                        try:
+                            conn.execute(f"DELETE FROM {studio_tbl} WHERE project_id = ?", (pid,))
+                        except sqlite3.DatabaseError:
+                            pass
                     head_row = conn.execute("SELECT head_revision FROM branch WHERE id = ?", (scope[1],)).fetchone()
                     service.append_event(
                         conn, pid, "project.purged",

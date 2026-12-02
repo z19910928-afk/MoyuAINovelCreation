@@ -125,7 +125,11 @@ def project_rows(conn):
 
 def resolve_scope(conn, project, branch=None):
     validate_id(project, "project id")
-    if conn.execute("SELECT 1 FROM project WHERE id=?", (project,)).fetchone() is None:
+    if conn.execute(
+        "SELECT 1 FROM project p WHERE p.id=? "
+        "AND NOT EXISTS (SELECT 1 FROM event_log e WHERE e.project_id=p.id AND e.event_type='project.purged')",
+        (project,),
+    ).fetchone() is None:
         raise LookupError("project not found")
     if branch:
         validate_id(branch, "branch id")
