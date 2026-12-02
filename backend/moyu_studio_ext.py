@@ -3727,6 +3727,536 @@ def _normalize_conception_bible(
     }
 
 
+# ==================== v33 四站式轻量引导开书 + 滚动章纲引擎 ====================
+
+def _build_offline_foundation(
+    *,
+    title: str,
+    seed_idea: str,
+    spec: Mapping[str, Any],
+    direction: Mapping[str, Any],
+) -> dict[str, Any]:
+    book = (title or str(direction.get("suggested_title") or "")).strip() or "未命名长篇"
+    genre = str(spec.get("genre") or "玄幻修仙").strip()
+    pov_label = str(spec.get("povLabel") or spec.get("pov") or "第三人称限知").strip()
+    tropes_raw = spec.get("tropes")
+    tropes = [str(x).strip() for x in tropes_raw if str(x).strip()] if isinstance(tropes_raw, list) else []
+    trope_txt = " + ".join(tropes) if tropes else genre
+
+    dir_hero = direction.get("protagonist")
+    hero_name = _clean_conception_name(
+        spec.get("protagonistName")
+        or (dir_hero.get("name") if isinstance(dir_hero, Mapping) else dir_hero)
+        or direction.get("protagonist_name")
+    ) or "周临渊"
+    hero_identity = (str(dir_hero.get("identity") or "").strip() if isinstance(dir_hero, Mapping) else "") or f"{genre}底层破局者"
+    hero_desire = (str(dir_hero.get("desire") or "").strip() if isinstance(dir_hero, Mapping) else "") or "撕开压迫秩序，夺回命运主动权并查明旧案真相"
+    hero_flaw = (str(dir_hero.get("flaw") or "").strip() if isinstance(dir_hero, Mapping) else "") or "极度多疑、宁可自己背债也不轻信上位者"
+
+    dir_antag = direction.get("antagonist")
+    antag_name = _clean_conception_name(
+        (dir_antag.get("name") if isinstance(dir_antag, Mapping) else dir_antag)
+    ) or "韩铁山"
+    antag_identity = (str(dir_antag.get("identity") or "").strip() if isinstance(dir_antag, Mapping) else "") or "既得利益执律人"
+    antag_drive = (str(dir_antag.get("conflict_drive") or "").strip() if isinstance(dir_antag, Mapping) else "") or "维持收割规则并清剿越线者"
+
+    dir_gf = direction.get("golden_finger")
+    gf_name = (str(dir_gf.get("name") or "").strip() if isinstance(dir_gf, Mapping) else "") or "逆规借命印"
+    gf_mech = (
+        str(spec.get("goldenFinger") or "").strip()
+        or (str(dir_gf.get("mechanism") or "").strip() if isinstance(dir_gf, Mapping) else str(dir_gf or "").strip())
+        or "能在绝境中改写一条规则或预支未来能力，以信息差完成极限反杀"
+    )
+    gf_cost = (
+        (str(dir_gf.get("hard_cost") or "").strip() if isinstance(dir_gf, Mapping) else "")
+        or "每次动用必触发等额反噬或暴露行踪，逼迫主角只敢在刀尖博弈时精准出手"
+    )
+    gf_growth = "初阶单次应急破局 → 中阶反推幕后规则漏洞 → 高阶重构旧秩序与上位者对赌"
+
+    one_line = (
+        str(direction.get("high_concept") or direction.get("premise") or seed_idea).strip()[:240]
+        or f"{hero_name}在{genre}绝境中凭借「{gf_name}」反制{antag_name}，步步掀翻表里两层秩序。"
+    )
+    return {
+        "title": book,
+        "one_line_hook": one_line,
+        "golden_finger": {
+            "name": gf_name[:60],
+            "mechanism": gf_mech[:400],
+            "hard_cost": gf_cost[:300],
+            "growth_path": gf_growth[:300],
+        },
+        "worldview": {
+            "era_and_stage": f"以「{trope_txt}」为核心舞台：表面秩序井然，底层却按隐秘规则收割弱者，开局锁定高压封闭小场景方便前 3 章密集交锋。",
+            "core_rules": f"力量/规则运转严格遵循等价交换与边界铁律，禁止主角无代价开挂；所有破局均需结合「{gf_name}」机制与前文埋下的公平线索。",
+            "factions_and_conflict": f"由{antag_name}代表的执律阵营垄断上升通道，暗处另有旧秩序残党与利益派系彼此倾轧，为主角留出借力打力的缝隙。",
+            "narrative_iron_rules": f"全程锁定「{pov_label}」视角，拒绝上帝读心跳视角；每章围绕明确冲突目标推进，章尾保留未决悬念。",
+        },
+        "characters": [
+            {
+                "role": "主角",
+                "name": hero_name,
+                "identity": hero_identity[:120],
+                "desire": hero_desire[:200],
+                "flaw": hero_flaw[:180],
+            },
+            {
+                "role": "初期强敌",
+                "name": antag_name,
+                "identity": antag_identity[:120],
+                "desire": antag_drive[:200],
+                "flaw": "迷信旧规权威，低估底层死士的破釜沉舟",
+            },
+            {
+                "role": "关键搭档",
+                "name": "许明珠",
+                "identity": "掌握核心情报线索的冷静同行者",
+                "desire": "查清三年前失踪旧案真相，与主角互利结盟",
+                "flaw": "原则性极强，一旦察觉主角失控便会当场翻脸",
+            },
+        ],
+    }
+
+
+def _build_conception_foundation_messages(
+    *,
+    title: str,
+    seed_idea: str,
+    spec: Mapping[str, Any],
+    direction: Mapping[str, Any],
+    preset: Mapping[str, Any],
+    custom_prompts: Mapping[str, Any] | None = None,
+    refinement_note: str = "",
+    focus_part: str = "all",
+    current_foundation: Mapping[str, Any] | None = None,
+) -> tuple[str, str]:
+    cp = custom_prompts if isinstance(custom_prompts, Mapping) else {}
+    sys_prompt = str(cp.get("system_prompt") or preset["system_prompt"]).strip()
+    pov_label = str(spec.get("povLabel") or spec.get("pov") or "第三人称限知").strip()
+    focus_map = {
+        "all": "请完整打磨并输出本书「三合一核心地基」：金手指（含硬代价与成长线）、世界观铁律、核心人物组（3–4 位）。",
+        "golden_finger": "⚠️ 作者对世界观和人物已满意，请【只重点重写 golden_finger】给出更有脑洞、更具硬代价和博弈感的金手指机制，其余字段尽量保持原设定一致！",
+        "worldview": "⚠️ 作者对金手指和人物已满意，请【只重点重写 worldview】把时代舞台、底层铁律和势力利益断层写得更锋利自洽，其余字段尽量保持原设定一致！",
+        "characters": "⚠️ 作者对金手指和世界观已满意，请【只重点重写 characters】设计更有张力和化学反应的 3–4 位核心人物（严禁林尘/陆沉/陈默/沈砚/苏清雪等高频网文套名），其余字段尽量保持原设定一致！",
+    }
+    focus_inst = focus_map.get(focus_part, focus_map["all"])
+    locked_block = ""
+    if isinstance(current_foundation, Mapping) and current_foundation:
+        locked_block = f"\n当前作者已拍板的现有地基参考：\n{json.dumps(current_foundation, ensure_ascii=False)[:2200]}\n"
+    dir_block = ""
+    if direction:
+        dir_block = f"\n作者选定的切入方向：\n{json.dumps(direction, ensure_ascii=False)[:1800]}\n"
+    refine_block = f"\n作者本轮特别调整要求：{refinement_note}\n" if refinement_note else ""
+    user_prompt = (
+        f"{focus_inst}\n\n"
+        f"书名：{title or str(direction.get('suggested_title') or '请顺手拟定一个高辨识度书名')}\n"
+        f"一句话脑洞：{seed_idea or str(direction.get('premise') or '结合规格自由构思')}\n"
+        f"题材与规格：{_format_conception_spec_summary(spec)}\n"
+        f"强制叙事人称：{pov_label}\n"
+        f"{dir_block}{locked_block}{refine_block}\n"
+        "请只输出一个合法 JSON 对象（不要 Markdown 代码块、不要解释），结构严格如下：\n"
+        "{\n"
+        '  "title": "最终推荐书名",\n'
+        '  "one_line_hook": "一句让读者 3 秒上头的高概念钩子",\n'
+        '  "golden_finger": {\n'
+        '    "name": "金手指/外挂名称",\n'
+        '    "mechanism": "具体触发方式与核心效果（具体可画面化，拒绝空话）",\n'
+        '    "hard_cost": "必须兑现的硬代价/冷却限制/反噬规则",\n'
+        '    "growth_path": "前/中/后期升级演化路线"\n'
+        "  },\n"
+        '  "worldview": {\n'
+        '    "era_and_stage": "核心舞台与开局高压小地图",\n'
+        '    "core_rules": "底层运转法则 / 修炼或规则边界",\n'
+        '    "factions_and_conflict": "2–3 个核心势力及其利益冲突",\n'
+        '    "narrative_iron_rules": "本书叙事视角与质量铁律"\n'
+        "  },\n"
+        '  "characters": [\n'
+        '    {"role": "主角", "name": "高辨识度姓名", "identity": "开局身份处境", "desire": "核心欲望", "flaw": "性格弱点或执念"},\n'
+        '    {"role": "初期强敌", "name": "对手姓名", "identity": "立场与身份", "desire": "利益动机", "flaw": "可被反制的破绽"},\n'
+        '    {"role": "关键搭档", "name": "搭档姓名", "identity": "身份与筹码", "desire": "合作原因", "flaw": "冲突隐患"}\n'
+        "  ]\n"
+        "}"
+    )
+    return sys_prompt, user_prompt
+
+
+def _normalize_foundation(
+    parsed: Mapping[str, Any] | None,
+    *,
+    title: str,
+    seed_idea: str,
+    spec: Mapping[str, Any],
+    direction: Mapping[str, Any],
+    focus_part: str = "all",
+    current_foundation: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    fb = _build_offline_foundation(title=title, seed_idea=seed_idea, spec=spec, direction=direction)
+    base = dict(fb)
+    if isinstance(current_foundation, Mapping) and current_foundation:
+        if str(current_foundation.get("title") or "").strip():
+            base["title"] = str(current_foundation["title"]).strip()[:100]
+        if str(current_foundation.get("one_line_hook") or "").strip():
+            base["one_line_hook"] = str(current_foundation["one_line_hook"]).strip()[:300]
+        if isinstance(current_foundation.get("golden_finger"), Mapping):
+            base["golden_finger"] = {
+                k: str(current_foundation["golden_finger"].get(k) or fb["golden_finger"][k]).strip()[:400]
+                for k in ("name", "mechanism", "hard_cost", "growth_path")
+            }
+        if isinstance(current_foundation.get("worldview"), Mapping):
+            base["worldview"] = {
+                k: str(current_foundation["worldview"].get(k) or fb["worldview"][k]).strip()[:600]
+                for k in ("era_and_stage", "core_rules", "factions_and_conflict", "narrative_iron_rules")
+            }
+        if isinstance(current_foundation.get("characters"), list) and current_foundation["characters"]:
+            base["characters"] = [
+                {
+                    "role": str(c.get("role") or "人物").strip()[:24],
+                    "name": str(c.get("name") or "").strip()[:24],
+                    "identity": str(c.get("identity") or "").strip()[:160],
+                    "desire": str(c.get("desire") or "").strip()[:240],
+                    "flaw": str(c.get("flaw") or "").strip()[:220],
+                }
+                for c in current_foundation["characters"][:6]
+                if isinstance(c, Mapping) and str(c.get("name") or "").strip()
+            ] or fb["characters"]
+
+    if not isinstance(parsed, Mapping):
+        return base
+
+    out = dict(base)
+    if focus_part == "all":
+        t_val = str(parsed.get("title") or "").strip()[:100]
+        if t_val and not title:
+            out["title"] = t_val
+        hook_val = str(parsed.get("one_line_hook") or "").strip()[:300]
+        if hook_val:
+            out["one_line_hook"] = hook_val
+
+    if focus_part in {"all", "golden_finger"} and isinstance(parsed.get("golden_finger"), Mapping):
+        rg = parsed["golden_finger"]
+        out["golden_finger"] = {
+            k: str(rg.get(k) or base["golden_finger"][k]).strip()[:400] or base["golden_finger"][k]
+            for k in ("name", "mechanism", "hard_cost", "growth_path")
+        }
+    if focus_part in {"all", "worldview"} and isinstance(parsed.get("worldview"), Mapping):
+        rw = parsed["worldview"]
+        out["worldview"] = {
+            k: str(rw.get(k) or base["worldview"][k]).strip()[:600] or base["worldview"][k]
+            for k in ("era_and_stage", "core_rules", "factions_and_conflict", "narrative_iron_rules")
+        }
+    if focus_part in {"all", "characters"} and isinstance(parsed.get("characters"), list):
+        chars: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for item in parsed["characters"][:6]:
+            if not isinstance(item, Mapping):
+                continue
+            nm = _clean_conception_name(item.get("name"))
+            if not nm or nm.lower() in seen:
+                continue
+            seen.add(nm.lower())
+            chars.append({
+                "role": str(item.get("role") or ("主角" if not chars else "关键人物")).strip()[:24],
+                "name": nm,
+                "identity": str(item.get("identity") or "").strip()[:160],
+                "desire": str(item.get("desire") or "").strip()[:240],
+                "flaw": str(item.get("flaw") or "").strip()[:220],
+            })
+        if chars:
+            out["characters"] = chars
+    return out
+
+
+def _build_offline_outline(
+    *,
+    title: str,
+    spec: Mapping[str, Any],
+    foundation: Mapping[str, Any],
+    volume_offset: int = 0,
+) -> dict[str, Any]:
+    book = (title or str(foundation.get("title") or "")).strip() or "未命名长篇"
+    gf = foundation.get("golden_finger") if isinstance(foundation.get("golden_finger"), Mapping) else {}
+    wv = foundation.get("worldview") if isinstance(foundation.get("worldview"), Mapping) else {}
+    chars = foundation.get("characters") if isinstance(foundation.get("characters"), list) else []
+    hero = str((chars[0] if chars and isinstance(chars[0], Mapping) else {}).get("name") or "主角")
+    antag = str((chars[1] if len(chars) > 1 and isinstance(chars[1], Mapping) else {}).get("name") or "首卷强敌")
+    gf_name = str(gf.get("name") or "核心金手指")
+    vol_no = volume_offset + 1
+    hook = str(foundation.get("one_line_hook") or f"{hero}凭借「{gf_name}」在高压绝境中逆规破局。").strip()
+    return {
+        "master_synopsis": (
+            f"《{book}》讲述{hero}身陷底层危机，意外掌握「{gf_name}」却必须直面严苛硬代价。"
+            f"他从第 {vol_no} 卷小舞台破局立威起步，联合同行者掀翻{antag}背后的收割规则，最终直指整个世界观顶层真相。"
+        ),
+        "core_selling_point": f"强反差高概念（{hook[:90]}）+ 金手指代价博弈 + 每章高密度信息差反转",
+        "volume_roadmap": (
+            f"第 {vol_no} 卷：底层破规立威，反杀{antag}拿到出圈门票 → "
+            f"第 {vol_no + 1} 卷：踏入更大势力棋盘，揭开「{gf_name}」来源隐秘 → "
+            f"终卷：以全新法则掀翻幕后执律中枢。"
+        ),
+        "volume": {
+            "title": f"第 {vol_no} 卷 破规立威",
+            "summary": f"{hero}在高压死局中首次动用「{gf_name}」绝地求生，一边硬扛反噬代价，一边借规则漏洞步步反制{antag}。",
+            "climax_goal": f"{hero}在公开危机中当众借旧规漏洞反杀{antag}，同时触发指向更高层势力的终极悬念。",
+            "beats": [
+                {"stage": "1. 开局破冰（第 1–3 章）", "goal": f"开篇立刻抛出生死危机，{hero}首次激活「{gf_name}」并吞下第一笔硬代价，完成首轮反制。"},
+                {"stage": "2. 结盟试探（前中段）", "goal": f"{antag}察觉异常施压围猎，{hero}与关键搭档以利益结盟，摸清表层规则背后的漏洞。"},
+                {"stage": "3. 危机升级（中后段）", "goal": f"硬代价爆发叠加对手设局，{hero}陷入绝境被迫弃车保帅，反倒抓到致命物证。"},
+                {"stage": "4. 卷末大高潮（收束）", "goal": f"当众摊牌借规反杀{antag}，收获首个阶段性胜利并引出第 {vol_no + 1} 卷更大舞台。"},
+            ],
+        },
+        "plot_threads": [
+            {"title": f"「{gf_name}」的原主人去向", "text": f"首卷中段发现「{gf_name}」并非凭空出现，上一任持有者的结局直指顶层势力黑幕。"},
+            {"title": f"{antag}背后的真正执律者", "text": f"{antag}只是前排打手，他每次收割交出的筹码都流向一个从未露面的幕后组织。"},
+            {"title": "三年前的失踪旧案", "text": f"主角与搭档各自追查的线索在卷末交汇，揭示整个舞台从一开始就是人为筛选场。"},
+        ],
+    }
+
+
+def _build_conception_outline_messages(
+    *,
+    title: str,
+    seed_idea: str,
+    spec: Mapping[str, Any],
+    foundation: Mapping[str, Any],
+    preset: Mapping[str, Any],
+    custom_prompts: Mapping[str, Any] | None = None,
+    refinement_note: str = "",
+    volume_offset: int = 0,
+) -> tuple[str, str]:
+    cp = custom_prompts if isinstance(custom_prompts, Mapping) else {}
+    sys_prompt = str(cp.get("system_prompt") or preset["system_prompt"]).strip()
+    vol_no = volume_offset + 1
+    refine_block = f"\n作者本轮特别调整要求：{refinement_note}\n" if refinement_note else ""
+    user_prompt = (
+        f"作者已【锁定核心地基】（书名、金手指、世界观、核心人物均已拍板，严禁擅自更改主角名或金手指核心代价）。\n"
+        f"请你在此地基之上，产出全书总纲与第 {vol_no} 卷节奏骨架（远粗近细，暂不展开逐章细纲）。\n\n"
+        f"书名：《{title or str(foundation.get('title') or '未命名长篇')}》\n"
+        f"原始点子：{seed_idea}\n"
+        f"规格：{_format_conception_spec_summary(spec)}\n"
+        f"已锁定核心地基：\n{json.dumps(foundation, ensure_ascii=False)[:2600]}\n"
+        f"{refine_block}\n"
+        "请只输出一个合法 JSON 对象（不要 Markdown 代码块、不要解释），结构如下：\n"
+        "{\n"
+        '  "master_synopsis": "200-320字全书总纲（起承转合清晰，不空洞）",\n'
+        '  "core_selling_point": "核心商业爽点与追读期待感",\n'
+        '  "volume_roadmap": "全书分卷地图与升级阶梯",\n'
+        '  "volume": {\n'
+        f'    "title": "第 {vol_no} 卷 简短有力卷名",\n'
+        '    "summary": "本卷核心矛盾与主线推进",\n'
+        '    "climax_goal": "本卷卷末大高潮与反转爆点",\n'
+        '    "beats": [\n'
+        '      {"stage": "1. 开局破冰（黄金前3-5章）", "goal": "具体事件与爽点"},\n'
+        '      {"stage": "2. 势力交锋（前中段）", "goal": "具体事件与升级"},\n'
+        '      {"stage": "3. 绝境反噬（中后段）", "goal": "硬代价爆发与危机"},\n'
+        '      {"stage": "4. 卷末大高潮（收束）", "goal": "终极反杀与开新局"}\n'
+        "    ]\n"
+        "  },\n"
+        '  "plot_threads": [\n'
+        '    {"title": "伏笔短标题", "text": "埋设方式与后续爆点"},\n'
+        '    {"title": "伏笔短标题", "text": "埋设方式与后续爆点"},\n'
+        '    {"title": "伏笔短标题", "text": "埋设方式与后续爆点"}\n'
+        "  ]\n"
+        "}"
+    )
+    return sys_prompt, user_prompt
+
+
+def _normalize_outline(
+    parsed: Mapping[str, Any] | None,
+    *,
+    title: str,
+    spec: Mapping[str, Any],
+    foundation: Mapping[str, Any],
+    volume_offset: int = 0,
+) -> dict[str, Any]:
+    fb = _build_offline_outline(title=title, spec=spec, foundation=foundation, volume_offset=volume_offset)
+    if not isinstance(parsed, Mapping):
+        return fb
+    vol_raw = parsed.get("volume") if isinstance(parsed.get("volume"), Mapping) else {}
+    raw_beats = vol_raw.get("beats") if isinstance(vol_raw.get("beats"), list) else []
+    beats: list[dict[str, str]] = []
+    for idx, b in enumerate(raw_beats[:6]):
+        if not isinstance(b, Mapping):
+            continue
+        stg = str(b.get("stage") or f"阶段 {idx + 1}").strip()[:60]
+        gl = str(b.get("goal") or "").strip()[:360]
+        if gl:
+            beats.append({"stage": stg, "goal": gl})
+    if not beats:
+        beats = fb["volume"]["beats"]
+
+    raw_threads = parsed.get("plot_threads") if isinstance(parsed.get("plot_threads"), list) else []
+    threads: list[dict[str, str]] = []
+    for idx, t in enumerate(raw_threads[:6]):
+        if not isinstance(t, Mapping):
+            continue
+        tt = str(t.get("title") or f"长线伏笔 {idx + 1}").strip()[:60]
+        tx = str(t.get("text") or "").strip()[:400]
+        if tx:
+            threads.append({"title": tt, "text": tx})
+    if not threads:
+        threads = fb["plot_threads"]
+
+    return {
+        "master_synopsis": str(parsed.get("master_synopsis") or fb["master_synopsis"]).strip()[:2000] or fb["master_synopsis"],
+        "core_selling_point": str(parsed.get("core_selling_point") or fb["core_selling_point"]).strip()[:600] or fb["core_selling_point"],
+        "volume_roadmap": str(parsed.get("volume_roadmap") or fb["volume_roadmap"]).strip()[:1200] or fb["volume_roadmap"],
+        "volume": {
+            "title": str(vol_raw.get("title") or fb["volume"]["title"]).strip()[:120] or fb["volume"]["title"],
+            "summary": str(vol_raw.get("summary") or fb["volume"]["summary"]).strip()[:1500] or fb["volume"]["summary"],
+            "climax_goal": str(vol_raw.get("climax_goal") or fb["volume"]["climax_goal"]).strip()[:800] or fb["volume"]["climax_goal"],
+            "beats": beats,
+        },
+        "plot_threads": threads,
+    }
+
+
+def _build_offline_chapters(
+    *,
+    start_ordinal: int,
+    count: int,
+    pov_label: str,
+    hero_name: str,
+    antag_name: str,
+    gf_name: str,
+    volume_title: str,
+    recent_hook: str = "",
+) -> list[dict[str, Any]]:
+    templates = [
+        ("绝境入局", f"开篇直切高压危机，{hero_name}陷入死局时首次触发「{gf_name}」，当场尝到硬代价却硬生生搏出一线生机。", f"刚躲过第一波杀劫，门外却传来了{antag_name}点名搜查的脚步声。", "生死危局 + 金手指首次兑现"),
+        ("借规反制", f"{antag_name}借规则施压逼问，{hero_name}咬牙忍住反噬，利用对方话术与规则字眼漏洞反将一军。", f"逼退对手后，{hero_name}在对方遗落之物里发现了指向旧案的染血线索。", "高智商规则反杀 + 新谜团抛出"),
+        ("首战立威", f"危机二次升级，{hero_name}与搭档临时结盟，以精巧布局当众反制{antag_name}的杀招，彻底坐稳立足之地。", "局势刚定，幕后更高层势力的传讯却提前一步落到了案头。", "爽点兑现 + 引出下一阶段危机"),
+        ("暗线合流", f"承接上一章尾段悬念，{hero_name}顺藤摸瓜潜入关键场所，与关键搭档拼合出规则背后的隐秘真相。", "正要撤离时，原本死去的旧人竟出现在了通道尽头。", "悬念反转 + 阵营暗涌"),
+        ("破局加码", f"{antag_name}恼羞成怒升级封锁，{hero_name}被迫在硬代价临界点冒险加码，抢先夺下决定胜负的核心筹码。", "筹码刚入手，远方钟声骤响——更大的变局提前降临了。", "高风险博弈 + 强断章钩子"),
+    ]
+    chapters: list[dict[str, Any]] = []
+    for i in range(count):
+        num = start_ordinal + i
+        tpl_title, tpl_goal, tpl_hook, tpl_beat = templates[(num - 1) % len(templates)]
+        if i == 0 and recent_hook:
+            tpl_goal = f"紧承上章尾段悬念（{recent_hook[:60]}），" + tpl_goal
+        chapters.append({
+            "id": f"ch_v33_{num}_{uuid.uuid4().hex[:6]}",
+            "title": f"第 {num} 章 {tpl_title}",
+            "goal": tpl_goal,
+            "pov": f"{hero_name}（{pov_label}）",
+            "hook": tpl_hook,
+            "conflict_beat": tpl_beat,
+            "featured_characters": [c for c in (hero_name, antag_name) if c],
+            "scenes": [
+                {
+                    "id": f"sc_v33_{num}_1_{uuid.uuid4().hex[:5]}",
+                    "title": "危机逼近与试探",
+                    "goal": f"把{hero_name}推到必须立刻做抉择的压力点，铺垫规则细节。",
+                    "location": f"{volume_title}核心现场",
+                    "pov": f"{hero_name}（{pov_label}）",
+                },
+                {
+                    "id": f"sc_v33_{num}_2_{uuid.uuid4().hex[:5]}",
+                    "title": "反制落子与断章钩子",
+                    "goal": f"{hero_name}借助「{gf_name}」与细节漏洞完成破局，并在尾段抛出强悬念。",
+                    "location": "冲突交锋处",
+                    "pov": f"{hero_name}（{pov_label}）",
+                },
+            ],
+        })
+    return chapters
+
+
+def _build_conception_chapters_messages(
+    *,
+    mode: str,
+    title: str,
+    spec: Mapping[str, Any],
+    count: int,
+    start_ordinal: int,
+    volume_title: str,
+    context_summary: str,
+    preset: Mapping[str, Any],
+    custom_prompts: Mapping[str, Any] | None = None,
+    refinement_note: str = "",
+) -> tuple[str, str]:
+    cp = custom_prompts if isinstance(custom_prompts, Mapping) else {}
+    sys_prompt = str(cp.get("system_prompt") or preset["system_prompt"]).strip()
+    pov_label = str(spec.get("povLabel") or spec.get("pov") or "第三人称限知").strip()
+    end_ordinal = start_ordinal + count - 1
+    mode_hint = (
+        f"这是【黄金开局第 {start_ordinal}–{end_ordinal} 章精修章纲】：首章前 300 字必须直接引爆矛盾，每章必须有明确冲突目标、爽点/压迫节拍与让读者忍不住点下一章的断章钩子！"
+        if mode == "opening"
+        else f"这是【连载中滚动续出第 {start_ordinal}–{end_ordinal} 章章纲】：必须紧承最近已写正文末尾悬念、已确认设定与未回收伏笔无缝推进，严禁吃设定、严禁推翻已发生事实！"
+    )
+    refine_block = f"\n作者本轮特别指示：{refinement_note}\n" if refinement_note else ""
+    user_prompt = (
+        f"{mode_hint}\n\n"
+        f"作品：《{title}》｜所属卷：{volume_title}｜目标视角：{pov_label}\n"
+        f"请精准输出连续 {count} 章（从第 {start_ordinal} 章到第 {end_ordinal} 章）的可执行章纲与每章 2 个分场施工点。\n\n"
+        f"已锁定上下文与依据：\n{context_summary[:4500]}\n"
+        f"{refine_block}\n"
+        "请只输出一个合法 JSON 对象（不要 Markdown 代码块、不要解释），格式如下：\n"
+        "{\n"
+        '  "chapters": [\n'
+        "    {\n"
+        f'      "title": "第 {start_ordinal} 章 简短抓人章名",\n'
+        '      "goal": "本章核心冲突与剧情推进目标（具体事件，不写空话）",\n'
+        f'      "pov": "视角人物（{pov_label}）",\n'
+        '      "conflict_beat": "核心爽点 / 反转 / 压迫节拍（一句话）",\n'
+        '      "hook": "章末具体断章钩子（悬念/危机/反转）",\n'
+        '      "featured_characters": ["出场核心人物1", "出场核心人物2"],\n'
+        '      "scenes": [\n'
+        '        {"title": "场景1短名", "goal": "场景推进目标", "location": "具体地点", "pov": "视角"},\n'
+        '        {"title": "场景2短名", "goal": "高潮与收束钩子", "location": "具体地点", "pov": "视角"}\n'
+        "      ]\n"
+        "    }\n"
+        "  ]\n"
+        "}"
+    )
+    return sys_prompt, user_prompt
+
+
+def _normalize_conception_chapters(
+    parsed: Mapping[str, Any] | None,
+    *,
+    fallback: list[dict[str, Any]],
+    pov_label: str,
+    start_ordinal: int,
+) -> list[dict[str, Any]]:
+    raw_list = parsed.get("chapters") if isinstance(parsed, Mapping) and isinstance(parsed.get("chapters"), list) else []
+    if not raw_list:
+        return fallback
+    out: list[dict[str, Any]] = []
+    for idx, fb in enumerate(fallback):
+        rc = raw_list[idx] if idx < len(raw_list) and isinstance(raw_list[idx], Mapping) else {}
+        ch_pov = str(rc.get("pov") or fb["pov"] or pov_label).strip()[:120] or pov_label
+        raw_scenes = rc.get("scenes") if isinstance(rc.get("scenes"), list) else []
+        scenes: list[dict[str, str]] = []
+        for s_idx in range(max(2, min(4, len(raw_scenes) or 2))):
+            rs = raw_scenes[s_idx] if s_idx < len(raw_scenes) and isinstance(raw_scenes[s_idx], Mapping) else {}
+            fb_s = fb["scenes"][min(s_idx, len(fb["scenes"]) - 1)]
+            scenes.append({
+                "id": f"sc_v33_{start_ordinal + idx}_{s_idx + 1}_{uuid.uuid4().hex[:5]}",
+                "title": str(rs.get("title") or fb_s["title"]).strip()[:120] or fb_s["title"],
+                "goal": str(rs.get("goal") or fb_s["goal"]).strip()[:1500] or fb_s["goal"],
+                "location": str(rs.get("location") or fb_s["location"]).strip()[:120] or fb_s["location"],
+                "pov": str(rs.get("pov") or ch_pov).strip()[:120] or ch_pov,
+            })
+        raw_chars = rc.get("featured_characters")
+        feat_chars = (
+            [str(x).strip()[:24] for x in raw_chars if str(x).strip()][:5]
+            if isinstance(raw_chars, list) else fb["featured_characters"]
+        )
+        out.append({
+            "id": f"ch_v33_{start_ordinal + idx}_{uuid.uuid4().hex[:6]}",
+            "title": str(rc.get("title") or fb["title"]).strip()[:160] or fb["title"],
+            "goal": str(rc.get("goal") or fb["goal"]).strip()[:2400] or fb["goal"],
+            "pov": ch_pov,
+            "hook": str(rc.get("hook") or fb["hook"]).strip()[:1200] or fb["hook"],
+            "conflict_beat": str(rc.get("conflict_beat") or fb["conflict_beat"]).strip()[:300] or fb["conflict_beat"],
+            "featured_characters": feat_chars,
+            "scenes": scenes,
+        })
+    return out
+
+
 def install(service: Any) -> None:
     """以幂等方式把 /api/studio/* 路由挂载到 service.Handler，并同步放开全量上下文配额上限。"""
     from . import moyu_analysis, moyu_consistency, moyu_context, moyu_extract, moyu_model_connections, moyu_prompt_templates, moyu_provider, moyu_settings, moyu_workspace
@@ -4246,6 +4776,301 @@ def install(service: Any) -> None:
                         "notice": notice,
                         "compiled_prompt": {"system": sys_prompt, "user": user_prompt},
                         **res,
+                    })
+
+                if parsed.path == "/api/studio/conception/foundation":
+                    if not isinstance(data, dict):
+                        raise ValueError("请求参数必须为 JSON 对象")
+                    direction = data.get("direction") if isinstance(data.get("direction"), Mapping) else {}
+                    title = str(data.get("title") or direction.get("suggested_title") or "").strip()[:100]
+                    seed_idea = str(data.get("seed_idea") or (data.get("spec") or {}).get("hint") or "").strip()[:3000]
+                    spec = data.get("spec") if isinstance(data.get("spec"), Mapping) else {}
+                    refinement_note = str(data.get("refinement_note") or "").strip()[:1500]
+                    focus_part = str(data.get("focus_part") or "all").strip()
+                    if focus_part not in {"all", "golden_finger", "worldview", "characters"}:
+                        focus_part = "all"
+                    current_foundation = data.get("current_foundation") if isinstance(data.get("current_foundation"), Mapping) else None
+                    preset = _get_conception_preset(data.get("preset_id"))
+                    custom_prompts = data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {}
+                    force_offline = bool(data.get("force_offline", False))
+                    force_ai = bool(data.get("force_ai", False))
+                    sys_prompt, user_prompt = _build_conception_foundation_messages(
+                        title=title, seed_idea=seed_idea, spec=spec, direction=direction,
+                        preset=preset, custom_prompts=custom_prompts,
+                        refinement_note=refinement_note, focus_part=focus_part,
+                        current_foundation=current_foundation,
+                    )
+                    settings_payload = moyu_model_connections._payload(conn, pid)
+                    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
+                    role_routing = _read_role_routing(conn, pid, settings_payload)
+                    editor_cfg = _resolve_role_runtime_config(
+                        conn, pid, settings_payload,
+                        role_routing.get("editor_connection_id", ""),
+                        "brainstorm", moyu_model_connections,
+                    )
+                    use_ai = (not force_offline) and bool(editor_cfg) and (
+                        force_ai or not _is_synthetic_test_config(editor_cfg, has_saved_settings=has_saved_cfg)
+                    )
+                    conn.commit()
+                    if not use_ai:
+                        found = _normalize_foundation(
+                            None, title=title, seed_idea=seed_idea, spec=spec, direction=direction,
+                            focus_part=focus_part, current_foundation=current_foundation,
+                        )
+                        return self.send_json(200, {
+                            "ok": True, "source": "offline", "model_used": "", "focus_part": focus_part,
+                            "foundation": found,
+                        })
+                    assert editor_cfg is not None
+                    parsed_obj, _raw_text = _call_conception_llm(
+                        moyu_provider, editor_cfg, sys_prompt, user_prompt,
+                        preferred_max_tokens=8192, temperature=0.68, idle_timeout=120, total_timeout=240,
+                    )
+                    if parsed_obj is None:
+                        raise ValueError("模型未返回有效的核心地基 JSON，请点重试")
+                    found = _normalize_foundation(
+                        parsed_obj, title=title, seed_idea=seed_idea, spec=spec, direction=direction,
+                        focus_part=focus_part, current_foundation=current_foundation,
+                    )
+                    return self.send_json(200, {
+                        "ok": True, "source": "ai", "model_used": str(editor_cfg.get("model") or ""),
+                        "focus_part": focus_part, "foundation": found,
+                    })
+
+                if parsed.path == "/api/studio/conception/outline":
+                    if not isinstance(data, dict):
+                        raise ValueError("请求参数必须为 JSON 对象")
+                    foundation = data.get("foundation") if isinstance(data.get("foundation"), Mapping) else {}
+                    title = str(data.get("title") or foundation.get("title") or "").strip()[:100] or "未命名长篇"
+                    seed_idea = str(data.get("seed_idea") or (data.get("spec") or {}).get("hint") or "").strip()[:3000]
+                    spec = data.get("spec") if isinstance(data.get("spec"), Mapping) else {}
+                    refinement_note = str(data.get("refinement_note") or "").strip()[:1500]
+                    volume_offset = max(0, min(50, int(data.get("volume_offset") or 0)))
+                    preset = _get_conception_preset(data.get("preset_id"))
+                    custom_prompts = data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {}
+                    force_offline = bool(data.get("force_offline", False))
+                    force_ai = bool(data.get("force_ai", False))
+                    sys_prompt, user_prompt = _build_conception_outline_messages(
+                        title=title, seed_idea=seed_idea, spec=spec, foundation=foundation,
+                        preset=preset, custom_prompts=custom_prompts,
+                        refinement_note=refinement_note, volume_offset=volume_offset,
+                    )
+                    settings_payload = moyu_model_connections._payload(conn, pid)
+                    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
+                    role_routing = _read_role_routing(conn, pid, settings_payload)
+                    editor_cfg = _resolve_role_runtime_config(
+                        conn, pid, settings_payload,
+                        role_routing.get("editor_connection_id", ""),
+                        "outline", moyu_model_connections,
+                    )
+                    use_ai = (not force_offline) and bool(editor_cfg) and (
+                        force_ai or not _is_synthetic_test_config(editor_cfg, has_saved_settings=has_saved_cfg)
+                    )
+                    conn.commit()
+                    if not use_ai:
+                        outline = _normalize_outline(
+                            None, title=title, spec=spec, foundation=foundation, volume_offset=volume_offset,
+                        )
+                        return self.send_json(200, {
+                            "ok": True, "source": "offline", "model_used": "", "outline": outline,
+                        })
+                    assert editor_cfg is not None
+                    parsed_obj, _raw_text = _call_conception_llm(
+                        moyu_provider, editor_cfg, sys_prompt, user_prompt,
+                        preferred_max_tokens=8192, temperature=0.64, idle_timeout=120, total_timeout=240,
+                    )
+                    if parsed_obj is None:
+                        raise ValueError("模型未返回有效的总纲与首卷 JSON，请点重试")
+                    outline = _normalize_outline(
+                        parsed_obj, title=title, spec=spec, foundation=foundation, volume_offset=volume_offset,
+                    )
+                    return self.send_json(200, {
+                        "ok": True, "source": "ai", "model_used": str(editor_cfg.get("model") or ""),
+                        "outline": outline,
+                    })
+
+                if parsed.path == "/api/studio/conception/chapters":
+                    if not isinstance(data, dict):
+                        raise ValueError("请求参数必须为 JSON 对象")
+                    mode = str(data.get("mode") or "opening").strip()
+                    if mode not in {"opening", "rolling"}:
+                        mode = "opening"
+                    count = max(1, min(8, int(data.get("count") or 3)))
+                    refinement_note = str(data.get("refinement_note") or "").strip()[:1500]
+                    spec = data.get("spec") if isinstance(data.get("spec"), Mapping) else {}
+                    preset = _get_conception_preset(data.get("preset_id"))
+                    custom_prompts = data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {}
+                    force_offline = bool(data.get("force_offline", False))
+                    force_ai = bool(data.get("force_ai", False))
+
+                    pov_label = str(spec.get("povLabel") or spec.get("pov") or "第三人称限知").strip()
+                    hero_name = "主角"
+                    antag_name = "对手"
+                    gf_name = "核心能力"
+                    volume_title = "第 1 卷"
+                    target_volume_id = str(data.get("volume_id") or "").strip()
+                    start_ordinal = max(1, int(data.get("start_ordinal") or 1))
+                    recent_hook = ""
+
+                    if mode == "rolling":
+                        # 滚动续出章纲：从当前项目 SQLite 实时读取蓝图、设定卡、未回收伏笔与最近 3 章正文尾段
+                        proj_row = conn.execute(
+                            "SELECT p.name AS title, COALESCE(m.genre, '') AS genre, COALESCE(m.summary, '') AS summary "
+                            "FROM project p LEFT JOIN app_project_meta m ON m.project_id = p.id WHERE p.id = ?",
+                            (pid,),
+                        ).fetchone()
+                        title = str(data.get("title") or (proj_row["title"] if proj_row else "") or "未命名长篇").strip()[:100]
+                        prof_row = conn.execute(
+                            "SELECT pov, protagonist FROM app_studio_project_profile WHERE project_id = ?",
+                            (pid,),
+                        ).fetchone()
+                        if prof_row:
+                            if prof_row["pov"]:
+                                pov_label = str(prof_row["pov"]).strip()
+                            if prof_row["protagonist"]:
+                                hero_name = str(prof_row["protagonist"]).strip()
+                        bp_row = conn.execute(
+                            "SELECT payload_json FROM app_blueprint WHERE project_id = ? AND branch_id = ?",
+                            (pid, bid),
+                        ).fetchone()
+                        bp_obj: dict[str, Any] = {}
+                        if bp_row and bp_row["payload_json"]:
+                            try:
+                                bp_obj = json.loads(bp_row["payload_json"])
+                            except (TypeError, json.JSONDecodeError):
+                                bp_obj = {}
+                        vols = bp_obj.get("volumes") if isinstance(bp_obj.get("volumes"), list) else []
+                        planned_total = sum(len(v.get("chapters") or []) for v in vols if isinstance(v, Mapping))
+                        target_vol = next(
+                            (v for v in vols if isinstance(v, Mapping) and str(v.get("id") or "") == target_volume_id),
+                            vols[-1] if vols and isinstance(vols[-1], Mapping) else None,
+                        )
+                        if isinstance(target_vol, Mapping):
+                            target_volume_id = str(target_vol.get("id") or "")
+                            volume_title = str(target_vol.get("title") or "第 1 卷")
+                        ch_rows = conn.execute(
+                            "SELECT dn.id, dn.title, dn.ordinal, COALESCE(m.chapter_goal, '') AS chapter_goal, "
+                            "COALESCE(m.hook, '') AS hook, COALESCE(m.next_brief, '') AS next_brief, "
+                            "COALESCE(m.recap, '') AS recap "
+                            "FROM document_node dn "
+                            "LEFT JOIN app_chapter_meta m ON m.chapter_id = dn.id "
+                            "WHERE dn.project_id = ? AND dn.branch_id = ? AND dn.kind = 'chapter' "
+                            "AND NOT EXISTS (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id = dn.id) "
+                            "ORDER BY dn.ordinal ASC, dn.rowid ASC",
+                            (pid, bid),
+                        ).fetchall()
+                        start_ordinal = max(len(ch_rows), planned_total) + 1
+                        recent_lines: list[str] = []
+                        for r in ch_rows[-3:]:
+                            rev = conn.execute(
+                                "SELECT canonical_text FROM document_revision "
+                                "WHERE document_node_id = ? AND branch_id = ? ORDER BY rowid DESC LIMIT 1",
+                                (r["id"], bid),
+                            ).fetchone()
+                            body_s = _decode_rev_blob(rev["canonical_text"]) if rev is not None else ""
+                            tail = body_s.strip()[-500:]
+                            recent_lines.append(
+                                f"- 《{r['title']}》 目标：{str(r['chapter_goal'] or '')[:120]}｜"
+                                f"钩子：{str(r['hook'] or r['next_brief'] or '')[:120]}"
+                                + (f"\n  正文尾段：…{tail}" if tail else "（尚未落笔）")
+                            )
+                            if r["hook"] or r["next_brief"] or tail:
+                                recent_hook = str(r["hook"] or r["next_brief"] or tail[-90:]).strip()
+                        rec_rows = conn.execute(
+                            "SELECT e.kind, e.canonical_name, COALESCE(m.description, '') AS description "
+                            "FROM entity e LEFT JOIN app_entity_meta m ON m.entity_id = e.id "
+                            "WHERE e.project_id = ? AND e.status != 'archived' LIMIT 16",
+                            (pid,),
+                        ).fetchall()
+                        for rr in rec_rows:
+                            if rr["kind"] == "人物" and hero_name == "主角":
+                                hero_name = str(rr["canonical_name"] or "主角")
+                            elif rr["kind"] == "人物" and antag_name == "对手" and str(rr["canonical_name"]) != hero_name:
+                                antag_name = str(rr["canonical_name"])
+                            elif rr["kind"] in {"规则", "物品"} and gf_name == "核心能力":
+                                gf_name = str(rr["canonical_name"])
+                        plot_rows = conn.execute(
+                            "SELECT stage, text FROM app_plot_item "
+                            "WHERE project_id = ? AND branch_id = ? AND archived = 0 AND stage IN ('setup', 'develop') "
+                            "ORDER BY rowid DESC LIMIT 8",
+                            (pid, bid),
+                        ).fetchall()
+                        ctx_parts = [
+                            f"【全书梗概】{str(bp_obj.get('premise') or (proj_row['summary'] if proj_row else '') or '')[:500]}",
+                            f"【当前卷大纲】{volume_title}：{str((target_vol or {}).get('summary') or '')[:600]}",
+                            "【已确认设定】\n" + "\n".join(
+                                f"- [{rr['kind']}] {rr['canonical_name']}：{str(rr['description'] or '')[:120]}"
+                                for rr in rec_rows[:10]
+                            ),
+                            "【未回收伏笔】\n" + ("\n".join(f"- {pr['text'][:120]}" for pr in plot_rows) or "（暂无）"),
+                            "【最近章节进展与最新正文尾段】\n" + ("\n".join(recent_lines) or "（刚开书，暂无已写章节）"),
+                        ]
+                        context_summary = "\n\n".join(ctx_parts)
+                    else:
+                        foundation = data.get("foundation") if isinstance(data.get("foundation"), Mapping) else {}
+                        outline = data.get("outline") if isinstance(data.get("outline"), Mapping) else {}
+                        title = str(data.get("title") or foundation.get("title") or "未命名长篇").strip()[:100]
+                        chars = foundation.get("characters") if isinstance(foundation.get("characters"), list) else []
+                        if chars and isinstance(chars[0], Mapping) and chars[0].get("name"):
+                            hero_name = str(chars[0]["name"]).strip()
+                        if len(chars) > 1 and isinstance(chars[1], Mapping) and chars[1].get("name"):
+                            antag_name = str(chars[1]["name"]).strip()
+                        gf = foundation.get("golden_finger") if isinstance(foundation.get("golden_finger"), Mapping) else {}
+                        if gf.get("name"):
+                            gf_name = str(gf["name"]).strip()
+                        vol = outline.get("volume") if isinstance(outline.get("volume"), Mapping) else {}
+                        volume_title = str(vol.get("title") or "第 1 卷 破规立威").strip()
+                        context_summary = (
+                            f"【锁定核心地基】\n{json.dumps(foundation, ensure_ascii=False)[:2200]}\n\n"
+                            f"【锁定总纲与首卷节奏】\n{json.dumps(outline, ensure_ascii=False)[:2200]}"
+                        )
+
+                    fallback_chs = _build_offline_chapters(
+                        start_ordinal=start_ordinal, count=count, pov_label=pov_label,
+                        hero_name=hero_name, antag_name=antag_name, gf_name=gf_name,
+                        volume_title=volume_title, recent_hook=recent_hook,
+                    )
+                    sys_prompt, user_prompt = _build_conception_chapters_messages(
+                        mode=mode, title=title, spec=spec, count=count, start_ordinal=start_ordinal,
+                        volume_title=volume_title, context_summary=context_summary,
+                        preset=preset, custom_prompts=custom_prompts, refinement_note=refinement_note,
+                    )
+                    settings_payload = moyu_model_connections._payload(conn, pid)
+                    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
+                    role_routing = _read_role_routing(conn, pid, settings_payload)
+                    editor_cfg = _resolve_role_runtime_config(
+                        conn, pid, settings_payload,
+                        role_routing.get("editor_connection_id", ""),
+                        "outline", moyu_model_connections,
+                    )
+                    use_ai = (not force_offline) and bool(editor_cfg) and (
+                        force_ai or not _is_synthetic_test_config(editor_cfg, has_saved_settings=has_saved_cfg)
+                    )
+                    conn.commit()
+                    if not use_ai:
+                        return self.send_json(200, {
+                            "ok": True, "source": "offline", "model_used": "", "mode": mode,
+                            "volume_id": target_volume_id, "volume_title": volume_title,
+                            "start_ordinal": start_ordinal, "chapters": fallback_chs,
+                        })
+                    assert editor_cfg is not None
+                    parsed_obj, raw_text = _call_conception_llm(
+                        moyu_provider, editor_cfg, sys_prompt, user_prompt,
+                        preferred_max_tokens=12288, temperature=0.66, idle_timeout=150, total_timeout=280,
+                    )
+                    if parsed_obj is None:
+                        salvaged = _salvage_json_objects_from_array(raw_text, "chapters")
+                        if salvaged:
+                            parsed_obj = {"chapters": salvaged}
+                    if parsed_obj is None:
+                        raise ValueError("模型未返回有效的章纲 JSON，请点重试或减少本次生成章数")
+                    chapters_out = _normalize_conception_chapters(
+                        parsed_obj, fallback=fallback_chs, pov_label=pov_label, start_ordinal=start_ordinal,
+                    )
+                    return self.send_json(200, {
+                        "ok": True, "source": "ai", "model_used": str(editor_cfg.get("model") or ""),
+                        "mode": mode, "volume_id": target_volume_id, "volume_title": volume_title,
+                        "start_ordinal": start_ordinal, "chapters": chapters_out,
                     })
 
                 if parsed.path == "/api/studio/prompt-workshop/apply-suite":

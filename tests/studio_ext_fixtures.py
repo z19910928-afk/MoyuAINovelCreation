@@ -1643,6 +1643,224 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         for field in ("chapter_goal", "scene_plan", "pov", "recap", "hook", "next_brief"):
             self.assertTrue(isinstance(digest.get(field), str) and digest[field].strip(), f"自动摘要字段 {field} 不应为空: {digest!r}")
 
+    def test_v33_four_station_wizard_and_rolling_chapters(self):
+        """v33 回归：四站轻量立项（地基局部重生/总纲首卷/黄金章纲）与滚动续出章纲闭环。"""
+        captured_user_prompts: list[str] = []
+
+        class FakeV33Planner(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                payload = json.loads(raw.decode("utf-8"))
+                msgs = payload.get("messages") or []
+                joined = "\n".join(str(m.get("content") or "") for m in msgs if isinstance(m, dict))
+                captured_user_prompts.append(joined)
+                if "连接正常" in joined:
+                    content = "连接正常"
+                elif "只重点重写 golden_finger" in joined:
+                    content = json.dumps({
+                        "golden_finger": {
+                            "name": "血墨改规笔",
+                            "mechanism": "蘸血在规则铁牌上改写一字即可扭转法则",
+                            "hard_cost": "每次改字折损三十天阳寿且手背浮现追踪血印",
+                            "growth_path": "改一字 → 改半句 → 重铸新规",
+                        }
+                    }, ensure_ascii=False)
+                elif '"chapters": [' not in joined and '"master_synopsis"' in joined:
+                    content = json.dumps({
+                        "master_synopsis": "周临渊凭血墨改规笔在零号环线层层破规，最终掀翻幕后列车总控。",
+                        "core_selling_point": "折寿改字高风险博弈 + 黄金三章连环反转",
+                        "volume_roadmap": "首卷破零号环线 → 次卷闯地下枢纽 → 终卷改写轨道法则",
+                        "volume": {
+                            "title": "第 1 卷 血墨破规",
+                            "summary": "周临渊硬扛折寿反噬，在七号车厢借漏洞反制列车长韩铁山。",
+                            "climax_goal": "当众把「禁杀列车长」改成「禁活列车长」完成绝杀。",
+                            "beats": [
+                                {"stage": "1. 开局破冰", "goal": "末班车异变，首次蘸血改字逃生"},
+                                {"stage": "2. 势力交锋", "goal": "联手许明珠摸清车厢规则盲区"},
+                                {"stage": "3. 绝境反噬", "goal": "血印爆发引来清算司围猎"},
+                                {"stage": "4. 卷末大高潮", "goal": "当众改规反杀韩铁山"},
+                            ],
+                        },
+                        "plot_threads": [
+                            {"title": "妹妹的残票", "text": "检票口吐出三年前失踪专列残票"},
+                            {"title": "血墨笔旧主", "text": "笔杆内侧刻着前代叛逃者编号"},
+                        ],
+                    }, ensure_ascii=False)
+                else:
+                    content = json.dumps({
+                        "chapters": [
+                            {
+                                "title": "第 1 章 零点改字",
+                                "goal": "末班车停电后陷入致命广告牌规则，周临渊首次蘸血改字。",
+                                "pov": "周临渊（第一人称）",
+                                "conflict_beat": "生死倒计时 + 改字首秀",
+                                "hook": "车窗玻璃映出一张失踪三年的熟悉面孔。",
+                                "featured_characters": ["周临渊", "韩铁山"],
+                                "scenes": [
+                                    {"title": "停电异变", "goal": "引爆致命规则", "location": "七号车厢", "pov": "周临渊"},
+                                    {"title": "蘸血落笔", "goal": "改字脱险并吞下反噬", "location": "车门旁", "pov": "周临渊"},
+                                ],
+                            },
+                            {
+                                "title": "第 2 章 查票围猎",
+                                "goal": "韩铁山登车查票步步紧逼，周临渊联手许明珠反制。",
+                                "pov": "周临渊（第一人称）",
+                                "conflict_beat": "话术试探 + 漏洞反杀",
+                                "hook": "韩铁山盯着他手背的血印露出诡异笑容。",
+                                "featured_characters": ["周临渊", "韩铁山", "许明珠"],
+                                "scenes": [
+                                    {"title": "查票对峙", "goal": "承受压迫", "location": "车厢过道", "pov": "周临渊"},
+                                    {"title": "借规脱身", "goal": "反将一军", "location": "连接处", "pov": "周临渊"},
+                                ],
+                            },
+                            {
+                                "title": "第 3 章 残票真相",
+                                "goal": "揭开妹妹车票与三号车厢血案的关联，确立出圈目标。",
+                                "pov": "周临渊（第一人称）",
+                                "conflict_beat": "真相揭晓 + 阶段爽点",
+                                "hook": "广播忽然响起：下一站，第零号焚化站。",
+                                "featured_characters": ["周临渊", "许明珠"],
+                                "scenes": [
+                                    {"title": "物证拼图", "goal": "还原旧案", "location": "乘务室", "pov": "周临渊"},
+                                    {"title": "新站警报", "goal": "抛出大钩子", "location": "驾驶室外", "pov": "周临渊"},
+                                ],
+                            },
+                        ]
+                    }, ensure_ascii=False)
+                if payload.get("stream"):
+                    chunks = [
+                        f"data: {json.dumps({'choices': [{'delta': {'content': content}}]}, ensure_ascii=False)}\n\n",
+                        "data: [DONE]\n\n",
+                    ]
+                    raw_out = "".join(chunks).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Content-Length", str(len(raw_out)))
+                    self.end_headers()
+                    self.wfile.write(raw_out)
+                else:
+                    body = json.dumps({
+                        "id": "chatcmpl-v33",
+                        "object": "chat.completion",
+                        "model": str(payload.get("model") or "planner-v33"),
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 30, "completion_tokens": 80, "total_tokens": 110},
+                    }, ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeV33Planner)
+        mock_srv.daemon_threads = True
+        mock_thread = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+        mock_thread.start()
+        try:
+            mock_base = f"http://127.0.0.1:{mock_srv.server_port}/v1"
+            st_p, probe = self.api("POST", "/api/ai/connections/probe", {
+                "name": "v33策划模型", "base_url": mock_base, "model": "planner-v33", "api_key": "sk-v33",
+            })
+            self.assertEqual(st_p, 200)
+            st_c, saved = self.api("POST", "/api/ai/connections", {
+                "verification_token": probe["verification_token"], "name": "v33策划模型",
+            })
+            self.assertEqual(st_c, 200)
+            conn_id = str(saved["connection"]["id"])
+            self.api("POST", "/api/studio/role-routing", {"editor_connection_id": conn_id})
+
+            # 1. 第 2 站核心地基：离线生成 + 局部只重生 golden_finger 保留作者手改世界观
+            st_f1, f1 = self.api("POST", "/api/studio/conception/foundation", {
+                "title": "末班地铁改字人",
+                "seed_idea": "末班地铁驶入零号环线，红漆刷可改致命守则一字。",
+                "spec": {"genre": "诸天无限", "povLabel": "第一人称"},
+                "force_offline": True,
+            })
+            self.assertEqual(st_f1, 200)
+            found = f1["foundation"]
+            self.assertTrue(found["golden_finger"]["hard_cost"])
+            self.assertGreaterEqual(len(found["characters"]), 3)
+
+            found["worldview"]["core_rules"] = "作者手写铁律：绝不允许跳过检票机直接逃生。"
+            st_f2, f2 = self.api("POST", "/api/studio/conception/foundation", {
+                "title": "末班地铁改字人",
+                "seed_idea": "末班地铁驶入零号环线",
+                "spec": {"genre": "诸天无限", "povLabel": "第一人称"},
+                "focus_part": "golden_finger",
+                "current_foundation": found,
+                "force_ai": True,
+            })
+            self.assertEqual(st_f2, 200, f"局部重生金手指失败: {f2!r}")
+            self.assertEqual(f2["source"], "ai")
+            self.assertEqual(f2["foundation"]["golden_finger"]["name"], "血墨改规笔")
+            self.assertEqual(
+                f2["foundation"]["worldview"]["core_rules"],
+                "作者手写铁律：绝不允许跳过检票机直接逃生。",
+                "局部重生金手指时不得覆盖作者手改的世界观",
+            )
+
+            # 2. 第 3 站总纲与首卷大纲
+            st_o, o_res = self.api("POST", "/api/studio/conception/outline", {
+                "title": "末班地铁改字人",
+                "spec": {"genre": "诸天无限", "povLabel": "第一人称"},
+                "foundation": f2["foundation"],
+                "force_ai": True,
+            })
+            self.assertEqual(st_o, 200, f"总纲生成失败: {o_res!r}")
+            self.assertEqual(o_res["source"], "ai")
+            self.assertEqual(o_res["outline"]["volume"]["title"], "第 1 卷 血墨破规")
+            self.assertEqual(len(o_res["outline"]["volume"]["beats"]), 4)
+            self.assertTrue(any("血墨改规笔" in p for p in captured_user_prompts))
+
+            # 3. 第 4 站开局黄金 3 章章纲
+            st_c1, c1_res = self.api("POST", "/api/studio/conception/chapters", {
+                "mode": "opening",
+                "title": "末班地铁改字人",
+                "spec": {"genre": "诸天无限", "povLabel": "第一人称"},
+                "foundation": f2["foundation"],
+                "outline": o_res["outline"],
+                "count": 3,
+                "force_ai": True,
+            })
+            self.assertEqual(st_c1, 200, f"黄金章纲失败: {c1_res!r}")
+            self.assertEqual(len(c1_res["chapters"]), 3)
+            self.assertEqual(c1_res["chapters"][0]["title"], "第 1 章 零点改字")
+
+            # 4. 滚动续出下 3 章章纲（mode='rolling' 自动读最新正文尾段并连续顺延章号）
+            st_st, state = self.api("GET", "/api/state")
+            self.assertEqual(st_st, 200)
+            ch0 = state["chapters"][0]
+            self.api("PUT", "/api/state", {
+                **state,
+                "chapters": [{
+                    **ch0,
+                    "title": "第 1 章 绝境改字",
+                    "body": "车厢灯骤然熄灭，广播冷冰冰吐出一句：零号焚化站即将到达，请手持红漆笔者起身验票。",
+                    "hook": "广播点名手持红漆笔者起身验票",
+                }, *state["chapters"][1:]],
+            })
+            captured_user_prompts.clear()
+            st_roll, roll_res = self.api("POST", "/api/studio/conception/chapters", {
+                "mode": "rolling",
+                "count": 3,
+                "refinement_note": "主角假扮乘务员混进驾驶室",
+                "force_ai": True,
+            })
+            self.assertEqual(st_roll, 200, f"滚动章纲失败: {roll_res!r}")
+            self.assertEqual(roll_res["mode"], "rolling")
+            self.assertGreaterEqual(roll_res["start_ordinal"], 2)
+            self.assertEqual(len(roll_res["chapters"]), 3)
+            self.assertTrue(
+                any("零号焚化站即将到达" in p and "假扮乘务员混进驾驶室" in p for p in captured_user_prompts),
+                "滚动生成章纲必须自动注入最新一章的正文尾段与作者指示",
+            )
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
