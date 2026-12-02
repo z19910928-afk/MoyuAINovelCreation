@@ -12,6 +12,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -118,22 +119,52 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     environment = os.environ.copy()
     environment["CSC_IDENTITY_AUTO_DISCOVERY"] = "false"
-    command = [
-        node,
-        str(BUILDER_CLI),
-        f"--{target}",
-        f"--{architecture}",
-        "--projectDir",
-        str(ROOT),
-        "--config",
-        "desktop/electron-builder.yml",
-        "--publish",
-        "never",
-    ]
-    if args.dir:
-        command.append("--dir")
-    run(command, env=environment)
-    print(f"Desktop build output: {ROOT / 'dist'}")
+    dist_dir = ROOT / "dist"
+    staging_out: Path | None = None
+    if target == "mac":
+        # macOS iCloud/FileProvider attaches com.apple.fileprovider.fpfs#P & FinderInfo
+        # inside ~/Documents, causing codesign to fail with "resource fork / detritus not allowed".
+        # Build in a clean local temp directory outside iCloud and sync final artifacts to dist/.
+        staging_out = Path(tempfile.mkdtemp(prefix="moyu-desktop-out-"))
+    try:
+        command = [
+            node,
+            str(BUILDER_CLI),
+            f"--{target}",
+            f"--{architecture}",
+            "--projectDir",
+            str(ROOT),
+            "--config",
+            "desktop/electron-builder.yml",
+            "--publish",
+            "never",
+        ]
+        if staging_out is not None:
+            command.append(f"-c.directories.output={staging_out}")
+            after_pack = ROOT / "desktop" / "after_pack.cjs"
+            if after_pack.is_file():
+                command.append(f"-c.afterPack={after_pack}")
+        if args.dir:
+            command.append("--dir")
+        run(command, env=environment)
+        if staging_out is not None:
+            dist_dir.mkdir(parents=True, exist_ok=True)
+            for item in staging_out.iterdir():
+                if not args.dir and item.is_dir() and item.name.startswith("mac"):
+                    continue
+                dest = dist_dir / item.name
+                if dest.is_dir():
+                    shutil.rmtree(dest)
+                elif dest.exists() or dest.is_symlink():
+                    dest.unlink()
+                if item.is_dir():
+                    shutil.copytree(item, dest, symlinks=True)
+                else:
+                    shutil.copy2(item, dest)
+    finally:
+        if staging_out is not None:
+            shutil.rmtree(staging_out, ignore_errors=True)
+    print(f"Desktop build output: {dist_dir}")
     return 0
 
 
