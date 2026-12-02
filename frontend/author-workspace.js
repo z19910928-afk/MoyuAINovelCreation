@@ -14111,9 +14111,9 @@ window.addEventListener('pagehide',()=>authorRememberEditorPosition());
 window.addEventListener('beforeunload',event=>{authorRememberEditorPosition();cacheDraft();authorCacheBlueprint();if(isDirty()||authorBlueprintDirty||authorBlueprintLocked()){event.preventDefault();event.returnValue=''}});
 
 /* ========== 墨屿长篇记忆中枢 + 本章世界账本沉淀卡 ========== */
-let authorChainBadgeKey='';
-let authorChainBadgeSeq=0;
-let authorChainGraphCache=null;
+var authorChainBadgeKey='';
+var authorChainBadgeSeq=0;
+var authorChainGraphCache=null;
 
 async function authorRefreshTopChainBadge(force=false){
  const btn=document.querySelector('#topChainMemoryBtn');
@@ -16008,7 +16008,7 @@ async function authorOpenWorldLedgerDigestModal({chapterId='',prefetched=null}={
 }
 
 /* ========== 软件版本检测与 GitHub 自动更新中心 ========== */
-const MoyuStudioAppUpdater=(()=>{
+var MoyuStudioAppUpdater=(()=>{
  const isDesktop=location.protocol==='moyu:';
  let status=null;
  let pollTimer=0;
@@ -16317,6 +16317,7 @@ const MoyuStudioAppUpdater=(()=>{
  return {init,fetchStatus,renderSettingsCard,checkNow};
 })();
 function authorRenderAppUpdateCard({refresh=false}={}){
+ if(!MoyuStudioAppUpdater)return;
  if(refresh)return MoyuStudioAppUpdater.fetchStatus({silent:true});
  MoyuStudioAppUpdater.renderSettingsCard();
 }

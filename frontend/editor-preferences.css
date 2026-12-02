@@ -9190,6 +9190,29 @@ html[data-theme="dark"] .studio-chain-md-view code{
   }
 }
 
+.workbench-results .ai-controls{
+  display:flex;
+  flex-wrap:wrap;
+  gap:7px;
+  align-items:center;
+}
+.workbench-results .ai-controls #aiTask{
+  flex:0 1 auto;
+  min-width:96px;
+}
+.workbench-results .ai-controls #aiInstruction{
+  flex:1 1 100%;
+  order:2;
+  min-width:0;
+}
+.workbench-results .ai-controls button{
+  flex:0 0 auto;
+  white-space:nowrap;
+}
+.workbench-results .ai-controls #aiGenerate{
+  margin-left:auto;
+}
+
 /* ========== 软件版本与 GitHub 自动更新卡片 & 右下角提示条 ========== */
 .studio-upd-card{
   display:grid;
