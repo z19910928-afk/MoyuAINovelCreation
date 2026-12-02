@@ -1451,7 +1451,7 @@ function authorEditorView(){
  <div class="editor-footer"><span id="liveCount">${Array.from(c.body.replace(/\s/g,'')).length} 字</span><button type="button" class="studio-chapter-goal-pill" data-studio-chapter-goal title="点击调整单章目标字数"></button><span class="studio-reading-meta" id="studioReadingMeta"></span>
  <select id="chapterStatus" aria-label="章节状态">${['草稿','进行中','完成'].map(label=>`<option ${c.status===label?'selected':''}>${label}</option>`).join('')}</select>
  <span class="review-pill">审稿：${reviewLabel}</span>
- ${state.project.book_status==='complete'?'':`<button type="button" class="ghost-btn studio-footer-ledger-btn" data-open-chapter-digest title="提炼本章人物状态、关系变化与伏笔推进并写入链式记忆">🧠 提炼记忆</button><button class="ghost-btn" data-action="finishChapter" ${authorFinishing?'disabled':''}>完成本章，写下一章</button>`}</div>
+ ${state.project.book_status==='complete'?'':`<button type="button" class="ghost-btn studio-footer-ledger-btn" data-open-chapter-digest title="提炼本章人物状态、关系变化与伏笔推进并写入记忆中枢">🧠 提炼记忆</button><button class="ghost-btn" data-action="finishChapter" ${authorFinishing?'disabled':''}>完成本章，写下一章</button>`}</div>
  <details class="chapter-plan"><summary>本章任务与回顾${c.chapter_goal?`（${esc(String(c.chapter_goal).slice(0,28))}）`:''}</summary>
  ${previous?.next_brief?`<label>上章交接<textarea id="previousChapterHandoff" readonly>${esc(previous.next_brief)}</textarea></label>
  ${state.project.book_status!=='complete'&&c.status!=='完成'?'<div class="plan-actions"><button type="button" class="ghost-btn" data-action="prepareChapterHandoff">承接上章，准备本章</button></div>':''}`:''}<div class="plan-grid">
@@ -2098,7 +2098,7 @@ function authorBindGenreChips(wrap,inputSelector){
  input.addEventListener('input',sync);
 }
 const AUTHOR_MANUAL_SUITE_OPTIONS=[
- ['flagship-deslop-serial','GitHub 融合旗舰 · 深度去 AI 味长篇大师套（推荐）'],
+ ['flagship-deslop-serial','墨屿旗舰 · 深度去 AI 味长篇大师套（推荐）'],
  ['qidian-xuanhuan-power','起点白金 · 玄幻修仙 / 升级脑洞长篇套'],
  ['fanqie-fast-hook','番茄爆款 · 强钩子快节奏都市 / 系统爽文套'],
  ['mystery-rule-horror','诡秘悬疑 · 规则怪谈 / 智斗推理套'],
@@ -5204,7 +5204,7 @@ async function authorEnhanceStoryGraph(){
   if(wrap._obsidianGraphDestroy){try{wrap._obsidianGraphDestroy()}catch{}wrap._obsidianGraphDestroy=null}
   const mySeq=authorStoryGraphSeq,myPid=requestedProject,myBid=state?.branch_id||'main';
   wrap.classList.add('studio-graph-interactive','studio-obs-embed-wrap');
-  wrap.innerHTML='<div class="studio-obs-loading">正在加载全书 Obsidian 物理关系图谱…</div>';
+  wrap.innerHTML='<div class="studio-obs-loading">正在加载全书物理关系图谱…</div>';
   try{
    const cid=chapter()?.id||'';
    const qs=cid?`?chapter_id=${encodeURIComponent(cid)}`:'';
@@ -5572,7 +5572,7 @@ views.dashboard=function(){
   <article class="studio-pm-module-card">
    <div class="studio-pm-module-head"><span class="studio-pm-module-icon" aria-hidden="true">🤖</span><span class="studio-pm-module-badge">4 专家协作</span></div>
    <h4>智能体编辑部与提示词</h4>
-   <p>4 位专家协同策划写稿审稿，并可一键切换 8 套 GitHub 大师提示词。</p>
+   <p>4 位专家协同策划写稿审稿，并可一键切换 8 套墨屿大师提示词。</p>
    <div class="studio-pm-module-actions"><button type="button" class="ghost-btn" data-dashboard-jump="assistant">打开编辑部</button><button type="button" class="ghost-btn" data-dashboard-jump="prompts">提示词工坊</button></div>
   </article>
   <article class="studio-pm-module-card">
@@ -14107,7 +14107,7 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 window.addEventListener('pagehide',()=>authorRememberEditorPosition());
 window.addEventListener('beforeunload',event=>{authorRememberEditorPosition();cacheDraft();authorCacheBlueprint();if(isDirty()||authorBlueprintDirty||authorBlueprintLocked()){event.preventDefault();event.returnValue=''}});
 
-/* ========== v36 Obsidian 链式长篇记忆中枢 + 本章世界账本沉淀卡 ========== */
+/* ========== 墨屿长篇记忆中枢 + 本章世界账本沉淀卡 ========== */
 let authorChainBadgeKey='';
 let authorChainBadgeSeq=0;
 let authorChainGraphCache=null;
@@ -14130,7 +14130,7 @@ async function authorRefreshTopChainBadge(force=false){
    authorChainGraphCache=data;
    const st=data.stats||{};
    statsEl.textContent=`${Number(st.total_nodes||0)}节点·${Number(st.total_edges||0)}双链`;
-   btn.title=`Obsidian 链式长篇记忆中枢（共 ${st.total_nodes||0} 节点 · ${st.total_edges||0} 双链 · 本章激活 ${st.active_chain_count||0} 节点 · ⌘K 随时打开）`;
+   btn.title=`墨屿记忆中枢（共 ${st.total_nodes||0} 节点 · ${st.total_edges||0} 双链 · 本章激活 ${st.active_chain_count||0} 节点 · ⌘K 随时打开）`;
   }
  }catch{}
 }
@@ -14297,7 +14297,7 @@ const MoyuStudioObsidianGraph=(()=>{
     const hv=Number(tok.slice(4));
     return Number.isFinite(hv)&&Number(node.hop)===hv;
    }
-   if(tok==='pinned'||tok==='锁链')return Boolean(node.pinned);
+   if(tok==='pinned'||tok==='常驻'||tok==='锁链')return Boolean(node.pinned);
    if(tok==='online'||tok==='在线')return Boolean(node.in_active_chain);
    if(tok==='dead'||tok==='亡故')return Boolean(node.is_dead);
    return String(node.title||'').toLowerCase().includes(tok)
@@ -14402,14 +14402,14 @@ const MoyuStudioObsidianGraph=(()=>{
 
   container.innerHTML=`<div class="studio-obs-shell${compact?' is-compact':''}${cfg.settingsOpen?' has-drawer-open':''}">
    <div class="studio-obs-stage">
-    <canvas class="studio-obs-canvas" tabindex="0" aria-label="Obsidian 交互式力导向关系图谱，支持滚轮缩放、拖拽节点与双击查阅笔记"></canvas>
+    <canvas class="studio-obs-canvas" tabindex="0" aria-label="交互式力导向关系图谱，支持滚轮缩放、拖拽节点与双击查阅笔记"></canvas>
     <div class="studio-obs-topbar">
      <div class="studio-obs-top-left" role="toolbar" focusgroup="toolbar wrap" aria-label="关系图谱视图与连线工具栏">
       <div class="studio-obs-seg" role="group" aria-label="图谱模式">
        <button type="button" class="studio-obs-chip" data-obs-preset="global" aria-pressed="${cfg.preset==='global'}">🌌 全书星图</button>
        <button type="button" class="studio-obs-chip" data-obs-preset="core" aria-pressed="${cfg.preset==='core'}">👥 人物关系网</button>
        <button type="button" class="studio-obs-chip" data-obs-preset="local" aria-pressed="${cfg.preset==='local'}">🎯 局部图谱</button>
-       <button type="button" class="studio-obs-chip" data-obs-preset="online" aria-pressed="${cfg.preset==='online'}">🔥 AI在线链</button>
+       <button type="button" class="studio-obs-chip" data-obs-preset="online" aria-pressed="${cfg.preset==='online'}">🔥 本章在线</button>
       </div>
       <div class="studio-obs-local-bar" data-obs-local-bar hidden>
        <label>深度 <input type="range" min="1" max="3" step="1" value="${cfg.localDepth}" data-obs-local-depth><span data-obs-depth-val>${cfg.localDepth}跳</span></label>
@@ -14421,15 +14421,15 @@ const MoyuStudioObsidianGraph=(()=>{
       </div>
       <span role="separator" aria-orientation="vertical" class="studio-obs-sep"></span>
       <button type="button" class="studio-obs-chip is-accent" data-obs-new-rel title="在图谱中直接连接两位人物或设定建立语义关系">🔗 连线建关系</button>
-      ${options.onOpenFullModal?'<button type="button" class="studio-obs-chip" data-obs-open-full title="打开全屏 Obsidian 链式记忆中枢">⛶ 全屏星图</button>':''}
+      ${options.onOpenFullModal?'<button type="button" class="studio-obs-chip" data-obs-open-full title="打开全屏记忆中枢关系图谱">⛶ 全屏星图</button>':''}
      </div>
      <div class="studio-obs-top-right">
       <button type="button" class="studio-obs-icon-btn" data-obs-animate title="按世界基石 → 人物 → 伏笔 → 章节顺序播放剧情生长动画" aria-pressed="false">▶ 回放</button>
-      <button type="button" class="studio-obs-icon-btn" data-obs-toggle-settings title="打开 Obsidian 同款图谱设置（过滤 / 分组配色 / 显示 / 物理作用力）" aria-pressed="${cfg.settingsOpen}">⚙ 图谱设置</button>
+      <button type="button" class="studio-obs-icon-btn" data-obs-toggle-settings title="打开图谱设置（过滤 / 分组配色 / 显示 / 物理作用力）" aria-pressed="${cfg.settingsOpen}">⚙ 图谱设置</button>
       ${compact?'':'<button type="button" class="studio-obs-icon-btn" data-obs-fullscreen title="切换沉浸全屏看图" aria-pressed="false">⛶</button>'}
      </div>
     </div>
-    <aside class="studio-obs-drawer" data-obs-drawer ${cfg.settingsOpen?'':'hidden'} aria-label="Obsidian 图谱设置抽屉"></aside>
+    <aside class="studio-obs-drawer" data-obs-drawer ${cfg.settingsOpen?'':'hidden'} aria-label="图谱设置抽屉"></aside>
     <div class="studio-obs-bottom-left">
      <div class="studio-obs-zoom-bar" role="group" aria-label="画布缩放">
       <button type="button" data-obs-zoom="out" aria-label="缩小画布" title="缩小 (-)">－</button>
@@ -14871,7 +14871,7 @@ const MoyuStudioObsidianGraph=(()=>{
     ctx.save();
     ctx.globalAlpha=dimmed?0.16:1;
 
-    // 本章 AI 2-Hop 链式在线星环 / 演进回放诞生光环
+    // 本章 AI 2-Hop 记忆在线星环 / 演进回放诞生光环
     if((n.in_active_chain&&!dimmed)||n.id===latestBirthId){
      const pulse=reducedMotion?0:(Math.sin(pulsePhase+hashSeed(n.id)*6)*1.6);
      ctx.beginPath();
@@ -14931,7 +14931,7 @@ const MoyuStudioObsidianGraph=(()=>{
      ctx.fillText(ch1,n.x,n.y+0.5);
     }
 
-    // Obsidian Text Fade Threshold（缩放渐隐标题，悬停/选中/主角常亮！）
+    // 缩放渐隐标题阈值（悬停/选中/主角常亮）
     let textAlpha=1;
     if(!isHov&&!isSel&&!(hasSearch&&n._searchMatch)&&n.role_polarity!=='protagonist'){
      const thresh=cfg.display.textFade;
@@ -15005,7 +15005,7 @@ const MoyuStudioObsidianGraph=(()=>{
    tooltip.innerHTML=`<div class="studio-obs-tt-head"><strong>${esc(node.title)}</strong><span class="record-tag">${esc(node.role_badge||node.type)}</span></div>
     ${stPairs.length?`<div class="studio-obs-tt-states">${stPairs.map(([k,v])=>`<span>${esc(k)}：${esc(v)}</span>`).join('')}</div>`:''}
     ${node.excerpt?`<p>${esc(node.excerpt.slice(0,90))}</p>`:''}
-    <small>${node._visDeg} 条连线${node.in_active_chain?' · 本章 AI 链式在线':''} · 单击聚焦 · 双击读笔记 · 右键菜单</small>`;
+    <small>${node._visDeg} 条连线${node.in_active_chain?' · 本章 AI 在线':''} · 单击聚焦 · 双击读笔记 · 右键菜单</small>`;
    const tw=tooltip.offsetWidth||260;
    const th=tooltip.offsetHeight||120;
    const left=Math.max(12,Math.min(width-tw-12,sx+16));
@@ -15024,7 +15024,7 @@ const MoyuStudioObsidianGraph=(()=>{
     <strong>${esc(n.title)}</strong>
     ${n.is_dead?'<span class="studio-obs-insp-dead">☠ 已亡故</span>':''}
     ${stBadges}
-    <small>${n._visDeg} 条关联${n.in_active_chain?' · 🔥 本章 AI 链式在线':''}</small>
+    <small>${n._visDeg} 条关联${n.in_active_chain?' · 🔥 本章 AI 在线':''}</small>
    </div>
    <div class="studio-obs-insp-actions">
     ${n.source_kind==='chapter'?`<button type="button" class="ghost-btn studio-chain-mini-btn" data-insp-ch="${esc(n.source_id)}">✍️ 跳到正文</button>`:''}
@@ -15075,7 +15075,7 @@ const MoyuStudioObsidianGraph=(()=>{
     <button type="button" role="menuitem" data-ctx-act="open">${node.source_kind==='unresolved'?'＋ 创建该双链笔记':'📝 打开双链笔记'}</button>
     <button type="button" role="menuitem" data-ctx-act="local">🎯 设为局部图谱中心</button>
     ${node.source_kind==='entity'?'<button type="button" role="menuitem" data-ctx-act="rel">🔗 从此节点拉线建关系</button>':''}
-    ${node.editable&&node.source_kind!=='unresolved'?`<button type="button" role="menuitem" data-ctx-act="pin-ai">${node.pinned?'🔓 取消 AI 常驻锁链':'📌 设为 AI 常驻锁链'}</button>`:''}
+    ${node.editable&&node.source_kind!=='unresolved'?`<button type="button" role="menuitem" data-ctx-act="pin-ai">${node.pinned?'🔓 取消 AI 常驻记忆':'📌 设为 AI 常驻记忆'}</button>`:''}
     <button type="button" role="menuitem" data-ctx-act="pin-pos">${node._pinnedPos?'📍 释放画布坐标锁定':'📍 锁定当前画布位置'}</button>
     ${node.source_kind==='chapter'?'<button type="button" role="menuitem" data-ctx-act="jump-ch">✍️ 跳转到本章正文</button>':''}`;
    const mw=ctxMenuEl.offsetWidth||196;
@@ -15195,7 +15195,7 @@ const MoyuStudioObsidianGraph=(()=>{
 
   function renderDrawer(){
    const st=rawGraph.stats||{};
-   drawer.innerHTML=`<div class="studio-obs-drawer-head"><strong>⚙ Obsidian 图谱设置</strong><button type="button" class="icon-btn" data-obs-close-drawer aria-label="收起设置">×</button></div>
+   drawer.innerHTML=`<div class="studio-obs-drawer-head"><strong>⚙ 图谱设置</strong><button type="button" class="icon-btn" data-obs-close-drawer aria-label="收起设置">×</button></div>
    <div class="studio-obs-drawer-body">
     <details open class="studio-obs-sec">
      <summary>🔍 过滤器 · Filters</summary>
@@ -15481,7 +15481,7 @@ const MoyuStudioObsidianGraph=(()=>{
 globalThis.MoyuStudioObsidianGraph=MoyuStudioObsidianGraph;
 
 async function authorOpenChainMemoryModal({initialNodeId='',initialMode='graph'}={}){
- if(!backendOnline||location.protocol==='file:')return toast('请先连接本机服务后再打开链式记忆中枢');
+ if(!backendOnline||location.protocol==='file:')return toast('请先连接本机服务后再打开记忆中枢');
  authorChainModalClose?.();
  document.querySelector('.studio-chain-backdrop')?.remove();
  const wrap=document.createElement('div');
@@ -15541,7 +15541,7 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='graph'}
    void authorRefreshTopChainBadge(true);
   }catch(err){
    if(seq!==fetchSeq||!alive())return;
-   loading=false;errorMsg=err.message||'读取链式记忆图谱失败';
+   loading=false;errorMsg=err.message||'读取记忆中枢图谱失败';
    renderChain();
   }
  }
@@ -15562,7 +15562,7 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='graph'}
    if(centerMode==='graph'&&activeGraphInst)activeGraphInst.updateGraph(graph,selectedId);
    else renderChain();
    void authorRefreshTopChainBadge(true);
-   toast(!node.pinned?`已将 [[${node.title}]] 设为 AI 常驻锁链 📌`:`已取消 [[${node.title}]] 的常驻锁链`);
+   toast(!node.pinned?`已将 [[${node.title}]] 设为 AI 常驻记忆 📌`:`已取消 [[${node.title}]] 的常驻记忆`);
   }catch(err){toast(`操作失败：${err.message}`)}
  }
 
@@ -15615,18 +15615,18 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='graph'}
 
  async function exportVaultZip(){
   try{
-   toast('正在按 Obsidian 官方标准打包 .md / .canvas / .base 仓库…');
-   const res=await authorJSON('/api/studio/wiki/export-obsidian',{method:'POST',headers,body:'{}'});
+   toast('正在打包记忆中枢库（.md 双链笔记 / .canvas 图谱 / .base 总表）…');
+   const res=await authorJSON('/api/studio/wiki/export-vault',{method:'POST',headers,body:'{}'});
    if(!res?.data_base64)throw new Error('导出返回为空');
    const bin=atob(res.data_base64);
    const bytes=new Uint8Array(bin.length);
    for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
    const blob=new Blob([bytes],{type:'application/zip'});
    const url=URL.createObjectURL(blob);
-   const a=document.createElement('a');a.href=url;a.download=res.filename||'Obsidian链式记忆库.zip';
+   const a=document.createElement('a');a.href=url;a.download=res.filename||'墨屿记忆中枢库.zip';
    document.body.append(a);a.click();a.remove();
    setTimeout(()=>URL.revokeObjectURL(url),60000);
-   toast(`已导出 Obsidian Vault（${res.notes||0} 篇双链笔记 · ${res.links||0} 条连线 · 含 .canvas 图谱与 .base 总表）`);
+   toast(`已导出记忆中枢库（${res.notes||0} 篇双链笔记 · ${res.links||0} 条连线 · 含 .canvas 图谱与 .base 总表）`);
   }catch(err){toast(`导出失败：${err.message}`)}
  }
 
@@ -15655,7 +15655,7 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='graph'}
   const filterTabs=[
    ['all',`全部 (${nodes.length})`],
    ['online',`🔥 本章在线 (${st.active_chain_count||0})`],
-   ['pinned',`📌 锁链 (${st.pinned_count||0})`],
+   ['pinned',`📌 常驻 (${st.pinned_count||0})`],
    ['人物','人物'],
    ['world','世界/规则'],
    ['伏笔','伏笔'],
@@ -15665,7 +15665,7 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='graph'}
   const isGraphMode=centerMode==='graph';
   let centerHtml='';
   if(loading){
-   centerHtml='<div class="studio-chain-loading">正在编织全书 Obsidian 双链知识图谱…</div>';
+   centerHtml='<div class="studio-chain-loading">正在构建全书记忆中枢关系图谱…</div>';
   }else if(isGraphMode){
    centerHtml='<div id="studioObsGraphHost" class="studio-obs-host"></div>';
   }else if(cur){
@@ -15676,7 +15676,7 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='graph'}
      ${historyStack.length?'<button type="button" class="ghost-btn studio-chain-mini-btn" data-wiki-back>← 返回</button>':''}
      <span class="record-tag">${esc(cur.role_badge||cur.type||'笔记')}</span>
      <h3>${esc(cur.title||'新建双链笔记')}</h3>
-     ${cur.in_active_chain?`<span class="studio-chain-online-badge">● 本章 AI 链式在线（Hop ${cur.hop>=0?cur.hop:0}）</span>`:''}
+     ${cur.in_active_chain?`<span class="studio-chain-online-badge">● 本章 AI 记忆在线（${cur.hop>=0?cur.hop:0} 跳关联）</span>`:''}
     </div>
     <div class="studio-chain-note-actions">
      ${cur.source_kind==='chapter'?`<button type="button" class="ghost-btn studio-chain-mini-btn" data-wiki-open-chapter="${esc(cur.source_id)}">✍️ 跳到本章正文</button>`:''}
@@ -15690,12 +15690,12 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='graph'}
      <label><span>类型</span><select id="wikiEditType">${['人物','世界观','规则','势力','地点','物品','伏笔','事件','笔记'].map(t=>`<option value="${t}" ${cur.type===t?'selected':''}>${t}</option>`).join('')}</select></label>
      <label><span>别名（逗号分隔）</span><input id="wikiEditAliases" maxlength="120" value="${esc((cur.aliases||[]).join('，'))}" placeholder="如：老祖、黑衣人"></label>
     </div>
-    <label class="studio-chain-pin-check"><input type="checkbox" id="wikiEditPinned" ${cur.pinned?'checked':''}><span>📌 常驻锁链（无论写到第几百章，这条核心设定/规则永远链式在线喂给 AI）</span></label>
+    <label class="studio-chain-pin-check"><input type="checkbox" id="wikiEditPinned" ${cur.pinned?'checked':''}><span>📌 常驻记忆（无论写到第几百章，这条核心设定/规则永远在线注入给 AI）</span></label>
     ${quickInsertNodes.length?`<div class="studio-chain-insert-bar"><span>快速插入双链：</span>${quickInsertNodes.map(n=>`<button type="button" class="studio-wikilink-chip is-resolved" data-wiki-insert="[[${esc(n.title)}]]">＋ [[${esc(n.title)}]]</button>`).join('')}</div>`:''}
-    <textarea id="wikiEditBody" class="studio-chain-textarea" rows="12" placeholder="支持标准 Obsidian Markdown：用 [[人物或设定名]] 建立双向链接、#标签 分类、> [!warning] 写核心红线…">${esc(cur.markdown_body||'')}</textarea>
+    <textarea id="wikiEditBody" class="studio-chain-textarea" rows="12" placeholder="支持标准 Markdown 双链：用 [[人物或设定名]] 建立双向关联、#标签 分类、> [!warning] 写核心红线…">${esc(cur.markdown_body||'')}</textarea>
    </div>`:`<div class="studio-chain-reader">
     <div class="studio-chain-props-bar">
-     ${cur.pinned?'<span class="studio-chain-prop-pill is-pin">📌 常驻锁链（AI 必读）</span>':''}
+     ${cur.pinned?'<span class="studio-chain-prop-pill is-pin">📌 常驻记忆（AI 必读）</span>':''}
      ${(cur.aliases||[]).length?`<span class="studio-chain-prop-pill">别名：${esc(cur.aliases.join(' / '))}</span>`:''}
      ${stateEntries.map(([k,v])=>`<span class="studio-chain-prop-pill is-state">${esc(k)}：${esc(v)}</span>`).join('')}
      ${propEntries.slice(0,5).map(([k,v])=>`<span class="studio-chain-prop-pill">${esc(k)}：${esc(typeof v==='object'?JSON.stringify(v):String(v))}</span>`).join('')}
@@ -15721,13 +15721,13 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='graph'}
    ${outlinks.length?`<div class="studio-chain-out-chips">${outlinks.map(ol=>`<button type="button" class="studio-wikilink-chip is-resolved" data-wiki-select="${esc(ol.id)}">[[${esc(ol.title)}]] <small>${esc(ol.label||'')}</small></button>`).join('')}</div>`:'<p class="studio-chain-empty-sm">在笔记里写入 [[其他节点名]] 即可建立双向链接。</p>'}
   </div>`:'<p class="studio-chain-empty-sm">选中任意节点查看它的双向链接脉络。</p>';
 
-  wrap.innerHTML=`<div class="modal studio-chain-modal${isGraphMode?' is-graph-mode':''}" role="dialog" aria-modal="true" aria-label="Obsidian 链式长篇记忆中枢">
+  wrap.innerHTML=`<div class="modal studio-chain-modal${isGraphMode?' is-graph-mode':''}" role="dialog" aria-modal="true" aria-label="记忆中枢">
    <div class="studio-chain-topbar">
     <div class="studio-chain-brand">
      <span class="studio-chain-dot"></span>
      <div>
-      <h3>🕸 Obsidian 链式长篇记忆中枢</h3>
-      <p>全书 ${st.total_nodes||0} 节点 · ${st.total_edges||0} 条双链 · 语义关系 ${(st.explicit_relation_count||0)+(st.inferred_relation_count||0)} 条 · 本章 AI 链式在线 ${st.active_chain_count||0} 节点</p>
+      <h3>🕸 记忆中枢</h3>
+      <p>全书 ${st.total_nodes||0} 节点 · ${st.total_edges||0} 条双链 · 语义关系 ${(st.explicit_relation_count||0)+(st.inferred_relation_count||0)} 条 · 本章 AI 在线 ${st.active_chain_count||0} 节点</p>
      </div>
     </div>
     <div class="studio-chain-top-tools">
@@ -15735,10 +15735,10 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='graph'}
       <button type="button" class="studio-v34-chan-btn${isGraphMode?' is-active':''}" data-wiki-mode="graph">🌌 关系图谱</button>
       <button type="button" class="studio-v34-chan-btn${!isGraphMode?' is-active':''}" data-wiki-mode="note">📝 双链笔记</button>
      </div>
-     <button type="button" class="ghost-btn studio-chain-mini-btn" data-wiki-digest-cur title="从当前章节正文提炼人物状态、关系与伏笔写入链式记忆">🧠 提炼本章入链</button>
+     <button type="button" class="ghost-btn studio-chain-mini-btn" data-wiki-digest-cur title="从当前章节正文提炼人物状态、关系与伏笔写入记忆中枢">🧠 提炼本章入库</button>
      <button type="button" class="ghost-btn studio-chain-mini-btn" data-wiki-new>＋ 新建双链笔记</button>
-     <button type="button" class="ghost-btn studio-chain-mini-btn" data-wiki-export title="导出标准 Obsidian Vault（含 .md 双链 + .canvas 图谱 + .base 总表）">📦 导出 Obsidian</button>
-     <button type="button" class="icon-btn" data-wiki-close aria-label="关闭链式记忆">×</button>
+     <button type="button" class="ghost-btn studio-chain-mini-btn" data-wiki-export title="导出标准 Markdown 记忆库（含 .md 双链笔记 + .canvas 图谱 + .base 总表）">📦 导出记忆库</button>
+     <button type="button" class="icon-btn" data-wiki-close aria-label="关闭记忆中枢">×</button>
     </div>
    </div>
    ${errorMsg?`<p class="form-error" style="margin:0 16px">${esc(errorMsg)}</p>`:''}
@@ -15749,12 +15749,12 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='graph'}
      <div class="studio-chain-node-list">${filtered.map(n=>`<button type="button" class="studio-chain-node-row${n.id===selectedId&&!draftNote?' is-active':''}" data-wiki-select="${esc(n.id)}">
       <div class="studio-chain-node-row-top">
        <span class="studio-chain-node-name">${n.pinned?'📌 ':''}${esc(n.title)}</span>
-       ${n.in_active_chain?'<span class="studio-chain-live-tag" title="当前章 AI 链式在线">在线</span>':''}
+       ${n.in_active_chain?'<span class="studio-chain-live-tag" title="当前章 AI 记忆在线">在线</span>':''}
       </div>
       <div class="studio-chain-node-row-meta"><span>${esc(n.role_badge||n.type)}</span><span>${n.degree||0} 链接</span></div>
      </button>`).join('')||'<p class="studio-chain-empty-sm">没有匹配的节点</p>'}</div>
     </aside>`}
-    <section class="studio-chain-center${isGraphMode?' is-graph-stage':''}" aria-label="链式记忆主工作区">${centerHtml}</section>
+    <section class="studio-chain-center${isGraphMode?' is-graph-stage':''}" aria-label="记忆中枢主工作区">${centerHtml}</section>
     ${isGraphMode?'':`<aside class="studio-chain-right">${rightHtml}</aside>`}
    </div>
   </div>`;
@@ -15775,7 +15775,7 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='graph'}
    return list.map(n=>`<button type="button" class="studio-chain-node-row${n.id===selectedId&&!draftNote?' is-active':''}" data-wiki-select="${esc(n.id)}">
     <div class="studio-chain-node-row-top">
      <span class="studio-chain-node-name">${n.pinned?'📌 ':''}${esc(n.title)}</span>
-     ${n.in_active_chain?'<span class="studio-chain-live-tag" title="当前章 AI 链式在线">在线</span>':''}
+     ${n.in_active_chain?'<span class="studio-chain-live-tag" title="当前章 AI 记忆在线">在线</span>':''}
     </div>
     <div class="studio-chain-node-row-meta"><span>${esc(n.role_badge||n.type)}</span><span>${n.degree||0} 链接</span></div>
    </button>`).join('')||'<p class="studio-chain-empty-sm">没有匹配的节点</p>';
@@ -15952,7 +15952,7 @@ async function authorOpenWorldLedgerDigestModal({chapterId='',prefetched=null}={
    save();
    close();
    void authorRefreshTopChainBadge(true);
-   toast(`已写入世界账本与链式记忆：状态 +${c.character_states||0} · 关系 +${c.relationships||0} · 伏笔 +${c.foreshadow_updates||0} · 事件 +${c.timeline_events||0}`);
+   toast(`已写入世界账本与记忆中枢：状态 +${c.character_states||0} · 关系 +${c.relationships||0} · 伏笔 +${c.foreshadow_updates||0} · 事件 +${c.timeline_events||0}`);
   }catch(err){if(alive()){committing=false;errorMsg=err.message||'写入失败';renderDigest()}}
  }
 
@@ -15960,11 +15960,11 @@ async function authorOpenWorldLedgerDigestModal({chapterId='',prefetched=null}={
   const cs=ledger.character_states||[],rel=ledger.relationships||[],tl=ledger.timeline_events||[],fs=ledger.foreshadow_updates||[],ne=ledger.new_entities||[];
   const totalItems=cs.length+rel.length+tl.length+fs.length+ne.length;
   const chkAttr=(k,i)=>uncheckedKeys.has(`${k}:${i}`)?'':'checked';
-  wrap.innerHTML=`<div class="modal studio-wiz-modal studio-wl-modal" role="dialog" aria-modal="true" aria-label="本章世界账本与链式记忆沉淀">
+  wrap.innerHTML=`<div class="modal studio-wiz-modal studio-wl-modal" role="dialog" aria-modal="true" aria-label="本章世界账本与记忆中枢沉淀">
    <div class="studio-wiz-head">
     <div>
-     <h3>🧠 本章世界账本与链式记忆沉淀 · 《${esc(targetCh.title)}》</h3>
-     <p class="modal-help">勾选确认后自动写入人物状态、关系网、时间线与伏笔账本，下一章 AI 续写顺着 Obsidian 双链自动继承${sourceLabel?`（${esc(sourceLabel)}）`:''}。</p>
+     <h3>🧠 本章记忆沉淀 · 《${esc(targetCh.title)}》</h3>
+     <p class="modal-help">勾选确认后自动写入人物状态、关系网、时间线与伏笔账本，下一章 AI 续写顺着记忆中枢关联网络自动继承${sourceLabel?`（${esc(sourceLabel)}）`:''}。</p>
     </div>
     <button type="button" class="icon-btn" data-wl-close aria-label="关闭">×</button>
    </div>
@@ -15991,7 +15991,7 @@ async function authorOpenWorldLedgerDigestModal({chapterId='',prefetched=null}={
    <div class="modal-actions">
     <button type="button" class="ghost-btn" data-wl-close>跳过</button>
     <button type="button" class="ghost-btn" data-wl-ai ${loading||committing?'disabled':''}>✨ 用 AI 深度提炼</button>
-    <button type="button" class="primary-btn" data-wl-commit ${loading||committing?'disabled':''}>✓ 写入世界账本与链式记忆</button>
+    <button type="button" class="primary-btn" data-wl-commit ${loading||committing?'disabled':''}>✓ 写入记忆中枢与世界账本</button>
    </div>
   </div>`;
   wrap.querySelectorAll('[data-wl-close]').forEach(b=>b.onclick=close);

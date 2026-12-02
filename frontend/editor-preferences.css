@@ -7526,7 +7526,7 @@ html[data-theme="dark"] .studio-selection-menu.is-floating{
   .studio-ch-brief-hook{display:none}
 }
 
-/* ========== v36 Obsidian 链式长篇记忆中枢（顶栏正中 C 位）+ 世界账本沉淀卡 + 暗夜/宣纸修复 ========== */
+/* ========== v36 墨屿长篇记忆中枢（顶栏正中 C 位）+ 世界账本沉淀卡 + 暗夜/宣纸修复 ========== */
 @keyframes studioChainPulse{
   0%,100%{transform:scale(1);box-shadow:0 0 0 0 color-mix(in srgb,var(--studio-accent) 45%,transparent)}
   50%{transform:scale(1.12);box-shadow:0 0 0 5px color-mix(in srgb,var(--studio-accent) 0%,transparent)}
@@ -7635,7 +7635,7 @@ body:not(.is-project-hub) .top-actions{
   background:var(--accent-soft) !important;
 }
 
-/* --- Obsidian 三栏链式记忆中枢弹窗 --- */
+/* --- 墨屿三栏记忆中枢弹窗 --- */
 .studio-chain-backdrop{
   padding:18px;
   z-index:120;
@@ -8351,7 +8351,7 @@ html[data-theme="paper"] .story-node rect{
   }
 }
 
-/* ========== v37 官方级 Obsidian 60fps 物理星图工作台 + 浮动玻璃设置抽屉 ========== */
+/* ========== v37 墨屿 60fps 物理关系图谱工作台 + 浮动玻璃设置抽屉 ========== */
 .studio-chain-modal.is-graph-mode{
   width:min(1380px,97vw) !important;
   max-width:1380px !important;
@@ -8576,7 +8576,7 @@ html[data-theme="paper"] .story-node rect{
   color:var(--studio-accent-ink,#fff);
 }
 
-/* 官方 Obsidian 右上浮动设置抽屉 */
+/* 右上浮动图谱设置抽屉 */
 .studio-obs-drawer{
   position:absolute;
   top:52px;

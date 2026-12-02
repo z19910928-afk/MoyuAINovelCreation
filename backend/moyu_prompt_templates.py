@@ -512,13 +512,13 @@ ACTION_VARIABLE_SPECS: dict[str, dict[str, object]] = {
 
 _SUITE_ID_PREFIX = "pt_suite_"
 
-# 12 枚提炼自 GitHub 头部开源小说提示词项目的可拼装写作技法积木
+# 12 枚可拼装的墨屿核心写作技法积木
 CRAFT_SNIPPETS: list[dict[str, object]] = [
     {
         "id": "deslop-n1-n10",
         "title": "十维叙事去 AI 味铁律（N1–N10）",
         "category": "去AI味",
-        "source": "OUBIGFA/de-AI-writing · narrative-pass",
+        "source": "墨屿十维叙事去味法",
         "summary": "直击 93% 机器味根源：禁结论句破题、禁生理三件套、禁心理镜子天气、禁感悟收尾。",
         "actions": ["ai.system", "ai.task.continue", "ai.task.polish", "ai.task.semantic_review"],
         "content": (
@@ -533,7 +533,7 @@ CRAFT_SNIPPETS: list[dict[str, object]] = [
         "id": "deep-pov-filter",
         "title": "Deep POV 深度限知视角滤镜",
         "category": "视角与沉浸",
-        "source": "Novelcrafter · Deep POV Craft",
+        "source": "深度限知视角技法",
         "summary": "剔除「他看到/他感到/他意识到」等视角过滤词，让所有观察穿过当前主角的偏见与认知边界。",
         "actions": ["ai.system", "ai.task.continue", "ai.task.polish"],
         "content": (
@@ -546,7 +546,7 @@ CRAFT_SNIPPETS: list[dict[str, object]] = [
         "id": "subtext-dialogue",
         "title": "潜台词与动作节拍对话法",
         "category": "人物与对话",
-        "source": "de-AI-writing N2 · Novelcrafter Subtext",
+        "source": "潜台词与动作节拍法",
         "summary": "拒绝角色像辩论赛一样直白交换观点，让人物在对话里试探、隐瞒、要东西，用动作替代「他说道」。",
         "actions": ["ai.task.continue", "ai.task.polish", "ai.task.scene"],
         "content": (
@@ -559,7 +559,7 @@ CRAFT_SNIPPETS: list[dict[str, object]] = [
         "id": "chapter-hooks-6",
         "title": "网文章末 6 类强追读钩子轮换",
         "category": "节奏与留存",
-        "source": "jiaw-Zh/long-novel-writer",
+        "source": "长篇连载追读节奏法",
         "summary": "强制章末交替使用危机突变、信息差反转、底牌显露、误解升级、新账浮现与两难抉择 6 类钩子。",
         "actions": ["ai.task.continue", "ai.task.outline", "ai.task.scene", "planning.stage"],
         "content": (
@@ -572,7 +572,7 @@ CRAFT_SNIPPETS: list[dict[str, object]] = [
         "id": "golden-three-chapters",
         "title": "黄金三章生死冲突切入法",
         "category": "开篇留存",
-        "source": "long-novel-writer · Lorn.NovelWriteSkills",
+        "source": "网文黄金开篇结构法",
         "summary": "拒绝慢热说明书开局：首屏抛困局、开局见核心机制、三章内完成小高潮闭环并拉起长线悬念。",
         "actions": ["ai.task.continue", "ai.task.outline", "ai.task.brainstorm", "planning.stage"],
         "content": (
@@ -585,7 +585,7 @@ CRAFT_SNIPPETS: list[dict[str, object]] = [
         "id": "scene-sequel-beats",
         "title": "Scene-Sequel 场景冲突与余震节拍",
         "category": "结构推演",
-        "source": "Novelcrafter · Dwight Swain Method",
+        "source": "经典场景-余震节拍法",
         "summary": "动作场景遵循「目标→阻力升级→代价/意外」，缓冲场景遵循「余震→两难权衡→新决定」，彻底消灭流水账。",
         "actions": ["ai.task.continue", "ai.task.outline", "ai.task.scene"],
         "content": (
@@ -598,7 +598,7 @@ CRAFT_SNIPPETS: list[dict[str, object]] = [
         "id": "combat-choreography",
         "title": "动作与斗法物理交互分镜",
         "category": "战斗描写",
-        "source": "Lorn.NovelWriteSkills · 网文战斗工坊",
+        "source": "物理交互动作分镜法",
         "summary": "重空间距离、招式克制、地形破坏、体力/代价消耗与胜负破绽，严禁空喊招式名与纯数值对撞。",
         "actions": ["ai.task.continue", "ai.task.polish", "ai.task.scene"],
         "content": (
@@ -611,7 +611,7 @@ CRAFT_SNIPPETS: list[dict[str, object]] = [
         "id": "banned-ai-cliches",
         "title": "60+ 高频 AI 违禁套话清洗黑名单",
         "category": "去AI味",
-        "source": "oh-story-claudecode · banned-words",
+        "source": "墨屿高频AI套话黑名单",
         "summary": "成簇拦截「仿佛有一丝」「微微一怔」「空气仿佛凝固」「不是A而是B」「殊不知」等机器指纹词。",
         "actions": ["ai.system", "ai.task.continue", "ai.task.polish"],
         "content": (
@@ -626,7 +626,7 @@ CRAFT_SNIPPETS: list[dict[str, object]] = [
         "id": "payoff-8-rotation",
         "title": "爽点八维轮换防审美疲劳",
         "category": "长篇节奏",
-        "source": "jiaw-Zh/long-novel-writer",
+        "source": "长篇多元爽点轮换法",
         "summary": "拒绝单调的「嘲讽→打脸→升级」复读，交替调度信息差、规则漏洞、身份落差、截胡与代价反转。",
         "actions": ["ai.task.outline", "ai.task.brainstorm", "planning.stage"],
         "content": (
@@ -651,7 +651,7 @@ CRAFT_SNIPPETS: list[dict[str, object]] = [
         "id": "sentence-breath-anti-telegraph",
         "title": "长短句呼吸节奏与电报碎句治理",
         "category": "文风与句式",
-        "source": "oh-story-claudecode · discourse-pass",
+        "source": "中文句式呼吸节律法",
         "summary": "消除每句十来字逐条播报的「电报体」和每段等长的「砖墙段」，把背景与条件自然嵌入主动作句。",
         "actions": ["ai.task.continue", "ai.task.polish"],
         "content": (
@@ -664,7 +664,7 @@ CRAFT_SNIPPETS: list[dict[str, object]] = [
         "id": "canon-ledger-guard",
         "title": "正典账本与防吃书硬约束",
         "category": "一致性守卫",
-        "source": "jiaw-Zh/long-novel-writer · Canon Ledger",
+        "source": "墨屿正典账本防吃书法",
         "summary": "严守已确认伤势、持有道具、地理位置、战力代价与时间线，禁止无解释瞬移、复活道具或人物降智。",
         "actions": ["ai.system", "ai.task.continue", "ai.task.check", "ai.task.semantic_review"],
         "content": (
@@ -679,17 +679,17 @@ CRAFT_SNIPPETS: list[dict[str, object]] = [
 CURATED_PROMPT_SUITES: list[dict[str, object]] = [
     {
         "id": "flagship-deslop-serial",
-        "name": "GitHub 融合旗舰 · 深度去 AI 味长篇大师套",
+        "name": "墨屿旗舰 · 深度去 AI 味长篇大师套",
         "badge": "旗舰推荐",
         "channel": "全题材长篇通用",
         "tags": ["N1–N10 去AI味", "Deep POV", "Scene-Sequel", "潜台词对话", "章末强钩子"],
         "sources": [
-            "OUBIGFA/De-AI-Prompt-Enhancer",
-            "zenstory-ai/oh-story-claudecode",
-            "jiaw-Zh/long-novel-writer",
-            "Novelcrafter",
+            "十维叙事去味",
+            "长短句人声校准",
+            "长篇连载节奏",
+            "深度限知视角",
         ],
-        "summary": "吸收 GitHub 四大高星小说工程精华：从系统人设、续写、三层去味润色、大纲分场到审稿全链路接管，彻底告别机器腔、电报碎句与流水账。",
+        "summary": "墨屿全链路长篇旗舰方案：从系统人设、续写、三层去味润色、大纲分场到审稿全面接管，彻底告别机器腔、电报碎句与流水账。",
         "templates": {
             "ai.system": (
                 "你是一位深耕中文长篇连载与文学叙事的顶尖小说家与资深执行主编。\n"
@@ -777,7 +777,7 @@ CURATED_PROMPT_SUITES: list[dict[str, object]] = [
         "badge": "男频长篇",
         "channel": "玄幻 / 仙侠 / 奇幻 / 诸天升级",
         "tags": ["黄金三章", "境界突破四段式", "爽点八维轮换", "战斗物理分镜"],
-        "sources": ["jiaw-Zh/long-novel-writer", "Lorn.NovelWriteSkills"],
+        "sources": ["长篇升级节奏体系", "物理交互战斗分镜"],
         "summary": "专为宏大世界观、境界体系与长篇升级流打造：重实力体系逻辑、代价博弈、战斗空间分镜与卷级大高潮，杜绝水字数与战力崩坏。",
         "templates": {
             "ai.system": (
@@ -897,7 +897,7 @@ CURATED_PROMPT_SUITES: list[dict[str, object]] = [
         "badge": "悬疑智斗",
         "channel": "悬疑灵异 / 规则怪谈 / 克苏鲁 / 刑侦智斗",
         "tags": ["冷峻白描", "公平线索", "规则闭环", "回声测试反转"],
-        "sources": ["OUBIGFA/de-AI-writing", "悬疑推理工程范式"],
+        "sources": ["叙事克制白描法", "悬疑推理工程范式"],
         "summary": "专攻压迫感、公平线索埋设与严密逻辑推演：用异常细节代替一惊一乍，用规则漏洞与信息差破局，拒绝主角凭空开挂。",
         "templates": {
             "ai.system": (
@@ -949,7 +949,7 @@ CURATED_PROMPT_SUITES: list[dict[str, object]] = [
         "badge": "女频情感张力",
         "channel": "古言 / 现言 / 群像 / 救赎拉扯",
         "tags": ["潜台词推拉", "器物情绪投射", "克制留白", "人设立体反差"],
-        "sources": ["OUBIGFA/de-AI-writing", "Novelcrafter Subtext"],
+        "sources": ["克制留白叙事法", "潜台词推拉技法"],
         "summary": "专精细腻心理暗涌、克制推拉与高辨识度群像：情绪藏进眼神停顿、称呼变化与小物件里，彻底杜绝油腻霸总套话与工业糖精。",
         "templates": {
             "ai.system": (
@@ -997,8 +997,8 @@ CURATED_PROMPT_SUITES: list[dict[str, object]] = [
         "badge": "厚重质感",
         "channel": "历史架空 / 朝堂权谋 / 现实题材 / 严肃叙事",
         "tags": ["事实先行", "利益断层线", "厚段绵密白描", "冷判断收束"],
-        "sources": ["OUBIGFA/good-writing", "jiaw-Zh/long-novel-writer"],
-        "summary": "吸收 good-writing 事实先行与冷判断技法：重时代肌理、制度与钱粮利益链条、人物复杂灰色地带，句式沉稳厚重、绝无轻浮网感。",
+        "sources": ["事实先行白描法", "长篇权谋利益推演"],
+        "summary": "专注事实先行与冷判断技法：重时代肌理、制度与钱粮利益链条、人物复杂灰色地带，句式沉稳厚重、绝无轻浮网感。",
         "templates": {
             "ai.system": (
                 "你是功底深厚的历史权谋与现实主义长篇作家，文字冷峻、克制、有时代颗粒感。\n"
@@ -1046,7 +1046,7 @@ CURATED_PROMPT_SUITES: list[dict[str, object]] = [
         "badge": "鲜活人设",
         "channel": "轻小说 / 奇幻冒险 / 学院异能 / 搞笑日常",
         "tags": ["鲜活口癖", "精准吐槽", "动漫分镜感", "反差萌与燃点"],
-        "sources": ["Novelcrafter Dialogue", "OUBIGFA/de-AI-writing"],
+        "sources": ["角色声音辨识法", "动漫节奏分镜技法"],
         "summary": "强化角色声音辨识度、画面分镜节奏与日常/高燃切换：每个角色光看台词就能认出是谁，吐槽克制精准、燃点铺垫到位。",
         "templates": {
             "ai.system": (
@@ -1093,7 +1093,7 @@ CURATED_PROMPT_SUITES: list[dict[str, object]] = [
         "badge": "洗稿专精",
         "channel": "旧稿精修 / AI 初稿洗稿 / 投稿前质检",
         "tags": ["仅覆盖前言/润色/审稿", "保留原剧情", "三层去味", "人声校准"],
-        "sources": ["OUBIGFA/De-AI-Prompt-Enhancer", "zenstory-ai/oh-story-claudecode"],
+        "sources": ["叙事层去味手术", "句式与词汇清洗"],
         "summary": "轻量手术刀套装（不改你的续写与大纲习惯），专门针对「草稿写完了但满篇 AI 味」的场景，按叙事→句式→词汇三层精准清洗。",
         "templates": {
             "ai.system": (

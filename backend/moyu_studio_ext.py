@@ -1757,7 +1757,7 @@ def _build_obsidian_wiki_graph(
     allow_future: bool = True,
     include_all_chapter_bodies: bool = True,
 ) -> dict[str, Any]:
-    """将全书设定卡、人物状态、人物关系、伏笔、时间线、章节与自定义 Obsidian 双链笔记编织成实时链式知识图谱。"""
+    """将全书设定卡、人物状态、人物关系、伏笔、时间线、章节与双链笔记编织成墨屿实时记忆中枢图谱。"""
     _ensure_wiki_note_schema(conn)
     nodes: dict[str, dict[str, Any]] = {}
     title_index: dict[str, str] = {}
@@ -2429,7 +2429,7 @@ def _build_obsidian_vault_zip(
     project_id: str,
     branch_id: str,
 ) -> tuple[str, bytes, dict[str, int]]:
-    """严格遵循 obsidianmd/obsidian-skills 规范打包导出 Obsidian Vault（.md 双链 + .canvas 关系图谱 + .base 结构化总账本）。"""
+    """将全书记忆中枢打包导出为开放标准双链知识库 ZIP（.md 双链笔记 + .canvas 关系图谱 + .base 结构化总账本）。"""
     proj = conn.execute("SELECT name FROM project WHERE id = ?", (project_id,)).fetchone()
     book_title = str(proj["name"] if proj else "未命名作品").strip() or "未命名作品"
     safe_book = _safe_filename(book_title)
@@ -2479,14 +2479,14 @@ def _build_obsidian_vault_zip(
 
         moc_md = [
             _render_obsidian_frontmatter({
-                "title": f"{book_title} · 全书链式记忆总览",
+                "title": f"{book_title} · 全书记忆中枢总览",
                 "type": "MOC",
                 "tags": ["墨屿", "全书总览"],
                 "nodes": len(nodes),
                 "links": len(edges),
             }),
-            f"# 《{book_title}》全书链式记忆总览（MOC）",
-            "> [!tip] 使用说明\n> 将本压缩包解压后作为 Obsidian 仓库（Vault）直接打开，即可使用「关系图谱」、[[双向链接]]、[[全书关系图谱.canvas]] 画布与 [[长篇设定总账本.base]] 表格视图。",
+            f"# 《{book_title}》全书记忆中枢总览（MOC）",
+            "> [!tip] 使用说明\n> 将本压缩包解压后，即可用任意支持标准 Markdown 双链、JSON Canvas（.canvas）与表格视图（.base）的本地知识库工具直接打开，完整保留「关系图谱」、[[双向链接]]、[[全书关系图谱.canvas]] 画布与 [[长篇设定总账本.base]] 总表。",
         ]
         for folder in sorted(moc_groups.keys()):
             moc_md.append(f"## {folder}\n" + "\n".join(moc_groups[folder]))
@@ -2553,7 +2553,7 @@ def _build_obsidian_vault_zip(
         )
         zf.writestr("长篇设定总账本.base", base_yaml)
 
-    return f"{safe_book}_Obsidian链式记忆库.zip", buf.getvalue(), {
+    return f"{safe_book}_墨屿记忆中枢库.zip", buf.getvalue(), {
         "notes": len(nodes),
         "links": len(edges),
         "canvas_nodes": len(canvas_nodes),
@@ -2866,7 +2866,7 @@ def _build_story_bible_snapshot(
     except Exception:
         pass
 
-    # 融入 Obsidian 2-Hop 链式在线记忆：把常驻锁链笔记与当前章节直接关联的 [[双链]] 知识子图注入活账本
+    # 融入记忆中枢 2-Hop 双向关联在线记忆：把常驻核心记忆与当前章节直接关联的知识子图注入活账本
     try:
         cur_seed = ""
         if current_chapter_id:
@@ -2913,13 +2913,13 @@ def _build_story_bible_snapshot(
 
 
 def _format_story_bible_text(snap: Mapping[str, Any], *, max_chars: int = 2400) -> str:
-    """将全书活账本按高优先级顺序格式化为紧凑高信息密度文本（常驻 Obsidian 链式铁律与人物生死状态置顶永不被末尾截断）。"""
+    """将全书活账本按高优先级顺序格式化为紧凑高信息密度文本（常驻核心记忆与人物生死状态置顶永不被末尾截断）。"""
     if not isinstance(snap, Mapping):
         return ""
     blocks: list[str] = []
-    # P0 最高优先级：Obsidian 常驻锁链 + 2-Hop 链式在线记忆，以及活跃人物生死/伤势/境界状态
+    # P0 最高优先级：记忆中枢常驻核心规则 + 2-Hop 双向关联在线记忆，以及活跃人物生死/伤势/境界状态
     if snap.get("obsidian_chain"):
-        blocks.append("【Obsidian 链式在线记忆（常驻锁链 + 2-Hop 双向关联，严禁违背）】\n" + "\n".join(f"- {x}" for x in snap["obsidian_chain"][:8]))
+        blocks.append("【记忆中枢在线记忆（常驻核心规则 + 2-Hop 双向关联，严禁违背）】\n" + "\n".join(f"- {x}" for x in snap["obsidian_chain"][:8]))
     if snap.get("character_states"):
         blocks.append("【活跃人物状态账本（严禁吃书/死人复活）】\n" + "\n".join(f"- {x}" for x in snap["character_states"][:14]))
     if snap.get("relationships"):
@@ -6472,7 +6472,7 @@ def install(service: Any) -> None:
                             None,
                         )
                     if picked is None:
-                        return self.send_json(404, {"error": "未找到对应的链式记忆笔记"})
+                        return self.send_json(404, {"error": "未找到对应的记忆中枢笔记"})
                     return self.send_json(200, {"ok": True, "note": picked, "stats": graph["stats"]})
             except Exception as exc:
                 return self.send_json(500, {"error": str(exc)})
@@ -6788,7 +6788,7 @@ def install(service: Any) -> None:
                     saved_node = next((n for n in graph["nodes"] if n["id"] == saved_nid), None)
                     return self.send_json(200, {"ok": True, "note": saved_node, "graph": graph})
 
-                if parsed.path == "/api/studio/wiki/export-obsidian":
+                if parsed.path in {"/api/studio/wiki/export-vault", "/api/studio/wiki/export-obsidian"}:
                     filename, raw_zip, meta = _build_obsidian_vault_zip(conn, service, pid, bid)
                     return self.send_json(200, {
                         "ok": True,

@@ -8,7 +8,7 @@
  *   PUT    /api/prompt-templates/{id}                 改名称/正文（仅自定义）
  *   DELETE /api/prompt-templates/{id}                 删除（仅自定义）
  *   POST   /api/prompt-templates/{id}/reset           恢复出厂正文
- *   GET    /api/studio/prompt-workshop/catalog        8 套 GitHub 融合大师套装 + 12 枚技法积木 + 变量契约
+ *   GET    /api/studio/prompt-workshop/catalog        8 套墨屿大师套装 + 12 枚技法积木 + 变量契约
  *   POST   /api/studio/prompt-workshop/apply-suite    一键启用整套或单项大师模板
  *   POST   /api/studio/prompt-workshop/restore-all    一键清除全部自定义覆盖恢复出厂
  *   GET    /api/studio/prompt-workshop/export         导出自定义提示词 JSON 包
@@ -354,12 +354,12 @@
     const statusText = active
       ? '当前已激活全链路大师套装：' + active.name + '（随时可一键切换其他流派或微调任意单条）'
       : customCount > 0
-        ? '当前正在使用你自定义的 ' + customCount + ' 条提示词覆盖（也可以随时一键切换为下方任一 GitHub 精选大师套装）'
-        : '当前运行在出厂单句精简模板——强烈建议一键启用下方「GitHub 融合旗舰大师套」，立刻激活十维去 AI 味、Deep POV 与强钩子写作能力！';
+        ? '当前正在使用你自定义的 ' + customCount + ' 条提示词覆盖（也可以随时一键切换为下方任一大师创作套装）'
+        : '当前运行在出厂单句精简模板——强烈建议一键启用下方「墨屿旗舰大师套」，立刻激活十维去 AI 味、Deep POV 与强钩子写作能力！';
     return '<section class="prompt-packs-shelf" data-prompt-packs-shelf>' +
       '<div class="prompt-packs-head">' +
         '<div class="prompt-packs-title">' +
-          '<strong>🏆 GitHub 精选 · 大师创作提示词套装库（' + suites.length + ' 套）</strong>' +
+          '<strong>🏆 墨屿 · 大师创作提示词套装库（' + suites.length + ' 套）</strong>' +
           '<p class="prompt-packs-status">' + esc(statusText) + '</p>' +
         '</div>' +
         '<div class="prompt-packs-tools">' +
@@ -380,7 +380,7 @@
           '<p class="prompt-pack-channel">' + esc(suite.channel) + '</p>' +
           '<p class="prompt-pack-summary">' + esc(suite.summary) + '</p>' +
           '<div class="prompt-pack-tags">' + (suite.tags || []).map(tag => '<span class="prompt-pack-tag">' + esc(tag) + '</span>').join('') + '</div>' +
-          '<p class="prompt-pack-source">方法论来源：' + esc((suite.sources || []).join(' · ')) + '</p>' +
+          '<p class="prompt-pack-source">核心技法：' + esc((suite.sources || []).join(' · ')) + '</p>' +
           '<div class="prompt-pack-actions">' +
             '<button type="button" class="ghost-btn" data-pack-preview="' + esc(suite.id) + '">👁️ 预览全套</button>' +
             '<button type="button" class="' + (isCurrent ? 'ghost-btn' : 'primary-btn') + '" data-pack-apply="' + esc(suite.id) + '"' + (busy ? ' disabled' : '') + '>' + (isCurrent ? '重新应用' : '⚡ 一键启用全套') + '</button>' +
@@ -433,13 +433,13 @@
     const shown = showAllSnippets || !relevant.length ? all : relevant;
     return '<div class="prompt-snippets-box" data-prompt-snippets>' +
       '<div class="prompt-snippets-head">' +
-        '<strong>🧩 GitHub 精选写作技法积木（点击一键追加到正文）</strong>' +
+        '<strong>🧩 墨屿写作技法积木（点击一键追加到正文）</strong>' +
         (relevant.length && relevant.length < all.length
           ? '<button type="button" class="ghost-btn prompt-mini-btn" data-prompt-toggle-snippets>' + (showAllSnippets ? '仅看当前动作推荐（' + relevant.length + '）' : '展开全部 12 枚积木') + '</button>'
           : '') +
       '</div>' +
       '<div class="prompt-snippets-grid">' + shown.map(item =>
-        '<button type="button" class="prompt-snippet-chip" data-insert-snippet="' + esc(item.id) + '" title="' + esc(item.summary + '（来源：' + item.source + '）') + '">' +
+        '<button type="button" class="prompt-snippet-chip" data-insert-snippet="' + esc(item.id) + '" title="' + esc(item.summary + '（技法：' + item.source + '）') + '">' +
         '<span>＋ ' + esc(item.title) + '</span><small>' + esc(item.category) + '</small></button>'
       ).join('') + '</div></div>';
   }
@@ -500,7 +500,7 @@
     const template = current();
     if (!template) {
       return '<div class="prompt-state"><strong>从左侧选择一个模板</strong>' +
-        '<p>内置模板可以直接查看与复制；也可以在上方一键启用 GitHub 精选大师创作套装，立刻大幅提升写作质量。</p></div>';
+        '<p>内置模板可以直接查看与复制；也可以在上方一键启用墨屿大师创作套装，立刻大幅提升写作质量。</p></div>';
     }
     const builtin = Boolean(template.is_builtin);
     const action = String(template.action);
@@ -519,7 +519,7 @@
             (coveredBy.length > 1
               ? '（同动作共 ' + coveredBy.length + ' 条自定义，只有最新保存的那条生效）'
               : '') + '，渲染时用它。'
-          : '需要改动请「另存为自定义」，或直接一键升级为 GitHub 融合大师版。') + '</p>' +
+          : '需要改动请「另存为自定义」，或直接一键升级为墨屿大师版。') + '</p>' +
         (canUpgradeSingle ? '<button type="button" class="primary-btn prompt-mini-btn" data-prompt-upgrade-single="' + esc(action) + '">✨ 用大师版升级本项</button>' : '') +
         '</div>'
       : '';
@@ -1155,7 +1155,7 @@
 
   /* 视图骨架：render() 每次重建 #main，这里只做同步占位。 */
   views.prompts = () => '<div class="view-head"><div><h2>提示词工坊</h2>' +
-    '<p>融合 GitHub 顶级小说创作提示词工程：内置 8 套全链路大师创作套装与 12 枚写作技法积木，一键启用即可重塑 AI 的文笔、视角、节奏与去 AI 味能力。</p></div>' +
+    '<p>墨屿全链路小说创作提示词工程：内置 8 套大师创作套装与 12 枚写作技法积木，一键启用即可重塑 AI 的文笔、视角、节奏与去 AI 味能力。</p></div>' +
     '<div class="view-head-actions"><button type="button" class="ghost-btn" data-prompt-refresh>↻ 刷新</button></div></div>' +
     '<div class="prompt-workshop" data-prompt-root aria-live="polite"></div>';
 

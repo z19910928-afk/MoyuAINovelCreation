@@ -3,7 +3,7 @@
 .prompt-workshop{display:grid;gap:14px;min-width:0;container-type:inline-size}
 .prompt-workshop code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;background:var(--studio-subtle,#f2f5f6);color:var(--ink);border-radius:4px;padding:1px 5px;overflow-wrap:anywhere}
 
-/* 顶部 GitHub 大师创作提示词套装舱 */
+/* 顶部墨屿大师创作提示词套装舱 */
 .prompt-packs-shelf{display:grid;gap:12px;padding:14px 16px;background:var(--studio-surface,var(--card));border:1px solid var(--studio-border,var(--line));border-radius:11px;min-width:0}
 .prompt-packs-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .prompt-packs-title strong{display:block;font-size:14.5px;color:var(--ink)}
