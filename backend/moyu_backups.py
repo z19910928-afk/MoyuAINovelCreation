@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import sqlite3
 import stat
 import tempfile
@@ -34,6 +35,70 @@ STUDIO_TABLES = {
     "app_studio_editorial_policy",
     "app_studio_voice_profile",
     "app_studio_wiki_note",
+}
+STUDIO_TABLE_DDL = {
+    "app_studio_project_profile": """
+        CREATE TABLE IF NOT EXISTS app_studio_project_profile(
+          project_id TEXT PRIMARY KEY REFERENCES project(id),
+          channel TEXT NOT NULL DEFAULT '',
+          pov TEXT NOT NULL DEFAULT '',
+          target_chapters INTEGER NOT NULL DEFAULT 0,
+          protagonist TEXT NOT NULL DEFAULT '',
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          cover_theme TEXT NOT NULL DEFAULT 'ink',
+          platform TEXT NOT NULL DEFAULT '',
+          preset_id TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL DEFAULT ''
+        )
+    """,
+    "app_studio_role_routing": """
+        CREATE TABLE IF NOT EXISTS app_studio_role_routing(
+          project_id TEXT PRIMARY KEY REFERENCES project(id),
+          writer_connection_id TEXT NOT NULL DEFAULT '',
+          editor_connection_id TEXT NOT NULL DEFAULT '',
+          junior_editor_connection_id TEXT NOT NULL DEFAULT '',
+          chief_editor_connection_id TEXT NOT NULL DEFAULT '',
+          ai_audit_enabled INTEGER NOT NULL DEFAULT 1,
+          harshness TEXT NOT NULL DEFAULT 'savage',
+          updated_at TEXT NOT NULL DEFAULT ''
+        )
+    """,
+    "app_studio_editorial_policy": """
+        CREATE TABLE IF NOT EXISTS app_studio_editorial_policy(
+          project_id TEXT PRIMARY KEY REFERENCES project(id),
+          executive_editor_connection_id TEXT NOT NULL DEFAULT '',
+          auto_revise_rounds INTEGER NOT NULL DEFAULT 1,
+          pass_score INTEGER NOT NULL DEFAULT 80,
+          updated_at TEXT NOT NULL DEFAULT ''
+        )
+    """,
+    "app_studio_voice_profile": """
+        CREATE TABLE IF NOT EXISTS app_studio_voice_profile(
+          project_id TEXT PRIMARY KEY REFERENCES project(id),
+          sample_text TEXT NOT NULL DEFAULT '',
+          banned_words_json TEXT NOT NULL DEFAULT '[]',
+          style_preset TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL DEFAULT ''
+        )
+    """,
+    "app_studio_wiki_note": """
+        CREATE TABLE IF NOT EXISTS app_studio_wiki_note(
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES project(id),
+          branch_id TEXT NOT NULL DEFAULT 'main',
+          slug TEXT NOT NULL DEFAULT '',
+          title TEXT NOT NULL,
+          note_type TEXT NOT NULL DEFAULT '人物',
+          aliases_json TEXT NOT NULL DEFAULT '[]',
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          properties_json TEXT NOT NULL DEFAULT '{}',
+          markdown_body TEXT NOT NULL DEFAULT '',
+          outlinks_json TEXT NOT NULL DEFAULT '[]',
+          source_entity_id TEXT NOT NULL DEFAULT '',
+          pinned INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL DEFAULT ''
+        )
+    """,
 }
 PLANNING_RESTORE_REASON = "从备份恢复的规划仅供阅读，请重新开始规划；旧模型请求不会自动再次执行。"
 PROJECT_TITLE_LIMIT = 200
@@ -99,6 +164,7 @@ EXTRA_REFERENCES = {
         "session_id": "app_agent_chat_session", "turn_id": "app_agent_chat_turn",
         "chapter_id": "document_node",
     },
+    "app_studio_wiki_note": {"branch_id": "branch"},
 }
 PROVENANCE_TYPES = {
     "entity": "entity", "document_node": "document_node", "revision": "document_revision",
@@ -368,6 +434,21 @@ def _portable_model_settings(raw):
     return json.dumps(settings, ensure_ascii=False, allow_nan=False)
 
 
+def _scrub_studio_connections(table, row):
+    if table == "app_studio_role_routing":
+        for col in (
+            "writer_connection_id",
+            "editor_connection_id",
+            "junior_editor_connection_id",
+            "chief_editor_connection_id",
+        ):
+            if col in row:
+                row[col] = ""
+    elif table == "app_studio_editorial_policy":
+        if "executive_editor_connection_id" in row:
+            row["executive_editor_connection_id"] = ""
+
+
 def capture(conn, project):
     result = {}
     table_names = tables(conn)
@@ -396,6 +477,7 @@ def capture(conn, project):
             item = dict(row)
             if table == "app_model_settings":
                 item["settings_json"] = _portable_model_settings(item["settings_json"])
+            _scrub_studio_connections(table, item)
             for key, value in item.items():
                 if isinstance(value, bytes):
                     item[key] = {"$blob": base64.b64encode(value).decode("ascii")}
@@ -429,6 +511,10 @@ def create(conn, database, directory, project, branch, timestamp):
     directory.mkdir(parents=True, exist_ok=True)
     # Use the established online backup and integrity checks to obtain one
     # consistent revision before extracting just the requested manuscript.
+    try:
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+    except sqlite3.Error:
+        pass
     with tempfile.TemporaryDirectory(prefix="moyu-backup-") as tmp:
         snapshot = Path(tmp) / "snapshot.sqlite"
         backup_database(database, snapshot)
@@ -452,14 +538,21 @@ def create(conn, database, directory, project, branch, timestamp):
         archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
     package = buffer.getvalue()
     path = directory / (backup_id + ".zip")
-    with path.open("xb") as output:
-        output.write(package)
-    loaded = read(path, project)
-    if loaded["sha256"] != digest:
-        raise ValueError("backup verification failed")
-    conn.execute("INSERT INTO app_backup_artifact VALUES(?,?,?,?,?,?,?,?)",
-                 (backup_id, project, branch, title, timestamp, len(package), digest,
-                  json.dumps(manifest, ensure_ascii=False)))
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as output:
+            output.write(package)
+        if os.name == "posix":
+            os.chmod(path, 0o600)
+        loaded = read(path, project)
+        if loaded["sha256"] != digest:
+            raise ValueError("backup verification failed")
+        conn.execute("INSERT INTO app_backup_artifact VALUES(?,?,?,?,?,?,?,?)",
+                     (backup_id, project, branch, title, timestamp, len(package), digest,
+                      json.dumps(manifest, ensure_ascii=False)))
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
     return {**manifest, "name": title, "size_bytes": len(package)}
 
 
@@ -482,8 +575,24 @@ def read_bytes(raw, project=None):
                         or item.flag_bits & 1
                         or item.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}):
                     raise ValueError("备份含有不支持的内部文件")
-            project_raw = archive.read("project.json")
-            manifest = _strict_json(archive.read("manifest.json"))
+            def _read_bounded(member_name, remaining):
+                chunks = []
+                total = 0
+                with archive.open(member_name, "r") as stream:
+                    while True:
+                        chunk = stream.read(65536)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > remaining:
+                            raise ValueError("备份展开后超过支持的大小")
+                        chunks.append(chunk)
+                return b"".join(chunks), remaining - total
+
+            remaining_bytes = MAX_EXPANDED_BYTES
+            project_raw, remaining_bytes = _read_bounded("project.json", remaining_bytes)
+            manifest_raw, _ = _read_bounded("manifest.json", remaining_bytes)
+            manifest = _strict_json(manifest_raw)
     except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError, EOFError, zlib.error) as error:
         raise ValueError("完整备份ZIP损坏，无法读取") from error
     if not isinstance(manifest, dict):
@@ -519,13 +628,26 @@ def _blob(value):
 
 
 def _schema(conn, data):
-    return {
+    existing = set(tables(conn))
+    missing_studio = sorted((set(data) & STUDIO_TABLES) - existing)
+    result = {
         table: {
             "columns": list(conn.execute(f'PRAGMA table_info("{table}")')),
             "foreign_keys": list(conn.execute(f'PRAGMA foreign_key_list("{table}")')),
         }
         for table in data
+        if table in existing
     }
+    if missing_studio:
+        with closing(sqlite3.connect(":memory:")) as scratch:
+            scratch.execute("CREATE TABLE project(id TEXT PRIMARY KEY)")
+            for table in missing_studio:
+                scratch.execute(STUDIO_TABLE_DDL[table])
+                result[table] = {
+                    "columns": list(scratch.execute(f'PRAGMA table_info("{table}")')),
+                    "foreign_keys": list(scratch.execute(f'PRAGMA foreign_key_list("{table}")')),
+                }
+    return result
 
 
 def _decoded_data(data, schema):
@@ -700,6 +822,8 @@ def _check_graph(data, schema, project, *, full):
                 consent = _strict_json(row["consent_json"])
                 if consent.get("candidate_revision") and "app_candidate_revision" not in data:
                     raise ValueError("备份缺少候选整理关系")
+            elif table == "app_studio_wiki_note" and row.get("source_entity_id"):
+                require("entity", row["source_entity_id"])
 
     for row in data.get("app_candidate_revision", []):
         parent = require("ai_run", row["parent_run_id"])
@@ -1012,6 +1136,8 @@ def _table_order(data, schema):
             related.update(PROVENANCE_TYPES.get(row["entity_type"]) for row in data[table])
         if table == "prov_edge":
             related.update(PROVENANCE_TYPES.values())
+        if table == "app_studio_wiki_note":
+            related.add("entity")
         dependencies[table] = (related & set(data)) - {table}
     remaining, done, result = set(data), set(), []
     while remaining:
@@ -1046,8 +1172,10 @@ def validate_payload(conn, payload, *, manifest=None):
     if full and current_version != SCHEMA_VERSION:
         raise ValueError("当前版本不支持这份完整备份")
     data = _payload_header(payload, full=full)
-    allowed = set(tables(conn))
-    required = REQUIRED_TABLES if full else allowed - KNOWN_ADDITIVE_TABLES
+    existing_tables = set(tables(conn))
+    missing_studio = sorted((set(data) & STUDIO_TABLES) - existing_tables)
+    allowed = existing_tables | set(missing_studio)
+    required = REQUIRED_TABLES if full else existing_tables - KNOWN_ADDITIVE_TABLES
     if set(data) - allowed or required - set(data):
         raise ValueError("备份缺少必须的完整资料表或包含不支持的数据表")
     if manifest is not None:
@@ -1062,12 +1190,14 @@ def validate_payload(conn, payload, *, manifest=None):
         "SELECT type,tbl_name,sql FROM sqlite_master WHERE sql IS NOT NULL "
         "AND name NOT LIKE 'sqlite_%' AND type IN ('table','index','trigger') "
         "ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END,rowid")
-        if row[1] in allowed]
+        if row[1] in existing_tables]
     try:
         with closing(sqlite3.connect(":memory:")) as scratch, scratch:
             scratch.execute("PRAGMA foreign_keys=ON")
             for _, _, statement in definitions:
                 scratch.execute(statement)
+            for table in missing_studio:
+                scratch.execute(STUDIO_TABLE_DDL[table])
             scratch.execute("BEGIN")
             scratch.execute("PRAGMA defer_foreign_keys=ON")
             _insert_data(scratch, decoded, order)
@@ -1076,7 +1206,7 @@ def validate_payload(conn, payload, *, manifest=None):
     except sqlite3.Error as error:
         raise ValueError("备份资料不满足当前版本的数据约束，未恢复任何内容") from error
     return {"status": "compatible", "defaults_applied": [],
-            "absent_known_additive_tables": sorted((KNOWN_ADDITIVE_TABLES & allowed) - set(data))}
+            "absent_known_additive_tables": sorted((KNOWN_ADDITIVE_TABLES & existing_tables) - set(data))}
 
 
 def _remap_reference(value, mapping, identities, target, *, names=False):
@@ -1183,6 +1313,10 @@ def transplant(conn, payload, new_project, title=None):
         for row in rows:
             if table == "app_model_settings":
                 row["settings_json"] = _portable_model_settings(row["settings_json"])
+            _scrub_studio_connections(table, row)
+            if table == "app_studio_wiki_note" and row.get("source_entity_id"):
+                old_seid = row["source_entity_id"]
+                row["source_entity_id"] = mapping.get(old_seid, old_seid)
             for key, value in list(row.items()):
                 if key.endswith("_json") and isinstance(value, str):
                     if table in PLANNING_TABLES or table in AGENT_TABLES or table == "app_model_settings":
@@ -1245,8 +1379,12 @@ def transplant(conn, payload, new_project, title=None):
     savepoint = "complete_restore_" + uuid.uuid4().hex
     conn.execute("SAVEPOINT " + savepoint)
     deferred = conn.execute("PRAGMA defer_foreign_keys").fetchone()[0]
+    existing_tables = set(tables(conn))
+    missing_studio = sorted((set(data) & STUDIO_TABLES) - existing_tables)
     try:
         conn.execute("PRAGMA defer_foreign_keys=ON")
+        for table in missing_studio:
+            conn.execute(STUDIO_TABLE_DDL[table])
         _insert_data(conn, data, order)
         if conn.execute("PRAGMA foreign_key_check").fetchone():
             raise ValueError("恢复后的资料引用校验失败")

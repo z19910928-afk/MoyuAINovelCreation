@@ -7,15 +7,27 @@ the previous automatic snapshot, and rotated to keep only the newest copies.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import hashlib
 import json
+import logging
 import os
 import sqlite3
+import tempfile
 import threading
 import urllib.parse
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl as _fcntl
+except ImportError:
+    _fcntl = None
+
+_LOGGER = logging.getLogger(__name__)
+_DIR_LOCKS_GUARD = threading.Lock()
+_DIR_LOCKS: dict[str, threading.Lock] = {}
 
 
 DEFAULT_KEEP = 7
@@ -62,14 +74,54 @@ def _read_state(path: Path) -> dict[str, Any]:
 
 
 def _write_state(path: Path, payload: dict[str, Any]) -> None:
-    temp = path.with_suffix(".tmp")
-    temp.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    _set_private_mode(temp, is_dir=False)
-    os.replace(temp, path)
-    _set_private_mode(path, is_dir=False)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".state-", suffix=".tmp")
+    temp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            if os.name == "posix":
+                os.fchmod(handle.fileno(), 0o600)
+            handle.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+        _set_private_mode(path, is_dir=False)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+
+
+def _dir_thread_lock(directory: Path) -> threading.Lock:
+    key = str(directory.resolve())
+    with _DIR_LOCKS_GUARD:
+        lock = _DIR_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _DIR_LOCKS[key] = lock
+        return lock
+
+
+@contextlib.contextmanager
+def _acquire_backup_lock(directory: Path):
+    tlock = _dir_thread_lock(directory)
+    with tlock:
+        lock_file = directory / ".auto-backup.lock"
+        fh = None
+        try:
+            if _fcntl is not None:
+                fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+                fh = os.fdopen(fd, "r+")
+                _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX)
+            yield
+        finally:
+            if fh is not None:
+                try:
+                    _fcntl.flock(fh.fileno(), _fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    fh.close()
+                except OSError:
+                    pass
 
 
 def _ensure_backup_dir(directory: Path) -> Path:
@@ -81,23 +133,28 @@ def _ensure_backup_dir(directory: Path) -> Path:
 
 
 def _online_snapshot(source: Path, target: Path) -> None:
+    src_conn: sqlite3.Connection | None = None
     try:
         src_conn = sqlite3.connect(str(source), timeout=5.0)
         src_conn.execute("PRAGMA query_only = ON")
         src_conn.execute("PRAGMA busy_timeout = 5000")
     except sqlite3.OperationalError:
+        if src_conn is not None:
+            try:
+                src_conn.close()
+            except sqlite3.Error:
+                pass
+            src_conn = None
         uri = f"file:{urllib.parse.quote(source.as_posix(), safe='/')}?mode=ro"
         src_conn = sqlite3.connect(uri, uri=True, timeout=5.0)
     try:
         dst_conn = sqlite3.connect(str(target), timeout=5.0)
         try:
-            src_conn.backup(dst_conn)
+            src_conn.backup(dst_conn, pages=256, sleep=0.01)
             dst_conn.commit()
-            try:
-                dst_conn.execute("PRAGMA journal_mode = DELETE")
-                dst_conn.commit()
-            except sqlite3.Error:
-                pass
+            dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            dst_conn.execute("PRAGMA journal_mode = DELETE")
+            dst_conn.commit()
             row = dst_conn.execute("PRAGMA quick_check").fetchone()
             if not row or row[0] != "ok":
                 raise RuntimeError("AUTO_BACKUP_QUICK_CHECK_FAILED")
@@ -105,6 +162,8 @@ def _online_snapshot(source: Path, target: Path) -> None:
             dst_conn.close()
     finally:
         src_conn.close()
+    for suffix in ("-wal", "-shm"):
+        Path(str(target) + suffix).unlink(missing_ok=True)
 
 
 def _prune_old_snapshots(directory: Path, max_keep: int) -> list[str]:
@@ -148,67 +207,70 @@ def run_once(
     directory = _ensure_backup_dir(
         Path(backup_dir) if backup_dir is not None else source.parent / "auto-backups"
     )
-    state_path = directory / STATE_FILENAME
-    state = _read_state(state_path)
-    now = _utc_now()
-    now_ts = now.timestamp()
+    with _acquire_backup_lock(directory):
+        state_path = directory / STATE_FILENAME
+        state = _read_state(state_path)
+        now = _utc_now()
+        now_ts = now.timestamp()
 
-    if not force and interval > 0:
-        last_ts = state.get("last_backup_ts")
-        if isinstance(last_ts, (int, float)) and (now_ts - float(last_ts)) < interval:
-            return {"status": "skipped", "reason": "interval"}
+        if not force and interval > 0:
+            last_ts = state.get("last_backup_ts")
+            if isinstance(last_ts, (int, float)) and (now_ts - float(last_ts)) < interval:
+                return {"status": "skipped", "reason": "interval"}
 
-    stamp = now.strftime("%Y%m%d-%H%M%S-%f")
-    temp_path = directory / f"{SNAPSHOT_PREFIX}{stamp}-{os.getpid()}.tmp"
-    try:
-        _online_snapshot(source, temp_path)
-        _set_private_mode(temp_path, is_dir=False)
-        digest = _file_sha256(temp_path)
-        if not force and state.get("last_sha256") == digest:
+        stamp = now.strftime("%Y%m%d-%H%M%S-%f")
+        temp_path = directory / f"{SNAPSHOT_PREFIX}{stamp}-{os.getpid()}.tmp"
+        try:
+            _online_snapshot(source, temp_path)
+            _set_private_mode(temp_path, is_dir=False)
+            digest = _file_sha256(temp_path)
+            if not force and state.get("last_sha256") == digest:
+                temp_path.unlink(missing_ok=True)
+                state["last_checked_at"] = now.isoformat()
+                _write_state(state_path, state)
+                return {"status": "skipped", "reason": "unchanged", "sha256": digest}
+
+            previous_stem = Path(str(state.get("last_file") or "")).stem
+            prefix_len = len(SNAPSHOT_PREFIX) + len(stamp)
+            effective_stamp = stamp
+            if previous_stem.startswith(SNAPSHOT_PREFIX) and len(previous_stem) >= prefix_len:
+                prev_stamp = previous_stem[len(SNAPSHOT_PREFIX):prefix_len]
+                if prev_stamp > effective_stamp:
+                    effective_stamp = prev_stamp
+            counter = 0
+            while True:
+                stem = f"{SNAPSHOT_PREFIX}{effective_stamp}-{counter:02d}"
+                final_path = directory / f"{stem}{SNAPSHOT_SUFFIX}"
+                if not final_path.exists() and (not previous_stem or stem > previous_stem):
+                    break
+                counter += 1
+            os.replace(temp_path, final_path)
+            _set_private_mode(final_path, is_dir=False)
+        except Exception:
             temp_path.unlink(missing_ok=True)
-            state["last_checked_at"] = now.isoformat()
-            _write_state(state_path, state)
-            return {"status": "skipped", "reason": "unchanged", "sha256": digest}
+            for suffix in ("-wal", "-shm"):
+                Path(str(temp_path) + suffix).unlink(missing_ok=True)
+            raise
 
-        previous_stem = Path(str(state.get("last_file") or "")).stem
-        prefix_len = len(SNAPSHOT_PREFIX) + len(stamp)
-        effective_stamp = stamp
-        if previous_stem.startswith(SNAPSHOT_PREFIX) and len(previous_stem) >= prefix_len:
-            prev_stamp = previous_stem[len(SNAPSHOT_PREFIX):prefix_len]
-            if prev_stamp > effective_stamp:
-                effective_stamp = prev_stamp
-        counter = 0
-        while True:
-            stem = f"{SNAPSHOT_PREFIX}{effective_stamp}-{counter:02d}"
-            final_path = directory / f"{stem}{SNAPSHOT_SUFFIX}"
-            if not final_path.exists() and (not previous_stem or stem > previous_stem):
-                break
-            counter += 1
-        os.replace(temp_path, final_path)
-        _set_private_mode(final_path, is_dir=False)
-    except Exception:
-        temp_path.unlink(missing_ok=True)
-        raise
-
-    pruned = _prune_old_snapshots(directory, keep)
-    _write_state(
-        state_path,
-        {
-            "last_backup_at": now.isoformat(),
-            "last_backup_ts": now_ts,
-            "last_checked_at": now.isoformat(),
-            "last_file": final_path.name,
-            "last_sha256": digest,
-            "keep": keep,
-        },
-    )
-    return {
-        "status": "created",
-        "path": str(final_path),
-        "filename": final_path.name,
-        "sha256": digest,
-        "pruned": pruned,
-    }
+        pruned = _prune_old_snapshots(directory, keep)
+        _write_state(
+            state_path,
+            {
+                "last_backup_at": now.isoformat(),
+                "last_backup_ts": now_ts,
+                "last_checked_at": now.isoformat(),
+                "last_file": final_path.name,
+                "last_sha256": digest,
+                "keep": keep,
+            },
+        )
+        return {
+            "status": "created",
+            "path": str(final_path),
+            "filename": final_path.name,
+            "sha256": digest,
+            "pruned": pruned,
+        }
 
 
 def start_scheduler(
@@ -251,8 +313,8 @@ def start_scheduler(
                     max_keep=resolved_keep,
                     min_interval_seconds=resolved_interval,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                _LOGGER.warning("auto backup cycle failed: %s", exc)
             if gate.wait(resolved_interval):
                 return
 

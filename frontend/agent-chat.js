@@ -434,10 +434,12 @@
   }
   timer=setTimeout(poll,delay);
  }
+ let pollFailures=0;
  async function poll(){
   if(polling||!session||!backendOnline||document.hidden)return;
   if(sendOperation||actionOperation)return schedule(850);
   const captured=capture(),previous=activeRun?.id;polling=true;
+  let hadError=false;
   try{
    if(running()){
     const path='/runs/'+encodeURIComponent(activeRun.id);
@@ -452,8 +454,19 @@
     }
     await Promise.all([...due.values()].map(action=>readWritingTask(action,{captured})));
    }
-  }catch(error){if(current(captured)&&captured.bundleRevision===bundleRevision){loadError=publicError(error);notify(loadError);updateControls()}}
-  finally{polling=false;if(current(captured))schedule()}
+   pollFailures=0;
+  }catch(error){
+   hadError=true;
+   pollFailures=Math.min(pollFailures+1,6);
+   if(current(captured)&&captured.bundleRevision===bundleRevision){loadError=publicError(error);notify(loadError);updateControls()}
+  }
+  finally{
+   polling=false;
+   if(current(captured)){
+    if(hadError)schedule(Math.min(15000,850*Math.pow(2,Math.min(pollFailures,5))));
+    else schedule();
+   }
+  }
  }
  async function loadSessions(selectLast=false){
   if(!backendOnline){loading=false;renderMessages();return}
@@ -471,6 +484,7 @@
   }catch(error){if(current(captured)){loadError=publicError(error);loading=false;renderMessages()}}
  }
  async function selectSession(id){
+  pollFailures=0;
   rememberDraft();++sessionEpoch;clearTimeout(timer);session=sessions.find(item=>item.id===id)||{id};
   writingTasks.clear();actionErrors.clear();actionOperation=null;++bundleRevision;
   messages=[];activeRun=null;contextSummary=null;pendingSend=null;pendingCreation=null;loadError='';loading=true;notify('');historyOpen=false;
@@ -481,6 +495,7 @@
  }
  async function newSession(){
   if(creating||sendOperation)return;
+  pollFailures=0;
   rememberDraft();++sessionEpoch;clearTimeout(timer);session=null;messages=[];activeRun=null;contextSummary=null;pendingSend=null;pendingCreation=null;
   writingTasks.clear();actionErrors.clear();actionOperation=null;++bundleRevision;
   loading=false;loadError='';historyOpen=false;$('.agent-chat-history').hidden=true;notify('');
@@ -516,9 +531,14 @@
  function showReference(ref){
   if(!ref)return;
   const wrap=document.createElement('div');wrap.className='modal-backdrop';wrap.dataset.chatReferencePreview='';
-  wrap.innerHTML=`<div class="modal candidate-modal"><h3>本次引用</h3><p class="modal-help">${esc(chapter(ref.chapter_id)?.title||'原章节')} · ${Array.from(ref.range?.quote||'').length} 字</p>
+  wrap.innerHTML=`<div class="modal candidate-modal" role="dialog" aria-modal="true" aria-label="本次引用"><h3>本次引用</h3><p class="modal-help">${esc(chapter(ref.chapter_id)?.title||'原章节')} · ${Array.from(ref.range?.quote||'').length} 字</p>
    <blockquote class="reference-full-quote">${esc(ref.range?.quote||'')}</blockquote><div class="modal-actions"><button type="button" class="ghost-btn" data-close>关闭</button></div></div>`;
-  document.body.append(wrap);wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
+  const close=()=>{document.removeEventListener('keydown',onEsc);wrap.remove()};
+  const onEsc=e=>{if(e.key==='Escape')close()};
+  document.addEventListener('keydown',onEsc);
+  document.body.append(wrap);
+  wrap.addEventListener('click',e=>{if(e.target===wrap)close()});
+  wrap.querySelector('[data-close]').onclick=close;
  }
  async function quoteSelection(){
   if(!validSelection())return notify('请先在正文里选中要讨论的文字。');
@@ -539,6 +559,7 @@
  async function send(event){
   event?.preventDefault();if(running())return cancel();
   if(sendOperation||actionOperation||creating||!input.value.trim()||session?.restored_read_only)return;
+  pollFailures=0;
   const operation={},captured=capture(),content=input.value.trim(),revision=draftRevision;
   const refs=references.map(ref=>MoyuSync.copy(ref)),include=$('#agentChatIncludeChapter').checked,cid=chapter()?.id||null;
   sendOperation=operation;captured.bundleRevision=++bundleRevision;notify('');renderMessages();

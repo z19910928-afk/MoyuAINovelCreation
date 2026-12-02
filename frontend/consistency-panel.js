@@ -438,19 +438,30 @@
     return message;
   }
 
+  function currentScope() {
+    const proj = typeof requestedProject !== 'undefined' ? String(requestedProject || '') : '';
+    const br = typeof state !== 'undefined' && state && state.branch_id ? String(state.branch_id) : '';
+    return { proj, br };
+  }
+
   async function load(filterKey, options) {
     const settings = options || {};
     const meta = filterMeta(filterKey);
     const token = ++requestSequence;
+    const scope = currentScope();
     selectedFilter = meta.key;
     loading = true;
     errorText = '';
     renderPanel();
     try {
       const query = meta.param ? '?min_severity=' + encodeURIComponent(meta.param) : '';
-      const response = await fetch('/api/consistency' + query, { headers: { Accept: 'application/json' } });
+      const headers = { Accept: 'application/json' };
+      if (scope.proj) headers['X-Moyu-Project'] = scope.proj;
+      if (scope.br) headers['X-Moyu-Branch'] = scope.br;
+      const response = await fetch('/api/consistency' + query, { headers });
       const payload = await response.json().catch(() => null);
-      if (token !== requestSequence) return;
+      const nowScope = currentScope();
+      if (token !== requestSequence || nowScope.proj !== scope.proj || nowScope.br !== scope.br) return;
       if (!response.ok) {
         throw new Error((payload && payload.error) || ('一致性接口返回 ' + response.status));
       }
@@ -461,7 +472,8 @@
       renderPanel();
       if (settings.manual) toast('一致性报告已刷新');
     } catch (error) {
-      if (token !== requestSequence) return;
+      const nowScope = currentScope();
+      if (token !== requestSequence || nowScope.proj !== scope.proj || nowScope.br !== scope.br) return;
       loading = false;
       errorText = friendlyError(error);
       selectedFilter = currentFilter;
@@ -478,6 +490,10 @@
     const id = safeChapterId(chapterId);
     if (!id) return;
     try {
+      if (typeof chapter === 'function' && !chapter(id)) {
+        toast('该章节已不存在或已切换到其他作品');
+        return;
+      }
       activeChapter = id;
       view = 'editor';
       render();
@@ -570,7 +586,7 @@
     if (!main) return;
     if (!observer) {
       observer = new MutationObserver(handleMainChange);
-      observer.observe(main, { childList: true, subtree: true });
+      observer.observe(main, { childList: true });
     }
     handleMainChange();
   }

@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import os
@@ -1351,11 +1352,14 @@ def _ensure_wiki_note_schema(conn: sqlite3.Connection) -> None:
 def _ensure_studio_db_ready(service: Any, conn: sqlite3.Connection) -> None:
     """按 DB_PATH 缓存单次初始化：开启 SQLite WAL 模式、创建扩展表及热查询索引，消除请求期重复 DDL。"""
     db_key = str(getattr(service, "DB_PATH", "") or "")
-    if db_key and db_key in _INITIALIZED_DBS:
-        return
-    with _INIT_DB_LOCK:
-        if db_key and db_key in _INITIALIZED_DBS:
+    cacheable = bool(db_key and db_key != ":memory:")
+    if cacheable and db_key in _INITIALIZED_DBS:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_studio_wiki_note'").fetchone() is not None:
             return
+    with _INIT_DB_LOCK:
+        if cacheable and db_key in _INITIALIZED_DBS:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_studio_wiki_note'").fetchone() is not None:
+                return
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
@@ -1388,7 +1392,7 @@ def _ensure_studio_db_ready(service: Any, conn: sqlite3.Connection) -> None:
                 conn.execute(idx_sql)
             except sqlite3.DatabaseError:
                 pass
-        if db_key:
+        if cacheable:
             _INITIALIZED_DBS.add(db_key)
 
 
@@ -1556,15 +1560,189 @@ def _render_obsidian_frontmatter(props: Mapping[str, Any]) -> str:
         elif isinstance(v, list):
             lines.append(f"{k}:")
             for item in v[:20]:
-                s = str(item).replace('"', '\\"').strip()
+                s = str(item).replace("\\", "\\\\").replace('"', '\\"').strip()
                 if s:
                     lines.append(f'  - "{s}"')
         else:
-            s = str(v).replace("\n", " ").replace('"', '\\"').strip()
+            s = str(v).replace("\n", " ").replace("\\", "\\\\").replace('"', '\\"').strip()
             if s:
                 lines.append(f'{k}: "{s}"')
     lines.append("---")
     return "\n".join(lines)
+
+
+_DEATH_STATE_RE = re.compile(r"(?:亡故|已死|身死|死亡|陨落|毙命)")
+_ALIVE_NEG_RE = re.compile(r"(?:存活|未死|没死|假死|生还|尚在|健在)")
+_CHAPTER_ORD_STR_RE = re.compile(r"^第\s*(\d+)\s*章$")
+_ISO_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+_SANDBOX_EVOLVING_ATTRS = frozenset({
+    "当前位置", "位置", "地点", "所在", "去向",
+    "伤势状态", "伤势", "当前境界", "境界", "修为",
+    "持有物品/能力", "持有", "情绪", "心情", "状态",
+})
+
+
+def _is_dead_state(attr_s: str, val_s: str) -> bool:
+    return bool(_DEATH_STATE_RE.search(f"{attr_s} {val_s}") and not _ALIVE_NEG_RE.search(str(val_s or "")))
+
+
+def _parse_ordinal_hint(raw: Any, chapter_ord_map: Mapping[str, int]) -> int | None:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    if s in chapter_ord_map:
+        return chapter_ord_map[s]
+    if s.isdigit():
+        return int(s)
+    m = _CHAPTER_ORD_STR_RE.match(s)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def _resolve_current_ordinal(
+    chapter_ord_map: Mapping[str, int],
+    current_chapter_id: str | None,
+    current_ordinal: int | None,
+) -> int | None:
+    if current_ordinal is not None:
+        return current_ordinal
+    if current_chapter_id and str(current_chapter_id) in chapter_ord_map:
+        return chapter_ord_map[str(current_chapter_id)]
+    return None
+
+
+def _resolve_allowed_entity_ids(
+    conn: sqlite3.Connection,
+    project_id: str,
+    branch_id: str,
+    *,
+    current_chapter_id: str | None = None,
+    current_ordinal: int | None = None,
+    allow_future: bool = False,
+) -> set[str] | None:
+    """在 allow_future=False 时严格按 app_entity_scope 与视角边界过滤实体，防止未出场/私密/计划设定提前泄露。"""
+    if allow_future:
+        return None
+    try:
+        from . import moyu_context, moyu_records
+        has_scope_tbl = (
+            conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_entity_scope'").fetchone()
+            is not None
+        )
+        if not has_scope_tbl:
+            return None
+        ent_rows = conn.execute(
+            "SELECT e.id, e.canonical_name, e.aliases_json, s.scope_json "
+            "FROM entity e LEFT JOIN app_entity_scope s ON s.entity_id = e.id "
+            "WHERE e.project_id = ? AND e.status != 'archived'",
+            (project_id,),
+        ).fetchall()
+        pov_ids: list[str] = []
+        if current_chapter_id:
+            prow = conn.execute("SELECT pov FROM app_chapter_meta WHERE chapter_id = ?", (current_chapter_id,)).fetchone()
+            pov_raw = str(prow["pov"] or "").strip() if prow else ""
+            if pov_raw:
+                tokens = [t.strip() for t in re.split(r"[,，、/\s]+", pov_raw) if t.strip()]
+                for er in ent_rows:
+                    eid = str(er["id"])
+                    nm = str(er["canonical_name"] or "").strip()
+                    aliases = _decode_tags_json(er["aliases_json"])
+                    names = {eid, nm, *aliases} - {""}
+                    if any(tok in names or (len(nm) >= 2 and nm in pov_raw) for tok in tokens):
+                        pov_ids.append(eid)
+        policy = moyu_context.ScopePolicy(
+            project_id=project_id,
+            branch_id=branch_id,
+            chapter_upper=current_ordinal,
+            pov_entity_ids=tuple(dict.fromkeys(pov_ids)),
+            narrator_mode="limited",
+            allow_plans=False,
+            include_current=True,
+        )
+        allowed: set[str] = set()
+        for er in ent_rows:
+            eid = str(er["id"])
+            raw_sc = er["scope_json"]
+            if not raw_sc:
+                allowed.add(eid)
+                continue
+            sc = moyu_records.decode_scope(raw_sc)
+            if not sc:
+                allowed.add(eid)
+                continue
+            dec = moyu_context.scope_decision(
+                {**sc, "project_id": project_id, "entity_id": eid},
+                policy,
+                kind="entity",
+            )
+            if dec.get("allowed"):
+                allowed.add(eid)
+        return allowed
+    except Exception:
+        return None
+
+
+def _future_only_plot_ids(
+    conn: sqlite3.Connection,
+    project_id: str,
+    branch_id: str,
+    chapter_ord_map: Mapping[str, int],
+    current_ordinal: int | None,
+) -> set[str]:
+    if current_ordinal is None:
+        return set()
+    by_plot: dict[str, list[int]] = {}
+    for row in conn.execute(
+        "SELECT plot_id, chapter_id FROM app_foreshadow_link WHERE project_id = ? AND branch_id = ?",
+        (project_id, branch_id),
+    ).fetchall():
+        cid = str(row["chapter_id"] or "").strip()
+        if cid and cid in chapter_ord_map:
+            by_plot.setdefault(str(row["plot_id"]), []).append(chapter_ord_map[cid])
+    return {
+        pid_k for pid_k, ords in by_plot.items()
+        if ords and all(o > current_ordinal for o in ords)
+    }
+
+
+def _next_monotonic_iso_pair(
+    conn: sqlite3.Connection,
+    project_id: str,
+    branch_id: str,
+    entity_id: str,
+    attribute: str,
+) -> tuple[str, str]:
+    """为角色状态演进生成严格递增的 ISO-8601 (close_ts, open_ts) 对，确保 open_ts > close_ts 且兼容一致性区间校验。"""
+    base_dt = datetime.now(timezone.utc).replace(microsecond=0)
+    max_dt: datetime | None = None
+    for row in conn.execute(
+        "SELECT valid_start, valid_end FROM character_state "
+        "WHERE project_id = ? AND branch_id = ? AND entity_id = ? AND attribute = ?",
+        (project_id, branch_id, entity_id, attribute),
+    ).fetchall():
+        for raw_ts in (row["valid_start"], row["valid_end"]):
+            s = str(raw_ts or "").strip()
+            if not s or not _ISO_PREFIX_RE.match(s):
+                continue
+            try:
+                parsed = datetime.fromisoformat(s.replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                else:
+                    parsed = parsed.astimezone(timezone.utc)
+                parsed = parsed.replace(microsecond=0)
+                if max_dt is None or parsed > max_dt:
+                    max_dt = parsed
+            except ValueError:
+                continue
+    if max_dt is not None and base_dt <= max_dt:
+        base_dt = max_dt + timedelta(seconds=1)
+    close_dt = base_dt
+    open_dt = close_dt + timedelta(seconds=1)
+    return close_dt.isoformat(), open_dt.isoformat()
 
 
 def _build_obsidian_wiki_graph(
@@ -1577,6 +1755,7 @@ def _build_obsidian_wiki_graph(
     current_ordinal: int | None = None,
     seed_text: str = "",
     allow_future: bool = True,
+    include_all_chapter_bodies: bool = True,
 ) -> dict[str, Any]:
     """将全书设定卡、人物状态、人物关系、伏笔、时间线、章节与自定义 Obsidian 双链笔记编织成实时链式知识图谱。"""
     _ensure_wiki_note_schema(conn)
@@ -1600,6 +1779,20 @@ def _build_obsidian_wiki_graph(
             (project_id, branch_id),
         ).fetchall()
     }
+    current_ordinal = _resolve_current_ordinal(chapter_ord_map, current_chapter_id, current_ordinal)
+    allowed_eids = _resolve_allowed_entity_ids(
+        conn,
+        project_id,
+        branch_id,
+        current_chapter_id=current_chapter_id,
+        current_ordinal=current_ordinal,
+        allow_future=allow_future,
+    )
+    future_plots = (
+        _future_only_plot_ids(conn, project_id, branch_id, chapter_ord_map, current_ordinal)
+        if not allow_future
+        else set()
+    )
 
     states_by_entity: dict[str, dict[str, str]] = {}
     for sr in conn.execute(
@@ -1608,21 +1801,25 @@ def _build_obsidian_wiki_graph(
         "AND (valid_end IS NULL OR valid_end = '') ORDER BY rowid DESC LIMIT 120",
         (project_id, branch_id),
     ).fetchall():
+        eid = str(sr["entity_id"])
+        if allowed_eids is not None and eid not in allowed_eids:
+            continue
         if not allow_future:
-            v_start = str(sr["valid_start"] or "").strip()
-            if current_ordinal is not None and v_start in chapter_ord_map and chapter_ord_map[v_start] >= current_ordinal:
+            v_ord = _parse_ordinal_hint(sr["valid_start"], chapter_ord_map)
+            if current_ordinal is not None and v_ord is not None and v_ord > current_ordinal:
                 continue
             try:
                 ks = json.loads(sr["ks"] or "{}")
             except Exception:
                 ks = {}
             if isinstance(ks, Mapping):
-                avail = str(ks.get("available_from") or "").strip()
-                if current_ordinal is not None and avail and (avail not in chapter_ord_map or chapter_ord_map[avail] >= current_ordinal):
-                    continue
+                avail_raw = ks.get("available_from")
+                if current_ordinal is not None and avail_raw not in (None, ""):
+                    avail_ord = _parse_ordinal_hint(avail_raw, chapter_ord_map)
+                    if avail_ord is None or avail_ord > current_ordinal:
+                        continue
                 if ks.get("private") or ks.get("known_by") or ks.get("entities") or ks.get("characters") or str(ks.get("epistemic_mode") or "") in {"author_plan", "character_belief"}:
                     continue
-        eid = str(sr["entity_id"])
         attr = str(sr["attribute"] or "").strip()
         if not attr:
             continue
@@ -1644,7 +1841,7 @@ def _build_obsidian_wiki_graph(
     for cr in custom_rows:
         seid = str(cr["source_entity_id"] or "").strip()
         if seid:
-            custom_by_entity[seid] = cr
+            custom_by_entity.setdefault(seid, cr)
 
     def _extract_role_meta(kind_s: str, desc_s: str) -> tuple[str, str]:
         if kind_s != "人物":
@@ -1701,6 +1898,8 @@ def _build_obsidian_wiki_graph(
     ent_id_to_nid: dict[str, str] = {}
     for ent_idx, er in enumerate(ent_rows):
         eid = str(er["id"])
+        if allowed_eids is not None and eid not in allowed_eids:
+            continue
         title = str(er["canonical_name"] or "").strip()
         if not title:
             continue
@@ -1740,10 +1939,7 @@ def _build_obsidian_wiki_graph(
             updated_at = str(custom["updated_at"] or updated_at)
         tags = list(dict.fromkeys([*tags, *_extract_obsidian_tags(md_body)]))
         role_badge, role_polarity = _extract_role_meta(kind, md_body)
-        is_dead = any(
-            re.search(r"(?:亡故|已死|身死|死亡|陨落|毙命)", f"{ak} {av}")
-            for ak, av in st_map.items()
-        )
+        is_dead = any(_is_dead_state(ak, av) for ak, av in st_map.items())
         excerpt = re.sub(r"\s+", " ", re.sub(r"^[#>\-*]+\s*", "", md_body)).strip()[:140]
         nodes[nid] = {
             "id": nid,
@@ -1771,7 +1967,7 @@ def _build_obsidian_wiki_graph(
 
     for cr in custom_rows:
         seid = str(cr["source_entity_id"] or "").strip()
-        if seid and seid in ent_id_to_nid:
+        if seid and (seid in ent_id_to_nid or (allowed_eids is not None and seid not in allowed_eids)):
             continue
         cid_db = str(cr["id"])
         title = str(cr["title"] or "").strip()
@@ -1816,6 +2012,8 @@ def _build_obsidian_wiki_graph(
         (project_id, branch_id),
     ).fetchall():
         pl_id = str(pr["id"])
+        if pl_id in future_plots:
+            continue
         ptxt = str(pr["text"] or "").strip()
         if not ptxt:
             continue
@@ -1836,7 +2034,7 @@ def _build_obsidian_wiki_graph(
             "properties": {"type": "伏笔", "stage": stage_cn, "status": "open" if stage != "payoff" else "closed"},
             "states": {},
             "markdown_body": f"> [!warning] 伏笔状态：{stage_cn}\n> {ptxt}",
-            "pinned": stage != "payoff",
+            "pinned": False,
             "editable": False,
             "updated_at": str(pr["updated_at"] or ""),
         }
@@ -1854,17 +2052,31 @@ def _build_obsidian_wiki_graph(
         "ORDER BY dn.ordinal ASC, dn.rowid ASC LIMIT 120",
         (project_id, branch_id),
     ).fetchall()
-    for r in ch_rows:
+    eligible_ch_rows = [
+        r for r in ch_rows
+        if not (not allow_future and current_ordinal is not None and int(r["ordinal"] or 0) > current_ordinal)
+    ]
+    body_target_cids = (
+        [str(r["id"]) for r in eligible_ch_rows]
+        if include_all_chapter_bodies
+        else ([str(current_chapter_id)] if current_chapter_id else [])
+    )
+    if body_target_cids:
+        ph = ",".join("?" for _ in body_target_cids)
+        rev_rows = conn.execute(
+            "SELECT r.document_node_id, r.canonical_text FROM document_revision r "
+            "WHERE r.rowid IN ("
+            f"  SELECT MAX(rr.rowid) FROM document_revision rr WHERE rr.branch_id = ? AND rr.document_node_id IN ({ph}) "
+            "  GROUP BY rr.document_node_id"
+            ")",
+            [branch_id, *body_target_cids],
+        ).fetchall()
+        for rv in rev_rows:
+            ch_bodies[str(rv["document_node_id"])] = _decode_rev_blob(rv["canonical_text"])
+    for r in eligible_ch_rows:
         cid = str(r["id"])
         ord_i = int(r["ordinal"] or 0)
-        if not allow_future and current_ordinal is not None and ord_i > current_ordinal:
-            continue
-        rev = conn.execute(
-            "SELECT canonical_text FROM document_revision WHERE document_node_id = ? AND branch_id = ? ORDER BY rowid DESC LIMIT 1",
-            (cid, branch_id),
-        ).fetchone()
-        body_s = _decode_rev_blob(rev["canonical_text"]) if rev is not None else ""
-        ch_bodies[cid] = body_s
+        body_s = ch_bodies.get(cid, "")
         nid = f"chapter:{cid}"
         ch_id_to_nid[cid] = nid
         md_lines = []
@@ -2429,6 +2641,33 @@ def _build_story_bible_snapshot(
         "obsidian_chain": [],
         "voice_banned_words": [],
     }
+    chapter_ord_map: dict[str, int] = {}
+    try:
+        chapter_ord_map = {
+            str(r["id"]): int(r["ordinal"] or 0)
+            for r in conn.execute(
+                "SELECT id, ordinal FROM document_node WHERE project_id = ? AND branch_id = ? AND kind = 'chapter' "
+                "AND NOT EXISTS (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id = document_node.id)",
+                (project_id, branch_id),
+            ).fetchall()
+        }
+    except Exception:
+        chapter_ord_map = {}
+    current_ordinal = _resolve_current_ordinal(chapter_ord_map, current_chapter_id, current_ordinal)
+    allowed_eids = _resolve_allowed_entity_ids(
+        conn,
+        project_id,
+        branch_id,
+        current_chapter_id=current_chapter_id,
+        current_ordinal=current_ordinal,
+        allow_future=allow_future,
+    )
+    future_plots = (
+        _future_only_plot_ids(conn, project_id, branch_id, chapter_ord_map, current_ordinal)
+        if not allow_future
+        else set()
+    )
+
     try:
         prof = conn.execute(
             "SELECT channel, pov, protagonist, platform, preset_id "
@@ -2477,42 +2716,43 @@ def _build_story_bible_snapshot(
     except Exception:
         pass
 
+    ent_name_map: dict[str, str] = {}
     try:
-        ent_name_map: dict[str, str] = {}
         for er in conn.execute(
             "SELECT id, canonical_name FROM entity WHERE project_id = ? AND status != 'archived'",
             (project_id,),
         ).fetchall():
-            ent_name_map[str(er["id"])] = str(er["canonical_name"] or "")
+            eid_s = str(er["id"])
+            if allowed_eids is not None and eid_s not in allowed_eids:
+                continue
+            ent_name_map[eid_s] = str(er["canonical_name"] or "")
+    except Exception:
+        ent_name_map = {}
 
-        chapter_ord_map: dict[str, int] = {
-            str(r["id"]): int(r["ordinal"] or 0)
-            for r in conn.execute(
-                "SELECT id, ordinal FROM document_node WHERE project_id = ? AND branch_id = ? AND kind = 'chapter'",
-                (project_id, branch_id),
-            ).fetchall()
-        }
+    try:
         cs_rows = conn.execute(
             "SELECT entity_id, attribute, value_json, valid_start, valid_end, COALESCE(knowledge_scope_json, '{}') AS knowledge_scope_json "
             "FROM character_state WHERE project_id = ? AND branch_id = ? "
             "AND (valid_end IS NULL OR valid_end = '') "
-            "ORDER BY rowid DESC LIMIT 36",
+            "ORDER BY rowid DESC LIMIT 64",
             (project_id, branch_id),
         ).fetchall()
         seen_cs: set[tuple[str, str]] = set()
         for r in cs_rows:
             if not allow_future:
-                v_start = str(r["valid_start"] or "").strip()
-                if current_ordinal is not None and v_start in chapter_ord_map and chapter_ord_map[v_start] >= current_ordinal:
+                v_ord = _parse_ordinal_hint(r["valid_start"], chapter_ord_map)
+                if current_ordinal is not None and v_ord is not None and v_ord > current_ordinal:
                     continue
                 try:
                     kscope = json.loads(r["knowledge_scope_json"] or "{}")
                 except Exception:
                     kscope = {}
                 if isinstance(kscope, Mapping):
-                    avail_from = str(kscope.get("available_from") or "").strip()
-                    if current_ordinal is not None and avail_from and (avail_from not in chapter_ord_map or chapter_ord_map[avail_from] >= current_ordinal):
-                        continue
+                    avail_raw = kscope.get("available_from")
+                    if current_ordinal is not None and avail_raw not in (None, ""):
+                        avail_ord = _parse_ordinal_hint(avail_raw, chapter_ord_map)
+                        if avail_ord is None or avail_ord > current_ordinal:
+                            continue
                     if (
                         kscope.get("private")
                         or kscope.get("known_by")
@@ -2536,7 +2776,10 @@ def _build_story_bible_snapshot(
                 snap["character_states"].append(f"{en}｜{attr}：{val_s.strip()[:60]}")
             if len(snap["character_states"]) >= 16:
                 break
+    except Exception:
+        pass
 
+    try:
         rel_rows = conn.execute(
             "SELECT from_entity_id, to_entity_id, relation_type, note "
             "FROM app_story_relation WHERE project_id = ? AND branch_id = ? AND status != 'archived' "
@@ -2550,7 +2793,10 @@ def _build_story_bible_snapshot(
             nt = str(r["note"] or "").strip()[:50]
             if fn and tn and rt:
                 snap["relationships"].append(f"{fn} → {tn}（{rt}" + (f"：{nt}" if nt else "") + "）")
+    except Exception:
+        pass
 
+    try:
         tl_rows = conn.execute(
             "SELECT title, event_time, chapter_id, summary, status, ordinal "
             "FROM app_timeline_event WHERE project_id = ? AND branch_id = ? "
@@ -2581,6 +2827,8 @@ def _build_story_bible_snapshot(
             (project_id, branch_id),
         ).fetchall()
         for pr in plot_rows:
+            if str(pr["id"]) in future_plots:
+                continue
             ptxt = str(pr["text"] or "").strip()[:100]
             if ptxt:
                 stage_lb = "已埋" if pr["stage"] == "setup" else "推进中"
@@ -2638,6 +2886,7 @@ def _build_story_bible_snapshot(
             current_ordinal=current_ordinal,
             seed_text=cur_seed,
             allow_future=allow_future,
+            include_all_chapter_bodies=False,
         )
         chain_lines: list[str] = []
         active_nodes = [
@@ -2647,9 +2896,11 @@ def _build_story_bible_snapshot(
         active_nodes.sort(key=lambda x: (0 if x.get("pinned") else 1, 0 if x.get("source_kind") == "custom_note" else 1, x.get("hop", 9)))
         for n in active_nodes[:10]:
             links_preview = "、".join(f"[[{ol['title']}]]" for ol in (n.get("outlinks") or [])[:4])
-            body_snip = " ".join(str(n.get("markdown_body") or "").split())[:95]
+            snip_limit = 220 if n.get("pinned") else 130
+            body_snip = " ".join(str(n.get("markdown_body") or "").split())[:snip_limit]
             if n.get("source_kind") == "custom_note" or n.get("pinned") or links_preview:
-                line = f"[[{n['title']}]]（{n['type']}）"
+                pin_mark = "📌" if n.get("pinned") else ""
+                line = f"{pin_mark}[[{n['title']}]]（{n['type']}）"
                 if links_preview:
                     line += f" → {links_preview}"
                 if body_snip:
@@ -2661,11 +2912,22 @@ def _build_story_bible_snapshot(
     return snap
 
 
-def _format_story_bible_text(snap: Mapping[str, Any], *, max_chars: int = 2200) -> str:
-    """将全书活账本格式化为紧凑高信息密度文本，严格控字。"""
+def _format_story_bible_text(snap: Mapping[str, Any], *, max_chars: int = 2400) -> str:
+    """将全书活账本按高优先级顺序格式化为紧凑高信息密度文本（常驻 Obsidian 链式铁律与人物生死状态置顶永不被末尾截断）。"""
     if not isinstance(snap, Mapping):
         return ""
     blocks: list[str] = []
+    # P0 最高优先级：Obsidian 常驻锁链 + 2-Hop 链式在线记忆，以及活跃人物生死/伤势/境界状态
+    if snap.get("obsidian_chain"):
+        blocks.append("【Obsidian 链式在线记忆（常驻锁链 + 2-Hop 双向关联，严禁违背）】\n" + "\n".join(f"- {x}" for x in snap["obsidian_chain"][:8]))
+    if snap.get("character_states"):
+        blocks.append("【活跃人物状态账本（严禁吃书/死人复活）】\n" + "\n".join(f"- {x}" for x in snap["character_states"][:14]))
+    if snap.get("relationships"):
+        blocks.append("【核心人物关系网】\n" + "\n".join(f"- {x}" for x in snap["relationships"][:12]))
+    if snap.get("open_foreshadowing"):
+        blocks.append("【全书未回收伏笔（可呼应推进，严禁遗忘）】\n" + "\n".join(f"- {x}" for x in snap["open_foreshadowing"][:10]))
+    if snap.get("voice_banned_words"):
+        blocks.append("【作者禁用词红线】" + "、".join(snap["voice_banned_words"][:18]))
     if snap.get("platform"):
         blocks.append(f"【目标平台与视角】{snap['platform']}")
     if snap.get("premise"):
@@ -2674,20 +2936,10 @@ def _format_story_bible_text(snap: Mapping[str, Any], *, max_chars: int = 2200) 
         blocks.append(f"【叙事铁律】{snap['contract']}")
     if snap.get("current_volume"):
         blocks.append(f"【当前卷进度】{snap['current_volume']}")
-    if snap.get("character_states"):
-        blocks.append("【活跃人物状态账本（严禁吃书/死人复活）】\n" + "\n".join(f"- {x}" for x in snap["character_states"][:14]))
-    if snap.get("relationships"):
-        blocks.append("【核心人物关系网】\n" + "\n".join(f"- {x}" for x in snap["relationships"][:12]))
-    if snap.get("timeline"):
-        blocks.append("【已发生时间线】\n" + "\n".join(f"- {x}" for x in snap["timeline"][:8]))
-    if snap.get("open_foreshadowing"):
-        blocks.append("【全书未回收伏笔（可呼应推进，严禁遗忘）】\n" + "\n".join(f"- {x}" for x in snap["open_foreshadowing"][:10]))
     if snap.get("recent_recaps"):
-        blocks.append("【前文章节脉络回顾】\n" + "\n".join(f"- {x}" for x in snap["recent_recaps"][-6:]))
-    if snap.get("obsidian_chain"):
-        blocks.append("【Obsidian 链式在线记忆（2-Hop 双向关联，严禁违背）】\n" + "\n".join(f"- {x}" for x in snap["obsidian_chain"][:8]))
-    if snap.get("voice_banned_words"):
-        blocks.append("【作者禁用词红线】" + "、".join(snap["voice_banned_words"][:18]))
+        blocks.append("【前文章节脉络回顾】\n" + "\n".join(f"- {x}" for x in snap["recent_recaps"][-5:]))
+    if snap.get("timeline"):
+        blocks.append("【已发生时间线】\n" + "\n".join(f"- {x}" for x in snap["timeline"][-6:]))
     text = "\n".join(blocks).strip()
     if len(text) > max_chars:
         text = text[: max_chars - 1] + "…"
@@ -2717,10 +2969,54 @@ def _sandbox_consistency_precheck(
         "timeline": [],
     }
     try:
+        cur_cid_cx = str((chapter_dict or {}).get("id") or "") or None
+        cx_ord_map: dict[str, int] = {
+            str(r["id"]): int(r["ordinal"] or 0)
+            for r in conn.execute(
+                "SELECT id, ordinal FROM document_node WHERE project_id = ? AND branch_id = ? AND kind = 'chapter' "
+                "AND NOT EXISTS (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id = document_node.id)",
+                (project_id, branch_id),
+            ).fetchall()
+        }
+        cur_ord_cx = _resolve_current_ordinal(cx_ord_map, cur_cid_cx, None)
+
+        all_active_states: list[dict[str, Any]] = []
         try:
-            states = service.character_state_rows(conn) or []
-            result["active_states"] = [dict(s) for s in states[:16] if isinstance(s, Mapping)]
+            for srow in conn.execute(
+                "SELECT cs.entity_id, e.canonical_name AS entity_name, cs.attribute, cs.value_json, "
+                "cs.valid_start, COALESCE(cs.knowledge_scope_json, '{}') AS ks "
+                "FROM character_state cs JOIN entity e ON e.id = cs.entity_id "
+                "WHERE cs.project_id = ? AND cs.branch_id = ? AND e.status != 'archived' "
+                "AND (cs.valid_end IS NULL OR cs.valid_end = '') ORDER BY cs.rowid DESC",
+                (project_id, branch_id),
+            ).fetchall():
+                v_ord = _parse_ordinal_hint(srow["valid_start"], cx_ord_map)
+                if cur_ord_cx is not None and v_ord is not None and v_ord > cur_ord_cx:
+                    continue
+                try:
+                    ks = json.loads(srow["ks"] or "{}")
+                except Exception:
+                    ks = {}
+                if isinstance(ks, Mapping):
+                    avail_raw = ks.get("available_from")
+                    if cur_ord_cx is not None and avail_raw not in (None, ""):
+                        avail_ord = _parse_ordinal_hint(avail_raw, cx_ord_map)
+                        if avail_ord is None or avail_ord > cur_ord_cx:
+                            continue
+                try:
+                    val_parsed = json.loads(srow["value_json"]) if isinstance(srow["value_json"], str) else srow["value_json"]
+                except Exception:
+                    val_parsed = srow["value_json"]
+                all_active_states.append({
+                    "entity_id": str(srow["entity_id"]),
+                    "entity_name": str(srow["entity_name"] or ""),
+                    "attribute": str(srow["attribute"] or ""),
+                    "value": val_parsed,
+                    "value_json": srow["value_json"],
+                })
+            result["active_states"] = all_active_states[:16]
         except Exception:
+            all_active_states = []
             result["active_states"] = []
         try:
             plot_rows = conn.execute(
@@ -2738,21 +3034,22 @@ def _sandbox_consistency_precheck(
 
         snap_meta = _build_story_bible_snapshot(
             conn, service, project_id, branch_id,
-            current_chapter_id=str((chapter_dict or {}).get("id") or "") or None,
+            current_chapter_id=cur_cid_cx,
+            current_ordinal=cur_ord_cx,
             allow_future=False,
         )
         result["relationships"] = list(snap_meta.get("relationships") or [])
         result["timeline"] = list(snap_meta.get("timeline") or [])
 
-        # 确定性死人复活幻觉拦截：检查库内标记已亡故人物是否在本稿作为活人主动对话/行动
+        # 确定性死人复活幻觉拦截：全量扫描当前章节之前所有活跃亡故状态，不再受 16 条上限截断，并排除“假死/未死”否定词
         deterministic_findings: list[dict[str, Any]] = []
-        if candidate_text.strip() and result["active_states"]:
+        if candidate_text.strip() and all_active_states:
             dead_names: list[str] = []
-            for st in result["active_states"]:
+            for st in all_active_states:
                 attr_s = str(st.get("attribute") or "")
                 val_s = str(st.get("value") if st.get("value") is not None else st.get("value_json") or "")
                 en_s = str(st.get("entity_name") or "").strip()
-                if en_s and len(en_s) >= 2 and re.search(r"(?:亡故|已死|身死|死亡|陨落|毙命)", f"{attr_s} {val_s}"):
+                if en_s and len(en_s) >= 2 and _is_dead_state(attr_s, val_s):
                     dead_names.append(en_s)
             mem_ctx_re = re.compile(r"(?:回忆|想起|梦到|墓碑|牌位|遗物|死前|生前|祭拜|坟前|昔日|当年)")
             act_ctx_re = re.compile(r"(?:笑道|冷笑|说道|开口|转身|走进|拍案|喝道|抬手|拔剑|挥手|盯着|怒道)")
@@ -2801,17 +3098,18 @@ def _sandbox_consistency_precheck(
                                 if not isinstance(ast, Mapping):
                                     continue
                                 subj = str(ast.get("subject") or ast.get("entity_name") or "").strip()
-                                pred = str(ast.get("predicate") or ast.get("attribute") or "").strip()
-                                obj = ast.get("object") if ast.get("object") is not None else ast.get("value")
+                                attr_name = str(ast.get("attribute") or "").strip()
+                                pred = attr_name or str(ast.get("predicate") or "").strip()
+                                obj = ast.get("value") if ast.get("value") is not None else ast.get("object")
                                 if isinstance(obj, Mapping):
                                     pred = str(obj.get("attribute") or pred).strip()
                                     obj = obj.get("value")
-                                if subj and pred and obj is not None:
+                                if subj and pred and pred != "has_attribute" and obj is not None:
                                     raw_states.append({
                                         "entity_name": subj,
                                         "attribute": pred,
                                         "value": obj,
-                                        "quote": str(ast.get("quote") or ast.get("evidence") or "沙盒新稿片段")[:120],
+                                        "quote": str(ast.get("evidence_quote") or ast.get("quote") or ast.get("evidence") or "沙盒新稿片段")[:120],
                                     })
                             for st in (ext.get("character_states") or []):
                                 if isinstance(st, Mapping):
@@ -2826,7 +3124,7 @@ def _sandbox_consistency_precheck(
                         en = str(st.get("entity_name") or st.get("character") or "").strip()
                         attr = str(st.get("attribute") or "").strip()[:60]
                         val = st.get("value")
-                        if not en or not attr or val is None or en not in name_to_ent:
+                        if not en or not attr or attr == "has_attribute" or attr in _SANDBOX_EVOLVING_ATTRS or val is None or en not in name_to_ent:
                             continue
                         eid, ekind = name_to_ent[en]
                         if ekind != "人物":
@@ -3016,28 +3314,13 @@ def _resolve_role_runtime_config(
             return moyu_model_connections.resolve_task_config(routing, fallback_task)
     except Exception:
         pass
-    base_url = str(payload.get("base_url") or "").strip()
-    model = str(payload.get("model") or "").strip()
-    if base_url and model:
+    try:
         from . import moyu_settings
-        api_key = ""
-        try:
-            api_key = moyu_settings._read_key(payload.get("_credential_ref"))
-        except Exception:
-            api_key = str(os.environ.get("MOYU_AI_API_KEY") or "")
-        return {
-            "base_url": base_url,
-            "model": model,
-            "api_key": api_key,
-            "api_protocol": str(payload.get("api_protocol") or "chat_completions"),
-            "provider": str(payload.get("provider") or "openai_compatible"),
-            "custom_request_path": str(payload.get("custom_request_path") or ""),
-            "models_path": str(payload.get("models_path") or ""),
-            "user_agent": str(payload.get("user_agent") or ""),
-            "output_token_parameter": str(payload.get("output_token_parameter") or "max_tokens"),
-            "include_usage": False,
-            "parameters": {},
-        }
+        cfg = moyu_settings.provider_settings(conn, project_id)
+        if cfg.get("base_url") and cfg.get("model"):
+            return moyu_settings.task_provider_settings(cfg, fallback_task)
+    except Exception:
+        pass
     return None
 
 
@@ -6099,7 +6382,8 @@ def install(service: Any) -> None:
                             or snap.get("voice_banned_words")
                         )
                         if has_real_ledger:
-                            max_bible_bytes = min(int(slack * 0.55), 3600)
+                            cap_bytes = 9600 if allowance >= 40000 else 4400
+                            max_bible_bytes = min(int(slack * 0.65), cap_bytes)
                             # UTF-8 中文按约 3 字节估算字符预算并二次按字节精确裁切
                             bible_txt = _format_story_bible_text(snap, max_chars=max(120, max_bible_bytes // 3))
                             while bible_txt and len(bible_txt.encode("utf-8")) > max_bible_bytes:
@@ -6443,6 +6727,25 @@ def install(service: Any) -> None:
 
                     conn.commit()
                     conn.execute("BEGIN IMMEDIATE")
+                    if source_eid:
+                        ent_owner = conn.execute(
+                            "SELECT id FROM entity WHERE id = ? AND project_id = ? AND status != 'archived'",
+                            (source_eid, pid),
+                        ).fetchone()
+                        if ent_owner is None:
+                            conn.rollback()
+                            raise ValueError("关联设定实体不存在或不属于当前作品")
+                    if note_id_in:
+                        existing_note = conn.execute(
+                            "SELECT project_id, branch_id FROM app_studio_wiki_note WHERE id = ?",
+                            (note_id_in,),
+                        ).fetchone()
+                        if existing_note is not None:
+                            if str(existing_note["project_id"]) != pid or str(existing_note["branch_id"]) != bid:
+                                conn.rollback()
+                                raise ValueError("无权修改其他作品或分支的链式笔记")
+                        else:
+                            note_id_in = ""
                     if not note_id_in and source_eid:
                         ex = conn.execute(
                             "SELECT id FROM app_studio_wiki_note WHERE project_id = ? AND branch_id = ? AND source_entity_id = ?",
@@ -6475,8 +6778,9 @@ def install(service: Any) -> None:
                     )
                     if source_eid:
                         conn.execute(
-                            "UPDATE app_entity_meta SET description = ?, updated_at = ? WHERE entity_id = ?",
-                            (md_in[:4000], now_ts, source_eid),
+                            "INSERT INTO app_entity_meta(entity_id, description, updated_at) VALUES(?, ?, ?) "
+                            "ON CONFLICT(entity_id) DO UPDATE SET description = excluded.description, updated_at = excluded.updated_at",
+                            (source_eid, md_in[:4000], now_ts),
                         )
                     conn.commit()
                     graph = _build_obsidian_wiki_graph(conn, service, pid, bid, allow_future=True)
@@ -6539,6 +6843,22 @@ def install(service: Any) -> None:
                         cid_s = str(raw_id or "").strip()
                         if cid_s.startswith("entity:"):
                             cid_s = cid_s[7:]
+                        elif cid_s.startswith("note:"):
+                            nid_lookup = cid_s[5:]
+                            nrow = conn.execute(
+                                "SELECT source_entity_id, title, note_type FROM app_studio_wiki_note "
+                                "WHERE id = ? AND project_id = ? AND branch_id = ?",
+                                (nid_lookup, pid, bid),
+                            ).fetchone()
+                            if nrow is not None:
+                                seid_n = str(nrow["source_entity_id"] or "").strip()
+                                if seid_n and seid_n in valid_eids:
+                                    return seid_n
+                                if not raw_name:
+                                    raw_name = str(nrow["title"] or "")
+                                if str(nrow["note_type"] or "") in {"人物", "地点", "物品", "势力", "规则", "世界观", "其他"}:
+                                    default_kind = str(nrow["note_type"])
+                            cid_s = ""
                         if cid_s and cid_s in valid_eids:
                             return cid_s
                         nm_s = str(raw_name or "").strip()[:48]
@@ -6741,7 +7061,7 @@ def install(service: Any) -> None:
                                     f"已知核心设定/人物：{('、'.join(known_names)) or '暂无'}\n"
                                     f"未回收伏笔清单：\n{plot_ctx or '暂无'}\n\n"
                                     f"本章正文：\n<<<\n{_sample_audit_excerpt(body_val)}\n>>>\n\n"
-                                    "请提取严格 JSON（无变化的数组留空 []，绝不胡编）：\n"
+                                    "请提取严格 JSON（无变化的数组留空 []，绝不胡编；人物名必须优先完全使用【已知核心设定/人物】中的标准全称；不要为未出场或无变化角色输出「原文未提及」占位条）：\n"
                                     '{"recap":"80-160字本章精准剧情摘要","hook":"本章结尾悬念钩子","next_brief":"下一章必须承接的局面与任务",'
                                     '"character_states":[{"entity_name":"人物名","attribute":"生死状态|伤势状态|当前境界|当前位置|持有物品/能力","value":"最新状态","quote":"原文依据短句"}],'
                                     '"relationships":[{"from":"人物A","to":"人物B","relation_type":"宿敌|盟友|师徒|上下级|暧昧|反目","note":"本章关系变化说明"}],'
@@ -6750,11 +7070,11 @@ def install(service: Any) -> None:
                                     '"new_entities":[{"kind":"人物|地点|物品|势力|规则","name":"新出场关键名称","description":"一句话定位"}]}'
                                 )
                                 conn.commit()
-                                ai_dig_res = _invoke_conception_json(
-                                    dig_cfg, sys_dig, usr_dig, moyu_provider,
-                                    max_tokens=1600, temperature=0.25, timeout_s=45.0,
+                                parsed_dig, _raw_dig = _call_conception_llm(
+                                    moyu_provider, dig_cfg, sys_dig, usr_dig,
+                                    preferred_max_tokens=2048, temperature=0.25,
+                                    idle_timeout=45, total_timeout=90,
                                 )
-                                parsed_dig = ai_dig_res.get("parsed") if isinstance(ai_dig_res, Mapping) else None
                                 if isinstance(parsed_dig, Mapping):
                                     digest_source = "ai"
                                     if str(parsed_dig.get("recap") or "").strip():
@@ -6857,13 +7177,16 @@ def install(service: Any) -> None:
                         (pid,),
                     ).fetchall()
                     name_to_id: dict[str, str] = {}
+                    id_to_kind: dict[str, str] = {}
                     for er in ent_rows_wl:
+                        eid_s = str(er["id"])
+                        id_to_kind[eid_s] = str(er["kind"] or "其他")
                         nm = str(er["canonical_name"] or "").strip()
                         if nm:
-                            name_to_id[nm] = str(er["id"])
+                            name_to_id[nm] = eid_s
                         for al in _decode_tags_json(er["aliases_json"]):
                             if al and al not in name_to_id:
-                                name_to_id[al] = str(er["id"])
+                                name_to_id[al] = eid_s
 
                     counts = {"entities": 0, "character_states": 0, "relationships": 0, "timeline_events": 0, "foreshadow_updates": 0, "digest_saved": False}
 
@@ -6873,6 +7196,18 @@ def install(service: Any) -> None:
                             return ""
                         if clean in name_to_id:
                             return name_to_id[clean]
+                        # 同类型唯一简称/全称防重匹配（如人物「周伯」→「老铁匠周伯」），严禁跨类型误并
+                        if len(clean) >= 2:
+                            fuzzy_hits = [
+                                eid for nm, eid in name_to_id.items()
+                                if len(nm) >= 2
+                                and id_to_kind.get(eid) == default_kind
+                                and (clean in nm or nm in clean)
+                            ]
+                            uniq_hits = list(dict.fromkeys(fuzzy_hits))
+                            if len(uniq_hits) == 1:
+                                name_to_id[clean] = uniq_hits[0]
+                                return uniq_hits[0]
                         new_eid = f"ent_{uuid.uuid4().hex[:12]}"
                         conn.execute(
                             "INSERT INTO entity(id, project_id, kind, canonical_name, aliases_json, status) "
@@ -6884,22 +7219,43 @@ def install(service: Any) -> None:
                             (new_eid, desc[:300], now_ts),
                         )
                         name_to_id[clean] = new_eid
+                        id_to_kind[new_eid] = default_kind
                         counts["entities"] += 1
                         return new_eid
 
-                    # 1. 可选落盘本章 recap/hook/next_brief（不递增 state.version，避免 409）
+                    # 1. 可选落盘本章 recap/hook/next_brief（不递增 state.version，避免 409；若缺少 meta 行则自动补建）
                     dig_in = data.get("digest") if isinstance(data.get("digest"), Mapping) else None
                     if dig_in and cid_wl:
                         meta_row = conn.execute("SELECT chapter_id FROM app_chapter_meta WHERE chapter_id = ?", (cid_wl,)).fetchone()
-                        if meta_row is not None:
-                            updates_sql: list[str] = []
-                            updates_val: list[Any] = []
-                            for col, lim in (("recap", 360), ("hook", 220), ("next_brief", 300), ("chapter_goal", 400), ("scene_plan", 400), ("pov", 120)):
-                                val_s = str(dig_in.get(col) or "").strip()[:lim]
-                                if val_s:
-                                    updates_sql.append(f"{col} = ?")
-                                    updates_val.append(val_s)
-                            if updates_sql:
+                        clean_dig = {
+                            col: str(dig_in.get(col) or "").strip()[:lim]
+                            for col, lim in (("recap", 360), ("hook", 220), ("next_brief", 300), ("chapter_goal", 400), ("scene_plan", 400), ("pov", 120))
+                        }
+                        if any(clean_dig.values()):
+                            if meta_row is None:
+                                conn.execute(
+                                    "INSERT INTO app_chapter_meta("
+                                    "  chapter_id, status, chapter_goal, scene_plan, pov, foreshadowing_op, hook, next_brief, recap, updated_at"
+                                    ") VALUES(?, '草稿', ?, ?, ?, '', ?, ?, ?, ?)",
+                                    (
+                                        cid_wl,
+                                        clean_dig["chapter_goal"],
+                                        clean_dig["scene_plan"],
+                                        clean_dig["pov"],
+                                        clean_dig["hook"],
+                                        clean_dig["next_brief"],
+                                        clean_dig["recap"],
+                                        now_ts,
+                                    ),
+                                )
+                                counts["digest_saved"] = True
+                            else:
+                                updates_sql: list[str] = []
+                                updates_val: list[Any] = []
+                                for col, val_s in clean_dig.items():
+                                    if val_s:
+                                        updates_sql.append(f"{col} = ?")
+                                        updates_val.append(val_s)
                                 updates_sql.append("updated_at = ?")
                                 updates_val.append(now_ts)
                                 updates_val.append(cid_wl)
@@ -6918,7 +7274,7 @@ def install(service: Any) -> None:
                             kd = "其他"
                         _ensure_entity_id(nm, kd, str(ne.get("description") or "").strip())
 
-                    # 3. 人物状态变化（同实体同属性旧状态自动标记 valid_end，保留历史演进轨迹）
+                    # 3. 人物状态变化（同实体同属性旧状态写入严格单调 ISO-8601 valid_end/valid_start，并在 knowledge_scope_json 标注 available_from）
                     for st in (data.get("character_states") if isinstance(data.get("character_states"), list) else [])[:16]:
                         if not isinstance(st, Mapping):
                             continue
@@ -6930,18 +7286,20 @@ def install(service: Any) -> None:
                         eid = _ensure_entity_id(en, "人物", f"在《{cur_ch_wl['title'] if cur_ch_wl else '正文'}》中记录状态：{attr}={val}")
                         if not eid:
                             continue
+                        close_iso, open_iso = _next_monotonic_iso_pair(conn, pid, bid, eid, attr)
                         conn.execute(
                             "UPDATE character_state SET valid_end = ? "
                             "WHERE project_id = ? AND branch_id = ? AND entity_id = ? AND attribute = ? "
                             "AND (valid_end IS NULL OR valid_end = '')",
-                            (f"第 {ord_wl} 章" if ord_wl else now_ts, pid, bid, eid, attr),
+                            (close_iso, pid, bid, eid, attr),
                         )
                         csid = f"cs_{uuid.uuid4().hex[:12]}"
+                        kscope_str = json.dumps({"available_from": int(ord_wl)}, ensure_ascii=False) if ord_wl else "{}"
                         conn.execute(
                             "INSERT INTO character_state(id, project_id, branch_id, entity_id, attribute, "
                             "value_json, event_id, valid_start, valid_end, knowledge_scope_json, source_assertion_id) "
-                            "VALUES(?, ?, ?, ?, ?, ?, NULL, ?, NULL, '{}', NULL)",
-                            (csid, pid, bid, eid, attr, json.dumps(val, ensure_ascii=False), f"第 {ord_wl} 章" if ord_wl else None),
+                            "VALUES(?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, NULL)",
+                            (csid, pid, bid, eid, attr, json.dumps(val, ensure_ascii=False), open_iso, kscope_str),
                         )
                         counts["character_states"] += 1
 
@@ -7033,21 +7391,38 @@ def install(service: Any) -> None:
                             else:
                                 plot_id = ""
                         if not plot_id and plot_text:
-                            plot_id = f"plot_{uuid.uuid4().hex[:12]}"
-                            conn.execute(
-                                "INSERT INTO app_plot_item(id, project_id, branch_id, stage, text, created_at, updated_at, archived) "
-                                "VALUES(?, ?, ?, ?, ?, ?, ?, 0)",
-                                (plot_id, pid, bid, action, plot_text, now_ts, now_ts),
-                            )
+                            dup_plot = conn.execute(
+                                "SELECT id FROM app_plot_item WHERE project_id = ? AND branch_id = ? AND archived = 0 AND text = ?",
+                                (pid, bid, plot_text),
+                            ).fetchone()
+                            if dup_plot is not None:
+                                plot_id = str(dup_plot["id"])
+                                conn.execute(
+                                    "UPDATE app_plot_item SET stage = ?, updated_at = ? WHERE id = ?",
+                                    (action, now_ts, plot_id),
+                                )
+                            else:
+                                plot_id = f"plot_{uuid.uuid4().hex[:12]}"
+                                conn.execute(
+                                    "INSERT INTO app_plot_item(id, project_id, branch_id, stage, text, created_at, updated_at, archived) "
+                                    "VALUES(?, ?, ?, ?, ?, ?, ?, 0)",
+                                    (plot_id, pid, bid, action, plot_text, now_ts, now_ts),
+                                )
                         if plot_id:
                             link_kind = "plant" if action == "setup" else action
-                            flid = f"fl_{uuid.uuid4().hex[:12]}"
-                            conn.execute(
-                                "INSERT INTO app_foreshadow_link(id, project_id, branch_id, plot_id, chapter_id, kind, note, created_at, updated_at, evidence_json) "
-                                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')",
-                                (flid, pid, bid, plot_id, cid_wl, link_kind, note_s or plot_text, now_ts, now_ts),
-                            )
-                            counts["foreshadow_updates"] += 1
+                            dup_fl = conn.execute(
+                                "SELECT id FROM app_foreshadow_link "
+                                "WHERE project_id = ? AND branch_id = ? AND plot_id = ? AND COALESCE(chapter_id, '') = ? AND kind = ?",
+                                (pid, bid, plot_id, cid_wl or "", link_kind),
+                            ).fetchone()
+                            if dup_fl is None:
+                                flid = f"fl_{uuid.uuid4().hex[:12]}"
+                                conn.execute(
+                                    "INSERT INTO app_foreshadow_link(id, project_id, branch_id, plot_id, chapter_id, kind, note, created_at, updated_at, evidence_json) "
+                                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')",
+                                    (flid, pid, bid, plot_id, cid_wl, link_kind, note_s or plot_text, now_ts, now_ts),
+                                )
+                                counts["foreshadow_updates"] += 1
 
                     conn.commit()
                     return self.send_json(200, {"ok": True, "committed": counts})
@@ -7057,19 +7432,33 @@ def install(service: Any) -> None:
                     if not isinstance(data, dict) or data.get("confirm") is not True:
                         raise ValueError("请传 confirm=true 确认执行历史流式碎片清理")
                     keep_recent = max(0, min(50, int(data.get("keep_recent_runs", 5))))
+                    all_projects = bool(data.get("all_projects") is True)
                     conn.commit()
                     conn.execute("BEGIN IMMEDIATE")
-                    keep_rows = conn.execute(
-                        "SELECT id FROM ai_run ORDER BY started_at DESC, rowid DESC LIMIT ?",
-                        (keep_recent,),
-                    ).fetchall() if keep_recent > 0 else []
+                    if all_projects:
+                        keep_rows = conn.execute(
+                            "SELECT id FROM ai_run ORDER BY started_at DESC, rowid DESC LIMIT ?",
+                            (keep_recent,),
+                        ).fetchall() if keep_recent > 0 else []
+                        cand_runs = conn.execute(
+                            "SELECT r.id, r.project_id, r.status AS r_status, COALESCE(r.consent_json, '') AS consent_json, "
+                            "COALESCE(j.status, '') AS j_status, COALESCE(j.result_json, '') AS result_json "
+                            "FROM ai_run r LEFT JOIN app_ai_job j ON j.ai_run_id = r.id "
+                            "WHERE EXISTS (SELECT 1 FROM app_ai_chunk c WHERE c.ai_run_id = r.id)"
+                        ).fetchall()
+                    else:
+                        keep_rows = conn.execute(
+                            "SELECT id FROM ai_run WHERE project_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?",
+                            (pid, keep_recent),
+                        ).fetchall() if keep_recent > 0 else []
+                        cand_runs = conn.execute(
+                            "SELECT r.id, r.project_id, r.status AS r_status, COALESCE(r.consent_json, '') AS consent_json, "
+                            "COALESCE(j.status, '') AS j_status, COALESCE(j.result_json, '') AS result_json "
+                            "FROM ai_run r LEFT JOIN app_ai_job j ON j.ai_run_id = r.id "
+                            "WHERE r.project_id = ? AND EXISTS (SELECT 1 FROM app_ai_chunk c WHERE c.ai_run_id = r.id)",
+                            (pid,),
+                        ).fetchall()
                     keep_ids = {str(r["id"]) for r in keep_rows}
-                    cand_runs = conn.execute(
-                        "SELECT r.id, r.project_id, r.status AS r_status, COALESCE(r.consent_json, '') AS consent_json, "
-                        "COALESCE(j.status, '') AS j_status, COALESCE(j.result_json, '') AS result_json "
-                        "FROM ai_run r LEFT JOIN app_ai_job j ON j.ai_run_id = r.id "
-                        "WHERE EXISTS (SELECT 1 FROM app_ai_chunk c WHERE c.ai_run_id = r.id)"
-                    ).fetchall()
                     purged_pids = {
                         str(r["project_id"])
                         for r in conn.execute("SELECT DISTINCT project_id FROM event_log WHERE event_type = 'project.purged'").fetchall()
@@ -8282,17 +8671,32 @@ def install(service: Any) -> None:
                         {"platform": prof_row["platform"] if prof_row else "", "channelLabel": prof_row["channel"] if prof_row else ""},
                         preset_id=str(prof_row["preset_id"] or "") if prof_row else "",
                     ))
+                    rw_ord_map = {
+                        str(r["id"]): int(r["ordinal"] or 0)
+                        for r in conn.execute(
+                            "SELECT id, ordinal FROM document_node WHERE project_id = ? AND branch_id = ? AND kind = 'chapter'",
+                            (pid, bid),
+                        ).fetchall()
+                    }
+                    rw_allowed_eids = _resolve_allowed_entity_ids(
+                        conn,
+                        pid,
+                        bid,
+                        current_chapter_id=chapter_id,
+                        current_ordinal=rw_ord_map.get(str(chapter_id)),
+                        allow_future=False,
+                    )
                     rec_rows = conn.execute(
-                        "SELECT e.kind, e.canonical_name, COALESCE(m.description, '') AS description "
+                        "SELECT e.id, e.kind, e.canonical_name, COALESCE(m.description, '') AS description "
                         "FROM entity e LEFT JOIN app_entity_meta m ON m.entity_id = e.id "
-                        "WHERE e.project_id = ? AND e.status != 'archived' LIMIT 16",
+                        "WHERE e.project_id = ? AND e.status != 'archived' LIMIT 40",
                         (pid,),
                     ).fetchall()
                     canon_str = "\n".join(
                         f"- [{r['kind']}] {r['canonical_name']}：{' '.join(str(r['description'] or '').split())[:140]}"
                         for r in rec_rows
-                        if r["canonical_name"]
-                    ) or "（沿用现有章节设定）"
+                        if r["canonical_name"] and (rw_allowed_eids is None or str(r["id"]) in rw_allowed_eids)
+                    )[:3000] or "（沿用现有章节设定）"
                     bp_row = conn.execute(
                         "SELECT payload_json FROM app_blueprint WHERE project_id = ? AND branch_id = ?",
                         (pid, service.branch_id()),

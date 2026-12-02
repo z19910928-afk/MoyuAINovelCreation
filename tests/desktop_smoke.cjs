@@ -108,6 +108,43 @@ async function readAPI(route) {
   }, route);
 }
 
+async function openView(targetView) {
+  if (targetView === 'editor') {
+    const topWrite = page.locator('#topWriteBtn');
+    if (await topWrite.isVisible()) {
+      await topWrite.click();
+      return;
+    }
+  }
+  const sidebarNav = page.locator(`[data-view="${targetView}"]`);
+  if (await sidebarNav.isVisible()) {
+    await sidebarNav.click();
+    return;
+  }
+  const modulesBtn = page.locator('#topModulesBtn');
+  if (await modulesBtn.isVisible()) {
+    await modulesBtn.click();
+    const menuItem = page.locator(`#topModulesMenu [data-top-view="${targetView}"]`);
+    await menuItem.waitFor({state: 'visible', timeout: 5000});
+    await menuItem.click();
+    return;
+  }
+  await sidebarNav.click();
+}
+
+async function clickExportAction(selector) {
+  const direct = page.locator(selector);
+  if (await direct.isVisible()) {
+    await direct.click();
+    return;
+  }
+  const menuBtn = page.locator('#topExportMenuBtn');
+  await menuBtn.waitFor({state: 'visible', timeout: 5000});
+  await menuBtn.click();
+  await direct.waitFor({state: 'visible', timeout: 5000});
+  await direct.click();
+}
+
 async function launch() {
   application = await electron.launch({executablePath: executable, args: argumentsForApp,
     cwd: root, env: environment, timeout: 90000});
@@ -142,7 +179,7 @@ async function launch() {
     await openBtn.click();
     await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
   }
-  await page.locator('[data-view="editor"]').click();
+  await openView('editor');
   await page.locator('#chapterBody').waitFor();
   await saved();
   const identity = await application.evaluate(({app}) => ({
@@ -456,15 +493,15 @@ async function main() {
     assert.equal(state.chapters.find(item => item.id === state.chapters[0].id).body, manuscript);
     currentStep = 'check-chat-draft-across-real-pages';
     await page.locator('#agentChatInput').fill(chatDraft);
-    await page.locator('[data-view="memory"]').click();
+    await openView('memory');
     assert.equal(await page.locator('#agentChatInput').inputValue(), chatDraft);
     await page.locator('#agentChatInput').fill(chatDraft + ' 草稿在记忆页仍可编辑。');
-    await page.locator('[data-view="settings"]').click();
+    await openView('settings');
     assert.equal(await page.locator('#agentChatInput').inputValue(),
       chatDraft + ' 草稿在记忆页仍可编辑。');
     await modelSettingsDiscovery();
     await page.locator('#agentChatInput').fill(chatDraft);
-    await page.locator('[data-view="editor"]').click();
+    await openView('editor');
     assert.equal(await page.locator('#agentChatInput').inputValue(), chatDraft);
     assert.equal(await page.locator('#agentChatFeed .agent-chat-message').count(), 0);
   });
@@ -666,19 +703,19 @@ async function main() {
       await openBtn.click();
       await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
     }
-    await page.locator('[data-view="editor"]').click();
+    await openView('editor');
     await saved();
   });
 
   await test('four-real-downloads-json-markdown-epub-complete-backup', async () => {
     await prepareDownloadCapture();
     currentStep = 'download-and-verify-json';
-    const json = await download('manuscript-json', '.json', () => page.locator('#exportBtn').click());
+    const json = await download('manuscript-json', '.json', () => clickExportAction('#exportBtn'));
     const value = JSON.parse(json.toString('utf8'));
     assert.equal(value.project.title, title);
     assert.equal(value.chapters[0].body, manuscript);
     currentStep = 'acknowledge-synthetic-manuscript-export-warning';
-    await page.locator('#finalCheckBtn').click();
+    await clickExportAction('#finalCheckBtn');
     await page.locator('.modal [data-override]').waitFor();
     await page.locator('.modal [data-override]').click();
     await page.locator('dialog[data-text-request] textarea[data-text-input]')
@@ -687,7 +724,7 @@ async function main() {
     await page.locator('.modal .override-note').waitFor();
     await page.locator('.modal [data-close]').click();
     currentStep = 'download-and-verify-markdown';
-    const markdown = await download('markdown', '.md', () => page.locator('#markdownExportBtn').click());
+    const markdown = await download('markdown', '.md', () => clickExportAction('#markdownExportBtn'));
     const markdownText = markdown.toString('utf8');
     assert.ok(markdownText.includes(manuscript));
     assert.ok(markdownText.includes('format: moyu-markdown-v2'));
@@ -700,13 +737,13 @@ async function main() {
     assert.equal(exported.project.title, title);
     assert.equal(exported.chapters[0].body, manuscript);
     currentStep = 'download-and-verify-epub';
-    const epub = await download('epub', '.epub', () => page.locator('#epubExportBtn').click());
+    const epub = await download('epub', '.epub', () => clickExportAction('#epubExportBtn'));
     assert.equal(epub.readUInt32LE(0), 0x04034b50);
     for (const member of ['mimetype', 'META-INF/container.xml', 'META-INF/moyu-export-manifest.json']) {
       assert.ok(epub.includes(Buffer.from(member)), 'EPUB_REQUIRED_MEMBER_MISSING');
     }
     currentStep = 'create-and-download-complete-backup';
-    await page.locator('[data-view="backups"]').click();
+    await openView('backups');
     await page.waitForFunction(() => !document.querySelector('#backupList .empty')?.textContent.includes('正在'));
     const backupsBefore = await page.locator('[data-backup-download]').count();
     await page.locator('[data-action="createBackup"]').click();
@@ -717,7 +754,7 @@ async function main() {
     assert.equal(backup.readUInt32LE(0), 0x04034b50);
     assert.ok(backup.includes(Buffer.from('project.json')));
     assert.ok(backup.includes(Buffer.from('manifest.json')));
-    await page.locator('[data-view="editor"]').click();
+    await openView('editor');
     await saved();
   });
 

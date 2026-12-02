@@ -203,17 +203,25 @@ function showWritingInboxJob(job,scope){
   ${text?`<pre class="prompt-preview">${esc(text)}</pre>`:'<p class="modal-help">没有可采纳的完整正文候选。</p>'}
   <div class="modal-actions"><button type="button" class="ghost-btn" data-close>关闭</button>
   ${chapter(job.chapter_id)?'<button type="button" class="ghost-btn" data-inbox-job-chapter>打开章节</button>':''}</div></section>`;
- document.body.append(wrap);wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
- wrap.querySelector('[data-inbox-job-chapter]')?.addEventListener('click',()=>{
-  if(!writingInboxScopeCurrent(scope))return;
-  wrap.remove();writingInboxOpenChapter(job.chapter_id);
- });
+  const close=()=>{document.removeEventListener('keydown',onEsc);wrap.remove()};
+  const onEsc=e=>{if(e.key==='Escape')close()};
+  document.addEventListener('keydown',onEsc);
+  document.body.append(wrap);
+  wrap.addEventListener('click',e=>{if(e.target===wrap)close()});
+  wrap.querySelector('[data-close]').onclick=close;
+  wrap.querySelector('[data-inbox-job-chapter]')?.addEventListener('click',()=>{
+   if(!writingInboxScopeCurrent(scope))return;
+   close();writingInboxOpenChapter(job.chapter_id);
+  });
 }
 function installWritingInboxButton(){
  if(document.querySelector('#writingInboxBtn'))return;
  const button=document.createElement('button');button.type='button';button.id='writingInboxBtn';button.className='ghost-btn top-action-btn inbox-top-button';
  button.innerHTML='全书待办<small>…</small>';button.title='全书待办';button.setAttribute('aria-label','全书待办');
- button.onclick=()=>{writingInboxOffset=0;view='inbox';render()};
+ button.onclick=async()=>{
+  if(typeof authorBlueprintDirty!=='undefined'&&authorBlueprintDirty&&typeof authorSaveBlueprint==='function'&&!await authorSaveBlueprint())return;
+  writingInboxOffset=0;view='inbox';render();
+ };
  document.querySelector('.top-actions')?.prepend(button);
 }
 function renderWritingInboxFocus(){
@@ -243,6 +251,8 @@ if(writingInboxNav){
 installWritingInboxButton();scheduleWritingInboxCount();
 writingInboxTimer=setInterval(()=>{
  if(document.hidden)return;
+ if(document.querySelector('[data-inbox-job-dialog]'))return;
+ if(typeof authorIsHubMode==='function'&&authorIsHubMode())return;
  if(view==='inbox')loadWritingInbox();else refreshWritingInboxCount();
 },30000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleWritingInboxCount()});

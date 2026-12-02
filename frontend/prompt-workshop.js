@@ -486,6 +486,8 @@
         '<textarea id="promptBody" data-prompt-body rows="16" spellcheck="false" ' +
         'placeholder="在这里写提示词正文；可点击上方「写作技法积木」一键拼装专业创作规则">' +
         esc(draftBody) + '</textarea>') +
+      (actionError ? '<div class="prompt-state prompt-state--error" role="alert"><strong>' +
+        esc(actionError) + '</strong></div>' : '') +
       '<div class="prompt-editor-foot"><span class="prompt-dirty" data-prompt-dirty aria-live="polite"></span>' +
       '<div class="prompt-actions">' +
       '<button type="button" class="ghost-btn" data-prompt-cancel-create>取消</button>' +
@@ -687,7 +689,7 @@
       const done = await work();
       busy = false;
       if (done && successText) toast(successText);
-      updateControls();
+      renderPanel();
       return done;
     } catch (error) {
       busy = false;
@@ -747,7 +749,7 @@
       document.body.appendChild(a);
       a.click();
       a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
       toast('已导出 ' + (data.templates ? data.templates.length : 0) + ' 条自定义提示词');
     } catch (error) {
       toast('导出失败：' + friendlyError(error));
@@ -1156,6 +1158,17 @@
     '<p>融合 GitHub 顶级小说创作提示词工程：内置 8 套全链路大师创作套装与 12 枚写作技法积木，一键启用即可重塑 AI 的文笔、视角、节奏与去 AI 味能力。</p></div>' +
     '<div class="view-head-actions"><button type="button" class="ghost-btn" data-prompt-refresh>↻ 刷新</button></div></div>' +
     '<div class="prompt-workshop" data-prompt-root aria-live="polite"></div>';
+
+  document.addEventListener('click', event => {
+    const target = event.target;
+    if (!target || typeof target.closest !== 'function') return;
+    if (typeof view === 'undefined' || view !== 'prompts') return;
+    if (target.closest('[data-prompt-root]')) return;
+    const refresh = target.closest('[data-prompt-refresh]');
+    if (!refresh || refresh.disabled || busy) return;
+    event.preventDefault();
+    load({ manual: true });
+  });
 
   function init() {
     const main = document.querySelector('#main');

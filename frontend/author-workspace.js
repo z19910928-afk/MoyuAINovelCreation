@@ -2011,6 +2011,22 @@ function authorSwitchProject(id){
  authorSwitchChain=switching.catch(()=>{});return switching;
 }
 
+let authorStoryGraphInst=null;
+let authorStoryGraphSeq=0;
+let authorChainModalClose=null;
+let authorBookWizardClose=null;
+let authorRollingOutlineClose=null;
+let authorSelectionAiToken=0;
+const authorPrivateAbortControllers=new Set();
+function authorAbortPrivateStreams(){
+ for(const ctrl of authorPrivateAbortControllers){try{ctrl.abort()}catch{}}
+ authorPrivateAbortControllers.clear();
+}
+function authorDestroyStoryGraph(){
+ ++authorStoryGraphSeq;
+ if(authorStoryGraphInst){try{authorStoryGraphInst.destroy()}catch{}authorStoryGraphInst=null}
+}
+
 async function authorPerformProjectSwitch(id){
  if(id===requestedProject){
   const loaded=backendOnline&&state.project.id===id||await hydrate();
@@ -2024,6 +2040,12 @@ async function authorPerformProjectSwitch(id){
  cacheDraft();persistCandidates();clearTimeout(syncTimer);++authorLoadToken;
  invalidateReferenceScope();
  authorInvalidatePortablePreview();
+ authorDestroyStoryGraph();
+ authorChainModalClose?.();
+ authorBookWizardClose?.();
+ authorRollingOutlineClose?.();
+ authorAbortPrivateStreams();
+ authorChainGraphCache=null;authorChainBadgeKey='';++authorChainBadgeSeq;
  for(const controller of streamReaders.values())controller.abort();
  streamReaders.clear();jobSources.clear();clearTimeout(queueTimer);
  backendOnline=false;requestedProject=id;storage.set(CURRENT_PROJECT_KEY,id);
@@ -3259,7 +3281,7 @@ function authorRenderBackups(){
  });
  host.querySelectorAll('[data-backup-restore]').forEach(button=>button.onclick=()=>authorRestoreBackup(button.dataset.backupRestore));
 }
-function authorDownloadBlob(name,blob){const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+function authorDownloadBlob(name,blob){const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000)}
 actions.createBackup=async()=>{
  try{await durableOperation('/api/backups','POST',{});await authorLoadPage();toast('完整备份已经创建并校验')}
  catch(error){toast(`备份未创建：${error.message}`)}
@@ -5178,14 +5200,16 @@ async function authorEnhanceStoryGraph(){
  if(!wrap)return;
  const relationships=Array.isArray(storyMap?.relationships)?storyMap.relationships:[];
  if(typeof MoyuStudioObsidianGraph!=='undefined'&&backendOnline&&location.protocol!=='file:'){
+  authorDestroyStoryGraph();
   if(wrap._obsidianGraphDestroy){try{wrap._obsidianGraphDestroy()}catch{}wrap._obsidianGraphDestroy=null}
+  const mySeq=authorStoryGraphSeq,myPid=requestedProject,myBid=state?.branch_id||'main';
   wrap.classList.add('studio-graph-interactive','studio-obs-embed-wrap');
   wrap.innerHTML='<div class="studio-obs-loading">正在加载全书 Obsidian 物理关系图谱…</div>';
   try{
    const cid=chapter()?.id||'';
    const qs=cid?`?chapter_id=${encodeURIComponent(cid)}`:'';
-   const graphData=await authorJSON('/api/studio/wiki/graph'+qs,{headers:{'X-Moyu-Project':requestedProject,'X-Moyu-Branch':state?.branch_id||'main'}});
-   if(!wrap.isConnected)return;
+   const graphData=await authorJSON('/api/studio/wiki/graph'+qs,{headers:{'X-Moyu-Project':myPid,'X-Moyu-Branch':myBid}});
+   if(mySeq!==authorStoryGraphSeq||!wrap.isConnected||requestedProject!==myPid||(state?.branch_id||'main')!==myBid)return;
    authorChainGraphCache=graphData;
    const inst=MoyuStudioObsidianGraph.mount(wrap,{
     graph:graphData,
@@ -5204,7 +5228,8 @@ async function authorEnhanceStoryGraph(){
     },
     onOpenFullModal:()=>authorOpenChainMemoryModal({initialMode:'graph'})
    });
-   wrap._obsidianGraphDestroy=()=>inst?.destroy?.();
+   authorStoryGraphInst=inst;
+   wrap._obsidianGraphDestroy=()=>{if(authorStoryGraphInst===inst)authorStoryGraphInst=null;inst?.destroy?.()};
    return;
   }catch{}
  }
@@ -7207,6 +7232,7 @@ async function authorFetchConceptionCatalog(force=false){
 }
 
 function authorOpenBookWizard({mode='new'}={}){
+ authorBookWizardClose?.();
  const isExtend=mode==='extend';
  let targetMode=isExtend?'current':(isFreshProject()?'current':'new');
  const inheritExisting=isExtend||targetMode==='current';
@@ -7318,7 +7344,8 @@ function authorOpenBookWizard({mode='new'}={}){
   },1000);
  };
  const onModalEsc=e=>{if(e.key==='Escape'&&!busyText)closeWizard()};
- const closeWizard=()=>{stopBusyTicker();document.removeEventListener('keydown',onModalEsc);wrap.remove()};
+ const closeWizard=()=>{stopBusyTicker();document.removeEventListener('keydown',onModalEsc);if(authorBookWizardClose===closeWizard)authorBookWizardClose=null;wrap.remove()};
+ authorBookWizardClose=closeWizard;
  document.addEventListener('keydown',onModalEsc);
  const currentSpec=()=>MoyuStudioBookWizard.normalizeSpec({...spec,bookTitle:title});
 
@@ -7453,11 +7480,15 @@ function authorOpenBookWizard({mode='new'}={}){
  }
 
  async function runDirections({extraAngle=''}={}){
+  if(busyText)return;
   syncCurrentStepInputs();
   const activeSpec=currentSpec();
   const seedText=[activeSpec.hint,extraAngle].filter(Boolean).join('\n');
   errorText='';
+  startBusyTicker('正在准备生成 3 个切入方向…');
+  renderWizard();
   if(backendOnline&&!authorAIModelConfigured()&&typeof loadAIStatus==='function'){try{await loadAIStatus()}catch{}}
+  if(!alive()){stopBusyTicker();return}
   startBusyTicker(authorAIModelConfigured()?'AI 正在按你的一句话点子，发散 3 个切入方向':'正在生成 3 个切入方向（离线预演）');
   renderWizard();
   try{
@@ -7479,13 +7510,17 @@ function authorOpenBookWizard({mode='new'}={}){
  }
 
  async function runFoundation({focusPart='all',useDirection=true}={}){
+  if(busyText)return;
   syncCurrentStepInputs();
   const activeSpec=currentSpec();
   const pickedDir=useDirection?(directions[selectedDirIdx]||directions[0]||{}):{};
   const finalTitle=(title.trim()||String(foundation?.title||pickedDir.suggested_title||'')).trim();
   errorText='';
-  if(backendOnline&&!authorAIModelConfigured()&&typeof loadAIStatus==='function'){try{await loadAIStatus()}catch{}}
   const partLabel={all:'核心地基（金手指 + 世界观 + 核心人物）',golden_finger:'金手指与硬代价',worldview:'世界观与底层铁律',characters:'核心人物组'}[focusPart]||'核心地基';
+  startBusyTicker(`正在准备打磨${partLabel}…`);
+  renderWizard();
+  if(backendOnline&&!authorAIModelConfigured()&&typeof loadAIStatus==='function'){try{await loadAIStatus()}catch{}}
+  if(!alive()){stopBusyTicker();return}
   startBusyTicker(authorAIModelConfigured()?`AI 正在为你打磨${partLabel}`:`正在生成${partLabel}（离线预演）`);
   renderWizard();
   try{
@@ -7506,11 +7541,15 @@ function authorOpenBookWizard({mode='new'}={}){
  }
 
  async function runOutline(){
+  if(busyText)return;
   syncCurrentStepInputs();
   if(!foundation){errorText='请先完成第 2 站核心地基';renderWizard();return}
   const activeSpec=currentSpec();
   errorText='';
+  startBusyTicker('正在准备搭建全书总纲与首卷大纲…');
+  renderWizard();
   if(backendOnline&&!authorAIModelConfigured()&&typeof loadAIStatus==='function'){try{await loadAIStatus()}catch{}}
+  if(!alive()){stopBusyTicker();return}
   startBusyTicker(authorAIModelConfigured()?'AI 正在按你锁定的地基，搭建全书总纲与第 1 卷节奏骨架':'正在生成全书总纲与首卷大纲（离线预演）');
   renderWizard();
   try{
@@ -7532,12 +7571,16 @@ function authorOpenBookWizard({mode='new'}={}){
  }
 
  async function runOpeningChapters(targetCount=openingCount){
+  if(busyText)return;
   syncCurrentStepInputs();
   if(!foundation||!outlineData){errorText='请先锁定总纲与首卷大纲';renderWizard();return}
   openingCount=Math.max(1,Math.min(8,Number(targetCount)||3));
   const activeSpec=currentSpec();
   errorText='';
+  startBusyTicker(`正在准备生成黄金前 ${openingCount} 章章纲…`);
+  renderWizard();
   if(backendOnline&&!authorAIModelConfigured()&&typeof loadAIStatus==='function'){try{await loadAIStatus()}catch{}}
+  if(!alive()){stopBusyTicker();return}
   startBusyTicker(authorAIModelConfigured()?`AI 正在按锁定地基与总纲，精写黄金前 ${openingCount} 章可执行章纲`:`正在生成黄金前 ${openingCount} 章章纲（离线预演）`);
   renderWizard();
   try{
@@ -7559,6 +7602,7 @@ function authorOpenBookWizard({mode='new'}={}){
  }
 
  async function finalizeFourStationBook(){
+  if(busyText)return;
   syncCurrentStepInputs();
   if(!foundation||!outlineData||!openingChapters.length){errorText='章纲数据不完整，请先生成开局章纲';renderWizard();return}
   const activeSpec=currentSpec();
@@ -8079,6 +8123,7 @@ document.addEventListener('click',event=>{
 });
 
 function authorOpenRollingOutlineModal(){
+ authorRollingOutlineClose?.();
  const wrap=document.createElement('div');wrap.className='modal-backdrop';
  const vols=Array.isArray(authorBlueprint?.volumes)?authorBlueprint.volumes:[];
  const savedSpec=MoyuStudioBookWizard.loadBookSpec(requestedProject);
@@ -8095,7 +8140,8 @@ function authorOpenRollingOutlineModal(){
  let errorText='';
  const alive=()=>wrap.isConnected;
  const onEsc=e=>{if(e.key==='Escape'&&!busyText)close()};
- const close=()=>{document.removeEventListener('keydown',onEsc);wrap.remove()};
+ const close=()=>{document.removeEventListener('keydown',onEsc);if(authorRollingOutlineClose===close)authorRollingOutlineClose=null;wrap.remove()};
+ authorRollingOutlineClose=close;
  document.addEventListener('keydown',onEsc);
 
  function syncDom(){
@@ -8110,12 +8156,16 @@ function authorOpenRollingOutlineModal(){
  }
 
  async function runGenerate(){
+  if(busyText)return;
   syncDom();errorText='';
+  busyText='正在准备顺延生成后续章纲…';renderModal();
   if(backendOnline&&typeof syncBackend==='function'){
    const savedOk=await syncBackend().catch(()=>false);
-   if(!savedOk){errorText='请先保存当前正文草稿后再顺延生成后续章纲';renderModal();return}
+   if(!alive())return;
+   if(!savedOk){busyText='';errorText='请先保存当前正文草稿后再顺延生成后续章纲';renderModal();return}
   }
   if(backendOnline&&!authorAIModelConfigured()&&typeof loadAIStatus==='function'){try{await loadAIStatus()}catch{}}
+  if(!alive())return;
   busyText=authorAIModelConfigured()?`AI 正在读取最新正文尾段与设定，滚动顺延生成下 ${count} 章章纲…`:`正在按当前大纲与最新章节滚动生成下 ${count} 章章纲（离线预演）…`;
   renderModal();
   try{
@@ -8137,6 +8187,7 @@ function authorOpenRollingOutlineModal(){
  }
 
  async function applyGenerated(){
+  if(busyText)return;
   syncDom();
   if(!generated.length)return;
   if(!backendOnline)return toast('请先连接本机服务后再写入大纲');
@@ -9728,7 +9779,7 @@ function authorDownloadBytes(bytes,filename,mime){
  const url=URL.createObjectURL(blob);
  const link=document.createElement('a');
  link.href=url;link.download=filename;document.body.append(link);link.click();link.remove();
- setTimeout(()=>URL.revokeObjectURL(url),1500);
+ setTimeout(()=>URL.revokeObjectURL(url),60000);
 }
 function authorBase64ToBytes(b64){
  const bin=atob(String(b64||''));const arr=new Uint8Array(bin.length);
@@ -10099,17 +10150,24 @@ async function authorRunSelectionAiAction(actionKey,selRange){
   subtext:'把所选文字改写为克制、有潜台词的表达：少直白解释心情，多用动作、停顿、反问和细节暗示人物内心。',
   humanize:'彻底去除所选文字的“AI 味”和网文油腻套话：改写刻板比喻、机械过渡与陈词滥调，使句式有长短变化、读起来像成熟作家手笔。'
  };
+ const myToken=++authorSelectionAiToken;
+ const opPid=requestedProject,opBid=state.branch_id||'main';
+ const sameScope=()=>myToken===authorSelectionAiToken&&requestedProject===opPid&&(state?.branch_id||'main')===opBid;
  const voiceRule=typeof MoyuStudioVoiceProfile!=='undefined'?MoyuStudioVoiceProfile.buildStyleDirective():'';
  const instruction=`${actionMap[actionKey]||actionMap.humanize}${voiceRule?'\n'+voiceRule:''}`;
+ const ctrl=new AbortController();
+ authorPrivateAbortControllers.add(ctrl);
  try{
   if(!await syncBackend())throw new Error('请先保存当前草稿');
+  if(!sameScope())return;
   const fresh=chapter(c.id)||c;
   const bodyText=String(fresh.body||'');
   const source={
-   project_id:requestedProject,branch_id:state.branch_id||'main',chapter_id:fresh.id,
+   project_id:opPid,branch_id:opBid,chapter_id:fresh.id,
    source_revision_id:fresh.revision_id,source_body_hash:await sha256(bodyText),
    range:{start:selRange.start,end:selRange.end,quote:selRange.quote},mode:'replace'
   };
+  if(!sameScope())return;
   setStatus('精修中…');
   if(previewBox){
    previewBox.hidden=false;
@@ -10121,20 +10179,20 @@ async function authorRunSelectionAiAction(actionKey,selRange){
    material_controls:materialControls(),retrieval_profile:retrievalProfile(),reference_selections:[],
    stream:true,response_format:'text'
   });
+  if(!sameScope())return;
   const job=queued.job||queued;
   if(!job?.id)throw new Error('未返回任务编号');
   const runId=job.ai_run_id;
   if(runId&&typeof authorLiveSessionRunIds!=='undefined')authorLiveSessionRunIds.add(runId);
   if(runId){
    try{
-    const ctrl=new AbortController();
     const resp=await fetch(`/api/ai/runs/${encodeURIComponent(runId)}/stream`,{
-     headers:{'X-Moyu-Project':requestedProject,'X-Moyu-Branch':state.branch_id||'main'},signal:ctrl.signal
+     headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid},signal:ctrl.signal
     });
     if(resp.ok&&resp.body){
      const reader=resp.body.getReader();const dec=new TextDecoder();let liveChars=0,streamText='',buf='';
      while(true){
-      const {done,value}=await reader.read();if(done)break;
+      const {done,value}=await reader.read();if(done||!sameScope())break;
       buf+=dec.decode(value,{stream:true});
       const parts=buf.split('\n\n');buf=parts.pop()||'';
       for(const part of parts){
@@ -10157,14 +10215,18 @@ async function authorRunSelectionAiAction(actionKey,selRange){
     }
    }catch{}
   }
+  if(!sameScope())return;
   let finishedJob=null;
   for(let i=0;i<180;i++){
-   const q=await authorJSON('/api/ai/queue?limit=30');
+   if(!sameScope()||ctrl.signal.aborted)return;
+   const q=await authorJSON('/api/ai/queue?limit=30',{headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid}});
+   if(!sameScope())return;
    const found=(q.jobs||[]).find(j=>j.id===job.id);
    if(found&&found.status==='success'){finishedJob=found;break}
    if(found&&['failed','canceled','unknown'].includes(found.status))throw new Error(found.error||`精修任务未完成（${found.status}）`);
    await new Promise(r=>setTimeout(r,650));
   }
+  if(!sameScope())return;
   if(!finishedJob)throw new Error('等待超时，请到「生成任务」查看');
   setStatus('');
   if(typeof jobSources!=='undefined')jobSources.set(finishedJob.id,source);
@@ -10229,9 +10291,14 @@ async function authorRunSelectionAiAction(actionKey,selRange){
    });
   }
  }catch(error){
-  setStatus('');
-  if(previewBox)previewBox.hidden=true;
-  toast(`划词精修失败：${error.message}`);
+  if(sameScope()&&!ctrl.signal.aborted){
+   setStatus('');
+   if(previewBox)previewBox.hidden=true;
+   toast(`划词精修失败：${error.message}`);
+  }
+ }finally{
+  try{ctrl.abort()}catch{}
+  authorPrivateAbortControllers.delete(ctrl);
  }
 }
 function authorBindPhase1Craft(){
@@ -12709,24 +12776,30 @@ async function authorExecuteEditorialRewrite(candidate,{notes,authorNote='',audi
  authorLiveScratchNote='';
 
  if(backendOnline&&['continue','polish'].includes(task)&&ch){
+  const opPid=requestedProject,opBid=state.branch_id||'main';
+  const sameScope=()=>requestedProject===opPid&&(state?.branch_id||'main')===opBid;
+  const ctrl=new AbortController();
+  authorPrivateAbortControllers.add(ctrl);
   authorEditorialRewriting=true;
   try{
    if(!await syncBackend())throw new Error('请先保存当前稿件');
+   if(!sameScope())return;
    const fresh=chapter(ch.id)||ch;
    let reqSource=candidate.source;
    const bodyText=String(fresh.body||'');
    const currentBodyHash=await sha256(bodyText);
+   if(!sameScope())return;
    if(!reqSource||reqSource.chapter_id!==fresh.id||reqSource.source_revision_id!==fresh.revision_id||reqSource.source_body_hash!==currentBodyHash){
     if(task==='polish'&&candidate.source?.range?.quote){
      const q=String(candidate.source.range.quote);
      const pos=bodyText.indexOf(q);
      if(pos>=0){
       const s=Array.from(bodyText.slice(0,pos)).length,e=s+Array.from(q).length;
-      reqSource={project_id:requestedProject,branch_id:state.branch_id||'main',chapter_id:fresh.id,source_revision_id:fresh.revision_id,source_body_hash:currentBodyHash,range:{start:s,end:e,quote:q},mode:'replace'};
+      reqSource={project_id:opPid,branch_id:opBid,chapter_id:fresh.id,source_revision_id:fresh.revision_id,source_body_hash:currentBodyHash,range:{start:s,end:e,quote:q},mode:'replace'};
      }
     }else if(task==='continue'){
      const endPos=Array.from(bodyText).length;
-     reqSource={project_id:requestedProject,branch_id:state.branch_id||'main',chapter_id:fresh.id,source_revision_id:fresh.revision_id,source_body_hash:currentBodyHash,range:{start:endPos,end:endPos,quote:''},mode:'append'};
+     reqSource={project_id:opPid,branch_id:opBid,chapter_id:fresh.id,source_revision_id:fresh.revision_id,source_body_hash:currentBodyHash,range:{start:endPos,end:endPos,quote:''},mode:'append'};
     }
    }
    authorTheaterCollapsed=false;
@@ -12748,23 +12821,24 @@ async function authorExecuteEditorialRewrite(candidate,{notes,authorNote='',audi
     keep_strengths:Array.isArray(audit?.executive_editor?.keep_strengths)?audit.executive_editor.keep_strengths:[],
     previous_score:typeof audit?.total_score==='number'?audit.total_score:null,
     round_index:nextRound,
-    platform:authorProjectProfile(requestedProject).platform||'',
-    preset_id:authorProjectProfile(requestedProject).preset_id||'',
+    platform:authorProjectProfile(opPid).platform||'',
+    preset_id:authorProjectProfile(opPid).preset_id||'',
     material_controls:materialControls(),
     retrieval_profile:retrievalProfile()
    });
+   if(!sameScope())return;
    const job=resp?.job;
    if(!job?.id||!job.ai_run_id)throw new Error('返修任务编号尚未确认');
    const runId=job.ai_run_id;
    authorLiveSessionRunIds.add(runId);
    try{
     const respStream=await fetch(`/api/ai/runs/${encodeURIComponent(runId)}/stream`,{
-     headers:{'X-Moyu-Project':requestedProject,'X-Moyu-Branch':state.branch_id||'main'}
+     headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid},signal:ctrl.signal
     });
     if(respStream.ok&&respStream.body){
      const reader=respStream.body.getReader();const dec=new TextDecoder();let streamText='',buf='';
      while(true){
-      const {done,value}=await reader.read();if(done)break;
+      const {done,value}=await reader.read();if(done||!sameScope())break;
       buf+=dec.decode(value,{stream:true});
       const parts=buf.split('\n\n');buf=parts.pop()||'';
       for(const part of parts){
@@ -12775,22 +12849,28 @@ async function authorExecuteEditorialRewrite(candidate,{notes,authorNote='',audi
         if(typeof ev.text==='string'){
          streamText+=ev.text;
          const liveChars=Array.from(streamText.replace(/\s/g,'')).length;
-         authorUpdateLiveTheaterStream(streamText,{task,chars:liveChars,jobId:job.id,runId});
-         const outEl=document.querySelector('#aiOutput');if(outEl)outEl.value=streamText;
+         if(sameScope()){
+          authorUpdateLiveTheaterStream(streamText,{task,chars:liveChars,jobId:job.id,runId});
+          const outEl=document.querySelector('#aiOutput');if(outEl)outEl.value=streamText;
+         }
         }
        }catch{}
       }
      }
     }
    }catch{}
+   if(!sameScope())return;
    let finishedJob=null;
    for(let i=0;i<240;i++){
-    const q=await authorJSON('/api/ai/queue');
+    if(!sameScope()||ctrl.signal.aborted)return;
+    const q=await authorJSON('/api/ai/queue',{headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid}});
+    if(!sameScope())return;
     const found=(q.jobs||[]).find(j=>j.id===job.id);
     if(found&&found.status==='success'){finishedJob=found;break}
     if(found&&['failed','canceled','unknown'].includes(found.status))throw new Error(found.error||`返修任务未完成（${found.status}）`);
     await new Promise(r=>setTimeout(r,650));
    }
+   if(!sameScope())return;
    if(!finishedJob)throw new Error('返修等待超时，请到「任务进度」查看');
    if(typeof jobSources!=='undefined'&&reqSource)jobSources.set(finishedJob.id,reqSource);
    const draft=(typeof receiveCandidateJob==='function'?receiveCandidateJob(finishedJob):null)||{
@@ -12812,10 +12892,14 @@ async function authorExecuteEditorialRewrite(candidate,{notes,authorNote='',audi
    toast(`第 ${nextRound} 稿靶向返修已交稿，AI 编辑部正在复审打分…`);
    return;
   }catch(error){
-   authorEndLiveTheaterStreamError(`靶向返修未能完成：${error.message}`);
-   toast(`编辑部返修失败：${error.message}`);
+   if(sameScope()&&!ctrl.signal.aborted){
+    authorEndLiveTheaterStreamError(`靶向返修未能完成：${error.message}`);
+    toast(`编辑部返修失败：${error.message}`);
+   }
    return;
   }finally{
+   try{ctrl.abort()}catch{}
+   authorPrivateAbortControllers.delete(ctrl);
    authorEditorialRewriting=false;
   }
  }
@@ -13843,6 +13927,7 @@ async function authorMountRoleRoutingCard(host){
 let authorLastRenderedView=null;
 const authorOriginalRender=render;
 render=function(){
+ authorDestroyStoryGraph();
  const sameNonEditorView=authorLastRenderedView===view&&view!=='editor';
  const mainEl=document.querySelector('#main');
  const prevMainScroll=sameNonEditorView&&mainEl?mainEl.scrollTop:0;
@@ -14057,16 +14142,27 @@ function authorRenderObsidianMarkdownHtml(mdText,nodeByTitle){
  const htmlParts=[];
  let inCallout=false;
  const renderInline=str=>{
-  let out=esc(str);
-  out=out.replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>');
-  out=out.replace(/`([^`]+)`/g,'<code>$1</code>');
-  out=out.replace(/!?\[\[([^\[\]\|#]+?)(?:#[^\[\]\|]+)?(?:\|([^\[\]]+))?\]\]/g,(_,target,alias)=>{
-   const cleanTarget=String(target||'').trim();
-   const label=String(alias||cleanTarget).trim();
-   const hit=nodeByTitle.get(cleanTarget.toLowerCase());
-   return `<button type="button" class="studio-wikilink-chip${hit?' is-resolved':' is-missing'}" data-wiki-jump-title="${esc(cleanTarget)}" title="${hit?`跳转到 [[${cleanTarget}]]（${hit.type}）`:`点击新建双链笔记 [[${cleanTarget}]]`}">[[${esc(label)}]]</button>`;
-  });
-  out=out.replace(/(^|[\s，。、；;（(])#([\u4e00-\u9fffA-Za-z0-9_/\-]{1,32})/g,'$1<span class="studio-wiki-tag">#$2</span>');
+  const text=String(str||'');
+  const tokenRe=/\*\*([^*]+)\*\*|`([^`]+)`|!?\[\[([^\[\]\|#]+?)(?:#[^\[\]\|]+)?(?:\|([^\[\]]+))?\]\]|(^|[\s，。、；;（(])#([\u4e00-\u9fffA-Za-z0-9_/\-]{1,32})/g;
+  let out='',lastIdx=0,m;
+  while((m=tokenRe.exec(text))!==null){
+   if(m.index>lastIdx)out+=esc(text.slice(lastIdx,m.index));
+   if(m[1]!==undefined){
+    out+=`<strong>${esc(m[1])}</strong>`;
+   }else if(m[2]!==undefined){
+    out+=`<code>${esc(m[2])}</code>`;
+   }else if(m[3]!==undefined){
+    const cleanTarget=String(m[3]||'').trim();
+    const label=String(m[4]||cleanTarget).trim();
+    const hit=nodeByTitle.get(cleanTarget.toLowerCase());
+    const tip=hit?`跳转到 [[${cleanTarget}]]（${hit.type||''}）`:`点击新建双链笔记 [[${cleanTarget}]]`;
+    out+=`<button type="button" class="studio-wikilink-chip${hit?' is-resolved':' is-missing'}" data-wiki-jump-title="${esc(cleanTarget)}" title="${esc(tip)}">[[${esc(label)}]]</button>`;
+   }else{
+    out+=`${esc(m[5]||'')}<span class="studio-wiki-tag">#${esc(m[6]||'')}</span>`;
+   }
+   lastIdx=tokenRe.lastIndex;
+  }
+  if(lastIdx<text.length)out+=esc(text.slice(lastIdx));
   return out;
  };
  for(let i=0;i<lines.length;i++){
@@ -14148,7 +14244,7 @@ const MoyuStudioObsidianGraph=(()=>{
     if(raw.filters&&typeof raw.filters==='object')Object.assign(base.filters,raw.filters);
     if(raw.display&&typeof raw.display==='object')Object.assign(base.display,raw.display);
     if(raw.forces&&typeof raw.forces==='object')Object.assign(base.forces,raw.forces);
-    if(Array.isArray(raw.groups)&&raw.groups.length)base.groups=raw.groups.slice(0,12).map((g,i)=>({
+    if(Array.isArray(raw.groups))base.groups=raw.groups.slice(0,12).map((g,i)=>({
      id:String(g.id||`g-${i}`),query:String(g.query||''),label:String(g.label||g.query||'分组'),color:String(g.color||'#8b5cf6')
     }));
     if(Number.isFinite(raw.localDepth))base.localDepth=Math.max(1,Math.min(3,Math.round(raw.localDepth)));
@@ -14304,32 +14400,34 @@ const MoyuStudioObsidianGraph=(()=>{
   let ctxMenu=null; // { node, x, y }
   let fullscreen=false;
 
-  container.innerHTML=`<div class="studio-obs-shell${compact?' is-compact':''}">
+  container.innerHTML=`<div class="studio-obs-shell${compact?' is-compact':''}${cfg.settingsOpen?' has-drawer-open':''}">
    <div class="studio-obs-stage">
     <canvas class="studio-obs-canvas" tabindex="0" aria-label="Obsidian 交互式力导向关系图谱，支持滚轮缩放、拖拽节点与双击查阅笔记"></canvas>
-    <div class="studio-obs-top-left" role="toolbar" focusgroup="toolbar wrap" aria-label="关系图谱视图与连线工具栏">
-     <div class="studio-obs-seg" role="group" aria-label="图谱模式">
-      <button type="button" class="studio-obs-chip" data-obs-preset="global" aria-pressed="${cfg.preset==='global'}">🌌 全书星图</button>
-      <button type="button" class="studio-obs-chip" data-obs-preset="core" aria-pressed="${cfg.preset==='core'}">👥 人物关系网</button>
-      <button type="button" class="studio-obs-chip" data-obs-preset="local" aria-pressed="${cfg.preset==='local'}">🎯 局部图谱</button>
-      <button type="button" class="studio-obs-chip" data-obs-preset="online" aria-pressed="${cfg.preset==='online'}">🔥 AI在线链</button>
+    <div class="studio-obs-topbar">
+     <div class="studio-obs-top-left" role="toolbar" focusgroup="toolbar wrap" aria-label="关系图谱视图与连线工具栏">
+      <div class="studio-obs-seg" role="group" aria-label="图谱模式">
+       <button type="button" class="studio-obs-chip" data-obs-preset="global" aria-pressed="${cfg.preset==='global'}">🌌 全书星图</button>
+       <button type="button" class="studio-obs-chip" data-obs-preset="core" aria-pressed="${cfg.preset==='core'}">👥 人物关系网</button>
+       <button type="button" class="studio-obs-chip" data-obs-preset="local" aria-pressed="${cfg.preset==='local'}">🎯 局部图谱</button>
+       <button type="button" class="studio-obs-chip" data-obs-preset="online" aria-pressed="${cfg.preset==='online'}">🔥 AI在线链</button>
+      </div>
+      <div class="studio-obs-local-bar" data-obs-local-bar hidden>
+       <label>深度 <input type="range" min="1" max="3" step="1" value="${cfg.localDepth}" data-obs-local-depth><span data-obs-depth-val>${cfg.localDepth}跳</span></label>
+       <select data-obs-local-dir aria-label="局部连线方向">
+        <option value="both" ${cfg.localDirection==='both'?'selected':''}>双向关联</option>
+        <option value="out" ${cfg.localDirection==='out'?'selected':''}>仅看指出</option>
+        <option value="in" ${cfg.localDirection==='in'?'selected':''}>仅看反链</option>
+       </select>
+      </div>
+      <span role="separator" aria-orientation="vertical" class="studio-obs-sep"></span>
+      <button type="button" class="studio-obs-chip is-accent" data-obs-new-rel title="在图谱中直接连接两位人物或设定建立语义关系">🔗 连线建关系</button>
+      ${options.onOpenFullModal?'<button type="button" class="studio-obs-chip" data-obs-open-full title="打开全屏 Obsidian 链式记忆中枢">⛶ 全屏星图</button>':''}
      </div>
-     <div class="studio-obs-local-bar" data-obs-local-bar hidden>
-      <label>深度 <input type="range" min="1" max="3" step="1" value="${cfg.localDepth}" data-obs-local-depth><span data-obs-depth-val>${cfg.localDepth}跳</span></label>
-      <select data-obs-local-dir aria-label="局部连线方向">
-       <option value="both" ${cfg.localDirection==='both'?'selected':''}>双向关联</option>
-       <option value="out" ${cfg.localDirection==='out'?'selected':''}>仅看指出</option>
-       <option value="in" ${cfg.localDirection==='in'?'selected':''}>仅看反链</option>
-      </select>
+     <div class="studio-obs-top-right">
+      <button type="button" class="studio-obs-icon-btn" data-obs-animate title="按世界基石 → 人物 → 伏笔 → 章节顺序播放剧情生长动画" aria-pressed="false">▶ 回放</button>
+      <button type="button" class="studio-obs-icon-btn" data-obs-toggle-settings title="打开 Obsidian 同款图谱设置（过滤 / 分组配色 / 显示 / 物理作用力）" aria-pressed="${cfg.settingsOpen}">⚙ 图谱设置</button>
+      ${compact?'':'<button type="button" class="studio-obs-icon-btn" data-obs-fullscreen title="切换沉浸全屏看图" aria-pressed="false">⛶</button>'}
      </div>
-     <span role="separator" aria-orientation="vertical" class="studio-obs-sep"></span>
-     <button type="button" class="studio-obs-chip is-accent" data-obs-new-rel title="在图谱中直接连接两位人物或设定建立语义关系">🔗 连线建关系</button>
-     ${options.onOpenFullModal?'<button type="button" class="studio-obs-chip" data-obs-open-full title="打开全屏 Obsidian 链式记忆中枢">⛶ 全屏星图</button>':''}
-    </div>
-    <div class="studio-obs-top-right">
-     <button type="button" class="studio-obs-icon-btn" data-obs-animate title="按世界基石 → 人物 → 伏笔 → 章节顺序播放剧情生长动画" aria-pressed="false">▶ 回放</button>
-     <button type="button" class="studio-obs-icon-btn" data-obs-toggle-settings title="打开 Obsidian 同款图谱设置（过滤 / 分组配色 / 显示 / 物理作用力）" aria-pressed="${cfg.settingsOpen}">⚙ 图谱设置</button>
-     ${compact?'':'<button type="button" class="studio-obs-icon-btn" data-obs-fullscreen title="切换沉浸全屏看图" aria-pressed="false">⛶</button>'}
     </div>
     <aside class="studio-obs-drawer" data-obs-drawer ${cfg.settingsOpen?'':'hidden'} aria-label="Obsidian 图谱设置抽屉"></aside>
     <div class="studio-obs-bottom-left">
@@ -14349,10 +14447,14 @@ const MoyuStudioObsidianGraph=(()=>{
       <span class="studio-obs-stat-pill" data-obs-live-stat>0 节点 · 0 连线</span>
      </div>
     </div>
+    <div class="studio-obs-empty-guide" data-obs-empty hidden>
+     <p>当前筛选条件下没有可显示的图谱节点</p>
+     <button type="button" class="ghost-btn studio-chain-mini-btn" data-obs-empty-reset>↻ 显示全部节点</button>
+    </div>
     <div class="studio-obs-inspector" data-obs-inspector hidden></div>
     <div class="studio-obs-tooltip" data-obs-tooltip hidden role="status"></div>
     <div class="studio-obs-ctx-menu" data-obs-ctx hidden role="menu"></div>
-    <div class="studio-obs-rel-popover" data-obs-rel-pop hidden></div>
+    <div class="studio-obs-rel-popover" data-obs-rel-pop hidden role="dialog" aria-modal="true" aria-label="在关系图谱中连线建关系"></div>
     <div class="studio-obs-anim-banner" data-obs-anim-banner hidden></div>
    </div>
   </div>`;
@@ -14369,8 +14471,20 @@ const MoyuStudioObsidianGraph=(()=>{
   const localBar=container.querySelector('[data-obs-local-bar]');
   const zoomValEl=container.querySelector('[data-obs-zoom-val]');
   const statEl=container.querySelector('[data-obs-live-stat]');
+  const emptyGuideEl=container.querySelector('[data-obs-empty]');
   const animBanner=container.querySelector('[data-obs-anim-banner]');
   bindToolbarRoving(container.querySelector('.studio-obs-top-left'));
+  const setDrawerOpen=open=>{
+   cfg.settingsOpen=Boolean(open);
+   drawer.hidden=!cfg.settingsOpen;
+   shell.classList.toggle('has-drawer-open',cfg.settingsOpen);
+   container.querySelector('[data-obs-toggle-settings]')?.setAttribute('aria-pressed',String(cfg.settingsOpen));
+  };
+  emptyGuideEl?.querySelector('[data-obs-empty-reset]')?.addEventListener('click',()=>{
+   cfg.preset='global';cfg.searchQuery='';
+   cfg.filters={...cfg.filters,showOrphans:true,existingOnly:false,showChapters:true,showPlots:true,showMentions:true};
+   saveConfig(cfg);buildVisibleGraph({preservePos:false});if(cfg.settingsOpen)renderDrawer();
+  });
 
   function resizeCanvas(){
    if(destroyed||!stage.isConnected)return;
@@ -14518,6 +14632,7 @@ const MoyuStudioObsidianGraph=(()=>{
 
    if(selectedId&&!simById.has(selectedId))selectedId='';
    if(statEl)statEl.textContent=`${simNodes.length} 节点 · ${simEdges.length} 连线`;
+   if(emptyGuideEl)emptyGuideEl.hidden=simNodes.length>0;
    if(localBar)localBar.hidden=cfg.preset!=='local';
    container.querySelectorAll('[data-obs-preset]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.obsPreset===cfg.preset)));
 
@@ -14891,8 +15006,10 @@ const MoyuStudioObsidianGraph=(()=>{
     ${stPairs.length?`<div class="studio-obs-tt-states">${stPairs.map(([k,v])=>`<span>${esc(k)}：${esc(v)}</span>`).join('')}</div>`:''}
     ${node.excerpt?`<p>${esc(node.excerpt.slice(0,90))}</p>`:''}
     <small>${node._visDeg} 条连线${node.in_active_chain?' · 本章 AI 链式在线':''} · 单击聚焦 · 双击读笔记 · 右键菜单</small>`;
-   const left=Math.min(width-265,Math.max(12,sx+16));
-   const top=Math.min(height-125,Math.max(54,sy+14));
+   const tw=tooltip.offsetWidth||260;
+   const th=tooltip.offsetHeight||120;
+   const left=Math.max(12,Math.min(width-tw-12,sx+16));
+   const top=Math.max(54,Math.min(height-th-12,sy+14));
    tooltip.style.left=`${left}px`;tooltip.style.top=`${top}px`;
   }
 
@@ -14917,7 +15034,18 @@ const MoyuStudioObsidianGraph=(()=>{
     ${inferredEdges.length?`<button type="button" class="ghost-btn studio-chain-mini-btn" data-insp-promote title="将自动推导的语义关系正式写入全书关系账本">✓ 转正推导关系(${inferredEdges.length})</button>`:''}
     <button type="button" class="icon-btn" data-insp-clear aria-label="取消选中">×</button>
    </div>`;
-   inspector.querySelector('[data-insp-open]')?.addEventListener('click',()=>options.onOpenNote?.(n));
+   inspector.querySelector('[data-insp-open]')?.addEventListener('click',()=>{
+    if(n.source_kind==='tag'){
+     const tagQ='#'+String(n.title||'').replace(/^#/,'');
+     cfg.searchQuery=tagQ;
+     simNodes.forEach(sn=>{sn._searchMatch=matchQuery(sn,tagQ)});
+     if(cfg.settingsOpen)renderDrawer();
+     renderFrame();
+     toast(`已按标签 ${tagQ} 筛选高亮相关节点`);
+     return;
+    }
+    options.onOpenNote?.(n);
+   });
    inspector.querySelector('[data-insp-ch]')?.addEventListener('click',()=>options.onOpenChapter?.(n.source_id));
    inspector.querySelector('[data-insp-local]')?.addEventListener('click',()=>{cfg.preset='local';buildVisibleGraph({preservePos:true});renderDrawer()});
    inspector.querySelector('[data-insp-rel]')?.addEventListener('click',()=>openRelationPopover(n.id));
@@ -14950,11 +15078,24 @@ const MoyuStudioObsidianGraph=(()=>{
     ${node.editable&&node.source_kind!=='unresolved'?`<button type="button" role="menuitem" data-ctx-act="pin-ai">${node.pinned?'🔓 取消 AI 常驻锁链':'📌 设为 AI 常驻锁链'}</button>`:''}
     <button type="button" role="menuitem" data-ctx-act="pin-pos">${node._pinnedPos?'📍 释放画布坐标锁定':'📍 锁定当前画布位置'}</button>
     ${node.source_kind==='chapter'?'<button type="button" role="menuitem" data-ctx-act="jump-ch">✍️ 跳转到本章正文</button>':''}`;
-   ctxMenuEl.style.left=`${Math.min(width-196,Math.max(10,sx))}px`;
-   ctxMenuEl.style.top=`${Math.min(height-210,Math.max(48,sy))}px`;
+   const mw=ctxMenuEl.offsetWidth||196;
+   const mh=ctxMenuEl.offsetHeight||210;
+   ctxMenuEl.style.left=`${Math.max(10,Math.min(width-mw-10,sx))}px`;
+   ctxMenuEl.style.top=`${Math.max(48,Math.min(height-mh-10,sy))}px`;
    ctxMenuEl.querySelectorAll('[data-ctx-act]').forEach(btn=>btn.onclick=()=>{
     const act=btn.dataset.ctxAct;closeCtxMenu();
-    if(act==='open')options.onOpenNote?.(node);
+    if(act==='open'){
+     if(node.source_kind==='tag'){
+      const tagQ='#'+String(node.title||'').replace(/^#/,'');
+      cfg.searchQuery=tagQ;
+      simNodes.forEach(sn=>{sn._searchMatch=matchQuery(sn,tagQ)});
+      if(cfg.settingsOpen)renderDrawer();
+      renderFrame();
+      toast(`已按标签 ${tagQ} 筛选高亮相关节点`);
+     }else{
+      options.onOpenNote?.(node);
+     }
+    }
     else if(act==='local'){selectedId=node.id;cfg.preset='local';buildVisibleGraph({preservePos:true});renderDrawer()}
     else if(act==='rel')openRelationPopover(node.id);
     else if(act==='pin-ai')options.onTogglePin?.(node);
@@ -15019,6 +15160,7 @@ const MoyuStudioObsidianGraph=(()=>{
 
   function stopAnimation(){
    if(animState?.timer)clearInterval(animState.timer);
+   if(animState?.endTimer)clearTimeout(animState.endTimer);
    animState=null;
    animBanner.hidden=true;
    container.querySelector('[data-obs-animate]')?.setAttribute('aria-pressed','false');
@@ -15028,7 +15170,7 @@ const MoyuStudioObsidianGraph=(()=>{
    if(animState?.active){stopAnimation();return}
    const orderList=simNodes.slice().sort((a,b)=>(a.timeline_order||0)-(b.timeline_order||0)).map(n=>n.id);
    if(!orderList.length)return;
-   animState={active:true,cursor:1,orderList,timer:0};
+   animState={active:true,cursor:1,orderList,timer:0,endTimer:0};
    container.querySelector('[data-obs-animate]')?.setAttribute('aria-pressed','true');
    const stepAnim=()=>{
     if(!animState?.active||destroyed)return;
@@ -15038,14 +15180,16 @@ const MoyuStudioObsidianGraph=(()=>{
     animBanner.querySelector('[data-stop-anim]').onclick=stopAnimation;
     renderFrame();
     if(animState.cursor>=animState.orderList.length){
-     clearInterval(animState.timer);
-     setTimeout(()=>{if(animState?.active)stopAnimation()},1200);
+     if(animState.timer){clearInterval(animState.timer);animState.timer=0}
+     animState.endTimer=setTimeout(()=>{if(animState?.active)stopAnimation()},1200);
     }else{
      animState.cursor++;
     }
    };
    stepAnim();
-   animState.timer=setInterval(stepAnim,Math.max(220,Math.min(520,Math.round(4200/Math.max(4,orderList.length)))));
+   if(orderList.length>1&&animState?.active){
+    animState.timer=setInterval(stepAnim,Math.max(220,Math.min(520,Math.round(4200/Math.max(4,orderList.length)))));
+   }
    startLoop();
   }
 
@@ -15099,10 +15243,7 @@ const MoyuStudioObsidianGraph=(()=>{
     </details>
    </div>`;
 
-   drawer.querySelector('[data-obs-close-drawer]').onclick=()=>{
-    cfg.settingsOpen=false;drawer.hidden=true;
-    container.querySelector('[data-obs-toggle-settings]')?.setAttribute('aria-pressed','false');
-   };
+   drawer.querySelector('[data-obs-close-drawer]').onclick=()=>setDrawerOpen(false);
    drawer.querySelector('[data-obs-search]')?.addEventListener('input',e=>{
     cfg.searchQuery=e.target.value;
     const hasQ=Boolean(cfg.searchQuery.trim());
@@ -15161,9 +15302,8 @@ const MoyuStudioObsidianGraph=(()=>{
   container.querySelector('[data-obs-new-rel]')?.addEventListener('click',()=>openRelationPopover());
   container.querySelector('[data-obs-open-full]')?.addEventListener('click',()=>options.onOpenFullModal?.());
   container.querySelector('[data-obs-animate]')?.addEventListener('click',toggleAnimation);
-  container.querySelector('[data-obs-toggle-settings]')?.addEventListener('click',e=>{
-   cfg.settingsOpen=!cfg.settingsOpen;drawer.hidden=!cfg.settingsOpen;
-   e.currentTarget.setAttribute('aria-pressed',String(cfg.settingsOpen));
+  container.querySelector('[data-obs-toggle-settings]')?.addEventListener('click',()=>{
+   setDrawerOpen(!cfg.settingsOpen);
    if(cfg.settingsOpen)renderDrawer();
   });
   container.querySelector('[data-obs-fullscreen]')?.addEventListener('click',e=>{
@@ -15255,7 +15395,17 @@ const MoyuStudioObsidianGraph=(()=>{
   canvas.addEventListener('dblclick',e=>{
    const rect=canvas.getBoundingClientRect();
    const hit=hitTest(e.clientX-rect.left,e.clientY-rect.top);
-   if(hit)options.onOpenNote?.(hit);
+   if(!hit)return;
+   if(hit.source_kind==='tag'){
+    const tagQ='#'+String(hit.title||'').replace(/^#/,'');
+    cfg.searchQuery=tagQ;
+    simNodes.forEach(sn=>{sn._searchMatch=matchQuery(sn,tagQ)});
+    if(cfg.settingsOpen)renderDrawer();
+    renderFrame();
+    toast(`已按标签 ${tagQ} 筛选高亮相关节点`);
+    return;
+   }
+   options.onOpenNote?.(hit);
   });
   canvas.addEventListener('contextmenu',e=>{
    e.preventDefault();
@@ -15283,24 +15433,33 @@ const MoyuStudioObsidianGraph=(()=>{
    else if(e.key==='0'){fitView(true)}
   });
 
+  const onDocPointerDown=e=>{
+   if(ctxMenu&&!ctxMenuEl.contains(e.target))closeCtxMenu();
+  };
+  document.addEventListener('pointerdown',onDocPointerDown);
   const ro=typeof ResizeObserver!=='undefined'?new ResizeObserver(()=>resizeCanvas()):null;
   ro?.observe(stage);
   const themeMo=new MutationObserver(()=>renderFrame());
   themeMo.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+
+  const handleEscape=()=>{
+   if(ctxMenu){closeCtxMenu();return true}
+   if(relationModalOpen){relationModalOpen=false;relPop.hidden=true;relPop.innerHTML='';return true}
+   if(cfg.settingsOpen){setDrawerOpen(false);return true}
+   if(fullscreen){fullscreen=false;shell.classList.remove('is-fullscreen');container.querySelector('[data-obs-fullscreen]')?.setAttribute('aria-pressed','false');setTimeout(()=>{resizeCanvas();fitView(true)},40);return true}
+   if(selectedId){selectedId='';options.onSelectNode?.(null);renderInspector();renderFrame();return true}
+   return false;
+  };
+  shell.addEventListener('keydown',e=>{
+   if(e.key==='Escape'&&handleEscape()){e.preventDefault();e.stopPropagation()}
+  });
 
   resizeCanvas();
   renderDrawer();
   buildVisibleGraph({preservePos:false});
 
   return {
-   handleEscape(){
-    if(ctxMenu){closeCtxMenu();return true}
-    if(relationModalOpen){relationModalOpen=false;relPop.hidden=true;relPop.innerHTML='';return true}
-    if(cfg.settingsOpen){cfg.settingsOpen=false;drawer.hidden=true;container.querySelector('[data-obs-toggle-settings]')?.setAttribute('aria-pressed','false');return true}
-    if(fullscreen){fullscreen=false;shell.classList.remove('is-fullscreen');container.querySelector('[data-obs-fullscreen]')?.setAttribute('aria-pressed','false');setTimeout(()=>{resizeCanvas();fitView(true)},40);return true}
-    if(selectedId){selectedId='';options.onSelectNode?.(null);renderInspector();renderFrame();return true}
-    return false;
-   },
+   handleEscape,
    updateGraph(nextG,nextSel=''){
     rawGraph=nextG||{nodes:[],edges:[],stats:{}};
     if(nextSel)selectedId=nextSel;
@@ -15311,6 +15470,7 @@ const MoyuStudioObsidianGraph=(()=>{
     destroyed=true;
     stopAnimation();
     if(rafId)cancelAnimationFrame(rafId);
+    document.removeEventListener('pointerdown',onDocPointerDown);
     ro?.disconnect();
     themeMo.disconnect();
    }
@@ -15320,8 +15480,9 @@ const MoyuStudioObsidianGraph=(()=>{
 })();
 globalThis.MoyuStudioObsidianGraph=MoyuStudioObsidianGraph;
 
-async function authorOpenChainMemoryModal({initialNodeId='',initialMode='note'}={}){
+async function authorOpenChainMemoryModal({initialNodeId='',initialMode='graph'}={}){
  if(!backendOnline||location.protocol==='file:')return toast('请先连接本机服务后再打开链式记忆中枢');
+ authorChainModalClose?.();
  document.querySelector('.studio-chain-backdrop')?.remove();
  const wrap=document.createElement('div');
  wrap.className='modal-backdrop studio-chain-backdrop';
@@ -15339,14 +15500,16 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='note'}=
  let draftNote=null;
  let errorMsg='';
  let activeGraphInst=null;
- const alive=()=>wrap.isConnected;
+ let fetchSeq=0;
+ const alive=()=>wrap.isConnected&&requestedProject===pid&&(state?.branch_id||'main')===bid;
  const destroyGraph=()=>{if(activeGraphInst){try{activeGraphInst.destroy()}catch{}activeGraphInst=null}};
- const close=()=>{destroyGraph();document.removeEventListener('keydown',onEsc);wrap.remove()};
+ const close=()=>{destroyGraph();document.removeEventListener('keydown',onEsc);if(authorChainModalClose===close)authorChainModalClose=null;wrap.remove()};
  const onEsc=e=>{
   if(e.key!=='Escape'||saving)return;
   if(centerMode==='graph'&&activeGraphInst?.handleEscape?.())return;
   close();
  };
+ authorChainModalClose=close;
  document.addEventListener('keydown',onEsc);
 
  const getNode=id=>(graph.nodes||[]).find(n=>n.id===id)||null;
@@ -15360,12 +15523,13 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='note'}=
  };
 
  async function fetchGraph(silent=false){
+  const seq=++fetchSeq;
   if(!silent){loading=true;renderChain()}
   try{
    const cid=chapter()?.id||'';
    const qs=cid?`?chapter_id=${encodeURIComponent(cid)}`:'';
    const res=await authorJSON('/api/studio/wiki/graph'+qs,{headers});
-   if(!alive())return;
+   if(seq!==fetchSeq||!alive())return;
    graph=res||{nodes:[],edges:[],stats:{}};
    authorChainGraphCache=graph;
    if(!selectedId||!getNode(selectedId)){
@@ -15376,7 +15540,7 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='note'}=
    renderChain();
    void authorRefreshTopChainBadge(true);
   }catch(err){
-   if(!alive())return;
+   if(seq!==fetchSeq||!alive())return;
    loading=false;errorMsg=err.message||'读取链式记忆图谱失败';
    renderChain();
   }
@@ -15403,14 +15567,25 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='note'}=
  }
 
  async function saveCurrentNote(){
+  if(saving)return;
   const titleEl=wrap.querySelector('#wikiEditTitle');
   const typeEl=wrap.querySelector('#wikiEditType');
   const aliasEl=wrap.querySelector('#wikiEditAliases');
   const bodyEl=wrap.querySelector('#wikiEditBody');
   const pinEl=wrap.querySelector('#wikiEditPinned');
   const titleVal=String(titleEl?.value||'').trim();
-  if(!titleVal){errorMsg='笔记标题不能为空';renderChain();return}
+  const typeVal=typeEl?.value||'笔记';
+  const aliasStr=String(aliasEl?.value||'');
+  const bodyVal=String(bodyEl?.value||'');
+  const pinVal=Boolean(pinEl?.checked);
   const cur=draftNote||getNode(selectedId);
+  draftNote={
+   ...(cur||{id:'',note_id:'',source_kind:'custom_note',outlinks:[],backlinks:[],editable:true}),
+   title:titleVal,type:typeVal,
+   aliases:aliasStr.split(/[,，、]+/).map(s=>s.trim()).filter(Boolean),
+   markdown_body:bodyVal,pinned:pinVal
+  };
+  if(!titleVal){errorMsg='笔记标题不能为空';renderChain();return}
   saving=true;errorMsg='';renderChain();
   try{
    const res=await authorJSON('/api/studio/wiki/note',{
@@ -15419,10 +15594,10 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='note'}=
      note_id:cur?.note_id||'',
      source_entity_id:cur?.source_kind==='entity'?cur.source_id:'',
      title:titleVal,
-     type:typeEl?.value||'笔记',
-     aliases:String(aliasEl?.value||''),
-     markdown_body:String(bodyEl?.value||''),
-     pinned:Boolean(pinEl?.checked)
+     type:typeVal,
+     aliases:aliasStr,
+     markdown_body:bodyVal,
+     pinned:pinVal
     })
    });
    if(!alive())return;
@@ -15450,7 +15625,7 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='note'}=
    const url=URL.createObjectURL(blob);
    const a=document.createElement('a');a.href=url;a.download=res.filename||'Obsidian链式记忆库.zip';
    document.body.append(a);a.click();a.remove();
-   setTimeout(()=>URL.revokeObjectURL(url),4000);
+   setTimeout(()=>URL.revokeObjectURL(url),60000);
    toast(`已导出 Obsidian Vault（${res.notes||0} 篇双链笔记 · ${res.links||0} 条连线 · 含 .canvas 图谱与 .base 总表）`);
   }catch(err){toast(`导出失败：${err.message}`)}
  }
@@ -15546,7 +15721,7 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='note'}=
    ${outlinks.length?`<div class="studio-chain-out-chips">${outlinks.map(ol=>`<button type="button" class="studio-wikilink-chip is-resolved" data-wiki-select="${esc(ol.id)}">[[${esc(ol.title)}]] <small>${esc(ol.label||'')}</small></button>`).join('')}</div>`:'<p class="studio-chain-empty-sm">在笔记里写入 [[其他节点名]] 即可建立双向链接。</p>'}
   </div>`:'<p class="studio-chain-empty-sm">选中任意节点查看它的双向链接脉络。</p>';
 
-  wrap.innerHTML=`<div class="modal studio-chain-modal${isGraphMode?' is-graph-mode':''}" role="dialog" aria-label="Obsidian 链式长篇记忆中枢">
+  wrap.innerHTML=`<div class="modal studio-chain-modal${isGraphMode?' is-graph-mode':''}" role="dialog" aria-modal="true" aria-label="Obsidian 链式长篇记忆中枢">
    <div class="studio-chain-topbar">
     <div class="studio-chain-brand">
      <span class="studio-chain-dot"></span>
@@ -15557,8 +15732,8 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='note'}=
     </div>
     <div class="studio-chain-top-tools">
      <div class="studio-v34-channel-seg">
-      <button type="button" class="studio-v34-chan-btn${!isGraphMode?' is-active':''}" data-wiki-mode="note">📝 双链笔记</button>
       <button type="button" class="studio-v34-chan-btn${isGraphMode?' is-active':''}" data-wiki-mode="graph">🌌 关系图谱</button>
+      <button type="button" class="studio-v34-chan-btn${!isGraphMode?' is-active':''}" data-wiki-mode="note">📝 双链笔记</button>
      </div>
      <button type="button" class="ghost-btn studio-chain-mini-btn" data-wiki-digest-cur title="从当前章节正文提炼人物状态、关系与伏笔写入链式记忆">🧠 提炼本章入链</button>
      <button type="button" class="ghost-btn studio-chain-mini-btn" data-wiki-new>＋ 新建双链笔记</button>
@@ -15579,15 +15754,51 @@ async function authorOpenChainMemoryModal({initialNodeId='',initialMode='note'}=
       <div class="studio-chain-node-row-meta"><span>${esc(n.role_badge||n.type)}</span><span>${n.degree||0} 链接</span></div>
      </button>`).join('')||'<p class="studio-chain-empty-sm">没有匹配的节点</p>'}</div>
     </aside>`}
-    <main class="studio-chain-center${isGraphMode?' is-graph-stage':''}">${centerHtml}</main>
+    <section class="studio-chain-center${isGraphMode?' is-graph-stage':''}" aria-label="链式记忆主工作区">${centerHtml}</section>
     ${isGraphMode?'':`<aside class="studio-chain-right">${rightHtml}</aside>`}
    </div>
   </div>`;
 
+  const renderNodeListHtml=()=>{
+   const qNow=searchQ.trim().toLowerCase();
+   const list=nodes.filter(n=>{
+    if(filterType==='online'&&!n.in_active_chain)return false;
+    if(filterType==='pinned'&&!n.pinned)return false;
+    if(filterType==='world'&&!['世界观','规则','势力','地点','物品'].includes(n.type))return false;
+    if(['人物','伏笔','章节'].includes(filterType)&&n.type!==filterType)return false;
+    if(!qNow)return true;
+    return String(n.title||'').toLowerCase().includes(qNow)
+     ||(n.aliases||[]).some(a=>String(a).toLowerCase().includes(qNow))
+     ||(n.tags||[]).some(t=>String(t).toLowerCase().includes(qNow))
+     ||String(n.markdown_body||'').toLowerCase().includes(qNow);
+   });
+   return list.map(n=>`<button type="button" class="studio-chain-node-row${n.id===selectedId&&!draftNote?' is-active':''}" data-wiki-select="${esc(n.id)}">
+    <div class="studio-chain-node-row-top">
+     <span class="studio-chain-node-name">${n.pinned?'📌 ':''}${esc(n.title)}</span>
+     ${n.in_active_chain?'<span class="studio-chain-live-tag" title="当前章 AI 链式在线">在线</span>':''}
+    </div>
+    <div class="studio-chain-node-row-meta"><span>${esc(n.role_badge||n.type)}</span><span>${n.degree||0} 链接</span></div>
+   </button>`).join('')||'<p class="studio-chain-empty-sm">没有匹配的节点</p>';
+  };
+  const bindNodeListClicks=()=>{
+   wrap.querySelectorAll('.studio-chain-node-list [data-wiki-select]').forEach(b=>b.onclick=()=>selectNode(b.dataset.wikiSelect));
+  };
+
   wrap.querySelector('[data-wiki-close]')?.addEventListener('click',close);
   wrap.querySelectorAll('[data-wiki-mode]').forEach(b=>b.onclick=()=>{centerMode=b.dataset.wikiMode;renderChain()});
   wrap.querySelectorAll('[data-wiki-filter]').forEach(b=>b.onclick=()=>{filterType=b.dataset.wikiFilter;renderChain()});
-  wrap.querySelector('#wikiSearchInput')?.addEventListener('input',e=>{searchQ=e.target.value;renderChain();const inp=wrap.querySelector('#wikiSearchInput');if(inp){inp.focus();inp.setSelectionRange(searchQ.length,searchQ.length)}});
+  const searchInp=wrap.querySelector('#wikiSearchInput');
+  if(searchInp){
+   let composing=false;
+   const refreshFilteredList=()=>{
+    searchQ=searchInp.value;
+    const listHost=wrap.querySelector('.studio-chain-node-list');
+    if(listHost){listHost.innerHTML=renderNodeListHtml();bindNodeListClicks()}
+   };
+   searchInp.addEventListener('compositionstart',()=>{composing=true});
+   searchInp.addEventListener('compositionend',()=>{composing=false;refreshFilteredList()});
+   searchInp.addEventListener('input',()=>{if(!composing)refreshFilteredList()});
+  }
   wrap.querySelectorAll('[data-wiki-select]').forEach(b=>b.onclick=()=>selectNode(b.dataset.wikiSelect));
   wrap.querySelector('[data-wiki-back]')?.addEventListener('click',()=>{const prev=historyStack.pop();if(prev)selectNode(prev,{pushHistory:false})});
   wrap.querySelector('[data-wiki-edit-toggle]')?.addEventListener('click',()=>{editMode=true;renderChain()});
@@ -15665,14 +15876,33 @@ async function authorOpenWorldLedgerDigestModal({chapterId='',prefetched=null}={
  let committing=false;
  let digest=prefetched?.digest||null;
  let ledger=prefetched?.ledger_updates||{character_states:[],relationships:[],timeline_events:[],foreshadow_updates:[],new_entities:[]};
+ let draftDigest={
+  recap:digest?.recap||targetCh.recap||'',
+  hook:digest?.hook||targetCh.hook||'',
+  next_brief:digest?.next_brief||targetCh.next_brief||''
+ };
+ let uncheckedKeys=new Set();
  let sourceLabel=prefetched?'本机规则秒速提炼':'';
  let errorMsg='';
- const alive=()=>wrap.isConnected;
+ const alive=()=>wrap.isConnected&&requestedProject===pid&&(state?.branch_id||'main')===bid;
  const close=()=>{document.removeEventListener('keydown',onEsc);wrap.remove()};
  const onEsc=e=>{if(e.key==='Escape'&&!committing)close()};
  document.addEventListener('keydown',onEsc);
 
+ function snapshotUserEdits(){
+  const rEl=wrap.querySelector('#wlRecap');if(rEl)draftDigest.recap=rEl.value;
+  const hEl=wrap.querySelector('#wlHook');if(hEl)draftDigest.hook=hEl.value;
+  const nEl=wrap.querySelector('#wlNextBrief');if(nEl)draftDigest.next_brief=nEl.value;
+  const chks=wrap.querySelectorAll('[data-wl-chk]');
+  if(chks.length){
+   const nextUnchecked=new Set();
+   chks.forEach(cb=>{if(!cb.checked)nextUnchecked.add(cb.dataset.wlChk)});
+   uncheckedKeys=nextUnchecked;
+  }
+ }
+
  async function runDigest(useAi=false){
+  if(loading||committing)return;
   loading=true;errorMsg='';renderDigest();
   try{
    const bodyNow=targetCh.id===chapter()?.id?(document.querySelector('#chapterBody')?.value??targetCh.body):targetCh.body;
@@ -15683,28 +15913,36 @@ async function authorOpenWorldLedgerDigestModal({chapterId='',prefetched=null}={
    if(!alive())return;
    digest=res?.digest||null;
    ledger=res?.ledger_updates||{character_states:[],relationships:[],timeline_events:[],foreshadow_updates:[],new_entities:[]};
+   draftDigest={
+    recap:digest?.recap||targetCh.recap||'',
+    hook:digest?.hook||targetCh.hook||'',
+    next_brief:digest?.next_brief||targetCh.next_brief||''
+   };
+   uncheckedKeys=new Set();
    sourceLabel=res?.source==='ai'?'AI 深度提炼':'规则秒速提炼';
    loading=false;renderDigest();
   }catch(err){if(alive()){loading=false;errorMsg=err.message||'提炼失败';renderDigest()}}
  }
 
  async function commitChecked(){
+  if(loading||committing)return;
+  snapshotUserEdits();
+  const pickList=(key,arr)=>arr.filter((_,i)=>!uncheckedKeys.has(`${key}:${i}`));
+  const payload={
+   chapter_id:targetCh.id,
+   digest:{
+    recap:draftDigest.recap||'',
+    hook:draftDigest.hook||'',
+    next_brief:draftDigest.next_brief||''
+   },
+   character_states:pickList('cs',ledger.character_states||[]),
+   relationships:pickList('rel',ledger.relationships||[]),
+   timeline_events:pickList('tl',ledger.timeline_events||[]),
+   foreshadow_updates:pickList('fs',ledger.foreshadow_updates||[]),
+   new_entities:pickList('ne',ledger.new_entities||[])
+  };
   committing=true;errorMsg='';renderDigest();
   try{
-   const pickList=(key,arr)=>arr.filter((_,i)=>wrap.querySelector(`[data-wl-chk="${key}:${i}"]`)?.checked);
-   const payload={
-    chapter_id:targetCh.id,
-    digest:{
-     recap:wrap.querySelector('#wlRecap')?.value||'',
-     hook:wrap.querySelector('#wlHook')?.value||'',
-     next_brief:wrap.querySelector('#wlNextBrief')?.value||''
-    },
-    character_states:pickList('cs',ledger.character_states||[]),
-    relationships:pickList('rel',ledger.relationships||[]),
-    timeline_events:pickList('tl',ledger.timeline_events||[]),
-    foreshadow_updates:pickList('fs',ledger.foreshadow_updates||[]),
-    new_entities:pickList('ne',ledger.new_entities||[])
-   };
    const res=await authorJSON('/api/studio/world-ledger/commit',{method:'POST',headers,body:JSON.stringify(payload)});
    if(!alive())return;
    const c=res?.committed||{};
@@ -15721,7 +15959,8 @@ async function authorOpenWorldLedgerDigestModal({chapterId='',prefetched=null}={
  function renderDigest(){
   const cs=ledger.character_states||[],rel=ledger.relationships||[],tl=ledger.timeline_events||[],fs=ledger.foreshadow_updates||[],ne=ledger.new_entities||[];
   const totalItems=cs.length+rel.length+tl.length+fs.length+ne.length;
-  wrap.innerHTML=`<div class="modal studio-wiz-modal studio-wl-modal">
+  const chkAttr=(k,i)=>uncheckedKeys.has(`${k}:${i}`)?'':'checked';
+  wrap.innerHTML=`<div class="modal studio-wiz-modal studio-wl-modal" role="dialog" aria-modal="true" aria-label="本章世界账本与链式记忆沉淀">
    <div class="studio-wiz-head">
     <div>
      <h3>🧠 本章世界账本与链式记忆沉淀 · 《${esc(targetCh.title)}》</h3>
@@ -15732,18 +15971,18 @@ async function authorOpenWorldLedgerDigestModal({chapterId='',prefetched=null}={
    <div class="studio-wiz-body">
     ${loading?'<p class="studio-wiz-status">正在提炼本章人物状态、关系演变与伏笔推进…</p>':`
      <div class="studio-wl-digest-grid">
-      <label class="studio-wiz-field"><span>📌 本章剧情回顾（recap）</span><textarea id="wlRecap" rows="2">${esc(digest?.recap||targetCh.recap||'')}</textarea></label>
+      <label class="studio-wiz-field"><span>📌 本章剧情回顾（recap）</span><textarea id="wlRecap" rows="2">${esc(draftDigest.recap)}</textarea></label>
       <div class="studio-wiz-two-col">
-       <label class="studio-wiz-field"><span>🪝 章末悬念钩子</span><input id="wlHook" value="${esc(digest?.hook||targetCh.hook||'')}"></label>
-       <label class="studio-wiz-field"><span>➡️ 下章必须承接</span><input id="wlNextBrief" value="${esc(digest?.next_brief||targetCh.next_brief||'')}"></label>
+       <label class="studio-wiz-field"><span>🪝 章末悬念钩子</span><input id="wlHook" value="${esc(draftDigest.hook)}"></label>
+       <label class="studio-wiz-field"><span>➡️ 下章必须承接</span><input id="wlNextBrief" value="${esc(draftDigest.next_brief)}"></label>
       </div>
      </div>
      <div class="studio-wl-groups">
-      ${cs.length?`<section class="studio-wl-group"><h4>👤 人物状态更新（${cs.length}）</h4>${cs.map((x,i)=>`<label class="studio-wl-item"><input type="checkbox" data-wl-chk="cs:${i}" checked><span><strong>[[${esc(x.entity_name)}]]</strong> · ${esc(x.attribute)} → <b>${esc(x.value)}</b></span></label>`).join('')}</section>`:''}
-      ${rel.length?`<section class="studio-wl-group"><h4>🔗 人物关系变化（${rel.length}）</h4>${rel.map((x,i)=>`<label class="studio-wl-item"><input type="checkbox" data-wl-chk="rel:${i}" checked><span>[[${esc(x.from)}]] → [[${esc(x.to)}]]（${esc(x.relation_type)}）${x.note?`：${esc(x.note)}`:''}</span></label>`).join('')}</section>`:''}
-      ${fs.length?`<section class="studio-wl-group"><h4>🚩 伏笔埋设 / 推进（${fs.length}）</h4>${fs.map((x,i)=>`<label class="studio-wl-item"><input type="checkbox" data-wl-chk="fs:${i}" checked><span>[${esc(x.action)}] ${esc(x.plot_text||x.note)}</span></label>`).join('')}</section>`:''}
-      ${tl.length?`<section class="studio-wl-group"><h4>⏱ 时间线关键事件（${tl.length}）</h4>${tl.map((x,i)=>`<label class="studio-wl-item"><input type="checkbox" data-wl-chk="tl:${i}" checked><span>${esc(x.event_time?`[${x.event_time}] `:'')}${esc(x.title)}：${esc(x.summary)}</span></label>`).join('')}</section>`:''}
-      ${ne.length?`<section class="studio-wl-group"><h4>✨ 新出场实体建卡（${ne.length}）</h4>${ne.map((x,i)=>`<label class="studio-wl-item"><input type="checkbox" data-wl-chk="ne:${i}" checked><span>[${esc(x.kind)}] <strong>[[${esc(x.name)}]]</strong>：${esc(x.description)}</span></label>`).join('')}</section>`:''}
+      ${cs.length?`<section class="studio-wl-group"><h4>👤 人物状态更新（${cs.length}）</h4>${cs.map((x,i)=>`<label class="studio-wl-item"><input type="checkbox" data-wl-chk="cs:${i}" ${chkAttr('cs',i)}><span><strong>[[${esc(x.entity_name)}]]</strong> · ${esc(x.attribute)} → <b>${esc(x.value)}</b></span></label>`).join('')}</section>`:''}
+      ${rel.length?`<section class="studio-wl-group"><h4>🔗 人物关系变化（${rel.length}）</h4>${rel.map((x,i)=>`<label class="studio-wl-item"><input type="checkbox" data-wl-chk="rel:${i}" ${chkAttr('rel',i)}><span>[[${esc(x.from)}]] → [[${esc(x.to)}]]（${esc(x.relation_type)}）${x.note?`：${esc(x.note)}`:''}</span></label>`).join('')}</section>`:''}
+      ${fs.length?`<section class="studio-wl-group"><h4>🚩 伏笔埋设 / 推进（${fs.length}）</h4>${fs.map((x,i)=>`<label class="studio-wl-item"><input type="checkbox" data-wl-chk="fs:${i}" ${chkAttr('fs',i)}><span>[${esc(x.action)}] ${esc(x.plot_text||x.note)}</span></label>`).join('')}</section>`:''}
+      ${tl.length?`<section class="studio-wl-group"><h4>⏱ 时间线关键事件（${tl.length}）</h4>${tl.map((x,i)=>`<label class="studio-wl-item"><input type="checkbox" data-wl-chk="tl:${i}" ${chkAttr('tl',i)}><span>${esc(x.event_time?`[${x.event_time}] `:'')}${esc(x.title)}：${esc(x.summary)}</span></label>`).join('')}</section>`:''}
+      ${ne.length?`<section class="studio-wl-group"><h4>✨ 新出场实体建卡（${ne.length}）</h4>${ne.map((x,i)=>`<label class="studio-wl-item"><input type="checkbox" data-wl-chk="ne:${i}" ${chkAttr('ne',i)}><span>[${esc(x.kind)}] <strong>[[${esc(x.name)}]]</strong>：${esc(x.description)}</span></label>`).join('')}</section>`:''}
       ${totalItems===0?'<p class="studio-chain-empty-sm">本机规则暂未扫出结构化状态变化，可点下方「✨ 用 AI 深度提炼」精准捕捉细微剧情变动，或直接保存本章回顾。</p>':''}
      </div>
     `}

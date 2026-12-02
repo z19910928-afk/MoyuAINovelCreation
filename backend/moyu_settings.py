@@ -38,6 +38,8 @@ def _root() -> Path:
     directory = Path(configured).expanduser() if configured else Path.home() / ".moyu" / "credentials"
     if directory.is_symlink():
         raise ValueError("密钥目录不能为符号链接。")
+    if directory.exists() and not directory.is_dir():
+        raise ValueError("密钥目录路径不能为普通文件。")
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if os.name == "posix":
         os.chmod(directory, 0o700)
@@ -176,16 +178,29 @@ def _provider_parameters(payload: dict[str, Any]) -> dict[str, Any]:
             **_connection_options(payload)}
 
 
+def _read_project_key(conn: sqlite3.Connection, project: str, reference: Any) -> tuple[str, str | None]:
+    if not reference:
+        return "", None
+    if not isinstance(reference, str) or not _REF.fullmatch(reference):
+        raise ValueError("密钥引用无效。")
+    if not reference.startswith(_project_prefix(conn, project) + "-"):
+        return "", None
+    return _read_key(reference), reference
+
+
 def provider_settings(conn: sqlite3.Connection, project: str) -> dict[str, Any]:
     saved = _saved(conn, project)
     payload = saved if saved is not None else _environment()
     if payload.get("connection_workflow") is True:
         from .moyu_model_connections import routing_config
         return routing_config(conn, project, payload)
-    key = _read_key(payload.get("_credential_ref")) if saved is not None else os.environ.get("MOYU_AI_API_KEY", "")
+    if saved is not None:
+        key, effective_ref = _read_project_key(conn, project, payload.get("_credential_ref"))
+    else:
+        key, effective_ref = os.environ.get("MOYU_AI_API_KEY", ""), payload.get("_credential_ref")
     return {"base_url": payload.get("base_url", ""), "model": payload.get("model", ""),
             "api_key": key, **_provider_parameters(payload),
-            "credential_ref": payload.get("_credential_ref"),
+            "credential_ref": effective_ref,
             "credential_fingerprint": hashlib.sha256(key.encode()).hexdigest() if key else None,
             "credential_source": "private_file" if saved is not None else "environment"}
 
@@ -379,7 +394,8 @@ def _save_legacy_settings(conn: sqlite3.Connection, project: str, data: dict[str
     if data.get("clear_api_key") is not None and not isinstance(data["clear_api_key"], bool):
         raise ValueError("清除密钥开关无效。")
     effective_key = key if key is not None else (
-        _read_key(current.get("_credential_ref")) if original is not None else os.environ.get("MOYU_AI_API_KEY", ""))
+        _read_project_key(conn, project, current.get("_credential_ref"))[0]
+        if original is not None else os.environ.get("MOYU_AI_API_KEY", ""))
     if data.get("clear_api_key"):
         effective_key = ""
     # Assigned connections validate their own protocols after common parameter ranges.

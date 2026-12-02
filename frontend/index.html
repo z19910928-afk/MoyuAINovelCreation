@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="model-picker.css?v=20261018-model-config-v012" />
   <link rel="stylesheet" href="consistency-panel.css?v=20261130-studio-v3" />
   <link rel="stylesheet" href="prompt-workshop.css?v=20261201-studio-v5" />
-  <link rel="stylesheet" href="editor-preferences.css?v=20261202-studio-v37" />
+  <link rel="stylesheet" href="editor-preferences.css?v=20261202-studio-v38" />
 </head>
 <body>
   <div class="app-shell">
@@ -21,7 +21,7 @@
       <div class="brand-cluster">
         <div class="brand"><span class="brand-mark">墨</span><div><strong>墨屿</strong><small>长篇小说创作台</small></div></div>
         <button type="button" class="ghost-btn top-action-btn studio-top-back-btn" id="topBackHubBtn" data-studio-workspace-only title="返回项目启动大厅，切换或新建写作项目">← 项目大厅</button>
-        <span id="topBookTitlePill" class="studio-top-book-pill" data-studio-workspace-only title="当前正在创作的作品">未命名长篇</span>
+        <button type="button" id="topBookTitlePill" class="studio-top-book-pill" data-studio-workspace-only title="当前正在创作的作品（点击编辑作品档案）" aria-label="编辑当前作品档案">未命名长篇</button>
       </div>
       <div class="studio-top-center-dock" data-studio-workspace-only>
         <button type="button" class="studio-top-chain-pill" id="topChainMemoryBtn" data-open-chain-memory title="打开 Obsidian 链式长篇记忆中枢：双向链接、关系图谱、反向链接与随时查阅（快捷键 ⌘K / Ctrl+K）">
@@ -126,13 +126,13 @@
   <div id="toast" class="toast" role="status"></div>
   <script src="editor-sync.js?v=20261018-model-config-v012"></script>
   <script src="app.js?v=20261024-budget-toggle-v013"></script>
-  <script src="consistency-panel.js?v=20261201-studio-v4"></script>
-  <script src="prompt-workshop.js?v=20261201-studio-v4"></script>
+  <script src="consistency-panel.js?v=20261202-studio-v38"></script>
+  <script src="prompt-workshop.js?v=20261202-studio-v38"></script>
   <script src="model-picker.js?v=20261201-studio-v9"></script>
   <script src="agent-settings.js?v=20261201-studio-v9"></script>
-  <script src="author-workspace.js?v=20261202-studio-v37r3"></script>
+  <script src="author-workspace.js?v=20261202-studio-v38"></script>
   <script src="knowledge-workspace.js?v=20261018-model-config-v012"></script>
-  <script src="writing-inbox.js?v=20261201-studio-v32"></script>
-  <script src="agent-chat.js?v=20261201-studio-v32"></script>
+  <script src="writing-inbox.js?v=20261202-studio-v38"></script>
+  <script src="agent-chat.js?v=20261202-studio-v38"></script>
 </body>
 </html>

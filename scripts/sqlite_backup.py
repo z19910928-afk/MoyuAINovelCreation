@@ -226,6 +226,7 @@ def verify_database(
     *,
     expected_sha256: str | None = None,
     strict: bool = True,
+    allow_active_wal: bool = False,
 ) -> dict[str, Any]:
     """Validate SQLite format/integrity, optionally against a digest.
 
@@ -274,9 +275,18 @@ def verify_database(
         checks["error"] = "SQLite page-size mismatch"
     # SQLite can ignore trailing complete pages.  A backup must be an exact
     # database image, so reject such appended bytes even when integrity_check
-    # happens not to visit them.
+    # happens not to visit them.  When inspecting a live WAL-mode source right
+    # before an online backup, uncheckpointed frames in the -wal file can make
+    # PRAGMA page_count diverge from the base file size temporarily.
+    wal_path = Path(str(path) + "-wal")
+    active_wal = bool(
+        allow_active_wal
+        and str(checks.get("journal_mode") or "").lower() == "wal"
+        and wal_path.is_file()
+        and wal_path.stat().st_size > 0
+    )
     expected_size = int(checks.get("page_count", 0)) * int(checks.get("page_size", header["page_size"]))
-    if expected_size != header["file_size"]:
+    if expected_size != header["file_size"] and not active_wal:
         if strict:
             raise CorruptDatabaseError(
                 f"SQLite file has unexpected trailing pages: {path} (file={header['file_size']}, expected={expected_size})"
@@ -438,7 +448,7 @@ def backup_database(
     if mpath.absolute() == dst.absolute():
         raise BackupError("manifest path must differ from destination database")
     # Validate before opening any destination, including malformed headers.
-    source_check = verify_database(src)
+    source_check = verify_database(src, allow_active_wal=True)
     started = time.time()
     source_mtime = src.stat().st_mtime
     source_last = None if last_commit_at is None else _timestamp_seconds(last_commit_at)

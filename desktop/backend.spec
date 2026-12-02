@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_submodules, copy_metadata
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 
 project = Path(SPECPATH).resolve().parent
@@ -39,15 +39,14 @@ for name in schema_files:
         raise RuntimeError("A required desktop resource is missing or unsafe")
     datas.append((str(source), str(Path(name).parent)))
 datas += copy_metadata("langgraph", recursive=True)
-hiddenimports = [
-    "backend.server",
-    "backend.moyu_auto_backup",
-    "backend.moyu_consistency",
-    "backend.moyu_continuation",
-    "backend.moyu_extract",
-    "backend.moyu_prompt_templates",
-    "backend.moyu_studio_ext",
-]
+datas += collect_data_files("certifi")
+hiddenimports = (
+    collect_submodules("backend")
+    + [
+        "scripts.sqlite_backup",
+        "certifi",
+    ]
+)
 for package in ("langgraph", "langgraph_sdk", "langchain_core", "pydantic", "pydantic_core"):
     hiddenimports += collect_submodules(package)
 

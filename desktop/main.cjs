@@ -92,9 +92,17 @@ function stopBackend() {
   if (stopping) return stopping;
   stopping = new Promise(resolve => {
     if (!backend || backend.exitCode !== null || backend.signalCode !== null) return resolve();
-    const timer = setTimeout(() => {backend.kill(); resolve();}, 5000);
-    backend.once('exit', () => {clearTimeout(timer); resolve();});
-    backend.stdin.end();
+    let killTimer = null;
+    const finish = () => {clearTimeout(timer); if (killTimer) clearTimeout(killTimer); resolve();};
+    const timer = setTimeout(() => {
+      try {backend.kill();} catch {}
+      killTimer = setTimeout(() => {
+        try {backend.kill('SIGKILL');} catch {}
+        finish();
+      }, 2000);
+    }, 3500);
+    backend.once('exit', finish);
+    try {backend.stdin.end();} catch {}
   });
   return stopping;
 }
@@ -122,6 +130,7 @@ async function registerLocalProtocol() {
       const options = {method: request.method,
         headers: runtime.proxyHeaders(request.headers, backendPort, token),
         redirect: 'error', cache: 'no-store'};
+      if (request.signal) options.signal = request.signal;
       if (!['GET', 'HEAD'].includes(request.method)) options.body = await request.arrayBuffer();
       const response = await net.fetch(runtime.proxyURL(request.url, backendPort), options);
       const headers = new Headers(response.headers);
@@ -164,6 +173,10 @@ function createWindow() {
   });
   window.webContents.on('will-attach-webview', event => event.preventDefault());
   window.webContents.on('will-prevent-unload', event => {
+    if (backendFailed) {
+      event.preventDefault();
+      return;
+    }
     const decision = dialog.showMessageBoxSync(window, {type: 'warning',
       title: '还有未保存的修改', message: '当前修改尚未保存，要继续编辑吗？',
       detail: '未保存的内容可能无法恢复。建议继续编辑，等待显示“已保存到本机”或导出备份后再退出。',

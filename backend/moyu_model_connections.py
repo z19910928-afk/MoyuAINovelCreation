@@ -257,6 +257,10 @@ def list_connection_models(conn: sqlite3.Connection, project: str,
         raise ValueError("请先填写服务地址。")
     if key and data.get("api_key") is None:
         settings._validate_saved_key_target(base_url, source.get("base_url", ""))
+        saved_opts = settings._connection_options(source)
+        if (options.get("models_path", "") != saved_opts.get("models_path", "")
+                or options.get("custom_request_path", "") != saved_opts.get("custom_request_path", "")):
+            raise ValueError("自定义接口路径已改变，请重新填写密钥；已保存的密钥不会发送到新路径。")
     if not key and not _local(base_url):
         raise ValueError("远程连接需要填写密钥后获取模型。")
     result = moyu_provider.list_models({
@@ -290,6 +294,10 @@ def probe_connection(conn: sqlite3.Connection, project: str, data: dict[str, Any
     options = settings._connection_options({**option_source, **data})
     if key and data.get("api_key") is None:
         settings._validate_saved_key_target(base_url, option_source.get("base_url", ""))
+        saved_opts = settings._connection_options(option_source)
+        if (options.get("models_path", "") != saved_opts.get("models_path", "")
+                or options.get("custom_request_path", "") != saved_opts.get("custom_request_path", "")):
+            raise ValueError("自定义接口路径已改变，请重新填写密钥；已保存的密钥不会发送到新路径。")
     if not key and not _local(base_url):
         raise ValueError("远程连接需要填写密钥后测试。")
     revision = entry.get("revision") if entry is not None else None
@@ -462,6 +470,21 @@ def remove_connection(conn: sqlite3.Connection, project: str, identifier: str) -
         agent = json.loads(row[0]) if row else {}
         if agent.get("mode") == "library" and agent.get("connection_id") == identifier:
             raise ValueError("写作总管正在使用这个模型，请先切换总管模型后再删除。")
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='app_studio_role_routing' AND type='table'").fetchone():
+        rrow = conn.execute(
+            "SELECT writer_connection_id, editor_connection_id, junior_editor_connection_id, chief_editor_connection_id "
+            "FROM app_studio_role_routing WHERE project_id=?",
+            (project,),
+        ).fetchone()
+        if rrow and identifier in tuple(rrow):
+            raise ValueError("创作编辑部角色路由正在使用这个模型连接，请先在模型设置中切换后再删除。")
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='app_studio_editorial_policy' AND type='table'").fetchone():
+        prow = conn.execute(
+            "SELECT executive_editor_connection_id FROM app_studio_editorial_policy WHERE project_id=?",
+            (project,),
+        ).fetchone()
+        if prow and prow[0] == identifier:
+            raise ValueError("创作编辑部总编路由正在使用这个模型连接，请先在模型设置中切换后再删除。")
     payload["connections"] = [item for item in _connections(payload) if item["id"] != identifier]
     payload["_pending_connection_probes"] = [
         item for item in _active_pending(payload) if item.get("existing_id") != identifier

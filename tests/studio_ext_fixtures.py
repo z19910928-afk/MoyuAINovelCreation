@@ -2355,6 +2355,181 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertEqual(st_del, 200)
         self.assertEqual(del_res["graph"]["stats"]["explicit_relation_count"], 0)
 
+    def test_v38_audit_remediation_regressions(self):
+        """v38 审计防回归：wiki/note 跨项目越权拦截、WAL 模式完整备份与新库还原、状态单调演进零误报、实体作用域隔离与同类型防重。"""
+        # 1. 在当前作品建实体与双链笔记，验证另一作品无法越权覆写 note_id 或绑定跨作品 source_entity_id
+        st_e1, e1 = self.api("POST", "/api/records", {
+            "type": "人物", "name": "沈浪", "description": "第一主角，背负残剑。",
+        })
+        self.assertEqual(st_e1, 201)
+        st_n1, n1 = self.api("POST", "/api/studio/wiki/note", {
+            "title": "沈浪私密档案",
+            "type": "人物",
+            "source_entity_id": e1["id"],
+            "markdown_body": "核心秘密：[[残剑秘闻]]",
+            "pinned": True,
+        })
+        self.assertEqual(st_n1, 200)
+        note_id = n1["note"]["note_id"]
+        self.assertTrue(note_id.startswith("wn_"))
+
+        st_p2, p2 = self.api("POST", "/api/projects", {"title": "另一部隔离作品", "genre": "武侠"})
+        self.assertEqual(st_p2, 201)
+        pid2 = p2["project"]["id"]
+        st_idor1, _ = self.api("POST", "/api/studio/wiki/note", {
+            "note_id": note_id,
+            "title": "越权篡改",
+            "markdown_body": "恶意覆盖",
+        }, headers={"X-Moyu-Project": pid2})
+        self.assertEqual(st_idor1, 400, "跨项目修改他人 note_id 必须被拦截")
+
+        st_idor2, _ = self.api("POST", "/api/studio/wiki/note", {
+            "title": "越权绑实体",
+            "source_entity_id": e1["id"],
+            "markdown_body": "恶意绑定",
+        }, headers={"X-Moyu-Project": pid2})
+        self.assertEqual(st_idor2, 400, "跨项目绑定他人 source_entity_id 必须被拦截")
+
+        # 2. WAL 模式下创建完整备份，并验证含 app_studio_wiki_note 的备份可移植到未建 Studio 表的全新库
+        st_bk, bk_res = self.api("POST", "/api/backups", {})
+        self.assertIn(st_bk, (200, 201), f"WAL 模式下完整备份应成功: {bk_res!r}")
+        backup_id = bk_res.get("backup", bk_res).get("id")
+        self.assertTrue(backup_id)
+
+        import sqlite3
+        from backend import moyu_backups
+        backup_zip = next(self.temp.rglob(f"{backup_id}.zip"))
+        self.assertTrue(backup_zip.is_file())
+        loaded_bk = moyu_backups.read(backup_zip)
+        self.assertIn("app_studio_wiki_note", loaded_bk["payload"]["tables"])
+
+        fresh_db = self.temp / "fresh_restore_no_studio.sqlite3"
+        old_db = server.DB_PATH
+        try:
+            server.DB_PATH = fresh_db
+            server.init_db()
+            with sqlite3.connect(fresh_db) as fconn:
+                fconn.row_factory = sqlite3.Row
+                # 校验 validate_payload 只读，不会在目标库提前写 Studio 表
+                moyu_backups.validate_payload(fconn, loaded_bk["payload"])
+                has_wiki_before = fconn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_studio_wiki_note'"
+                ).fetchone()
+                self.assertIsNone(has_wiki_before, "validate_payload 必须保持目标库严格只读")
+                tr = moyu_backups.transplant(fconn, loaded_bk["payload"], "book_restored_v38")
+                fconn.commit()
+                self.assertEqual(tr["project_id"], "book_restored_v38")
+                restored_notes = fconn.execute(
+                    "SELECT title, source_entity_id FROM app_studio_wiki_note WHERE project_id = ?",
+                    ("book_restored_v38",),
+                ).fetchall()
+                self.assertEqual(len(restored_notes), 1)
+                self.assertNotEqual(restored_notes[0]["source_entity_id"], e1["id"], "恢复副本的 source_entity_id 必须重映射")
+        finally:
+            server.DB_PATH = old_db
+
+        # 3. 多章角色状态单调 ISO 演进零误报 + 同类型防重（人物“青云”绝不误并势力“青云宗”）
+        st_fac, fac = self.api("POST", "/api/records", {
+            "type": "势力", "name": "青云宗", "description": "名门正派。",
+        })
+        self.assertEqual(st_fac, 201)
+        _, state0 = self.api("GET", "/api/state")
+        ch1_id = state0["chapters"][0]["id"]
+        st_ch2, ch2 = self.api("POST", "/api/chapters", {
+            "title": "第 2 章 剑意初成",
+            "body": "沈浪来到黑风谷，突破至筑基期。青云也在场。",
+            "expected_head": state0["head_revision"],
+        })
+        self.assertEqual(st_ch2, 201)
+
+        st_w1, _ = self.api("POST", "/api/studio/world-ledger/commit", {
+            "chapter_id": ch1_id,
+            "character_states": [{"entity_name": "沈浪", "attribute": "当前境界", "value": "炼气三层"}],
+        })
+        st_w2, _ = self.api("POST", "/api/studio/world-ledger/commit", {
+            "chapter_id": ch2["id"],
+            "character_states": [
+                {"entity_name": "沈浪", "attribute": "当前境界", "value": "筑基一层"},
+                {"entity_name": "青云", "attribute": "当前位置", "value": "黑风谷"},
+            ],
+        })
+        self.assertEqual((st_w1, st_w2), (200, 200))
+
+        with sqlite3.connect(server.DB_PATH) as raw_conn:
+            raw_conn.row_factory = sqlite3.Row
+            # 确认人物“青云”单独建卡，没有错绑到势力“青云宗”
+            qy_rows = raw_conn.execute(
+                "SELECT id, kind, canonical_name FROM entity WHERE project_id = 'default-project' AND canonical_name IN ('青云', '青云宗')"
+            ).fetchall()
+            self.assertEqual(len(qy_rows), 2, f"人物青云不应与势力青云宗误并: {[dict(r) for r in qy_rows]}")
+
+        st_cx, cx_res = self.api("GET", "/api/consistency")
+        self.assertEqual(st_cx, 200)
+        overlap_conflicts = [
+            f for f in cx_res.get("findings", [])
+            if "沈浪" in str(f.get("title", "")) and "当前境界" in str(f.get("detail", "") + str(f.get("title", "")))
+        ]
+        self.assertEqual(overlap_conflicts, [], f"正常跨章境界演进不得产生区间重叠误报: {overlap_conflicts!r}")
+
+        # 4. app_entity_scope 未来/私密实体（哪怕设为 pinned 锁链笔记）在 allow_future=False 下严禁泄露进活账本
+        st_sec, sec_ent = self.api("POST", "/api/records", {
+            "type": "物品",
+            "name": "终极剧透魔剑",
+            "description": "第99章才现世的幕后真相。",
+            "knowledge_scope": {"available_from": 99, "private": True},
+        })
+        self.assertEqual(st_sec, 201)
+        st_sec_n, _ = self.api("POST", "/api/studio/wiki/note", {
+            "title": "终极剧透魔剑",
+            "type": "物品",
+            "source_entity_id": sec_ent["id"],
+            "markdown_body": "第99章才现世的幕后真相。",
+            "pinned": True,
+        })
+        self.assertEqual(st_sec_n, 200)
+        with server.connect() as conn:
+            ctx_obj, _ = server.ai_context(conn, ch1_id, task="continue")
+        ctx_dump = json.dumps(ctx_obj, ensure_ascii=False)
+        self.assertNotIn("终极剧透魔剑", ctx_dump, "未来/私密实体不得通过故事圣经或链式记忆提前泄露到第 1 章上下文")
+
+        # 5. 沙盒预检：正常移动/突破不误报，假死/未死不误报，亡故人物活体出场（即使超过 16 条状态）必拦
+        st_dead_ent, _ = self.api("POST", "/api/records", {
+            "type": "人物", "name": "旧师父老张", "description": "第一章故人。",
+        })
+        self.assertEqual(st_dead_ent, 201)
+        st_fake_ent, _ = self.api("POST", "/api/records", {
+            "type": "人物", "name": "假死客陈七", "description": "诈死脱身者。",
+        })
+        self.assertEqual(st_fake_ent, 201)
+        extra_states = [
+            {"entity_name": "沈浪", "attribute": f"杂项记录{i}", "value": f"数值{i}"}
+            for i in range(18)
+        ]
+        st_w3, _ = self.api("POST", "/api/studio/world-ledger/commit", {
+            "chapter_id": ch1_id,
+            "character_states": [
+                {"entity_name": "旧师父老张", "attribute": "生死状态", "value": "已亡故"},
+                {"entity_name": "假死客陈七", "attribute": "生死状态", "value": "假死脱身（未死）"},
+            ],
+        })
+        st_w4, _ = self.api("POST", "/api/studio/world-ledger/commit", {
+            "chapter_id": ch2["id"],
+            "character_states": extra_states,
+        })
+        self.assertEqual((st_w3, st_w4), (200, 200))
+        from backend import moyu_consistency, moyu_extract
+        with server.connect() as conn:
+            pre_revive = moyu_studio_ext._sandbox_consistency_precheck(
+                conn, server, moyu_consistency, moyu_extract,
+                project_id="default-project", branch_id=state0["branch_id"],
+                chapter_dict=ch2,
+                candidate_text="夜色下，旧师父老张冷笑一声，抬手拔剑刺来。假死客陈七笑道，转身走入雨幕。",
+                task_name="continue", selection_mode=False,
+            )
+        revive_titles = [str(f.get("title", "")) for f in pre_revive.get("findings", []) if f.get("category") == "dead_character_revival"]
+        self.assertTrue(any("旧师父老张" in t for t in revive_titles), f"超过16条状态后旧师父老张复活仍必须被拦截: {pre_revive!r}")
+        self.assertFalse(any("假死客陈七" in t for t in revive_titles), f"假死/未死状态不得被误判为死人复活: {revive_titles!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

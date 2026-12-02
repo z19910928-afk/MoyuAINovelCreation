@@ -105,13 +105,19 @@ def project_rows(conn):
             (SELECT b.id FROM branch b WHERE b.project_id=p.id
               AND b.status='active' ORDER BY b.rowid LIMIT 1) branch_id,
             (SELECT COUNT(*) FROM document_node n WHERE n.project_id=p.id
+              AND n.branch_id=(SELECT b.id FROM branch b WHERE b.project_id=p.id
+                AND b.status='active' ORDER BY b.rowid LIMIT 1)
               AND n.kind='chapter' AND NOT EXISTS
                 (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id=n.id)) chapter_count,
             (SELECT COALESCE(SUM(length(CAST(r.canonical_text AS TEXT))),0)
               FROM document_node n JOIN document_revision r ON r.id=
                 (SELECT rr.id FROM document_revision rr WHERE rr.document_node_id=n.id
+                  AND rr.branch_id=n.branch_id
                   ORDER BY rr.rowid DESC LIMIT 1)
-              WHERE n.project_id=p.id AND n.kind='chapter' AND NOT EXISTS
+              WHERE n.project_id=p.id
+                AND n.branch_id=(SELECT b.id FROM branch b WHERE b.project_id=p.id
+                  AND b.status='active' ORDER BY b.rowid LIMIT 1)
+                AND n.kind='chapter' AND NOT EXISTS
                 (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id=n.id)) characters
           FROM project p LEFT JOIN app_project_meta m ON m.project_id=p.id
             LEFT JOIN app_workspace w ON w.project_id=p.id
@@ -239,7 +245,7 @@ def guidance_source(conn, project, branch, chapter_id):
         "LEFT JOIN app_chapter_meta m ON m.chapter_id=n.id "
         "LEFT JOIN app_chapter_structure s ON s.chapter_id=n.id "
         "WHERE n.project_id=? AND n.branch_id=? AND n.kind='chapter' "
-        "AND NOT EXISTS (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id=n.id) ORDER BY n.ordinal,n.rowid",
+        "AND NOT EXISTS (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id=n.id) ORDER BY n.ordinal,n.id",
         (project, branch),
     ).fetchall()
     projection = {}
@@ -279,12 +285,22 @@ def put_blueprint(conn, project, branch, data):
     if expected != current["version"]:
         raise RuntimeError("blueprint version conflict")
     payload = validate_blueprint(data.get("blueprint", {}))
-    version = current["version"] + 1
-    conn.execute("""
-       INSERT INTO app_blueprint(project_id,branch_id,version,payload_json,updated_at)
-       VALUES(?,?,?,?,?) ON CONFLICT(project_id,branch_id) DO UPDATE SET
-       version=excluded.version,payload_json=excluded.payload_json,updated_at=excluded.updated_at
-    """, (project, branch, version, json.dumps(payload, ensure_ascii=False), timestamp()))
+    serialized = json.dumps(payload, ensure_ascii=False)
+    now = timestamp()
+    if expected == 0:
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO app_blueprint(project_id,branch_id,version,payload_json,updated_at) "
+            "VALUES(?,?,1,?,?)",
+            (project, branch, serialized, now),
+        )
+    else:
+        cursor = conn.execute(
+            "UPDATE app_blueprint SET version=version+1,payload_json=?,updated_at=? "
+            "WHERE project_id=? AND branch_id=? AND version=?",
+            (serialized, now, project, branch, expected),
+        )
+    if cursor.rowcount != 1:
+        raise RuntimeError("blueprint version conflict")
     return blueprint_row(conn, project, branch)
 
 

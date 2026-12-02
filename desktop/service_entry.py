@@ -173,7 +173,16 @@ def main():
             "0", "false", "off", "no"
         }
         token, port = configure_environment()
-        if not getattr(sys, "frozen", False):
+        if getattr(sys, "frozen", False):
+            try:
+                import certifi
+                ca_bundle = certifi.where()
+                if ca_bundle and Path(ca_bundle).is_file():
+                    os.environ.setdefault("SSL_CERT_FILE", ca_bundle)
+                    os.environ.setdefault("REQUESTS_CA_BUNDLE", ca_bundle)
+            except ImportError:
+                pass
+        else:
             sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
         from backend import moyu_auto_backup
         from backend import server as service
@@ -203,6 +212,14 @@ def main():
     finally:
         if httpd is not None:
             httpd.server_close()
+        db_file = os.environ.get("MOYU_DB")
+        if db_file and Path(db_file).is_file():
+            try:
+                import sqlite3
+                with sqlite3.connect(db_file, timeout=2.0) as cleanup_conn:
+                    cleanup_conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+            except Exception:
+                pass
     return 0
 
 
