@@ -13196,8 +13196,10 @@ function authorShouldRightBeCollapsed(){
  if(authorRightUserIntent==='closed')return true;
  if(authorReadRightCollapsed())return true;
  const vw=window.innerWidth||document.documentElement.clientWidth||1280;
- if(view==='editor'&&vw<1100)return true;
- if(AUTHOR_WIDE_SUBPAGE_VIEWS.has(view)&&vw<1360)return true;
+ const chatHasDraft=Boolean(document.querySelector('#agentChatInput')?.value?.trim());
+ if(chatHasDraft)return false;
+ if(view==='editor'&&vw<1040)return true;
+ if(AUTHOR_WIDE_SUBPAGE_VIEWS.has(view)&&vw<1040)return true;
  return false;
 }
 function authorSyncRightReopenStatus(mode='idle',val=0){

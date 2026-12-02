@@ -227,16 +227,18 @@ function selectReleaseAssets(releasePayload, {platform = process.platform, arch 
 
 function resolveMacAppBundle(execPath) {
   if (typeof execPath !== 'string' || !execPath.trim()) return null;
-  const normalized = path.resolve(execPath);
-  const marker = `${path.sep}Contents${path.sep}MacOS${path.sep}`;
+  const raw = execPath.trim();
+  if (!raw.startsWith('/')) return null;
+  const normalized = path.posix.resolve(raw);
+  const marker = '/Contents/MacOS/';
   const idx = normalized.indexOf(marker);
   if (idx <= 0) return null;
   const bundlePath = normalized.slice(0, idx);
   if (!bundlePath.endsWith('.app')) return null;
   return {
     bundlePath,
-    parentDir: path.dirname(bundlePath),
-    appName: path.basename(bundlePath),
+    parentDir: path.posix.dirname(bundlePath),
+    appName: path.posix.basename(bundlePath),
     readOnlyVolume: bundlePath.startsWith('/Volumes/'),
   };
 }
