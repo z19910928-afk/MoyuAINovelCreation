@@ -2530,6 +2530,15 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertTrue(any("旧师父老张" in t for t in revive_titles), f"超过16条状态后旧师父老张复活仍必须被拦截: {pre_revive!r}")
         self.assertFalse(any("假死客陈七" in t for t in revive_titles), f"假死/未死状态不得被误判为死人复活: {revive_titles!r}")
 
+    def test_v40_web_app_update_status_endpoint(self):
+        """v40 回归：本机浏览器模式版本状态接口无外网调用即可返回当前版本与官方发布页。"""
+        st, body = self.api("GET", "/api/studio/app-update/status")
+        self.assertEqual(st, 200)
+        self.assertIs(body.get("desktop"), False)
+        self.assertIs(body.get("supported"), True)
+        self.assertRegex(str(body.get("current_version") or ""), r"^\d+\.\d+\.\d+$")
+        self.assertEqual(body.get("release_url"), "https://github.com/z19910928-afk/ai-creation/releases")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

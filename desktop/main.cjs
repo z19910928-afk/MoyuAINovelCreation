@@ -5,6 +5,7 @@ const {spawn} = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const runtime = require('./runtime.cjs');
+const {createDesktopUpdater} = require('./updater.cjs');
 
 protocol.registerSchemesAsPrivileged([{scheme: 'moyu', privileges: {
   standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true,
@@ -15,6 +16,8 @@ const root = path.resolve(__dirname, '..');
 const applicationName = '墨屿';
 let backend, backendPort, window, stopping, quitting = false, backendFailed = false;
 let startupComplete = false;
+let updater = null;
+let pendingUpdateSwap = null;
 const token = runtime.newToken();
 
 app.setName(applicationName);
@@ -126,6 +129,10 @@ async function registerLocalProtocol() {
     if (!runtime.isAppURL(request.url)) return new Response(null, {status: 403});
     const sourceOrigin = request.headers.get('Origin');
     if (sourceOrigin && sourceOrigin !== runtime.APP_ORIGIN) return new Response(null, {status: 403});
+    const reqUrl = new URL(request.url);
+    if (reqUrl.pathname.startsWith('/api/desktop/update/')) {
+      return handleDesktopUpdateRequest(reqUrl.pathname, request);
+    }
     try {
       const options = {method: request.method,
         headers: runtime.proxyHeaders(request.headers, backendPort, token),
@@ -181,7 +188,12 @@ function createWindow() {
       title: '还有未保存的修改', message: '当前修改尚未保存，要继续编辑吗？',
       detail: '未保存的内容可能无法恢复。建议继续编辑，等待显示“已保存到本机”或导出备份后再退出。',
       buttons: ['继续编辑', '仍然退出'], defaultId: 0, cancelId: 0, noLink: true});
-    if (decision === 1) event.preventDefault();
+    if (decision === 1) {
+      event.preventDefault();
+    } else if (pendingUpdateSwap) {
+      pendingUpdateSwap.rollback?.();
+      pendingUpdateSwap = null;
+    }
   });
   window.webContents.on('render-process-gone', () => {
     fail('创作窗口意外关闭。请重新打开墨屿，作品和已缓存草稿会继续保留。');
@@ -191,59 +203,220 @@ function createWindow() {
   return window.loadURL(runtime.APP_ORIGIN + '/');
 }
 
+function updateJsonResponse(body, status = 200) {
+  return Response.json(body, {
+    status,
+    headers: {
+      'Content-Security-Policy': runtime.CSP,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
+function initUpdater() {
+  if (smoke || updater) return;
+  updater = createDesktopUpdater({
+    currentVersion: app.getVersion(),
+    userDataDir: app.getPath('userData'),
+    packaged: app.isPackaged,
+    platform: process.platform,
+    arch: process.arch,
+    execPath: process.execPath,
+    fetchImpl: net.fetch.bind(net),
+    onStatusChange: () => {
+      if (app.isReady()) installMenu();
+    },
+    openPath: target => shell.openPath(target),
+  });
+}
+
+async function beginPreparedInstall() {
+  if (!updater || smoke) {
+    return {ok: false, status: {desktop: true, supported: false, state: 'idle', current_version: app.getVersion()}};
+  }
+  const prepared = await updater.prepareInstall();
+  if (!prepared.launch) {
+    return {ok: false, status: prepared.status};
+  }
+  pendingUpdateSwap = prepared;
+  setTimeout(() => {
+    if (window && !window.isDestroyed()) {
+      window.close();
+    } else {
+      app.quit();
+    }
+  }, 80);
+  return {ok: true, status: prepared.status};
+}
+
+async function handleDesktopUpdateRequest(pathname, request) {
+  if (smoke || !updater) {
+    return updateJsonResponse({
+      desktop: true,
+      supported: false,
+      packaged: app.isPackaged,
+      can_self_update: false,
+      current_version: app.getVersion(),
+      state: 'idle',
+      latest_version: '',
+      latest_tag: '',
+      release_url: runtime.RELEASES_PAGE_URL,
+      auto_check_enabled: false,
+      auto_download_enabled: false,
+    });
+  }
+  if (request.method === 'GET' && pathname === '/api/desktop/update/status') {
+    return updateJsonResponse(updater.getStatus());
+  }
+  if (request.method !== 'POST') {
+    return updateJsonResponse({error: 'method not allowed'}, 405);
+  }
+  let body = {};
+  try {
+    const raw = await request.text();
+    if (raw.trim()) body = JSON.parse(raw);
+  } catch {
+    return updateJsonResponse({error: 'invalid json'}, 400);
+  }
+  if (pathname === '/api/desktop/update/check') {
+    const status = await updater.checkForUpdates({silent: false, force: true});
+    return updateJsonResponse(status);
+  }
+  if (pathname === '/api/desktop/update/download') {
+    void updater.downloadUpdate().catch(() => {});
+    return updateJsonResponse(updater.getStatus());
+  }
+  if (pathname === '/api/desktop/update/cancel') {
+    return updateJsonResponse(updater.cancelDownload());
+  }
+  if (pathname === '/api/desktop/update/prefs') {
+    return updateJsonResponse(updater.updatePreferences(body && typeof body === 'object' ? body : {}));
+  }
+  if (pathname === '/api/desktop/update/open-release') {
+    const st = updater.getStatus();
+    const targetUrl = runtime.isTrustedReleaseURL(st.release_url) ? st.release_url : runtime.RELEASES_PAGE_URL;
+    await shell.openExternal(targetUrl);
+    return updateJsonResponse({ok: true, url: targetUrl});
+  }
+  if (pathname === '/api/desktop/update/install') {
+    const res = await beginPreparedInstall();
+    return updateJsonResponse(res.status, res.ok ? 200 : 400);
+  }
+  return updateJsonResponse({error: 'not found'}, 404);
+}
+
 async function checkForUpdates() {
   if (smoke) return;
+  initUpdater();
   const current = app.getVersion();
   const parent = window && !window.isDestroyed() ? window : undefined;
-  try {
-    const response = await net.fetch(runtime.LATEST_RELEASE_API, {
-      headers: {'Accept': 'application/vnd.github+json', 'User-Agent': 'Moyu-Desktop/' + current},
-      redirect: 'error',
-      signal: AbortSignal.timeout(10000),
+  let st = updater.getStatus();
+  if (st.state !== 'downloaded' && st.state !== 'downloading' && st.state !== 'verifying') {
+    st = await updater.checkForUpdates({silent: false, force: true});
+  }
+  const targetUrl = runtime.isTrustedReleaseURL(st.release_url) ? st.release_url : runtime.RELEASES_PAGE_URL;
+
+  if (st.state === 'downloaded') {
+    const result = await dialog.showMessageBox(parent, {
+      type: 'info',
+      title: '新版本已就绪',
+      message: '墨屿 ' + st.latest_tag + ' 已下载并校验通过',
+      detail: '当前版本为 v' + current + '。点击“立即更新并重启”将自动替换程序并重新打开，你的全部作品和记忆数据都会完整保留。',
+      buttons: ['立即更新并重启', '稍后再说'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
     });
-    if (!response.ok) throw new Error('UPDATE_CHECK_HTTP_' + response.status);
-    const payload = await response.json();
-    const latestTag = typeof payload?.tag_name === 'string' ? payload.tag_name.trim() : '';
-    const cmp = runtime.compareVersions(latestTag, current);
-    if (cmp === null) throw new Error('UPDATE_CHECK_INVALID_VERSION');
-    const targetUrl = runtime.isTrustedReleaseURL(payload?.html_url) ?
-      payload.html_url : runtime.RELEASES_PAGE_URL;
-    if (cmp > 0) {
-      const result = await dialog.showMessageBox(parent, {
-        type: 'info',
-        title: '发现新版本',
-        message: '发现墨屿新版本 ' + latestTag,
-        detail: '当前版本为 v' + current + '。可前往 GitHub 发布页下载对应系统的安装包，升级前建议先导出作品备份。',
-        buttons: ['前往下载页', '稍后再说'],
-        defaultId: 0,
-        cancelId: 1,
-        noLink: true,
-      });
-      if (result.response === 0) await shell.openExternal(targetUrl);
-      return;
+    if (result.response === 0) {
+      const res = await beginPreparedInstall();
+      if (!res.ok && res.status?.error) {
+        await dialog.showMessageBox(parent, {
+          type: 'warning',
+          title: '无法自动替换程序',
+          message: res.status.error,
+          buttons: ['前往发布页', '关闭'],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+        }).then(r => {if (r.response === 0) return shell.openExternal(targetUrl);});
+      }
     }
+    return;
+  }
+
+  if (st.state === 'downloading' || st.state === 'verifying') {
     await dialog.showMessageBox(parent, {
       type: 'info',
-      title: '检查更新',
-      message: '当前已是最新版本（v' + current + '）',
-      detail: 'GitHub 最新发布版本为 ' + latestTag + '，无需升级。',
+      title: '正在后台下载更新',
+      message: '正在下载墨屿 ' + st.latest_tag + '（' + (st.progress || 0) + '%）',
+      detail: '下载并完成 SHA-256 校验后，界面右下角会提示你一键更新并重启。',
       buttons: ['知道了'],
       defaultId: 0,
       noLink: true,
     });
-  } catch {
+    return;
+  }
+
+  if (st.state === 'available') {
+    if (st.can_self_update && (st.install_mode === 'mac-zip' || st.install_mode === 'win-exe')) {
+      const result = await dialog.showMessageBox(parent, {
+        type: 'info',
+        title: '发现新版本',
+        message: '发现墨屿新版本 ' + st.latest_tag,
+        detail: '当前版本为 v' + current + '。软件可自动在后台下载安装包并完成 SHA-256 校验，完成后一键更新重启，所有作品数据不受影响。',
+        buttons: ['立即自动下载更新', '前往发布页', '稍后再说'],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true,
+      });
+      if (result.response === 0) {
+        void updater.downloadUpdate().catch(() => {});
+      } else if (result.response === 1) {
+        await shell.openExternal(targetUrl);
+      }
+      return;
+    }
+    const extraHint = st.self_update_block_reason === 'readonly-volume' ?
+      '（提示：请先将「墨屿」拖进「应用程序」文件夹运行，即可启用一键自动更新。）' : '';
     const result = await dialog.showMessageBox(parent, {
-      type: 'warning',
-      title: '暂时无法检查更新',
-      message: '未能连接到 GitHub 获取版本信息',
-      detail: '当前版本为 v' + current + '。请检查网络后重试，或直接在浏览器打开发布页查看最新版本。',
-      buttons: ['打开发布页', '关闭'],
-      defaultId: 1,
+      type: 'info',
+      title: '发现新版本',
+      message: '发现墨屿新版本 ' + st.latest_tag,
+      detail: '当前版本为 v' + current + '。可前往 GitHub 发布页下载对应系统的安装包，升级前建议先导出作品备份。' + extraHint,
+      buttons: ['前往下载页', '稍后再说'],
+      defaultId: 0,
       cancelId: 1,
       noLink: true,
     });
-    if (result.response === 0) await shell.openExternal(runtime.RELEASES_PAGE_URL);
+    if (result.response === 0) await shell.openExternal(targetUrl);
+    return;
   }
+
+  if (st.state === 'up-to-date') {
+    await dialog.showMessageBox(parent, {
+      type: 'info',
+      title: '检查更新',
+      message: '当前已是最新版本（v' + current + '）',
+      detail: 'GitHub 最新发布版本为 ' + (st.latest_tag || ('v' + current)) + '，无需升级。',
+      buttons: ['知道了'],
+      defaultId: 0,
+      noLink: true,
+    });
+    return;
+  }
+
+  const result = await dialog.showMessageBox(parent, {
+    type: 'warning',
+    title: '暂时无法检查更新',
+    message: '未能连接到 GitHub 获取版本信息',
+    detail: (st.error || ('当前版本为 v' + current + '。请检查网络后重试。')),
+    buttons: ['打开发布页', '关闭'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (result.response === 0) await shell.openExternal(runtime.RELEASES_PAGE_URL);
 }
 
 function openAutoBackupsFolder() {
@@ -261,6 +434,37 @@ function installMenu() {
       {role: 'unhide', label: '显示全部'}, {type: 'separator'}, {role: 'quit', label: '退出墨屿'},
     ]});
   }
+  const upd = updater ? updater.getStatus() : null;
+  const updateItems = [];
+  if (upd?.state === 'downloaded' && upd.latest_tag) {
+    updateItems.push({
+      label: '重启并更新到 ' + upd.latest_tag + '…',
+      click: () => { checkForUpdates().catch(() => {}); },
+    });
+  } else if (upd?.state === 'downloading' || upd?.state === 'verifying') {
+    updateItems.push({
+      label: '正在后台下载更新（' + (upd.progress || 0) + '%）…',
+      enabled: false,
+    });
+  } else {
+    updateItems.push({label: '检查更新…', click: () => { checkForUpdates().catch(() => {}); }});
+  }
+  if (upd) {
+    updateItems.push(
+      {
+        label: '启动时自动检查 GitHub 更新',
+        type: 'checkbox',
+        checked: Boolean(upd.auto_check_enabled),
+        click: item => { updater.updatePreferences({auto_check_enabled: Boolean(item.checked)}); },
+      },
+      {
+        label: '发现新版本自动后台下载',
+        type: 'checkbox',
+        checked: Boolean(upd.auto_download_enabled),
+        click: item => { updater.updatePreferences({auto_download_enabled: Boolean(item.checked)}); },
+      },
+    );
+  }
   template.push({label: '编辑', submenu: [
     {role: 'undo', label: '撤销'}, {role: 'redo', label: '重做'}, {type: 'separator'},
     {role: 'cut', label: '剪切'}, {role: 'copy', label: '复制'},
@@ -273,10 +477,11 @@ function installMenu() {
     {label: '打开作品数据文件夹', click: () => shell.openPath(app.getPath('userData'))},
     {label: '打开自动备份文件夹', click: () => openAutoBackupsFolder()},
     {type: 'separator'},
-    {label: '检查更新…', click: () => { checkForUpdates().catch(() => {}); }},
+    ...updateItems,
+    {type: 'separator'},
     {label: '关于墨屿', click: () => dialog.showMessageBox(window, {type: 'info',
       title: '墨屿', message: '墨屿 ' + app.getVersion(),
-      detail: '作品保存在本机，自动滚动备份保存在 auto-backups 目录。模型连接请在“设置”中填写。'})},
+      detail: '作品保存在本机，自动滚动备份保存在 auto-backups 目录。支持启动自动检查 GitHub 更新并一键升级。'})},
   ]});
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -298,14 +503,23 @@ if (!app.requestSingleInstanceLock()) {
       return;
     }
     quitting = true;
-    stopBackend().finally(() => app.exit(backendFailed ? 1 : 0));
+    updater?.stopAutoSchedule?.();
+    const swap = pendingUpdateSwap;
+    pendingUpdateSwap = null;
+    stopBackend().then(async () => {
+      if (swap?.launch && !backendFailed) {
+        try {await swap.launch();} catch {}
+      }
+    }).finally(() => app.exit(backendFailed ? 1 : 0));
   });
   app.on('window-all-closed', () => app.quit());
   app.whenReady().then(async () => {
+    initUpdater();
     installMenu();
     await startBackend();
     await registerLocalProtocol();
     await createWindow();
     startupComplete = true;
+    if (!smoke && updater) updater.startAutoSchedule({initialDelayMs: 4500});
   }).catch(() => fail('墨屿没有成功启动。请确认有足够磁盘空间，并重新打开软件。'));
 }

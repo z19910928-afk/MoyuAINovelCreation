@@ -6,8 +6,14 @@ const path = require('node:path');
 const os = require('node:os');
 
 const APP_ORIGIN = 'moyu://app';
-const RELEASES_PAGE_URL = 'https://github.com/z19910928-afk/ai-creation/releases';
-const LATEST_RELEASE_API = 'https://api.github.com/repos/z19910928-afk/ai-creation/releases/latest';
+const GITHUB_REPO = 'z19910928-afk/ai-creation';
+const RELEASES_PAGE_URL = 'https://github.com/' + GITHUB_REPO + '/releases';
+const LATEST_RELEASE_API = 'https://api.github.com/repos/' + GITHUB_REPO + '/releases/latest';
+const TRUSTED_DOWNLOAD_HOSTS = new Set([
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'github-releases.githubusercontent.com',
+]);
 const CSP = [
   "default-src 'self'",
   "script-src 'self'",
@@ -124,14 +130,120 @@ function isTrustedReleaseURL(value) {
     const url = new URL(value);
     return url.protocol === 'https:' && url.hostname === 'github.com' &&
       !url.username && !url.password && !url.port &&
-      (url.pathname === '/z19910928-afk/ai-creation/releases' ||
-        url.pathname.startsWith('/z19910928-afk/ai-creation/releases/'));
+      (url.pathname === '/' + GITHUB_REPO + '/releases' ||
+        url.pathname.startsWith('/' + GITHUB_REPO + '/releases/'));
   } catch {
     return false;
   }
 }
 
-module.exports = {APP_ORIGIN, CSP, RELEASES_PAGE_URL, LATEST_RELEASE_API,
+function isTrustedAssetURL(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.hostname !== 'github.com' ||
+        url.username || url.password || url.port) return false;
+    const prefix = '/' + GITHUB_REPO + '/releases/download/';
+    if (!url.pathname.startsWith(prefix)) return false;
+    const tail = url.pathname.slice(prefix.length);
+    if (!tail || tail.includes('..') || tail.includes('\\')) return false;
+    return tail.split('/').filter(Boolean).length >= 2;
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedDownloadRedirectURL(value) {
+  if (isTrustedAssetURL(value)) return true;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+      TRUSTED_DOWNLOAD_HOSTS.has(url.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function parseSha256Sums(text) {
+  const map = new Map();
+  if (typeof text !== 'string') return map;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = line.match(/^([a-fA-F0-9]{64})\s+\*?(.+)$/);
+    if (!match) continue;
+    const digest = match[1].toLowerCase();
+    const filename = path.basename(match[2].trim());
+    if (filename && !filename.includes('..')) map.set(filename, digest);
+  }
+  return map;
+}
+
+function extractAssetSha256Digest(asset) {
+  const raw = typeof asset?.digest === 'string' ? asset.digest.trim() : '';
+  const match = raw.match(/^sha256:([a-fA-F0-9]{64})$/i);
+  return match ? match[1].toLowerCase() : null;
+}
+
+function selectReleaseAssets(releasePayload, {platform = process.platform, arch = process.arch} = {}) {
+  const tag = typeof releasePayload?.tag_name === 'string' ? releasePayload.tag_name.trim() : '';
+  const parsed = parseSemver(tag);
+  if (!parsed) return null;
+  const version = parsed.join('.');
+  const assets = Array.isArray(releasePayload?.assets) ? releasePayload.assets : [];
+  const byName = new Map();
+  for (const item of assets) {
+    if (!item || typeof item.name !== 'string') continue;
+    const url = typeof item.browser_download_url === 'string' ? item.browser_download_url.trim() : '';
+    if (!isTrustedAssetURL(url)) continue;
+    byName.set(item.name.trim(), {
+      name: item.name.trim(),
+      url,
+      size: Number.isFinite(Number(item.size)) ? Number(item.size) : 0,
+      apiDigest: extractAssetSha256Digest(item),
+    });
+  }
+  let primaryName = null, fallbackName = null, checksumName = null;
+  let primaryMode = 'manual', fallbackMode = 'manual';
+  if (platform === 'darwin' && (arch === 'arm64' || arch === 'x64')) {
+    primaryName = `Moyu-${version}-mac-${arch}.zip`;
+    fallbackName = `Moyu-${version}-mac-${arch}.dmg`;
+    checksumName = `SHA256SUMS-macos-${arch}.txt`;
+    primaryMode = 'mac-zip';
+    fallbackMode = 'mac-dmg';
+  } else if (platform === 'win32' && arch === 'x64') {
+    primaryName = `Moyu-${version}-win-x64.exe`;
+    fallbackName = `Moyu-${version}-win-x64.zip`;
+    checksumName = 'SHA256SUMS-windows-x64.txt';
+    primaryMode = 'win-exe';
+    fallbackMode = 'win-zip';
+  }
+  const primary = primaryName ? byName.get(primaryName) || null : null;
+  const fallback = fallbackName ? byName.get(fallbackName) || null : null;
+  const checksumAsset = checksumName ? byName.get(checksumName) || null : null;
+  const asset = primary || fallback;
+  const installMode = primary ? primaryMode : (fallback ? fallbackMode : 'manual');
+  return {version, tag, asset, fallbackAsset: fallback, checksumAsset, installMode};
+}
+
+function resolveMacAppBundle(execPath) {
+  if (typeof execPath !== 'string' || !execPath.trim()) return null;
+  const normalized = path.resolve(execPath);
+  const marker = `${path.sep}Contents${path.sep}MacOS${path.sep}`;
+  const idx = normalized.indexOf(marker);
+  if (idx <= 0) return null;
+  const bundlePath = normalized.slice(0, idx);
+  if (!bundlePath.endsWith('.app')) return null;
+  return {
+    bundlePath,
+    parentDir: path.dirname(bundlePath),
+    appName: path.basename(bundlePath),
+    readOnlyVolume: bundlePath.startsWith('/Volumes/'),
+  };
+}
+
+module.exports = {APP_ORIGIN, CSP, GITHUB_REPO, RELEASES_PAGE_URL, LATEST_RELEASE_API,
   isAppURL, isDownloadURL, proxyURL, proxyHeaders, backendEnvironment,
   smokeDataDirectory, backendCommand, readyMessage, newToken,
-  parseSemver, compareVersions, isTrustedReleaseURL};
+  parseSemver, compareVersions, isTrustedReleaseURL, isTrustedAssetURL,
+  isTrustedDownloadRedirectURL, parseSha256Sums, extractAssetSha256Digest,
+  selectReleaseAssets, resolveMacAppBundle};

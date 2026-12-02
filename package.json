@@ -11,7 +11,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test:desktop": "node --test tests/desktop_runtime.test.cjs",
+    "test:desktop": "node --test tests/desktop_runtime.test.cjs tests/desktop_updater.test.cjs",
     "test:desktop-smoke": "node tests/desktop_smoke.cjs",
     "build:desktop": "python scripts/build_desktop.py"
   },

@@ -6429,9 +6429,114 @@ def install(service: Any) -> None:
     orig_do_post = handler_cls.do_POST
     orig_do_delete = handler_cls.do_DELETE
 
+    _web_update_cache: dict[str, Any] = {
+        "etag": "",
+        "payload": None,
+        "checked_at": "",
+        "error": "",
+    }
+    _web_releases_url = "https://github.com/z19910928-afk/ai-creation/releases"
+    _web_latest_api = "https://api.github.com/repos/z19910928-afk/ai-creation/releases/latest"
+
+    def _read_local_app_version() -> str:
+        from pathlib import Path
+
+        pkg = Path(__file__).resolve().parents[1] / "package.json"
+        try:
+            data = json.loads(pkg.read_text(encoding="utf-8"))
+            ver = str(data.get("version") or "").strip()
+            if re.fullmatch(r"\d+\.\d+\.\d+", ver):
+                return ver
+        except Exception:
+            pass
+        return "0.1.7"
+
+    def _parse_semver_tuple(raw: str) -> tuple[int, int, int] | None:
+        m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(raw or "").strip())
+        if not m:
+            return None
+        return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+    def _build_web_update_status() -> dict[str, Any]:
+        cur = _read_local_app_version()
+        cached = _web_update_cache.get("payload")
+        err_msg = str(_web_update_cache.get("error") or "")
+        checked_at = str(_web_update_cache.get("checked_at") or "")
+        res: dict[str, Any] = {
+            "desktop": False,
+            "supported": True,
+            "packaged": False,
+            "can_self_update": False,
+            "self_update_block_reason": "web-mode",
+            "current_version": cur,
+            "state": "error" if err_msg else "idle",
+            "latest_version": "",
+            "latest_tag": "",
+            "release_url": _web_releases_url,
+            "release_notes": "",
+            "published_at": "",
+            "checked_at": checked_at,
+            "auto_check_enabled": False,
+            "auto_download_enabled": False,
+            "error": err_msg,
+        }
+        if isinstance(cached, dict):
+            tag = str(cached.get("tag_name") or "").strip()
+            v_latest = _parse_semver_tuple(tag)
+            v_cur = _parse_semver_tuple(cur)
+            html_url = str(cached.get("html_url") or "")
+            if not html_url.startswith("https://github.com/z19910928-afk/ai-creation/releases"):
+                html_url = _web_releases_url
+            res["latest_tag"] = tag
+            res["latest_version"] = ".".join(str(x) for x in v_latest) if v_latest else tag.lstrip("v")
+            res["release_url"] = html_url
+            res["release_notes"] = str(cached.get("body") or "")[:1200]
+            res["published_at"] = str(cached.get("published_at") or "")
+            if v_latest and v_cur:
+                res["state"] = "available" if v_latest > v_cur else "up-to-date"
+        return res
+
+    def _run_web_update_check() -> dict[str, Any]:
+        import urllib.error
+        import urllib.request
+
+        cur = _read_local_app_version()
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"Moyu-Web/{cur}",
+        }
+        if _web_update_cache.get("etag") and _web_update_cache.get("payload"):
+            headers["If-None-Match"] = str(_web_update_cache["etag"])
+        req = urllib.request.Request(_web_latest_api, headers=headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                raw = resp.read(256 * 1024).decode("utf-8", errors="replace")
+                payload = json.loads(raw)
+                etag = resp.headers.get("ETag") or resp.headers.get("etag") or ""
+                if etag:
+                    _web_update_cache["etag"] = etag
+                _web_update_cache["payload"] = payload if isinstance(payload, dict) else None
+                _web_update_cache["error"] = ""
+                _web_update_cache["checked_at"] = service.now()
+        except urllib.error.HTTPError as exc:
+            if exc.code == 304 and isinstance(_web_update_cache.get("payload"), dict):
+                _web_update_cache["error"] = ""
+                _web_update_cache["checked_at"] = service.now()
+            elif exc.code in (403, 429):
+                _web_update_cache["error"] = "GitHub 接口请求较频繁，请稍后重试，或直接打开发布页查看。"
+            elif exc.code == 404:
+                _web_update_cache["error"] = "GitHub 仓库暂无正式发布版本。"
+            else:
+                _web_update_cache["error"] = f"连接 GitHub 失败（HTTP {exc.code}），请检查网络后重试。"
+        except Exception:
+            _web_update_cache["error"] = "未能连接到 GitHub 获取版本信息，请检查网络后重试。"
+        return _build_web_update_status()
+
     @service.scoped_request
     def _handle_studio_get(self: Any) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/studio/app-update/status":
+            return self.send_json(200, _build_web_update_status())
         if parsed.path == "/api/studio/wiki/graph":
             try:
                 with _db_session(service) as conn:
@@ -6664,6 +6769,8 @@ def install(service: Any) -> None:
         if not self.csrf_ok():
             return self.send_json(403, {"error": "cross-site request blocked"})
         parsed = urlparse(self.path)
+        if parsed.path == "/api/studio/app-update/check":
+            return self.send_json(200, _run_web_update_check())
         try:
             data = self.read_json()
         except (ValueError, json.JSONDecodeError) as exc:

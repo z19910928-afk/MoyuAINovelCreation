@@ -10,6 +10,7 @@ directories:
 files:
   - desktop/main.cjs
   - desktop/runtime.cjs
+  - desktop/updater.cjs
 extraResources:
   - from: build/backend/moyu-service
     to: backend
