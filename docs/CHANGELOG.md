@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-12-02 · 墨屿 v0.1.8 桌面安装包发布
+
+- 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.8`，新增 [v0.1.8 发布说明](releases/v0.1.8.md)，全面焕新 GitHub 首页 `README.md` 与 4 张新版实拍截图（`readme-memory-hub-graph.png`、`readme-workspace.png`、`readme-prompt-workshop.png`、`readme-book-wizard.png`），并同步更新 `docs/desktop-packaging.md`。
+- 本次桌面发布完整纳入 `v0.1.7` 之后的全部旗舰级升级：**🕸 记忆中枢（60fps 物理力导向关系星图、双链 Markdown 笔记、常驻红线、2-Hop 记忆注入、章后一键沉淀与沙盒死人复活预检）**、**🍅 五大网文平台爆款立项工坊**、**⚡ 8 套墨屿原创大师提示词与 12 枚去 AI 味技法积木**、**主写作区宽敞流式成稿体验**、**全站原生品牌统一**，以及 **🔄 桌面端 GitHub 自动检查、SHA-256 安全校验与一键原地替换重启更新系统**（含 macOS iCloud 扩展属性打包防误伤修复）。
+- 本次发布仍保持单人本机技术预览范围（无账号权限、非公网多租户）；`Q1` 3000 字续写基准仍为 `7/9 = 77.8%`，严格未修改 22 个核心清单锁定文件的当前字节。
+
 ## 2026-12-01 · 墨屿 v0.1.7 桌面安装包发布
 
 - 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.7`，新增 [v0.1.7 发布说明](releases/v0.1.7.md)，并更新 `README.md` 与 `docs/desktop-packaging.md` 的安装入口；同时补齐 `1100×760` 窄窗顶栏自适应与章节树悬浮工具防溢出样式（静态资源版本升至 `v9`）。

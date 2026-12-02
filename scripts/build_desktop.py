@@ -121,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     environment["CSC_IDENTITY_AUTO_DISCOVERY"] = "false"
     dist_dir = ROOT / "dist"
     staging_out: Path | None = None
-    if target == "mac":
+    if target == "mac" and os.environ.get("GITHUB_ACTIONS") != "true":
         # macOS iCloud/FileProvider attaches com.apple.fileprovider.fpfs#P & FinderInfo
         # inside ~/Documents, causing codesign to fail with "resource fork / detritus not allowed".
         # Build in a clean local temp directory outside iCloud and sync final artifacts to dist/.
@@ -139,19 +139,18 @@ def main(argv: list[str] | None = None) -> int:
             "--publish",
             "never",
         ]
-        if staging_out is not None:
-            command.append(f"-c.directories.output={staging_out}")
+        if target == "mac":
             after_pack = ROOT / "desktop" / "after_pack.cjs"
             if after_pack.is_file():
                 command.append(f"-c.afterPack={after_pack}")
+        if staging_out is not None:
+            command.append(f"-c.directories.output={staging_out}")
         if args.dir:
             command.append("--dir")
         run(command, env=environment)
         if staging_out is not None:
             dist_dir.mkdir(parents=True, exist_ok=True)
             for item in staging_out.iterdir():
-                if not args.dir and item.is_dir() and item.name.startswith("mac"):
-                    continue
                 dest = dist_dir / item.name
                 if dest.is_dir():
                     shutil.rmtree(dest)
