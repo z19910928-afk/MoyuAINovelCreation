@@ -1373,4 +1373,24 @@ assert.ok(previewBlankTitle.user.includes('由 AI 拟定 3 个高点击商业书
 assert.ok(previewBlankTitle.user.includes('末班地铁驶入零号环线'));
 assert.ok(previewBlankTitle.user.includes('第一人称主视角'));
 
-console.log('studio full fixtures: ok (54 cases)');
+// 55. v34 多平台词典与一句话自动识别（番茄/起点/晋江/七猫/飞卢）+ 3000 字点子零截断 + 番茄默认 2000 字短章
+assert.equal(wizard.PLATFORMS.length, 5);
+assert.equal(wizard.detectPlatformFromText('我想写一本去番茄发书的都市高武爽文'), 'fanqie');
+assert.equal(wizard.detectPlatformFromText('准备去晋江发古言权谋双强'), 'jinjiang');
+assert.equal(wizard.detectPlatformFromText('去起点发一本慢热修仙长篇'), 'qidian');
+const longHintText = '去番茄发书的都市高武：' + '测试长点子'.repeat(240);
+const fanqieAutoSpec = wizard.normalizeSpec({genre: '都市异能', hint: longHintText});
+assert.equal(fanqieAutoSpec.platform, 'fanqie');
+assert.equal(fanqieAutoSpec.wordsPerChapter, 2000, 'Fanqie must default to 2000 words/chapter');
+assert.ok(fanqieAutoSpec.hint.length > 1000, 'Hint must not truncate silently at 400 chars');
+assert.equal(wizard.recommendConceptionPreset({genre: '玄幻修仙', hint: '打算去番茄发书'}), 'fanqie-golden3-hook');
+assert.equal(wizard.recommendConceptionPreset({platform: 'fanqie', genre: '玄幻修仙'}), 'fanqie-golden3-hook');
+
+// 56. v34 番茄爆款长书名生成与禁用 AI 烂大街人名清扫
+const fanqieTitles = wizard.suggestTitles('都市异能', ['面板加点'], 'fanqie');
+assert.ok(fanqieTitles.length >= 4 && fanqieTitles[0].length >= 10, 'Fanqie suggested titles must follow 10-16 char formula');
+const offFanqieDirs = wizard.buildOfflineDirections('', '都市异能', '去番茄发书的高武爽文', fanqieAutoSpec);
+const offFanqieBlob = JSON.stringify(offFanqieDirs);
+assert.ok(!/林尘|陆沉|陈默|林岚|雾港|青云/.test(offFanqieBlob), 'Offline directions must not use banned AI cliche names');
+
+console.log('studio full fixtures: ok (56 cases)');

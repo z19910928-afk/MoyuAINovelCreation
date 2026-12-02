@@ -95,6 +95,8 @@ function authorProjectProfile(pid=requestedProject){
  let spec=null;
  try{if(typeof MoyuStudioBookWizard!=='undefined')spec=MoyuStudioBookWizard.loadBookSpec(key)}catch{}
  return {
+  platform:String(cached.platform||spec?.platform||'').trim(),
+  preset_id:String(cached.preset_id||spec?.presetId||'').trim(),
   channel:String(cached.channel||spec?.channelLabel||'').trim(),
   pov:String(cached.pov||spec?.povLabel||'').trim(),
   target_chapters:Number(cached.target_chapters||spec?.totalChapters||0)||0,
@@ -6035,6 +6037,13 @@ async function authorAutoSyncModelCapabilities({force=false}={}){
 
 const MoyuStudioBookWizard=(()=>{
  const SPEC_KEY_PREFIX='moyu.studio.bookspec.';
+ const PLATFORMS=[
+  {id:'fanqie',label:'番茄小说',shortLabel:'番茄',icon:'🍅',badge:'免费爆款',defaultPreset:'fanqie-golden3-hook',defaultWpc:2000,desc:'10-16字吸睛长书名 · 首屏强钩子 · 零憋屈高频爽感 · 默认2000字短章'},
+  {id:'qidian',label:'起点中文网',shortLabel:'起点',icon:'📘',badge:'付费长篇',defaultPreset:'qidian-platinum-pitch',defaultWpc:3000,desc:'扎实世界观与硬核升级体系 · 反派智商在线 · 百万字不崩盘'},
+  {id:'jinjiang',label:'晋江文学城',shortLabel:'晋江',icon:'🌸',badge:'女频口碑',defaultPreset:'jinjiang-tension-cast',defaultWpc:3000,desc:'高辨识度人设反差 · 情感拉扯与事业双线 · 立体群像高口碑'},
+  {id:'qimao',label:'七猫免费',shortLabel:'七猫',icon:'🐱',badge:'下沉长连载',defaultPreset:'fanqie-golden3-hook',defaultWpc:2000,desc:'情绪直接拉满 · 极简阅读门槛 · 强代入逆袭打脸 · 默认2000字短章'},
+  {id:'feilu',label:'飞卢脑洞',shortLabel:'飞卢',icon:'⚡',badge:'极速高概念',defaultPreset:'fanqie-golden3-hook',defaultWpc:2000,desc:'开局即神级外挂 · 100%高能密集无铺垫 · 绝对零憋屈'}
+ ];
  const CHANNELS=[
   {id:'male',label:'男频连载',desc:'升级打怪 · 爽点强推进'},
   {id:'female',label:'女频言情',desc:'情感拉扯 · 大女主成长'},
@@ -6085,8 +6094,30 @@ const MoyuStudioBookWizard=(()=>{
  function getChannelMeta(channelId){
   return CHANNELS.find(item=>item.id===channelId||item.label===channelId)||CHANNELS[0];
  }
+ function getPlatformMeta(platformId){
+  const raw=String(platformId||'').trim().toLowerCase();
+  if(!raw)return null;
+  return PLATFORMS.find(p=>p.id===raw||p.label.toLowerCase()===raw||p.shortLabel.toLowerCase()===raw)||null;
+ }
+ function detectPlatformFromText(text){
+  const s=String(text||'').trim();
+  if(!s)return '';
+  if(/(番茄|红果|抖音小说|fanqie)/i.test(s))return 'fanqie';
+  if(/(七猫|免费小说|qimao)/i.test(s))return 'qimao';
+  if(/(飞卢|feilu)/i.test(s))return 'feilu';
+  if(/(晋江|jjwxc|jinjiang)/i.test(s))return 'jinjiang';
+  if(/(起点|创世|阅文|qidian)/i.test(s))return 'qidian';
+  return '';
+ }
+ function isFastDopaminePlatform(platformId){
+  return ['fanqie','qimao','feilu'].includes(String(platformId||'').trim().toLowerCase());
+ }
  function normalizeSpec(raw={}){
   const src=raw&&typeof raw==='object'?raw:{};
+  const hint=String(src.hint||'').trim().slice(0,3000);
+  const platMeta=getPlatformMeta(src.platform)||getPlatformMeta(detectPlatformFromText(hint));
+  const platform=platMeta?platMeta.id:'';
+  const platformLabel=platMeta?platMeta.label:'';
   const channelMeta=getChannelMeta(src.channel);
   const genre=String(src.genre||'玄幻修仙').trim().slice(0,40)||'玄幻修仙';
   const tropes=Array.isArray(src.tropes)
@@ -6096,10 +6127,15 @@ const MoyuStudioBookWizard=(()=>{
   const totalChapters=Math.max(3,Math.min(5000,Math.round(Number(src.totalChapters)||300)));
   const defaultVols=Math.max(1,Math.min(60,Math.round(totalChapters/50)||1));
   const totalVolumes=Math.max(1,Math.min(60,Math.round(Number(src.totalVolumes)||defaultVols)));
-  const wordsPerChapter=Math.max(1000,Math.min(10000,Math.round(Number(src.wordsPerChapter)||3000)));
+  const defaultWpc=platMeta?platMeta.defaultWpc:3000;
+  const rawWpc=Number(src.wordsPerChapter);
+  const wordsPerChapter=Math.max(1000,Math.min(10000,Math.round((Number.isFinite(rawWpc)&&rawWpc>0)?rawWpc:defaultWpc)));
   const scaleId=SCALES.some(s=>s.id===src.scaleId)?src.scaleId:'standard';
   const totalScaleId=TOTAL_SCALES.some(s=>s.id===src.totalScaleId)?src.totalScaleId:'';
   return {
+   platform,
+   platformLabel,
+   presetId:String(src.presetId||src.preset_id||'').trim().slice(0,64),
    channel:channelMeta.id,
    channelLabel:channelMeta.label,
    genre,
@@ -6114,10 +6150,10 @@ const MoyuStudioBookWizard=(()=>{
    totalWords:totalChapters*wordsPerChapter,
    scaleId,
    protagonistName:String(src.protagonistName||'').trim().slice(0,24),
-   archetype:String(src.archetype||'高智商布局').trim().slice(0,24)||'高智商布局',
-   romance:String(src.romance||'无CP搞事业').trim().slice(0,24)||'无CP搞事业',
-   pacing:String(src.pacing||'黄金三章快爽强钩子').trim().slice(0,32)||'黄金三章快爽强钩子',
-   hint:String(src.hint||'').trim().slice(0,400),
+   archetype:String(src.archetype||'').trim().slice(0,24),
+   romance:String(src.romance||'').trim().slice(0,24),
+   pacing:String(src.pacing||'').trim().slice(0,32),
+   hint,
    savedAt:Number(src.savedAt||0)
   };
  }
@@ -6149,46 +6185,62 @@ const MoyuStudioBookWizard=(()=>{
   if(meta.id==='third_omniscient')return `${hero}（第三人称全知）`;
   return `${hero}（第三人称限知）`;
  }
- function suggestTitles(genre='玄幻修仙',tropes=[]){
+ function suggestTitles(genre='玄幻修仙',tropes=[],platform=''){
   const g=String(genre||'').trim();
   const t=Array.isArray(tropes)?tropes:[];
+  const fast=isFastDopaminePlatform(platform);
   const pool=[];
-  if(t.includes('无限流'))pool.push('第七号死亡副本','诸天终极试炼场','无限回廊：我能看见隐藏规则','灾厄列车：终站之前');
-  if(t.includes('系统流')||t.includes('面板加点'))pool.push('从凡人面板开始加点长生','我的词条能无限合成','熟练度面板：一剑开天门','觉醒神级系统后我苟成老祖');
-  if(t.includes('规则怪谈'))pool.push('怪谈守则：今晚别回头看镜子','十三号公寓生存手册','雾港怪谈调查局');
+  if(fast){
+   if(g==='都市异能')pool.push('高武：让你觉醒废品，你反手掏出核武？','两界倒爷：一箱方便面换走女帝玉玺','退婚当天，我的强化面板直接点满级','全民转职：我把生活技能练成灭世神技');
+   if(g==='玄幻修仙')pool.push('让你去当杂役，你把老祖宗炼成了丹？','长生修仙：我把凡人功法肝到了大帝境','宗门签到百年，出山那天举世跪迎','退婚后，我觉醒了无限掠夺词条面板');
+   if(g==='现言豪门')pool.push('全家偷听我心声，炮灰真千金成了团宠','离婚后，前夫跪在雨里求我回头','闪婚冷面大佬后，我的马甲天天在掉','真千金断亲暴富，五个哥哥悔红了眼');
+   if(g==='年代种田')pool.push('重返1982：踹掉渣男后我靠赶海成首富','七零随军：娇软知青靠灵泉空间躺赢','八零糙汉宠妻：我摆摊成了全国连锁');
+   if(g==='古言宫斗')pool.push('抄家流放前，我搬空皇宫库房去种田','重生换亲嫁纨绔，我竟成了摄政王心尖宠','满门忠烈被流放，我带物资空间杀回京城');
+   if(g==='历史架空')pool.push('让你去流放边关，你把荒城建成帝国首都？','穿成败家皇子，我造出火炮横推天下','大明：开局剧透土木堡，老朱连夜换太子');
+   if(g==='诸天无限'||t.includes('规则怪谈'))pool.push('规则怪谈：我的选项有点叛逆','全球诡异：别人求生，我把副本刷成自助餐','十日终局：我能看见所有隐藏死规');
+  }
+  if(t.includes('无限流'))pool.push('无限回廊：我能看见隐藏规则','第七号死亡副本：开局拆穿主神漏洞','灾厄列车：终站之前全员叛变','诸天终极试炼场');
+  if(t.includes('系统流')||t.includes('面板加点'))pool.push('从凡人面板开始加点长生','我的词条能无限合成','熟练度面板：一剑开天门','觉醒神级面板后我一路横推');
+  if(t.includes('规则怪谈'))pool.push('规则怪谈：我的选项有点叛逆','十三号公寓生存守则','今晚十二点别回头看镜子');
   if(t.includes('苟道长生'))pool.push('修仙：从外门药童苟到纪元终结','长生不死：我躲在藏经阁签到万年');
   if(t.includes('幕后黑手')||t.includes('迪化误解流'))pool.push('我真没想当幕后黑手','他们都以为我是隐世剑圣');
-  if(t.includes('穿书/反派自救')||t.includes('重生/穿越'))pool.push('穿成反派师尊后我拒绝走剧情','重回灾变前七天');
-  if(t.includes('宗门/领地基建'))pool.push('从破败山门建起万古仙朝','废土领主：从零重建星港');
+  if(t.includes('穿书/反派自救')||t.includes('重生/穿越'))pool.push('穿成反派师尊后我拒绝走剧情','重回灾变前七天：我屯满十亿物资');
+  if(t.includes('宗门/领地基建'))pool.push('从破败山门建起万古仙朝','废土领主：从零重建钢铁星港');
   const byGenre={
-   '玄幻修仙':['青云问道录','剑斩长生劫','太虚炼道图','万劫长青'],
-   '都市异能':['雾港异常档案','霓虹之下无凡人','序列零：城市守夜人','超凡复苏从今晚开始'],
+   '玄幻修仙':['问鼎长生界','一剑斩天门','太虚炼道图','万劫长青'],
+   '都市异能':['高武纪元：我靠词条一路横推','霓虹之下无凡人','序列零：城市守夜人','超凡复苏从今晚开始'],
    '诸天无限':['诸天万界打捞人','维度裂隙远征队','无限副本：我靠逻辑通关','星海轮回契约'],
    '科幻末世':['深空九号幸存者','红月纪元：铁幕方舟','失控星轨','灾变后的第七座城'],
-   '悬疑推理':['雾海诡船','长安十二谜案','第七码头失踪名单','无声证词'],
-   '历史架空':['大明海疆风云','金陵权谋录','山河借兵','寒门宰辅'],
-   '克苏鲁诡异':['旧日灯塔守望录','诡秘序列：不可名状的回响','深渊观测笔记','疯人院里的星象师'],
+   '悬疑推理':['长安十二谜案','第七码头失踪名单','无声证词','暴雨夜的第八名乘客'],
+   '历史架空':['大明海疆风云','山河借兵','寒门宰辅','江山入局'],
+   '克苏鲁诡异':['旧日灯塔守望者','诡秘序列：不可名状的回响','疯人院里的星象师','深海回响'],
    '游戏异界':['我把全服BOSS练成了小弟','异界领主职业面板','第四天灾降临前夜'],
    '古言宫斗':['朱雀坊谋','凤阙春深','锦衣藏锋','长乐未央计'],
    '现言豪门':['玫瑰与暗涌','顶峰相见','京港旧梦','失控偏爱'],
    '年代种田':['八零渔村致富记','山野食肆小掌柜','春风渡田园'],
    '奇幻西幻':['灰塔魔导书','霜龙与银冠','蒸汽与炼金纪元']
-  }[g]||['长夜燃灯录','风起青萍之末','星海旧约','破晓之城'];
+  }[g]||['风起江城','山河破局','星海旧约','破晓之城'];
   return [...new Set([...pool,...byGenre])].slice(0,6);
  }
  function buildSpecSummaryLine(spec){
   const s=normalizeSpec(spec);
   const tropeText=s.tropes.length?s.tropes.join(' + '):'传统主线';
-  return `${s.channelLabel} · ${s.genre} · ${tropeText} · ${s.povLabel} · ${formatBookScaleSummary(s)}`;
+  const platPrefix=s.platformLabel?`${s.platformLabel} · `:'';
+  return `${platPrefix}${s.channelLabel} · ${s.genre} · ${tropeText} · ${s.povLabel} · ${formatBookScaleSummary(s)}`;
  }
  function buildSpecDirective(spec){
   if(!spec)return '';
   const s=normalizeSpec(spec);
   const povMeta=getPovMeta(s.pov);
   const parts=[`【叙事人称铁律】${povMeta.rule}`];
+  if(s.platformLabel){
+   const fastTip=isFastDopaminePlatform(s.platform)?'（手机短段快节奏、高频爽点、零憋屈、禁文青腔）':'';
+   parts.push(`【目标发书平台】${s.platformLabel}${fastTip}`);
+  }
   const tags=[s.channelLabel,s.genre,...s.tropes].filter(Boolean).join(' / ');
-  parts.push(`【题材流派与节奏】${tags}；主角底色：${s.archetype}；感情线：${s.romance}；基调：${s.pacing}。`);
-  if(s.goldenFinger)parts.push(`【核心金手指/机制】${s.goldenFinger.slice(0,120)}`);
+  const styleBits=[s.archetype?`主角底色：${s.archetype}`:'',s.romance?`感情线：${s.romance}`:'',s.pacing?`节奏：${s.pacing}`:''].filter(Boolean).join('；');
+  parts.push(`【题材流派与节奏】${tags}${styleBits?`；${styleBits}`:''}。`);
+  if(s.goldenFinger)parts.push(`【核心金手指/机制】${s.goldenFinger.slice(0,110)}`);
   return parts.join('\n').slice(0,300);
  }
  function resolveWizardMaxTokens(tier=0,configuredMax=0,modelCaps=null){
@@ -6208,11 +6260,12 @@ const MoyuStudioBookWizard=(()=>{
    :'【输出格式】请只输出严格合法的 JSON 对象，不要附加额外寒暄或 Markdown 围栏；无需刻意压缩字数，请充分展开核心冲突、开局黄金三章钩子反转与贯穿全书的长线伏笔。';
   const lines=[
    `【开书立项构思】作者正在立项一部名为《${bookTitle}》的新书，请严格围绕以下立项设定构思：`,
+   s.platformLabel?`- 目标发书平台：${s.platformLabel}`:'',
    `- 频道定位：${s.channelLabel}｜题材大类：${s.genre}`,
    `- 核心流派/玩法：${tropeText}${s.goldenFinger?`｜核心金手指或世界规则：${s.goldenFinger}`:''}`,
    `- 叙事人称与视角：${povMeta.label}（${povMeta.desc}）`,
    `- 全书预计篇幅：${formatBookScaleSummary(s)}（请按该体量设计足以支撑全书的长线核心冲突与升级/破局路径）`,
-   `- 主角设定：${s.protagonistName?`暂定主角名「${s.protagonistName}」，`:''}性格底色「${s.archetype}」｜感情线「${s.romance}」｜行文节奏「${s.pacing}」`,
+   `- 主角设定：${s.protagonistName?`暂定主角名「${s.protagonistName}」，`:''}${s.archetype?`性格底色「${s.archetype}」｜`:''}${s.romance?`感情线「${s.romance}」｜`:''}${s.pacing?`行文节奏「${s.pacing}」`:'节奏随目标平台与题材自由定调'}`,
    s.hint?`- 作者补充脑洞：${s.hint}`:'',
    `请返回严格符合 JSON 契约的 directions 数组（3 个截然不同且紧扣上述流派、人称与体量的高吸引力故事方向），每项必须包含 name（格式「方向名：含主角姓名、核心舞台与一句话高概念卖点」）、cost（核心冲突与必须付出的代价）、surprise（开局黄金三章钩子与反转）、foreshadowing（贯穿全书的关键长线伏笔）。`,
    formatRule
@@ -6288,13 +6341,14 @@ const MoyuStudioBookWizard=(()=>{
   return {
    type:'规则',
    name:`《${bookTitle||'本作'}》立项档案与叙事铁律`,
-   aliases:['开书立项','全书规则','叙事视角铁律'],
+   aliases:['开书立项','全书规则','叙事视角铁律','发书平台铁律'],
    description:[
+    s.platformLabel?`【目标发书平台】${s.platformLabel}`:'',
     `【频道与题材】${s.channelLabel} · ${s.genre}`,
     `【核心流派】${tropeText}`,
     `【叙事人称】${povMeta.label} — ${povMeta.rule}`,
     `【全书预计规模】${formatBookScaleSummary(s)}`,
-    `【主角与感情线】${s.protagonistName?`${s.protagonistName} · `:''}${s.archetype}｜感情线：${s.romance}｜节奏：${s.pacing}`,
+    (s.protagonistName||s.archetype||s.romance||s.pacing)?`【主角与节奏】${[s.protagonistName,s.archetype,s.romance?`感情线：${s.romance}`:'',s.pacing?`节奏：${s.pacing}`:''].filter(Boolean).join('｜')}`:'',
     s.goldenFinger?`【核心金手指/世界机制】${s.goldenFinger}`:'',
     premise?`【核心故事主线】${String(premise).slice(0,260)}`:''
    ].filter(Boolean).join('\n')
@@ -6312,53 +6366,58 @@ const MoyuStudioBookWizard=(()=>{
   const povClause=s?`采用${getPovMeta(s.pov).label}叙事，`:'';
   const suffix=extra?`（融入灵感：${extra.slice(0,80)}）`:'';
   const leadByGenre={
-   '玄幻修仙':['林尘','青云外门','上古残简'],
-   '都市异能':['陆沉','雾港旧城','异常收容局'],
-   '诸天无限':['周烬','零号中转站','主神试炼邀请函'],
-   '悬疑推理':['沈青','第七码头','失踪案档案'],
-   '古风言情':['姜晚','长安朱雀坊','先帝密诏'],
-   '古言宫斗':['谢清辞','长乐宫东阁','前朝玉玺密诏'],
-   '现言豪门':['温知夏','京港云顶大厦','三年前的婚约协议'],
-   '科幻末世':['周行','深空九号港','失控核心'],
-   '历史权谋':['顾昭','金陵东宫','军饷亏空案'],
-   '历史架空':['顾昭','金陵东宫','军饷亏空案'],
-   '克苏鲁诡异':['陈默','雾都十三号病院','不可名状的旧日手札'],
+   '玄幻修仙':['许长生','玄岳宗外门','残破青铜鼎'],
+   '都市异能':['陈野','江城老武馆','万物词条强化面板'],
+   '诸天无限':['周阔','零号中转站','主神漏洞提示器'],
+   '悬疑推理':['沈知微','南江第七码头','失踪案旧档'],
+   '古风言情':['姜明月','长安朱雀坊','先帝密诏'],
+   '古言宫斗':['谢知意','长乐宫东阁','前朝玉玺密诏'],
+   '现言豪门':['温时安','京海云顶大厦','三年前的婚约协议'],
+   '科幻末世':['韩叙','深空九号港','失控方舟核心'],
+   '历史权谋':['顾明远','金陵东宫','军饷亏空案'],
+   '历史架空':['顾明远','北境雁门关','流放地工业蓝图'],
+   '克苏鲁诡异':['陆明舟','海雾十三号灯塔','旧日守则手抄本'],
    '游戏异界':['苏野','新手村黑铁广场','隐藏职业转职卷轴'],
-   '年代种田':['许念','青溪村老渡口','祖传百草账簿'],
+   '年代种田':['许念安','东海青溪渔村','随身赶海探宝视野'],
    '奇幻西幻':['艾伦','灰塔法师学院','禁咒羊皮卷'],
    '轻小说':['白羽','樱川学园','异界契约书']
-  }[g]||['林岚','雾港旧城','神秘旧物'];
+  }[g]||['江照','临江老城区','神秘奇物'];
   const hero=s?.protagonistName||leadByGenre[0];
   const [,place,macguffin]=leadByGenre;
-  const mechLabel=tropeList.includes('无限流')?'致命规则副本'
-   :tropeList.includes('系统流')?'神秘升级系统'
-   :tropeList.includes('规则怪谈')?'诡异生存守则'
-   :tropeList.includes('面板加点')?'属性熟练度面板'
+  const fastPlat=isFastDopaminePlatform(s?.platform);
+  const mechLabel=tropeList.includes('无限流')?'高危规则副本'
+   :tropeList.includes('系统流')?'爽感升级系统'
+   :tropeList.includes('规则怪谈')?'叛逆生存守则'
+   :tropeList.includes('面板加点')?'无限词条加点面板'
    :macguffin;
+  const fallbackTitles=suggestTitles(g,tropeList,s?.platform||'');
   return [
    {
-    id:'dir-1',tag:`${tropeTag?tropeTag+' · ':''}强冲突逆袭`,
-    title:`《${book}》· 绝境反击线`,
-    premise:`${povClause}${tropeClause}在${place}，${s?.archetype||'冷静果决'}的${hero}意外激活/触碰到「${mechLabel}」背后的秘密，被多方势力围猎；为了破局自保，${hero}必须在步步杀机中以小博大，揭开整座世界的隐秘规则。${suffix}`,
+    id:'dir-1',tag:`${tropeTag?tropeTag+' · ':''}${fastPlat?'开局即爽 · 强反差打脸':'强冲突逆袭'}`,
+    title:fastPlat?`《${fallbackTitles[0]||book}》`:`《${book}》· 绝境反击线`,
+    suggested_title:fastPlat?(fallbackTitles[0]||book):book,
+    premise:`${povClause}${tropeClause}在${place}，${s?.archetype||'果决干脆'}的${hero}被当众羞辱踩低之际，当场激活「${mechLabel}」，三百字内直接反杀打脸，全场鸦雀无声，从此一路横向起飞。${suffix}`,
     protagonist:hero,location:place,
-    conflict:`表面上是生存与升级危机，实则卷入高位势力的长线博弈，每一次破局都伴随真实代价。`,
-    hook:`第一章结尾，${hero}刚借「${mechLabel}」赢下第一局，却收到一条来自更高维度的红色警告。`
+    conflict:fastPlat?`前脚踩翻势利眼和恶毒对照组，后脚更高级别的世家天骄与大势力找上门来送经验，爽点层层放大绝不憋屈。`:`表面上是生存与升级危机，实则卷入高位势力的长线博弈，每一次破局都伴随真实代价。`,
+    hook:`第一章结尾，${hero}刚借「${mechLabel}」当众爆出惊人数值碾压全场，隐藏在暗处的真正大佬当场失态拍案。`
    },
    {
-    id:'dir-2',tag:`${tropeTag?tropeTag+' · ':''}智斗信息差`,
-    title:`《${book}》· 迷局破规线`,
-    premise:`${povClause}${tropeClause}围绕「${book}」的一桩离奇异变打破了${place}的平静。${hero}手握关于「${mechLabel}」的唯一漏洞，必须在倒计时耗尽前利用规则与信息差反将各方势力一军，揪出幕后执棋者。${suffix}`,
+    id:'dir-2',tag:`${tropeTag?tropeTag+' · ':''}${fastPlat?'迪化脑补 · 全员震惊':'智斗信息差'}`,
+    title:fastPlat?`《${fallbackTitles[1]||book}》`:`《${book}》· 迷局破规线`,
+    suggested_title:fastPlat?(fallbackTitles[1]||book):book,
+    premise:`${povClause}${tropeClause}围绕「${book}」的突发异变打破了${place}的平静。${hero}手握关于「${mechLabel}」的唯一隐藏玩法，利用信息差步步先手，把所有人玩弄于股掌之中。${suffix}`,
     protagonist:hero,location:place,
-    conflict:`每个看似帮忙的人都在隐瞒规则真相，线索越深入，越动摇${hero}原本坚信的阵营立场。`,
-    hook:`刚找到的关键证人留下一句违反常识的守则后失踪，矛头直指${hero}自身。`
+    conflict:fastPlat?`主角明明只想低调用外挂薅羊毛，结果每次出手都让全城/全网大佬疯狂脑补他是绝世高人。`:`每个看似帮忙的人都在隐瞒规则真相，线索越深入，越动摇${hero}原本坚信的阵营立场。`,
+    hook:`关键人物留下一句颠覆认知的秘密后现身，所有人的目光瞬间聚焦到了${hero}身上。`
    },
    {
-    id:'dir-3',tag:`${tropeTag?tropeTag+' · ':''}成长升级线`,
-    title:`《${book}》· 步步登顶线`,
-    premise:`${povClause}${tropeClause}因「${mechLabel}」被卷入宏大格局的${hero}从${place}底层起步，在一次次副本/险境与阵营较量中攒足底牌、收拢助力，以「${s?.romance||'无CP搞事业'}」的清晰主线一路杀穿旧秩序。${suffix}`,
+    id:'dir-3',tag:`${tropeTag?tropeTag+' · ':''}${fastPlat?'双向暴富 · 滚雪球起飞':'成长升级线'}`,
+    title:fastPlat?`《${fallbackTitles[2]||book}》`:`《${book}》· 步步登顶线`,
+    suggested_title:fastPlat?(fallbackTitles[2]||book):book,
+    premise:`${povClause}${tropeClause}手握「${mechLabel}」的${hero}从${place}底层起步，在一次次关键节点与阵营博弈中疯狂滚雪球攒足底牌，${s?.romance?`以「${s.romance}」为主线`:'节奏利落干脆'}一路杀穿旧秩序。${suffix}`,
     protagonist:hero,location:place,
-    conflict:`旧有既得利益者绝不容许变数成长，${hero}每升一阶都将面对成倍升级的反扑。`,
-    hook:`首战告捷之际，暗处一只从未露面的黑手悄然改写了下一阶段的入场规则。`
+    conflict:`旧有既得利益者绝不容许新变数崛起，${hero}每升一阶都迎来更大舞台与更丰厚回报。`,
+    hook:`首战告捷之际，更高层级的入场通知书砸在桌上，更大的风浪与机缘同时到来。`
    }
   ];
  }
@@ -6615,6 +6674,10 @@ const MoyuStudioBookWizard=(()=>{
 
  function recommendConceptionPreset(spec={}){
   const s=normalizeSpec(spec);
+  const explicitPlat=getPlatformMeta(spec?.platform)?.id||detectPlatformFromText(spec?.hint||s.hint);
+  if(explicitPlat==='fanqie'||explicitPlat==='qimao'||explicitPlat==='feilu')return 'fanqie-golden3-hook';
+  if(explicitPlat==='jinjiang')return 'jinjiang-tension-cast';
+  if(explicitPlat==='qidian')return 'qidian-platinum-pitch';
   const g=String(s.genre||'');
   const tropes=Array.isArray(s.tropes)?s.tropes:[];
   if(s.channel==='suspense'||['悬疑推理','克苏鲁诡异'].includes(g)||tropes.includes('规则怪谈')||tropes.includes('克系序列晋升'))return 'mystery-rule-closedloop';
@@ -6625,7 +6688,7 @@ const MoyuStudioBookWizard=(()=>{
   return 'snowflake-savethecat';
  }
  function composeConceptionPreview({title='',seedIdea='',spec={},systemPrompt='',stagePrompt='',stageLabel='三向商业内投构思'}={}){
-  const s=normalizeSpec(spec);
+  const s=normalizeSpec({...spec,hint:seedIdea||spec?.hint||''});
   const povMeta=getPovMeta(s.pov);
   const tropeText=s.tropes.length?s.tropes.join('、'):'结合题材自由发挥';
   const titleLine=String(title||'').trim()?`《${String(title).trim()}》`:'（暂未填书名，由 AI 拟定 3 个高点击商业书名）';
@@ -6633,11 +6696,12 @@ const MoyuStudioBookWizard=(()=>{
    String(stagePrompt||'').trim(),
    '',
    `【立项资料 · ${stageLabel}】`,
+   `- 目标发书平台：${s.platformLabel||'通用商业连载（自动适配）'}`,
    `- 书名：${titleLine}`,
    `- 规格：${buildSpecSummaryLine(s)}`,
    `- 叙事视角铁律：${povMeta.label}（${povMeta.rule}）`,
    `- 流派玩法：${tropeText}${s.goldenFinger?`｜金手指构想：${s.goldenFinger}`:''}`,
-   `- 主角设定：${s.protagonistName?`暂定「${s.protagonistName}」，`:''}${s.archetype}｜感情线：${s.romance}｜节奏：${s.pacing}`,
+   `- 主角设定：${s.protagonistName?`暂定「${s.protagonistName}」，`:''}${[s.archetype,s.romance?`感情线：${s.romance}`:'',s.pacing?`节奏：${s.pacing}`:''].filter(Boolean).join('｜')||'随目标平台与题材自然定调'}`,
    `- 核心脑洞种子：${String(seedIdea||s.hint||'').trim()||'（自由发挥高概念爆款创意）'}`
   ].join('\n');
   return {
@@ -6647,7 +6711,8 @@ const MoyuStudioBookWizard=(()=>{
  }
 
  return {
-  CHANNELS,GENRES,TROPES,POVS,TOTAL_SCALES,WORDS_PER_CHAPTER_OPTIONS,SCALES,ARCHETYPES,ROMANCES,PACINGS,
+  PLATFORMS,CHANNELS,GENRES,TROPES,POVS,TOTAL_SCALES,WORDS_PER_CHAPTER_OPTIONS,SCALES,ARCHETYPES,ROMANCES,PACINGS,
+  getPlatformMeta,detectPlatformFromText,isFastDopaminePlatform,
   getPovMeta,getChannelMeta,normalizeSpec,loadBookSpec,saveBookSpec,formatBookScaleSummary,formatPovLabel,
   suggestTitles,buildSpecSummaryLine,buildSpecDirective,resolveWizardMaxTokens,buildDirectionPrompt,buildPlanningInitial,buildSpecRecord,
   buildOfflineDirections,parseDirections,salvageTruncatedDirections,buildOfflineBlueprint,extractStarterRecords,
@@ -6850,17 +6915,19 @@ if(typeof loadAIStatus==='function'){
 
 async function authorFinalizeWizardBook({
  blueprint,direction,spec=null,workflowId=null,blueprintVersion=null,isExtend=false,
- worldCards=null,plotThreads=null,applySuiteId=''
+ worldCards=null,plotThreads=null,applySuiteId='',presetId=''
 }){
  const owner=requestedProject,branch=state.branch_id||'main';
  const headers={'X-Moyu-Project':owner,'X-Moyu-Branch':branch};
- const cleanSpec=spec?MoyuStudioBookWizard.saveBookSpec(owner,{...spec,bookTitle:state.project?.title||''}):null;
+ const cleanSpec=spec?MoyuStudioBookWizard.saveBookSpec(owner,{...spec,presetId:presetId||spec.presetId||'',bookTitle:state.project?.title||''}):null;
  if(cleanSpec&&typeof MoyuStudioTypesetter!=='undefined'){
   MoyuStudioTypesetter.savePrefs({chapterGoal:cleanSpec.wordsPerChapter});
  }
  const heroFromDir=typeof direction?.protagonist==='object'?(direction.protagonist?.name||''):(direction?.protagonist_name||direction?.protagonist||'');
  if(cleanSpec){
   await authorSaveProjectProfile(owner,{
+   platform:cleanSpec.platform||'',
+   preset_id:presetId||cleanSpec.presetId||'',
    channel:cleanSpec.channelLabel||'',
    pov:cleanSpec.povLabel||'',
    target_chapters:Number(cleanSpec.totalChapters||0),
@@ -6968,12 +7035,12 @@ const AUTHOR_FALLBACK_CONCEPTION_PRESETS=[
   bible_prompt:'将选定方案扩写为完整六维商业立项企划圣经、6-10张立体设定卡（主角/反派/关键配角/金手指规则/开篇舞台/压迫势力）、3-5条长线伏笔与精确匹配卷章场数的开局施工图。'
  },
  {
-  id:'fanqie-golden3-hook',name:'番茄爆款 · 黄金三章强留存快爽立项套',badge:'快节奏强留存',
-  channel_fit:'都市脑洞 / 系统流 / 无限流 / 重生逆袭',linked_suite_id:'fanqie-fast-hook',
-  summary:'首屏300字生死压迫、反差金手指秒兑现、密集信息差预期违背、八维爽点轮换与每章硬卡点。',
-  system_prompt:'你是深谙番茄/七猫爆款留存曲线的头部内容主编。金手指必须3秒看懂且可反复造爽点，同时具备硬代价与升级阶梯；黄金三章零废话直入冲突；严禁AI烂大街重名。只输出合法JSON。',
-  directions_prompt:'构思 3 套高点击率、强反差感、黄金三章留存拉满的爆款商业内投方案，写透爆款拟定书名、首屏300字切口、金手指妙用与代价、欠揍但不降智的对照组对手与毒舌主编留存评估。',
-  bible_prompt:'扩写为番茄爆款立项企划圣经、6-10张鲜活设定卡、3-5条吊胃口长线伏笔与每章自带强卡点的开局逐章分场细纲。'
+  id:'fanqie-golden3-hook',name:'番茄爆款 · 黄金三章强留存快爽立项套',badge:'番茄/七猫首推',
+  channel_fit:'都市高武 / 脑洞系统 / 规则怪谈 / 女频听心声 / 年代重生',linked_suite_id:'fanqie-fast-hook',
+  summary:'10-16字强冲击长书名、300字开篇见钩子、零憋屈趣味道具外挂、十万字验证期节奏与每章硬卡点。',
+  system_prompt:'你是深谙番茄/七猫/飞卢流量推荐算法与留存曲线的爆款主编。书名必须采用10-16字强冲击白话公式（严禁《XX录/簿/手札/档案》4-6字文青名）；金手指必须3秒看懂、上手就爽、零憋屈（严禁强加折寿/掉血/反噬虐主）；人名接地气绝不使用林尘/陆沉/陈默/林岚/苏清雪/青云宗/雾港。只输出合法JSON。',
+  directions_prompt:'围绕作者一句话点子与目标平台，构思 3 套点击率拉满、书名一眼吸睛（10-16字反差/身份+外挂公式）、开篇300字立刻见爽点、绝无憋屈代价的番茄爆款立项方向，并给出留存率与首秀验证评估。',
+  bible_prompt:'扩写为番茄爆款全书企划、高爽感金手指（趣味触发条件而非折寿虐主）、接地气立体角色卡与对标「黄金三章→4-10章首秀→3万字一测→10万字验证期」的强卡点分章细纲（单章约2000字短段快节奏）。'
  },
  {
   id:'mystery-rule-closedloop',name:'诡秘悬疑 · 规则怪谈与公平线索立项套',badge:'悬疑智斗专精',
@@ -7027,6 +7094,7 @@ function authorOpenBookWizard({mode='new'}={}){
  const isExtend=mode==='extend';
  const currentTitle=state.project?.title&&state.project.title!=='未命名长篇'?state.project.title:'';
  const savedSpec=MoyuStudioBookWizard.loadBookSpec(requestedProject);
+ const savedProfile=authorProjectProfile(requestedProject);
  const wrap=document.createElement('div');wrap.className='modal-backdrop';
  let step='idea'; // 'idea' | 'foundation' | 'outline' | 'chapters'
  let reachedStepIdx=0;
@@ -7034,14 +7102,20 @@ function authorOpenBookWizard({mode='new'}={}){
  let proPanelOpen=false;
  let openingCount=3;
  let title=currentTitle;
+ const initPlatform=savedSpec?.platform||savedProfile?.platform||'';
+ const initPlatMeta=MoyuStudioBookWizard.getPlatformMeta(initPlatform);
  let spec=MoyuStudioBookWizard.normalizeSpec({
   ...(savedSpec||{}),
-  genre:savedSpec?.genre||state.project?.genre||'玄幻修仙',
+  platform:initPlatform,
+  genre:savedSpec?.genre||state.project?.genre||'都市异能',
   totalScaleId:savedSpec?.totalScaleId||'standard_long',
   totalChapters:savedSpec?.totalChapters||300,
   totalVolumes:savedSpec?.totalVolumes||6,
-  wordsPerChapter:savedSpec?.wordsPerChapter||3000,
+  wordsPerChapter:savedSpec?.wordsPerChapter||(initPlatMeta?initPlatMeta.defaultWpc:3000),
   scaleId:savedSpec?.scaleId||'standard',
+  archetype:savedSpec?.archetype||'',
+  romance:savedSpec?.romance||'',
+  pacing:savedSpec?.pacing||'',
   hint:isExtend?(state.project?.summary||savedSpec?.hint||''):(savedSpec?.hint||'')
  });
  let targetMode=isExtend?'current':(isFreshProject()?'current':'new');
@@ -7050,8 +7124,13 @@ function authorOpenBookWizard({mode='new'}={}){
   craft_chips:[],seed_ideas:[],saved_prompts:{},active_suite_id:null,
   planner_model:{configured:authorAIModelConfigured(),model:aiStatus?.model||'',name:aiStatus?.model||'',dedicated:false}
  };
- let selectedPresetId=MoyuStudioBookWizard.recommendConceptionPreset(spec);
- let presetManuallyPicked=false;
+ let platformManuallyPicked=Boolean(initPlatform);
+ let wpcManuallyPicked=Boolean(savedSpec?.wordsPerChapter);
+ let autoDetectedPlatformNote='';
+ let selectedPresetId=(savedProfile?.preset_id&&AUTHOR_FALLBACK_CONCEPTION_PRESETS.some(p=>p.id===savedProfile.preset_id))
+  ?savedProfile.preset_id
+  :MoyuStudioBookWizard.recommendConceptionPreset(spec);
+ let presetManuallyPicked=Boolean(savedProfile?.preset_id);
  let promptTab='system';
  let promptsDirty=false;
  let promptSaveNotice='';
@@ -7059,9 +7138,9 @@ function authorOpenBookWizard({mode='new'}={}){
  const getPresetById=id=>(catalogData.presets||AUTHOR_FALLBACK_CONCEPTION_PRESETS).find(p=>p.id===id)||(catalogData.presets||AUTHOR_FALLBACK_CONCEPTION_PRESETS)[0];
  const initPreset=getPresetById(selectedPresetId);
  let promptDraft={
-  system_prompt:String(catalogData.saved_prompts?.system_prompt||initPreset.system_prompt||''),
-  directions_prompt:String(catalogData.saved_prompts?.directions_prompt||initPreset.directions_prompt||''),
-  bible_prompt:String(catalogData.saved_prompts?.bible_prompt||initPreset.bible_prompt||'')
+  system_prompt:String((!initPlatform&&catalogData.saved_prompts?.system_prompt)||initPreset.system_prompt||''),
+  directions_prompt:String((!initPlatform&&catalogData.saved_prompts?.directions_prompt)||initPreset.directions_prompt||''),
+  bible_prompt:String((!initPlatform&&catalogData.saved_prompts?.bible_prompt)||initPreset.bible_prompt||'')
  };
  let seedOffset=0;
  let directions=[];
@@ -7089,14 +7168,14 @@ function authorOpenBookWizard({mode='new'}={}){
  let shellBodyEl=null;
  let shellActionsEl=null;
  const STEP_KEYS=['idea','foundation','outline','chapters'];
- const QUICK_GENRES=['玄幻修仙','都市异能','诸天无限','悬疑推理','科幻末世','古代言情','历史架空','奇幻西幻'];
+ const QUICK_GENRES=['都市异能','玄幻修仙','诸天无限','现言豪门','古言宫斗','年代种田','历史架空','科幻末世'];
  const FALLBACK_SEEDS=[
-  {genre:'诸天无限',channel:'suspense',tropes:['无限流','规则怪谈'],title_hint:'末班地铁改字人',golden_finger:'每晚零点可篡改副本告示牌上的一个字，但改掉的字会反噬自己 24 小时',seed:'地铁夜班巡检员发现末班车驶入不存在的零号环线，广告牌全成了致命守则，而他手里的红漆刷能涂改其中一个字。'},
-  {genre:'玄幻修仙',channel:'male',tropes:['苟道长生','系统流'],title_hint:'我在妖魔当铺典当寿元',golden_finger:'万物皆可典当换取瞬间破境，但赎期一到必连本带利反噬因果',seed:'落魄杂役在废庙捡到一间只收「寿元与执念」的诡异当铺，典当一次就能逆转生死，却发现第一个上门的债主竟是宗门老祖。'},
-  {genre:'都市异能',channel:'male',tropes:['高智商博弈','反派视角'],title_hint:'异常物收容所的临时工',golden_finger:'能看见所有异常物品隐藏的「使用说明书」与致命漏洞，但每天只能读三条',seed:'被辞退的博物馆修复师误入地下收容局，所有人都把诡异古董当灭世灾厄，只有他一眼看出每件东西其实是上古留下的残次品。'},
-  {genre:'古代言情',channel:'female',tropes:['权谋','双强'],title_hint:'仵作娘子今天也在拆穿陛下',golden_finger:'触碰遗物可回溯死者生前最后三秒的听觉残片，但每次都会丧失半日味觉与温度感知',seed:'被抄家的刑部女仵作隐姓埋名在乱葬岗验尸，却从一具无名宫女尸身上听见了当朝天子亲口下达的灭口密令。'}
+  {platform:'fanqie',genre:'都市异能',channel:'male',tropes:['面板加点','系统流'],title_hint:'高武：让你觉醒废品，你反手掏出核武？',golden_finger:'万物词条无限强化面板：每次被嘲讽或击败对手就能攒强化点，把F级废铁一路点成灭世神兵',seed:'去番茄发书的都市高武爽文：全校觉醒仪式上主角抽到最废的F级铁锈天赋被当众退学羞辱，转头激活万物无限强化面板，随手给生锈菜刀点出+99词条一刀劈开测力碑！'},
+  {platform:'fanqie',genre:'诸天无限',channel:'male',tropes:['规则怪谈','日常轻松吐槽'],title_hint:'规则怪谈：我的选项有点叛逆',golden_finger:'叛逆提示系统：每次怪谈危机都弹出离谱的作死叛逆选项，敢照做不仅免疫必杀还能反向收服诡异',seed:'去番茄发书的规则怪谈脑洞文：全球直播降临诡异副本，主角眼前跳出隐藏叛逆选项——规则叫别开门，系统叫他开门给诡异一个大逼兜还问对方买不买保险！'},
+  {platform:'fanqie',genre:'现言豪门',channel:'female',tropes:['读心/弹幕剧透','穿书/反派自救'],title_hint:'全家偷听我心声，炮灰真千金成了团宠',golden_finger:'吃瓜吐槽心声泄露：女主以为自己只在心里吐槽全书剧情，殊不知豪门全家全能听见她的心声剧透',seed:'去番茄发书的女频穿书甜爽文：女主穿成刚被认回豪门就会被假千金坑死的炮灰真千金，本想拿钱躺平摆烂，却不知全家都能听见她心里疯狂剧透渣男和绿茶真面目，结果全员觉醒把她宠上天！'},
+  {platform:'qidian',genre:'玄幻修仙',channel:'male',tropes:['苟道长生','面板加点'],title_hint:'长生修仙：我靠熟练度肝成道祖',golden_finger:'功法熟练度面板：任何凡人基础功法只要肯花时间肝到极致就能突破天地品阶限制，一步步从底层杂役修成万古长生',seed:'起点慢热扎实修仙文：底层杂役弟子身负凡人灵根却意外觉醒熟练度面板，把最基础的吐纳术与伐木刀法肝出神通真意，在宗门倾轧与寿元大限之间稳步登顶。'}
  ];
- const WIZ_ANCHOR_ATTRS=['data-wiz-preset','data-wiz-ptab','data-wiz-craft-chip','data-wiz-genre','data-wiz-trope','data-wiz-pov','data-wiz-wpc','data-wiz-seed-pick','data-wiz-pick','data-wiz-count'];
+ const WIZ_ANCHOR_ATTRS=['data-wiz-platform','data-wiz-channel','data-wiz-preset','data-wiz-ptab','data-wiz-craft-chip','data-wiz-genre','data-wiz-trope','data-wiz-pov','data-wiz-wpc','data-wiz-seed-pick','data-wiz-pick','data-wiz-count'];
  const WIZ_ANCHOR_SELECTOR=WIZ_ANCHOR_ATTRS.map(a=>`[${a}]`).join(',');
  function captureWizAnchor(target){
   if(!shellBodyEl||!target?.closest)return;
@@ -7126,13 +7205,42 @@ function authorOpenBookWizard({mode='new'}={}){
  document.addEventListener('keydown',onModalEsc);
  const currentSpec=()=>MoyuStudioBookWizard.normalizeSpec({...spec,bookTitle:title});
 
- function syncPresetToSpecIfAuto(){
-  if(presetManuallyPicked||promptsDirty)return;
+ function syncPresetToSpecIfAuto({forcePreset=false}={}){
+  if((presetManuallyPicked||promptsDirty)&&!forcePreset)return;
   const recommended=MoyuStudioBookWizard.recommendConceptionPreset(spec);
-  if(recommended!==selectedPresetId){
+  if(recommended!==selectedPresetId||forcePreset){
    selectedPresetId=recommended;
    const p=getPresetById(recommended);
-   if(p)promptDraft={system_prompt:String(p.system_prompt||''),directions_prompt:String(p.directions_prompt||''),bible_prompt:String(p.bible_prompt||'')};
+   if(p&&!promptsDirty){
+    promptDraft={system_prompt:String(p.system_prompt||''),directions_prompt:String(p.directions_prompt||''),bible_prompt:String(p.bible_prompt||'')};
+   }
+  }
+ }
+ function applyPlatformSelection(platformId,{manual=true,refreshPreset=true}={}){
+  const platMeta=MoyuStudioBookWizard.getPlatformMeta(platformId);
+  const nextId=platMeta?platMeta.id:'';
+  spec.platform=nextId;
+  spec.platformLabel=platMeta?platMeta.label:'';
+  if(manual){
+   platformManuallyPicked=Boolean(nextId);
+   autoDetectedPlatformNote='';
+  }else if(platMeta){
+   autoDetectedPlatformNote=`✨ 已从你的点子自动识别目标平台：${platMeta.icon} ${platMeta.label}（已同步爆款起名与 ${platMeta.defaultWpc} 字短章规格）`;
+  }
+  if(platMeta){
+   if(!wpcManuallyPicked)spec.wordsPerChapter=platMeta.defaultWpc;
+   if(platMeta.id==='jinjiang'&&spec.channel==='male')spec.channel='female';
+   if(refreshPreset){
+    presetManuallyPicked=false;
+    if(!promptsDirty){
+     selectedPresetId=platMeta.defaultPreset||MoyuStudioBookWizard.recommendConceptionPreset(spec);
+     const p=getPresetById(selectedPresetId);
+     if(p)promptDraft={system_prompt:String(p.system_prompt||''),directions_prompt:String(p.directions_prompt||''),bible_prompt:String(p.bible_prompt||'')};
+    }
+   }
+  }else if(refreshPreset){
+   presetManuallyPicked=false;
+   syncPresetToSpecIfAuto({forcePreset:true});
   }
  }
  function applyPresetSelection(presetId,{forceOverwrite=true}={}){
@@ -7239,7 +7347,7 @@ function authorOpenBookWizard({mode='new'}={}){
     :await authorJSON('/api/studio/conception/directions',{
      method:'POST',body:JSON.stringify({
       title:title.trim(),seed_idea:seedText,spec:activeSpec,preset_id:selectedPresetId,
-      custom_prompts:{system_prompt:promptDraft.system_prompt,directions_prompt:promptDraft.directions_prompt},
+      custom_prompts:{system_prompt:promptDraft.system_prompt,directions_prompt:promptDraft.directions_prompt,bible_prompt:promptDraft.bible_prompt},
       force_offline:!authorAIModelConfigured()
      })
     });
@@ -7265,7 +7373,7 @@ function authorOpenBookWizard({mode='new'}={}){
    const res=await authorJSON('/api/studio/conception/foundation',{
     method:'POST',body:JSON.stringify({
      title:finalTitle,seed_idea:activeSpec.hint||'',spec:activeSpec,direction:pickedDir,
-     preset_id:selectedPresetId,custom_prompts:{system_prompt:promptDraft.system_prompt},
+     preset_id:selectedPresetId,custom_prompts:{system_prompt:promptDraft.system_prompt,directions_prompt:promptDraft.directions_prompt,bible_prompt:promptDraft.bible_prompt},
      refinement_note:foundationRefine,focus_part:focusPart,
      current_foundation:foundation,force_offline:!authorAIModelConfigured()
     })
@@ -7292,7 +7400,7 @@ function authorOpenBookWizard({mode='new'}={}){
    const res=await authorJSON('/api/studio/conception/outline',{
     method:'POST',body:JSON.stringify({
      title:foundation.title||title,seed_idea:activeSpec.hint||'',spec:activeSpec,foundation,
-     preset_id:selectedPresetId,custom_prompts:{system_prompt:promptDraft.system_prompt},
+     preset_id:selectedPresetId,custom_prompts:{system_prompt:promptDraft.system_prompt,directions_prompt:promptDraft.directions_prompt,bible_prompt:promptDraft.bible_prompt},
      refinement_note:outlineRefine,volume_offset:volOffset,force_offline:!authorAIModelConfigured()
     })
    });
@@ -7319,7 +7427,7 @@ function authorOpenBookWizard({mode='new'}={}){
     method:'POST',body:JSON.stringify({
      mode:'opening',title:foundation.title||title,spec:activeSpec,foundation,outline:outlineData,
      count:openingCount,start_ordinal:startOrd,refinement_note:chaptersRefine,
-     preset_id:selectedPresetId,custom_prompts:{system_prompt:promptDraft.system_prompt},
+     preset_id:selectedPresetId,custom_prompts:{system_prompt:promptDraft.system_prompt,directions_prompt:promptDraft.directions_prompt,bible_prompt:promptDraft.bible_prompt},
      force_offline:!authorAIModelConfigured()
     })
    });
@@ -7373,10 +7481,12 @@ function authorOpenBookWizard({mode='new'}={}){
    }]
   };
   const worldCards=[];
+  worldCards.push(MoyuStudioBookWizard.buildSpecRecord(finalTitle,activeSpec,blueprint.premise));
   if(foundation.golden_finger?.name){
+   const fastCost=MoyuStudioBookWizard.isFastDopaminePlatform(activeSpec.platform)||selectedPresetId==='fanqie-golden3-hook';
    worldCards.push({
     type:'规则',name:foundation.golden_finger.name,aliases:['核心金手指','外挂'],
-    description:`【核心机制】${foundation.golden_finger.mechanism}\n【硬代价与限制】${foundation.golden_finger.hard_cost}\n【升级路线】${foundation.golden_finger.growth_path}`
+    description:`【核心机制】${foundation.golden_finger.mechanism}\n【${fastCost?'趣味触发条件与爽点阀门':'硬代价与限制'}】${foundation.golden_finger.hard_cost}\n【升级路线】${foundation.golden_finger.growth_path}`
    });
   }
   worldCards.push({
@@ -7399,7 +7509,8 @@ function authorOpenBookWizard({mode='new'}={}){
    await authorFinalizeWizardBook({
     blueprint,direction:{title:finalTitle,premise:blueprint.premise,protagonist:heroObj,golden_finger:foundation.golden_finger},
     spec:activeSpec,isExtend,worldCards,plotThreads,
-    applySuiteId:autoApplyMasterSuite?(preset?.linked_suite_id||''):''
+    applySuiteId:autoApplyMasterSuite?(preset?.linked_suite_id||''):'',
+    presetId:selectedPresetId
    });
    stopBusyTicker();closeWizard();
   }catch(err){stopBusyTicker();if(alive()){busyText='';errorText=err.message;renderWizard()}}
@@ -7413,6 +7524,23 @@ function authorOpenBookWizard({mode='new'}={}){
   try{
    await ensureTargetProjectReady(finalTitle,finalPremise,activeSpec);
    if(!alive())return;
+   await authorSaveProjectProfile(requestedProject,{
+    platform:activeSpec.platform||'',
+    preset_id:selectedPresetId||'',
+    channel:activeSpec.channelLabel||'',
+    pov:activeSpec.povLabel||'',
+    target_chapters:Number(activeSpec.totalChapters||0),
+    tags:Array.isArray(activeSpec.tropes)?activeSpec.tropes:[]
+   }).catch(()=>{});
+   if(autoApplyMasterSuite){
+    const preset=getPresetById(selectedPresetId);
+    if(preset?.linked_suite_id){
+     await authorJSON('/api/studio/prompt-workshop/apply-suite',{
+      method:'POST',headers:{'X-Moyu-Project':requestedProject,'X-Moyu-Branch':state.branch_id||'main'},
+      body:JSON.stringify({suite_id:preset.linked_suite_id})
+     }).catch(()=>{});
+    }
+   }
    authorMarkProjectEntered(requestedProject);closeWizard();
    view='editor';render();
    toast(`已快速建书《${finalTitle}》，随时可从左侧「大纲」补写章纲或直接开写！`);
@@ -7540,9 +7668,15 @@ function authorOpenBookWizard({mode='new'}={}){
    actionsHtml=`<button type="button" class="ghost-btn" data-wiz-skip-toggle>← 返回四站引导</button>
     <button type="button" class="primary-btn" data-wiz-skip-go ${busyText?'disabled':''}>🚀 直接建书进入工作台</button>`;
   }else if(step==='idea'){
-   const seedPool=(Array.isArray(catalogData.seed_ideas)&&catalogData.seed_ideas.length)?catalogData.seed_ideas:FALLBACK_SEEDS;
+   const rawSeedPool=(Array.isArray(catalogData.seed_ideas)&&catalogData.seed_ideas.length)?catalogData.seed_ideas:FALLBACK_SEEDS;
+   const seedPool=s.platform
+    ?[...rawSeedPool.filter(sd=>sd?.platform===s.platform),...rawSeedPool.filter(sd=>sd?.platform!==s.platform)]
+    :rawSeedPool;
    const visibleSeeds=[];
    for(let i=0;i<Math.min(3,seedPool.length);i++)visibleSeeds.push(seedPool[(seedOffset+i)%seedPool.length]);
+   const activePlatMeta=MoyuStudioBookWizard.getPlatformMeta(s.platform);
+   const platHintText=autoDetectedPlatformNote
+    ||(activePlatMeta?`${activePlatMeta.icon} ${activePlatMeta.label}：${activePlatMeta.desc}`:'不选也可以——如果在下方一句话里提到「番茄 / 起点 / 晋江 / 七猫 / 飞卢」，系统会自动识别并切换对应爆款写法。');
    const dirCardsHtml=directions.length?`<section class="studio-v33-dir-section">
     <div class="studio-wiz-sec-head"><h4>🧭 挑一个最带感的切入方向${directionModelUsed?` <small>（${esc(directionModelUsed)}）</small>`:''}</h4><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen ${busyText?'disabled':''}>↻ 换 3 个新方向</button></div>
     ${directionNotice?`<p class="studio-wiz-status">${esc(directionNotice)}</p>`:''}
@@ -7561,19 +7695,33 @@ function authorOpenBookWizard({mode='new'}={}){
    bodyHtml=`${proHtml}
    ${!configured?`<div class="studio-wiz-notice"><div><strong>当前未连接 AI 模型（可先完整走通离线演示，连上模型后自动切换真 AI 引导）</strong></div><button type="button" class="ghost-btn" data-wiz-open-settings>去连接模型</button></div>`:''}
    <section class="studio-v33-hero-card">
+    <div class="studio-v34-platform-bar">
+     <div class="studio-v34-platform-row">
+      <span class="studio-v33-mini-label">🎯 发书平台</span>
+      <div class="studio-v34-platform-pills" role="group" aria-label="选择目标发书平台">${MoyuStudioBookWizard.PLATFORMS.map(pl=>`<button type="button" class="studio-v34-plat-pill${s.platform===pl.id?' is-active':''}" data-wiz-platform="${esc(pl.id)}" aria-pressed="${s.platform===pl.id}" title="${esc(pl.desc)}">${pl.icon} ${esc(pl.label)}</button>`).join('')}</div>
+      <div class="studio-v34-channel-seg" role="group" aria-label="男频女频切换">
+       <button type="button" class="studio-v34-chan-btn${s.channel!=='female'?' is-active':''}" data-wiz-channel="male" aria-pressed="${s.channel!=='female'}">男频</button>
+       <button type="button" class="studio-v34-chan-btn${s.channel==='female'?' is-active':''}" data-wiz-channel="female" aria-pressed="${s.channel==='female'}">女频</button>
+      </div>
+     </div>
+     <p id="wizPlatformAutoNote" class="studio-v34-plat-hint${autoDetectedPlatformNote?' is-detected':''}">${esc(platHintText)}</p>
+    </div>
     <div class="studio-wiz-sec-head">
      <h4>💡 你脑子里现在闪过一个什么点子？</h4>
-     <span class="studio-v33-preset-pill" data-wiz-toggle-pro role="button" tabindex="0" title="点击展开商业提示词与人称规格">${esc(getPresetById(selectedPresetId)?.name?.split('·')[0]?.trim()||'商业预设')} · ${esc(s.povLabel)} ▾</span>
+     <span id="wizPresetBadge" class="studio-v33-preset-pill" data-wiz-toggle-pro role="button" tabindex="0" title="点击展开商业提示词与人称规格">${esc(getPresetById(selectedPresetId)?.name?.split('·')[0]?.trim()||'商业预设')} · ${esc(s.wordsPerChapter)}字/章 · ${esc(s.povLabel)} ▾</span>
     </div>
-    <textarea id="wizHint" class="studio-v33-idea-input" rows="3" maxlength="3000" placeholder="只需写一句话——你最想看的设定反差、金手指脑洞或开篇画面。例如：末班地铁驶入不存在的零号环线，广告牌全成了致命守则，而他手里的红漆刷能涂改其中一个字……">${esc(s.hint)}</textarea>
+    <textarea id="wizHint" class="studio-v33-idea-input" rows="3" maxlength="3000" placeholder="写一句话就行——想去哪个网站发书、想写什么金手指/反差设定直接说。例如：去番茄发书的都市高武爽文，主角觉醒F级废铁天赋被退学，激活万物强化面板把生锈菜刀点到+99一刀劈碎测力碑……">${esc(s.hint)}</textarea>
     <div class="studio-v33-seeds-bar">
-     <span class="studio-v33-seeds-label">没灵感？点一条试试：</span>
-     ${visibleSeeds.map((sd,idx)=>`<button type="button" class="studio-v33-seed-chip" data-wiz-seed-pick="${(seedOffset+idx)%seedPool.length}" title="${esc(sd.seed||'')}">✨ ${esc(sd.title_hint||String(sd.seed||'').slice(0,18))}</button>`).join('')}
+     <span class="studio-v33-seeds-label">没灵感？点一条爆款点子：</span>
+     ${visibleSeeds.map((sd,idx)=>{
+      const rawIdx=rawSeedPool.indexOf(sd);
+      return `<button type="button" class="studio-v33-seed-chip" data-wiz-seed-pick="${rawIdx>=0?rawIdx:idx}" title="${esc(sd.seed||'')}">✨ ${esc(sd.title_hint||String(sd.seed||'').slice(0,18))}</button>`;
+     }).join('')}
      <button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-seed-shuffle>🎲 换一批</button>
     </div>
     <div class="studio-v33-quick-bar">
      <div class="studio-v33-genre-row"><span class="studio-v33-mini-label">题材</span><div class="studio-wiz-pills">${QUICK_GENRES.map(g=>`<button type="button" class="studio-tpl-pill" data-wiz-genre="${esc(g)}" aria-pressed="${s.genre===g}">${esc(g)}</button>`).join('')}</div></div>
-     <label class="studio-v33-title-inline"><span>暂定书名</span><input id="wizBookTitle" maxlength="100" value="${esc(title)}" placeholder="可留空，由 AI 帮你起爆款名"></label>
+     <label class="studio-v33-title-inline"><span>暂定书名</span><input id="wizBookTitle" maxlength="100" value="${esc(title)}" placeholder="${MoyuStudioBookWizard.isFastDopaminePlatform(s.platform)?'留空，AI按番茄公式起10-16字爆款名':'可留空，由 AI 帮你起爆款名'}"></label>
     </div>
     ${!authorHubActive&&!isExtend&&!isFreshProject()?`<div class="studio-wiz-target"><label><input type="radio" name="wizTarget" value="new" ${targetMode==='new'?'checked':''}> 新建一本独立新书（不影响当前作品）</label><label><input type="radio" name="wizTarget" value="current" ${targetMode==='current'?'checked':''}> 在当前作品《${esc(state.project.title)}》上重新立项</label></div>`:''}
    </section>
@@ -7586,18 +7734,19 @@ function authorOpenBookWizard({mode='new'}={}){
    const gf=foundation.golden_finger||{name:'',mechanism:'',hard_cost:'',growth_path:''};
    const wv=foundation.worldview||{era_and_stage:'',core_rules:'',factions_and_conflict:'',narrative_iron_rules:''};
    const chars=Array.isArray(foundation.characters)?foundation.characters:[];
+   const isFastPlat=MoyuStudioBookWizard.isFastDopaminePlatform(s.platform)||selectedPresetId==='fanqie-golden3-hook';
    bodyHtml=`${proHtml}
-   <div class="studio-v33-step-banner"><strong>🧱 第 2 站：核心地基一屏定生死${foundationModelUsed?` · ${esc(foundationModelUsed)}`:''}</strong><span>金手指、世界观、核心人物天生强绑定，在这里直接改顺手（或点卡片右上角单独重生某一项），锁死后再长出总纲绝不跑偏。</span></div>
+   <div class="studio-v33-step-banner"><strong>🧱 第 2 站：核心地基一屏定生死${s.platformLabel?` · ${esc(s.platformLabel)}标准`:''}${foundationModelUsed?` · ${esc(foundationModelUsed)}`:''}</strong><span>金手指、世界观、核心人物天生强绑定，在这里直接改顺手（或点卡片右上角单独重生某一项），锁死后再长出总纲绝不跑偏。</span></div>
    <div class="studio-v33-top-meta">
     <label class="studio-wiz-field"><span>确定书名</span><input id="wizFoundTitle" maxlength="100" value="${esc(foundation.title||title)}"></label>
     <label class="studio-wiz-field"><span>一句话高概念钩子</span><input id="wizFoundHook" maxlength="300" value="${esc(foundation.one_line_hook||'')}"></label>
    </div>
    <div class="studio-v33-found-grid">
     <section class="studio-v33-card">
-     <div class="studio-v33-card-head"><strong>⚡ 核心金手指（含硬代价）</strong><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen-part="golden_finger" ${busyText?'disabled':''}>↻ 重生金手指</button></div>
+     <div class="studio-v33-card-head"><strong>${isFastPlat?'⚡ 核心金手指（趣味机制 · 零憋屈）':'⚡ 核心金手指（含硬代价）'}</strong><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen-part="golden_finger" ${busyText?'disabled':''}>↻ 重生金手指</button></div>
      <label class="studio-wiz-field"><span>金手指名称</span><input id="wizGfName" maxlength="60" value="${esc(gf.name||'')}"></label>
      <label class="studio-wiz-field"><span>核心机制与爽点</span><textarea id="wizGfMech" rows="2">${esc(gf.mechanism||'')}</textarea></label>
-     <label class="studio-wiz-field"><span>硬代价与限制（防崩盘锁）</span><textarea id="wizGfCost" rows="2">${esc(gf.hard_cost||'')}</textarea></label>
+     <label class="studio-wiz-field"><span>${isFastPlat?'趣味触发条件 / 爽点阀门（零憋屈，禁折寿虐主）':'硬代价与限制（防崩盘锁）'}</span><textarea id="wizGfCost" rows="2">${esc(gf.hard_cost||'')}</textarea></label>
      <label class="studio-wiz-field"><span>成长升级路线</span><input id="wizGfGrowth" maxlength="300" value="${esc(gf.growth_path||'')}"></label>
     </section>
     <section class="studio-v33-card">
@@ -7615,7 +7764,7 @@ function authorOpenBookWizard({mode='new'}={}){
      <div class="studio-v33-char-sub"><input data-char-f="desire" value="${esc(ch.desire||'')}" placeholder="核心欲望与动机"><input data-char-f="flaw" value="${esc(ch.flaw||'')}" placeholder="弱点 / 执念 / 可被反制的破绽"></div>
     </div>`).join('')}</div>
    </section>
-   <div class="studio-bible-refine-bar"><input id="wizFoundRefine" maxlength="400" value="${esc(foundationRefine)}" placeholder="还想微调地基？输入一句要求（如：金手指代价改成折寿），点右侧整体微调"><button type="button" class="ghost-btn" data-wiz-regen-part="all" ${busyText?'disabled':''}>↻ 按意见微调地基</button></div>
+   <div class="studio-bible-refine-bar"><input id="wizFoundRefine" maxlength="400" value="${esc(foundationRefine)}" placeholder="${isFastPlat?'还想微调地基？输入一句要求（如：触发条件改成让反派破防就能抽奖、开局再爽一点），点右侧整体微调':'还想微调地基？输入一句要求（如：强化主角前期危机感与对手博弈），点右侧整体微调'}"><button type="button" class="ghost-btn" data-wiz-regen-part="all" ${busyText?'disabled':''}>↻ 按意见微调地基</button></div>
    ${busyText?`<p class="studio-wiz-status" role="status">${esc(busyText)}</p>`:''}${errorText?`<p class="form-error" role="alert">${esc(errorText)}</p>`:''}`;
    actionsHtml=`<button type="button" class="ghost-btn" data-wiz-jump="idea" ${busyText?'disabled':''}>← 回第 1 站</button><button type="button" class="primary-btn" data-wiz-to-outline ${busyText?'disabled':''}>🔒 锁定地基，生成总纲与首卷大纲 →</button>`;
   }else if(step==='outline'&&outlineData){
@@ -7713,9 +7862,47 @@ function authorOpenBookWizard({mode='new'}={}){
    try{await authorJSON('/api/studio/conception/save-prompt',{method:'POST',body:JSON.stringify(promptDraft)});authorConceptionCatalogCache=null;promptSaveNotice='已保存为我的默认开书提示词！';renderWizard()}
    catch(err){errorText=err.message||'保存失败';renderWizard()}
   });
+  wrap.querySelectorAll('[data-wiz-platform]').forEach(btn=>btn.onclick=()=>{
+   syncCurrentStepInputs();
+   const pid=btn.dataset.wizPlatform||'';
+   applyPlatformSelection(spec.platform===pid?'':pid,{manual:true,refreshPreset:true});
+   renderWizard();
+  });
+  wrap.querySelectorAll('[data-wiz-channel]').forEach(btn=>btn.onclick=()=>{
+   syncCurrentStepInputs();
+   spec.channel=btn.dataset.wizChannel==='female'?'female':'male';
+   if(spec.channel==='female'&&['都市异能','玄幻修仙'].includes(spec.genre))spec.genre='现言豪门';
+   if(spec.channel==='male'&&['现言豪门','古言宫斗'].includes(spec.genre))spec.genre='都市异能';
+   syncPresetToSpecIfAuto();
+   renderWizard();
+  });
+  wrap.querySelector('#wizHint')?.addEventListener('input',e=>{
+   spec.hint=e.target.value;
+   if(platformManuallyPicked)return;
+   const detected=MoyuStudioBookWizard.detectPlatformFromText(spec.hint);
+   if(detected&&detected!==spec.platform){
+    applyPlatformSelection(detected,{manual:false,refreshPreset:true});
+    wrap.querySelectorAll('[data-wiz-platform]').forEach(b=>{
+     const on=b.dataset.wizPlatform===spec.platform;
+     b.classList.toggle('is-active',on);
+     b.setAttribute('aria-pressed',String(on));
+    });
+    const noteEl=wrap.querySelector('#wizPlatformAutoNote');
+    if(noteEl){noteEl.textContent=autoDetectedPlatformNote;noteEl.classList.add('is-detected')}
+    const badgeEl=wrap.querySelector('#wizPresetBadge');
+    if(badgeEl){
+     const curS=currentSpec();
+     badgeEl.textContent=`${getPresetById(selectedPresetId)?.name?.split('·')[0]?.trim()||'商业预设'} · ${curS.wordsPerChapter}字/章 · ${curS.povLabel} ▾`;
+    }
+    const titleInput=wrap.querySelector('#wizBookTitle');
+    if(titleInput&&MoyuStudioBookWizard.isFastDopaminePlatform(spec.platform)){
+     titleInput.placeholder='留空，AI按番茄公式起10-16字爆款名';
+    }
+   }
+  });
   wrap.querySelectorAll('[data-wiz-genre]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();spec.genre=btn.dataset.wizGenre;syncPresetToSpecIfAuto();renderWizard()});
   wrap.querySelectorAll('[data-wiz-pov]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();spec.pov=btn.dataset.wizPov;renderWizard()});
-  wrap.querySelectorAll('[data-wiz-wpc]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();spec.wordsPerChapter=Number(btn.dataset.wizWpc)||3000;renderWizard()});
+  wrap.querySelectorAll('[data-wiz-wpc]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();wpcManuallyPicked=true;spec.wordsPerChapter=Number(btn.dataset.wizWpc)||3000;renderWizard()});
   wrap.querySelectorAll('[data-wiz-trope]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();const v=btn.dataset.wizTrope;spec.tropes=spec.tropes.includes(v)?spec.tropes.filter(x=>x!==v):(spec.tropes.length<4?[...spec.tropes,v]:spec.tropes);syncPresetToSpecIfAuto();renderWizard()});
   wrap.querySelectorAll('[name="wizTarget"]').forEach(r=>r.onchange=()=>{if(r.checked)targetMode=r.value});
   wrap.querySelector('[data-wiz-seed-shuffle]')?.addEventListener('click',()=>{syncCurrentStepInputs();seedOffset+=3;renderWizard()});
@@ -7724,8 +7911,10 @@ function authorOpenBookWizard({mode='new'}={}){
    const sd=pool[Number(btn.dataset.wizSeedPick)%pool.length];if(!sd)return;
    spec.hint=sd.seed||'';if(sd.genre)spec.genre=sd.genre;if(sd.channel)spec.channel=sd.channel;
    if(Array.isArray(sd.tropes)&&sd.tropes.length)spec.tropes=sd.tropes.slice(0,4);
-   if(sd.golden_finger)spec.goldenFinger=sd.golden_finger;if(!title.trim()&&sd.title_hint)title=sd.title_hint;
-   syncPresetToSpecIfAuto();renderWizard();
+   if(sd.golden_finger)spec.goldenFinger=sd.golden_finger;
+   if(sd.platform)applyPlatformSelection(sd.platform,{manual:true,refreshPreset:true});
+   else syncPresetToSpecIfAuto();
+   renderWizard();
   });
   wrap.querySelector('[data-wiz-gen-directions]')?.addEventListener('click',()=>runDirections());
   wrap.querySelector('[data-wiz-regen]')?.addEventListener('click',()=>runDirections({extraAngle:'请彻底换三个全新的脑洞切入角与主角人设'}));
@@ -7752,7 +7941,12 @@ function authorOpenBookWizard({mode='new'}={}){
   if(!alive())return;
   if(cat){
    catalogData=cat;const p=getPresetById(selectedPresetId);
-   if(!promptsDirty&&p)promptDraft={system_prompt:String(cat.saved_prompts?.system_prompt||p.system_prompt||''),directions_prompt:String(cat.saved_prompts?.directions_prompt||p.directions_prompt||''),bible_prompt:String(cat.saved_prompts?.bible_prompt||p.bible_prompt||'')};
+   const useSaved=!spec.platform&&cat.saved_prompts;
+   if(!promptsDirty&&p)promptDraft={
+    system_prompt:String((useSaved&&cat.saved_prompts.system_prompt)||p.system_prompt||''),
+    directions_prompt:String((useSaved&&cat.saved_prompts.directions_prompt)||p.directions_prompt||''),
+    bible_prompt:String((useSaved&&cat.saved_prompts.bible_prompt)||p.bible_prompt||'')
+   };
   }
   if(step==='idea'&&!busyText&&!directions.length)renderWizard();
  }).catch(()=>{});
@@ -7768,6 +7962,11 @@ document.addEventListener('click',event=>{
 function authorOpenRollingOutlineModal(){
  const wrap=document.createElement('div');wrap.className='modal-backdrop';
  const vols=Array.isArray(authorBlueprint?.volumes)?authorBlueprint.volumes:[];
+ const savedSpec=MoyuStudioBookWizard.loadBookSpec(requestedProject);
+ const savedProf=authorProjectProfile(requestedProject);
+ const rollPlatformId=savedSpec?.platform||savedProf?.platform||'';
+ const rollPlatMeta=MoyuStudioBookWizard.getPlatformMeta(rollPlatformId);
+ const rollPresetId=savedProf?.preset_id||savedSpec?.presetId||(rollPlatMeta?.defaultPreset||'');
  let selectedVolId=vols.length?String(vols[vols.length-1].id||''):'';
  let count=3;
  let hint='';
@@ -7801,6 +8000,8 @@ function authorOpenRollingOutlineModal(){
     method:'POST',
     body:JSON.stringify({
      mode:'rolling',count,volume_id:selectedVolId,refinement_note:hint,
+     spec:savedSpec||{platform:rollPlatformId,genre:state.project?.genre||''},
+     preset_id:rollPresetId,
      force_offline:!authorAIModelConfigured()
     })
    });
@@ -7860,8 +8061,8 @@ function authorOpenRollingOutlineModal(){
   wrap.innerHTML=`<div class="modal studio-wiz-modal studio-roll-modal">
    <div class="studio-wiz-head">
     <div>
-     <h3>✨ 滚动顺延生成后续章纲</h3>
-     <p class="modal-help">自动读取你最近 3 章正文尾段、已确认设定与未回收伏笔，顺着最新剧情长出接下来几章的可执行章纲。</p>
+     <h3>✨ 滚动顺延生成后续章纲${rollPlatMeta?` <span class="studio-v34-roll-plat-badge">${rollPlatMeta.icon} ${esc(rollPlatMeta.label)}</span>`:''}</h3>
+     <p class="modal-help">自动读取你最近 3 章正文尾段、已确认设定与未回收伏笔${rollPlatMeta?`，按「${esc(rollPlatMeta.label)}」节奏标准`:''}顺着最新剧情长出接下来几章的可执行章纲。</p>
     </div>
     <button type="button" class="icon-btn" data-roll-close aria-label="关闭">×</button>
    </div>
@@ -11639,6 +11840,8 @@ const MoyuStudioEditorialAudit=(()=>{
      previous_score:baseline?.score??null,
      source_chars:ctx.sourceChars??sourceChars,
      selection_mode:ctx.selectionMode??selectionMode,
+     platform:authorProjectProfile(requestedProject).platform||'',
+     preset_id:authorProjectProfile(requestedProject).preset_id||'',
      use_ai_models:true,
      force_ai_audit:ctx.forceAiAudit!==false
     })
@@ -11690,6 +11893,8 @@ const MoyuStudioEditorialAudit=(()=>{
     previous_score:baseline?.score??null,
     source_chars:ctx.sourceChars??sourceChars,
     selection_mode:ctx.selectionMode??selectionMode,
+    platform:authorProjectProfile(requestedProject).platform||'',
+    preset_id:authorProjectProfile(requestedProject).preset_id||'',
     use_ai_models:authorStudioRoleRouting?.ai_audit_enabled!==false
    })
   }).then(resp=>{
@@ -12224,6 +12429,8 @@ async function authorExecuteEditorialRewrite(candidate,{notes,authorNote='',audi
     keep_strengths:Array.isArray(audit?.executive_editor?.keep_strengths)?audit.executive_editor.keep_strengths:[],
     previous_score:typeof audit?.total_score==='number'?audit.total_score:null,
     round_index:nextRound,
+    platform:authorProjectProfile(requestedProject).platform||'',
+    preset_id:authorProjectProfile(requestedProject).preset_id||'',
     material_controls:materialControls(),
     retrieval_profile:retrievalProfile()
    });

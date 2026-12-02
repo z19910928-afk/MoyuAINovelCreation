@@ -1861,6 +1861,245 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             mock_srv.shutdown()
             mock_srv.server_close()
 
+    def test_v34_platform_aware_fanqie_conception_and_rolling(self):
+        """v34 回归：番茄等目标平台自动识别、10-16字起名/零憋屈提示词、离线样板升级与滚动章纲平台持久化。"""
+        captured_prompts: list[tuple[str, str]] = []
+
+        class FakeV34Planner(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                payload = json.loads(raw.decode("utf-8"))
+                msgs = payload.get("messages") or []
+                sys_txt = "\n".join(str(m.get("content") or "") for m in msgs if isinstance(m, dict) and m.get("role") == "system")
+                usr_txt = "\n".join(str(m.get("content") or "") for m in msgs if isinstance(m, dict) and m.get("role") != "system")
+                joined = sys_txt + "\n" + usr_txt
+                captured_prompts.append((sys_txt, usr_txt))
+                if "连接正常" in joined:
+                    content = "连接正常"
+                elif '"directions"' in joined:
+                    content = json.dumps({
+                        "directions": [
+                            {
+                                "tag": "高武快爽 · 反差打脸",
+                                "suggested_title": "高武：让你觉醒废品，你反手掏出核武？",
+                                "high_concept": "全校觉醒日抽到F级铁锈被当众嘲讽退学，主角转手把生锈菜刀点出+99词条劈裂测力碑。",
+                                "protagonist": {"name": "陈野", "identity": "江城三中高三武科吊车尾", "desire": "登顶武道打穿势利眼", "flaw": "爱记仇有仇当场报"},
+                                "golden_finger": {"name": "万物词条无限强化面板", "mechanism": "打脸破防攒强化点无限叠词条", "hard_cost": "高阶强化需当众让对手破防情绪爆表才能解锁暴击倍率", "growth_path": "菜刀+99→机甲核武"},
+                                "opening_antagonist": "教导主任赵建国与富二代校霸王浩",
+                                "golden_three_chapters": "第1章觉醒被羞辱当场一刀劈碎测力碑；第2章校霸约战被打进医院；第3章武道署大佬抢人。",
+                                "long_term_foreshadowing": "生锈菜刀原是十万年前裂星战神的断刃。",
+                                "chief_editor_score": 91,
+                                "chief_editor_comment": "书名17字反差极强，前300字情绪拉满，番茄点击与留存极佳。",
+                            }
+                        ]
+                    }, ensure_ascii=False)
+                elif '"chapters": [' not in joined and '"master_synopsis"' in joined:
+                    content = json.dumps({
+                        "master_synopsis": "陈野手握万物词条强化面板，从江城三中一路横推高武联邦与万族战场。",
+                        "core_selling_point": "极低成本废品变神兵的反差爽感 + 全场围观震惊打脸",
+                        "volume_roadmap": "首卷江城扬名 → 次卷高考省状元横扫世家 → 三卷镇压异界裂缝",
+                        "volume": {
+                            "title": "第 1 卷 菜刀劈天门",
+                            "summary": "陈野用强化菜刀横扫校园擂台与武道考核，顺利冲过十万字验证期。",
+                            "climax_goal": "全市联考决赛上掏出+999热能铁锅一锅拍翻S级天才。",
+                            "beats": [
+                                {"stage": "黄金三章（第1-3章）", "goal": "觉醒被辱当场打脸，一刀劈裂测力碑震惊全校"},
+                                {"stage": "首秀期（第4-10章）", "goal": "横扫校霸与世家打手，获武道署S级特招合约"},
+                                {"stage": "三万字一测（第11-20章）", "goal": "荒野实战考核把凶兽刷成强化素材惊动战神"},
+                                {"stage": "十万字验证期（第21-50章）", "goal": "全市武考总决赛封王并开启新地图"},
+                            ],
+                        },
+                        "plot_threads": [
+                            {"title": "战神断刃来历", "text": "生锈菜刀内部藏着远古星域坐标"},
+                            {"title": "武道署长密约", "text": "江城地下深处封印着一头沉睡巨兽"},
+                        ],
+                    }, ensure_ascii=False)
+                elif '"chapters": [' not in joined and '"golden_finger"' in joined and '"worldview"' in joined:
+                    content = json.dumps({
+                        "title": "高武：让你觉醒废品，你反手掏出核武？",
+                        "one_line_hook": "别人苦修十年气血，我把生锈菜刀点到+99一刀劈开武道天门。",
+                        "golden_finger": {
+                            "name": "万物词条无限强化面板",
+                            "mechanism": "任何破烂都能叠加离谱神级词条，越垃圾强化收益越炸裂",
+                            "hard_cost": "触发条件：对手越嚣张破防越狠，强化暴击倍率越高（无折寿虐主）",
+                            "growth_path": "铁锈菜刀 → 电磁步枪 → 灭星轨道炮",
+                        },
+                        "worldview": {
+                            "era_and_stage": "灵气复苏后的江城三中与高武都市特区",
+                            "core_rules": "气血武者与觉醒天赋九阶分明，词条强化凌驾常规品阶",
+                            "factions_and_conflict": "权贵世家垄断武道资源，平民天才靠战功破壁",
+                            "narrative_iron_rules": "第三人称限知、手机短段快节奏、每章爽点密集绝不憋屈",
+                        },
+                        "characters": [
+                            {"role": "主角", "name": "陈野", "identity": "被退学的F级铁锈觉醒者", "desire": "靠强化面板横推高武世家", "flaw": "护短记仇绝不受委屈"},
+                            {"role": "前期反派", "name": "王浩", "identity": "嚣张跋扈的A级世家校霸", "desire": "踩死陈野立威", "flaw": "极度自负总当众送脸"},
+                            {"role": "关键助力", "name": "林小满", "identity": "古灵精怪的武道署特派记录员", "desire": "挖出绝世黑马立功", "flaw": "爱吃瓜吐槽停不下来"},
+                        ],
+                    }, ensure_ascii=False)
+                else:
+                    content = json.dumps({
+                        "chapters": [
+                            {
+                                "title": "第 1 章 觉醒F级铁锈？反手+99劈碎测力碑",
+                                "goal": "全校觉醒日被嘲讽退学，陈野激活面板一刀劈裂测力碑。",
+                                "pov": "陈野（第三人称限知）",
+                                "conflict_beat": "300字受辱→外挂秒亮→全场石化打脸",
+                                "hook": "测力碑爆出99999红光警报，武道署总长直升机当场降落操场！",
+                                "featured_characters": ["陈野", "王浩"],
+                                "scenes": [
+                                    {"title": "觉醒羞辱", "goal": "铺垫反差情绪", "location": "江城三中操场", "pov": "陈野"},
+                                    {"title": "一刀裂碑", "goal": "当场反杀震撼全场", "location": "测力台", "pov": "陈野"},
+                                ],
+                            }
+                        ]
+                    }, ensure_ascii=False)
+                body = json.dumps({
+                    "id": "chatcmpl-v34",
+                    "object": "chat.completion",
+                    "model": str(payload.get("model") or "planner-v34"),
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 30, "completion_tokens": 80, "total_tokens": 110},
+                }, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeV34Planner)
+        mock_srv.daemon_threads = True
+        mock_thread = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+        mock_thread.start()
+        try:
+            mock_base = f"http://127.0.0.1:{mock_srv.server_port}/v1"
+            st_p, probe = self.api("POST", "/api/ai/connections/probe", {
+                "name": "v34番茄策划模型", "base_url": mock_base, "model": "planner-v34", "api_key": "sk-v34",
+            })
+            self.assertEqual(st_p, 200)
+            st_c, saved = self.api("POST", "/api/ai/connections", {
+                "verification_token": probe["verification_token"], "name": "v34番茄策划模型",
+            })
+            self.assertEqual(st_c, 200)
+            conn_id = str(saved["connection"]["id"])
+            self.api("POST", "/api/studio/role-routing", {"editor_connection_id": conn_id})
+
+            # 1. 仅在一句话点子里提到“去番茄发书”（不显式传 platform / preset_id），四站全部自动切入番茄原生引擎
+            seed_txt = "我去番茄发书的都市高武爽文，主角抽到F级铁锈被当众羞辱，激活万物强化面板把菜刀点满级！"
+            captured_prompts.clear()
+            st_d, d_res = self.api("POST", "/api/studio/conception/directions", {
+                "title": "",
+                "seed_idea": seed_txt,
+                "spec": {"genre": "都市异能"},
+                "force_ai": True,
+            })
+            self.assertEqual(st_d, 200, f"番茄方向发散失败: {d_res!r}")
+            self.assertTrue(captured_prompts, "应向模型发送方向构思提示词")
+            dir_joined = "\n".join(captured_prompts[-1])
+            self.assertIn("番茄小说", dir_joined)
+            self.assertIn("10–16", dir_joined)
+            self.assertIn("《XX录》", dir_joined)
+            self.assertIn("严禁", dir_joined)
+
+            st_f, f_res = self.api("POST", "/api/studio/conception/foundation", {
+                "title": "",
+                "seed_idea": seed_txt,
+                "spec": {"genre": "都市异能"},
+                "direction": d_res["directions"][0],
+                "force_ai": True,
+            })
+            self.assertEqual(st_f, 200, f"番茄核心地基失败: {f_res!r}")
+            found_joined = "\n".join(captured_prompts[-1])
+            self.assertIn("番茄小说", found_joined)
+            self.assertIn("零憋屈", found_joined)
+
+            st_o, o_res = self.api("POST", "/api/studio/conception/outline", {
+                "title": f_res["foundation"]["title"],
+                "seed_idea": seed_txt,
+                "spec": {"genre": "都市异能"},
+                "foundation": f_res["foundation"],
+                "force_ai": True,
+            })
+            self.assertEqual(st_o, 200, f"番茄总纲失败: {o_res!r}")
+            out_joined = "\n".join(captured_prompts[-1])
+            self.assertIn("验证期", out_joined)
+
+            st_ch, ch_res = self.api("POST", "/api/studio/conception/chapters", {
+                "mode": "opening",
+                "title": f_res["foundation"]["title"],
+                "seed_idea": seed_txt,
+                "spec": {"genre": "都市异能"},
+                "foundation": f_res["foundation"],
+                "outline": o_res["outline"],
+                "count": 1,
+                "force_ai": True,
+            })
+            self.assertEqual(st_ch, 200, f"番茄黄金章纲失败: {ch_res!r}")
+            ch_joined = "\n".join(captured_prompts[-1])
+            self.assertIn("番茄小说", ch_joined)
+
+            # 2. 番茄离线模式检查：10字以上爆款书名、零折寿、零执律司、零烂大街 AI 人名
+            st_off_d, off_d = self.api("POST", "/api/studio/conception/directions", {
+                "title": "",
+                "seed_idea": seed_txt,
+                "spec": {"platform": "fanqie", "genre": "都市异能"},
+                "force_offline": True,
+            })
+            self.assertEqual(st_off_d, 200)
+            for item in off_d["directions"]:
+                stitle = str(item.get("suggested_title") or "")
+                self.assertGreaterEqual(len(stitle), 10, f"番茄离线书名不应是短文青名: {stitle!r}")
+                for bad in ("录", "手札", "档案", "执律司", "周临渊", "林尘", "陆沉"):
+                    self.assertNotIn(bad, stitle, f"番茄离线书名命中禁用词 {bad}: {stitle!r}")
+
+            st_off_f, off_f = self.api("POST", "/api/studio/conception/foundation", {
+                "title": "",
+                "seed_idea": seed_txt,
+                "spec": {"platform": "fanqie", "genre": "都市异能"},
+                "force_offline": True,
+            })
+            self.assertEqual(st_off_f, 200)
+            off_f_blob = json.dumps(off_f["foundation"], ensure_ascii=False)
+            for bad in ("折寿", "执律司", "周临渊", "林尘", "陆沉", "雾港"):
+                self.assertNotIn(bad, off_f_blob, f"番茄离线地基不应再强加 {bad}: {off_f_blob!r}")
+
+            # 3. 持久化 platform/preset_id 到作品档案，并在 rolling 不传 preset_id 时自动继承番茄标准
+            st_st, state = self.api("GET", "/api/state")
+            self.assertEqual(st_st, 200)
+            pid = str(state["project"]["id"])
+            st_prof, prof_res = self.api("POST", f"/api/studio/projects/{pid}/profile", {
+                "platform": "fanqie",
+                "preset_id": "fanqie-golden3-hook",
+                "channel": "男频连载",
+            })
+            self.assertEqual(st_prof, 200, f"保存项目平台档案失败: {prof_res!r}")
+            self.assertEqual(prof_res["project"]["platform"], "fanqie")
+            self.assertEqual(prof_res["project"]["preset_id"], "fanqie-golden3-hook")
+
+            st_hub, hub_res = self.api("GET", "/api/studio/projects/hub")
+            self.assertEqual(st_hub, 200)
+            hub_proj = next((p for p in hub_res["projects"] if p["id"] == pid), None)
+            self.assertIsNotNone(hub_proj)
+            self.assertEqual(hub_proj["platform"], "fanqie")
+            self.assertEqual(hub_proj["preset_id"], "fanqie-golden3-hook")
+
+            captured_prompts.clear()
+            st_roll, roll_res = self.api("POST", "/api/studio/conception/chapters", {
+                "mode": "rolling",
+                "count": 1,
+                "refinement_note": "校霸带武馆教头来报复，反被一招秒杀",
+                "force_ai": True,
+            })
+            self.assertEqual(st_roll, 200, f"滚动续出番茄章纲失败: {roll_res!r}")
+            roll_joined = "\n".join(captured_prompts[-1])
+            self.assertIn("番茄小说", roll_joined, "rolling 模式未传 preset_id 时必须从项目档案继承番茄平台标准")
+            self.assertIn("校霸带武馆教头来报复", roll_joined)
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
