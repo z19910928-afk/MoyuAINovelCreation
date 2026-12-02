@@ -995,7 +995,10 @@ function authorWorkbenchRail(){
  <option value="check">连续性检查</option></select><input id="aiInstruction" maxlength="2000" aria-label="补充要求" placeholder="给 AI 作者下达创作或修改指令">
  <button class="primary-btn" id="aiGenerate">AI 作者执笔</button></div><div class="studio-preset-strip is-compact" id="studioEditorPresets" aria-label="快捷写作指令"></div><label class="ai-budget-toggle" id="aiBudgetRow" hidden><input type="checkbox" id="aiBudgetContinuation"> 按字数预算多轮续写（约 3,000 字）</label><div class="ai-reference-row" id="aiReferenceTools" aria-live="polite"></div><p class="ai-status" id="aiStatus"></p>
  <div id="studioLiveTheater" class="studio-live-theater" hidden aria-live="polite"></div>
- <textarea class="ai-output${aiDraft?.text?'':' is-empty'}" id="aiOutput" aria-label="AI 编辑部稿件输出">${esc(aiDraft?.text||'')}</textarea>
+ <div id="studioRailDraftLink" class="studio-rail-draft-link" hidden>
+  <span id="studioRailDraftLinkText">📝 AI 稿件正在中间写作区呈现</span>
+  <button type="button" class="ghost-btn studio-rail-jump-btn" data-jump-center-draft>↙ 定位正文</button>
+ </div>
  <div id="studioCandidateAuditHost" class="studio-candidate-audit-host" aria-live="polite"></div>
  <div class="ai-result-meta"><span>${esc(aiStatus.model||'未配置模型')}</span><div class="ai-actions">
  <button class="ghost-btn" id="aiCopy" ${aiDraft?'':'disabled'}>复制</button><button class="ghost-btn" id="aiClear">拒绝 / 停止</button>
@@ -1313,6 +1316,7 @@ function authorBindWorkbench(){
  if(hasReadyDraft&&window.innerWidth>=1100)authorRevealWorkbenchSection('workbenchCandidateSection');
  else if(typeof authorSetRightPaneMode==='function')authorSetRightPaneMode('chat',{uncollapse:false});
  if(typeof authorBindEditorialNewsroomBar==='function')authorBindEditorialNewsroomBar();
+ if(typeof authorBindCenterDraftStage==='function')authorBindCenterDraftStage();
  if(typeof authorLoadRoleRoutingQuietly==='function')void authorLoadRoleRoutingQuietly();
  if(typeof authorSyncLiveTheaterAndAudit==='function')authorSyncLiveTheaterAndAudit(aiDraft);
 }
@@ -1413,6 +1417,30 @@ function authorEditorView(){
    </details>`;
   })()}
   <textarea class="chapter-editor" id="chapterBody" aria-label="章节正文">${esc(c.body)}</textarea>
+  <section id="studioCenterDraftStage" class="studio-center-draft-stage" aria-label="AI 执笔与候选正文区" hidden>
+   <div class="studio-center-draft-head">
+    <div class="studio-center-draft-title">
+     <span class="studio-center-draft-dot" aria-hidden="true"></span>
+     <strong id="studioCenterDraftHeading">✨ AI 执笔正文</strong>
+     <span class="studio-theater-meta-pill" id="studioCenterDraftChars">0 字</span>
+     <span class="studio-theater-meta-pill" id="studioCenterDraftMeta" hidden></span>
+    </div>
+    <div class="studio-center-draft-actions">
+     <button type="button" class="ghost-btn" data-center-draft-stop hidden>⏹ 叫停保留</button>
+     <button type="button" class="ghost-btn" data-center-draft-copy>复制</button>
+     <button type="button" class="ghost-btn" data-center-draft-clear>放弃</button>
+     <button type="button" class="primary-btn" data-center-draft-adopt>比较并采纳</button>
+     <button type="button" class="icon-btn" data-center-draft-collapse title="收起或展开 AI 候选正文" aria-label="收起或展开 AI 候选正文">▾</button>
+    </div>
+   </div>
+   <div class="studio-center-draft-body" id="studioCenterDraftBody">
+    <textarea class="ai-output studio-center-ai-output${aiDraft?.text?'':' is-empty'}" id="aiOutput" aria-label="AI 编辑部稿件输出" placeholder="AI 执笔生成的正文将直接呈现在这里，可像正文一样宽敞阅读与修改…">${esc(aiDraft?.text||'')}</textarea>
+    <div class="studio-center-draft-note" id="studioCenterDraftNoteRow" hidden>
+     <label for="studioTheaterLiveNoteInput">✍️ 边看边记意见：</label>
+     <input id="studioTheaterLiveNoteInput" type="text" data-theater-author-note maxlength="400" value="${esc(authorLiveScratchNote)}" placeholder="发现节奏慢、人设偏了或想加反转？随手记下，完稿后一键按意见重修…">
+    </div>
+   </div>
+  </section>
   <div class="studio-sheet-resizer is-right" data-pane-resizer="sheet-right" role="separator" aria-orientation="vertical" tabindex="0" title="左右拖动直接调整写作区宽度（双击切换适中/铺满）" aria-label="调整写作区右边界"></div>
  </div>
  <div class="editor-footer"><span id="liveCount">${Array.from(c.body.replace(/\s/g,'')).length} 字</span><button type="button" class="studio-chapter-goal-pill" data-studio-chapter-goal title="点击调整单章目标字数"></button><span class="studio-reading-meta" id="studioReadingMeta"></span>
@@ -12138,7 +12166,182 @@ let authorTheaterCollapsed=true;
 let authorTheaterTimer=null;
 let authorTheaterStartedAt=0;
 let authorTheaterManualStream=null;
+let authorCenterDraftCollapsed=false;
+let authorCenterStreamScrolledKey='';
 const authorDismissedFailedRuns=new Set();
+
+function authorScrollToCenterDraft({focusOutput=false}={}){
+ const stage=document.querySelector('#studioCenterDraftStage');
+ if(!stage||stage.hidden)return;
+ if(authorCenterDraftCollapsed){
+  authorCenterDraftCollapsed=false;
+  const bodyWrap=stage.querySelector('#studioCenterDraftBody');
+  const colBtn=stage.querySelector('[data-center-draft-collapse]');
+  if(bodyWrap)bodyWrap.hidden=false;
+  if(colBtn)colBtn.textContent='▾';
+ }
+ stage.scrollIntoView({behavior:'smooth',block:'nearest'});
+ if(focusOutput){
+  const outEl=document.querySelector('#aiOutput');
+  if(outEl&&!outEl.readOnly)outEl.focus({preventScroll:true});
+ }
+}
+
+function authorAutoSizeCenterOutput(outEl){
+ if(!outEl||outEl.style.height)return;
+ const chars=Array.from(String(outEl.value||'').replace(/\s/g,'')).length;
+ const lines=String(outEl.value||'').split('\n').length;
+ const estPx=Math.max(240,Math.min(560,Math.max(lines*32,Math.ceil(chars/28)*34)+64));
+ outEl.style.minHeight=`${estPx}px`;
+}
+
+function authorSyncCenterDraftStage({
+ mode='hidden',label='',model='',text=null,chars=null,metaText='',canCancel=false,candidate=null,scrollKey=''
+}={}){
+ const stage=document.querySelector('#studioCenterDraftStage');
+ const sheet=document.querySelector('.studio-manuscript-sheet');
+ const railLink=document.querySelector('#studioRailDraftLink');
+ const railLinkText=document.querySelector('#studioRailDraftLinkText');
+ if(!stage||view!=='editor')return;
+ const visible=mode!=='hidden';
+ stage.hidden=!visible;
+ stage.dataset.stageState=mode;
+ if(sheet){
+  sheet.classList.toggle('has-ai-draft',visible);
+  const bodyEl=document.querySelector('#chapterBody');
+  const bodyChars=Array.from(String(bodyEl?bodyEl.value:(chapter()?.body||'')).replace(/\s/g,'')).length;
+  sheet.classList.toggle('is-short-body',visible&&bodyChars<120);
+ }
+ if(!visible){
+  if(railLink)railLink.hidden=true;
+  authorCenterStreamScrolledKey='';
+  return;
+ }
+ const outEl=document.querySelector('#aiOutput');
+ const headingEl=stage.querySelector('#studioCenterDraftHeading');
+ const charsEl=stage.querySelector('#studioCenterDraftChars');
+ const metaEl=stage.querySelector('#studioCenterDraftMeta');
+ const bodyWrap=stage.querySelector('#studioCenterDraftBody');
+ const colBtn=stage.querySelector('[data-center-draft-collapse]');
+ const noteRow=stage.querySelector('#studioCenterDraftNoteRow');
+ const stopBtn=stage.querySelector('[data-center-draft-stop]');
+ const copyBtn=stage.querySelector('[data-center-draft-copy]');
+ const clearBtn=stage.querySelector('[data-center-draft-clear]');
+ const adoptBtn=stage.querySelector('[data-center-draft-adopt]');
+ const nativeAdopt=document.querySelector('#aiAdopt');
+ const nativeCopy=document.querySelector('#aiCopy');
+ const nativeClear=document.querySelector('#aiClear');
+
+ if(mode==='streaming'){
+  authorCenterDraftCollapsed=false;
+  if(outEl){
+   const prevAtBottom=(outEl.scrollHeight-outEl.scrollTop-outEl.clientHeight)<56;
+   outEl.readOnly=true;
+   if(typeof text==='string'&&outEl.value!==text)outEl.value=text;
+   outEl.classList.toggle('is-empty',!String(outEl.value||'').trim());
+   authorAutoSizeCenterOutput(outEl);
+   if(prevAtBottom)outEl.scrollTop=outEl.scrollHeight;
+  }
+  const liveChars=chars!=null?chars:Array.from(String(outEl?.value||'').replace(/\s/g,'')).length;
+  if(headingEl)headingEl.textContent=`✍️ AI 正在实时执笔 · ${label||'正文生成'}`;
+  if(charsEl)charsEl.textContent=`${liveChars.toLocaleString()} 字`;
+  if(metaEl){metaEl.textContent=metaText||model||'流式落笔中…';metaEl.hidden=false}
+  if(noteRow)noteRow.hidden=false;
+  if(stopBtn)stopBtn.hidden=!canCancel;
+  if(copyBtn){copyBtn.hidden=true}
+  if(clearBtn){clearBtn.hidden=true}
+  if(adoptBtn){adoptBtn.hidden=true}
+  if(railLink)railLink.hidden=true;
+  const keyNow=scrollKey||label||'streaming';
+  if(authorCenterStreamScrolledKey!==keyNow){
+   authorCenterStreamScrolledKey=keyNow;
+   requestAnimationFrame(()=>authorScrollToCenterDraft());
+  }
+ }else{
+  authorCenterStreamScrolledKey='';
+  const liveText=outEl?outEl.value:String(text??candidate?.text??'');
+  const liveChars=chars!=null?chars:Array.from(String(liveText||'').replace(/\s/g,'')).length;
+  if(outEl){
+   outEl.classList.toggle('is-empty',!String(liveText||'').trim());
+   authorAutoSizeCenterOutput(outEl);
+  }
+  const taskName=AI_TASK_NAMES[candidate?.task]||label||'AI 正文';
+  const isAnalysis=mode==='analysis';
+  const isPartial=mode==='partial';
+  const readOnlyNote=candidate?.restored_read_only?'恢复的历史稿件 · 仅供阅读':candidate?.materials_read_only?'原稿已变化 · 仅供阅读':'可直接在此修改，满意后一键并入正文';
+  if(headingEl){
+   headingEl.textContent=isPartial?`⚠️ 未完整结束 · 已保留 ${taskName}片段`:isAnalysis?`📋 ${taskName}结果`:`✨ AI 生成${taskName}`;
+  }
+  if(charsEl)charsEl.textContent=`${liveChars.toLocaleString()} 字`;
+  if(metaEl){
+   const badge=metaText||(isPartial?'仅供阅读与复制':isAnalysis?'分析摘要':readOnlyNote);
+   metaEl.textContent=badge;
+   metaEl.hidden=!badge;
+  }
+  if(noteRow)noteRow.hidden=true;
+  if(stopBtn)stopBtn.hidden=true;
+  if(copyBtn){copyBtn.hidden=false;copyBtn.disabled=nativeCopy?nativeCopy.disabled:!String(liveText||'').trim()}
+  if(clearBtn){clearBtn.hidden=isPartial;clearBtn.disabled=nativeClear?nativeClear.disabled:false}
+  if(adoptBtn){
+   adoptBtn.hidden=isPartial;
+   adoptBtn.textContent=nativeAdopt?.textContent||'比较并采纳';
+   adoptBtn.disabled=nativeAdopt?nativeAdopt.disabled:true;
+  }
+  if(railLink){
+   railLink.hidden=false;
+   if(railLinkText)railLinkText.textContent=`📝 ${isPartial?'保留片段':isAnalysis?taskName:'AI 正文'}已在中间写作区呈现（${liveChars.toLocaleString()} 字）`;
+  }
+ }
+ if(bodyWrap)bodyWrap.hidden=authorCenterDraftCollapsed;
+ if(colBtn)colBtn.textContent=authorCenterDraftCollapsed?'▸':'▾';
+}
+
+function authorBindCenterDraftStage(){
+ const stage=document.querySelector('#studioCenterDraftStage');
+ if(!stage||stage.dataset.bound==='1')return;
+ stage.dataset.bound='1';
+ stage.querySelector('[data-center-draft-stop]')?.addEventListener('click',()=>document.querySelector('#aiClear')?.click());
+ stage.querySelector('[data-center-draft-copy]')?.addEventListener('click',()=>document.querySelector('#aiCopy')?.click());
+ stage.querySelector('[data-center-draft-clear]')?.addEventListener('click',()=>document.querySelector('#aiClear')?.click());
+ stage.querySelector('[data-center-draft-adopt]')?.addEventListener('click',()=>document.querySelector('#aiAdopt')?.click());
+ stage.querySelector('[data-center-draft-collapse]')?.addEventListener('click',()=>{
+  authorCenterDraftCollapsed=!authorCenterDraftCollapsed;
+  const bodyWrap=stage.querySelector('#studioCenterDraftBody');
+  const colBtn=stage.querySelector('[data-center-draft-collapse]');
+  if(bodyWrap)bodyWrap.hidden=authorCenterDraftCollapsed;
+  if(colBtn)colBtn.textContent=authorCenterDraftCollapsed?'▸':'▾';
+ });
+ stage.querySelector('[data-theater-author-note]')?.addEventListener('input',e=>{
+  authorLiveScratchNote=e.target.value;
+ });
+ document.querySelector('[data-jump-center-draft]')?.addEventListener('click',()=>authorScrollToCenterDraft({focusOutput:true}));
+ const syncNativeActionMirror=()=>{
+  const adoptBtn=stage.querySelector('[data-center-draft-adopt]');
+  const copyBtn=stage.querySelector('[data-center-draft-copy]');
+  const clearBtn=stage.querySelector('[data-center-draft-clear]');
+  const nAdopt=document.querySelector('#aiAdopt');
+  const nCopy=document.querySelector('#aiCopy');
+  const nClear=document.querySelector('#aiClear');
+  if(adoptBtn&&nAdopt){adoptBtn.disabled=nAdopt.disabled;if(nAdopt.textContent)adoptBtn.textContent=nAdopt.textContent}
+  if(copyBtn&&nCopy)copyBtn.disabled=nCopy.disabled;
+  if(clearBtn&&nClear)clearBtn.disabled=nClear.disabled;
+ };
+ if(typeof MutationObserver==='function'){
+  const mo=new MutationObserver(syncNativeActionMirror);
+  for(const sel of ['#aiAdopt','#aiCopy','#aiClear']){
+   const n=document.querySelector(sel);
+   if(n)mo.observe(n,{attributes:true,attributeFilter:['disabled'],childList:true,characterData:true,subtree:true});
+  }
+ }
+ const bodyEl=document.querySelector('#chapterBody');
+ bodyEl?.addEventListener('input',()=>{
+  const sheet=document.querySelector('.studio-manuscript-sheet');
+  if(sheet&&sheet.classList.contains('has-ai-draft')){
+   const bodyChars=Array.from(String(bodyEl.value||'').replace(/\s/g,'')).length;
+   sheet.classList.toggle('is-short-body',bodyChars<120);
+  }
+ });
+}
 
 function authorStopTheaterTimer(){
  if(authorTheaterTimer){clearInterval(authorTheaterTimer);authorTheaterTimer=null}
@@ -12181,6 +12384,12 @@ function authorEndLiveTheaterStreamError(message){
  const candSec=document.querySelector('#workbenchCandidateSection');
  if(candSec)candSec.dataset.streaming='0';
  if(typeof authorSyncRightReopenStatus==='function')authorSyncRightReopenStatus('idle');
+ const outEl=document.querySelector('#aiOutput');
+ if(outEl&&String(outEl.value||'').trim()){
+  authorSyncCenterDraftStage({mode:'partial',label:'本次生成',text:outEl.value,metaText:message||'任务中断，已保留已生成文字'});
+ }else{
+  authorSyncCenterDraftStage({mode:'hidden'});
+ }
  const host=document.querySelector('#studioLiveTheater');
  if(!host)return;
  host.hidden=false;
@@ -12194,16 +12403,24 @@ function authorRenderLiveTheaterStreaming({task='continue',label='',model='',tex
  const candSec=document.querySelector('#workbenchCandidateSection');
  if(candSec)candSec.dataset.streaming='1';
  if(typeof authorSyncRightReopenStatus==='function')authorSyncRightReopenStatus('streaming',chars);
- if(!host||view!=='editor')return;
+ if(view!=='editor')return;
  const taskTitle=label||AI_TASK_NAMES[task]||'正文生成';
  const elapsed=authorTheaterStartedAt?Math.max(0,Math.floor((Date.now()-authorTheaterStartedAt)/1000)):0;
+ // 正文实时吐字直接呈现在中间写作区，不再挤在右侧狭长栏
+ authorSyncCenterDraftStage({
+  mode:'streaming',
+  label:taskTitle,
+  model:model||aiStatus?.model||'创作助手',
+  text,
+  chars,
+  metaText:progressText||`${model||aiStatus?.model||'创作助手'} · 实时流式落笔中`,
+  canCancel,
+  scrollKey:`stream:${task}:${taskTitle}`
+ });
+ if(!host)return;
  host.hidden=false;
  host.dataset.theaterState='streaming';
- const existingStream=host.querySelector('[data-theater-stream-text]');
- if(existingStream&&host.dataset.theaterMode==='streaming'){
-  existingStream.textContent=text||'正在酝酿开篇第一句…';
-  const box=host.querySelector('.studio-theater-stream-box');
-  if(box)box.scrollTop=box.scrollHeight;
+ if(host.dataset.theaterMode==='streaming'&&host.querySelector('[data-theater-chars]')){
   const charEl=host.querySelector('[data-theater-chars]');
   if(charEl)charEl.textContent=`${chars.toLocaleString()} 字`;
   const progEl=host.querySelector('[data-theater-progress]');
@@ -12214,14 +12431,14 @@ function authorRenderLiveTheaterStreaming({task='continue',label='',model='',tex
  host.innerHTML=`<div class="studio-theater-head">
   <div class="studio-theater-title">
    <span class="studio-theater-live-dot" aria-hidden="true"></span>
-   <strong>🎬 AI 实时创作直播中 · ${esc(taskTitle)}</strong>
+   <strong>🎬 AI 执笔进度 · ${esc(taskTitle)}</strong>
    <span class="studio-theater-meta-pill">${esc(model||aiStatus?.model||'创作助手')}</span>
    <span class="studio-theater-meta-pill" data-theater-chars>${chars.toLocaleString()} 字</span>
    <span class="studio-theater-meta-pill" data-theater-elapsed>已耗时 ${elapsed}s</span>
   </div>
   <div class="studio-theater-head-actions">
-   ${canCancel?'<button type="button" class="ghost-btn" data-theater-stop>⏹ 随时叫停保留片段</button>':''}
-   <button type="button" class="ghost-btn" data-theater-toggle>${authorTheaterCollapsed?'展开画面':'收起画面'}</button>
+   <button type="button" class="ghost-btn" data-theater-jump-center>↙ 看中间正文</button>
+   ${canCancel?'<button type="button" class="ghost-btn" data-theater-stop>⏹ 叫停</button>':''}
   </div>
  </div>
  <div class="studio-theater-stepper" aria-label="AI 编辑部四级审校进度">
@@ -12230,27 +12447,11 @@ function authorRenderLiveTheaterStreaming({task='continue',label='',model='',tex
   <span class="studio-theater-step" data-step-state="idle"><b>3</b><span>👨‍⚖️ 主编打分</span></span>
   <span class="studio-theater-step" data-step-state="idle"><b>4</b><span>🏛 总编裁决</span></span>
  </div>
- <div class="studio-theater-stream-panel" ${authorTheaterCollapsed?'hidden':''}>
-  <div class="studio-theater-meta-pill" data-theater-progress style="width:fit-content">${esc(progressText||'AI 作者实时流式写作中，完稿后自动送交编辑、主编、总编三级审校…')}</div>
-  <div class="studio-theater-stream-box"><span data-theater-stream-text>${esc(text||'正在酝酿开篇第一句…')}</span><span class="studio-stream-cursor" aria-hidden="true">▍</span></div>
-  <div class="studio-theater-live-note">
-   <label for="studioTheaterLiveNoteInput">✍️ 作者边看边批注：</label>
-   <input id="studioTheaterLiveNoteInput" type="text" data-theater-author-note maxlength="400" value="${esc(authorLiveScratchNote)}" placeholder="发现节奏慢、人设偏了或想加反转？现在随手记下，完稿后一键按你的意见重修…">
-  </div>
+ <div class="studio-theater-progress-bar">
+  <span class="studio-theater-meta-pill" data-theater-progress>${esc(progressText||'正文已在中间写作区实时呈现，完稿后自动送交编辑、主编、总编审校…')}</span>
  </div>`;
- const box=host.querySelector('.studio-theater-stream-box');
- if(box)box.scrollTop=box.scrollHeight;
  host.querySelector('[data-theater-stop]')?.addEventListener('click',()=>document.querySelector('#aiClear')?.click());
- host.querySelector('[data-theater-toggle]')?.addEventListener('click',()=>{
-  authorTheaterCollapsed=!authorTheaterCollapsed;
-  const panel=host.querySelector('.studio-theater-stream-panel');
-  if(panel)panel.hidden=authorTheaterCollapsed;
-  const btn=host.querySelector('[data-theater-toggle]');
-  if(btn)btn.textContent=authorTheaterCollapsed?'展开画面':'收起画面';
- });
- host.querySelector('[data-theater-author-note]')?.addEventListener('input',e=>{
-  authorLiveScratchNote=e.target.value;
- });
+ host.querySelector('[data-theater-jump-center]')?.addEventListener('click',()=>authorScrollToCenterDraft());
 }
 
 const authorAutoRevisedRunIds=new Set();
@@ -12559,6 +12760,7 @@ function authorSyncLiveTheaterAndAudit(candidate){
    if(theater&&!authorManuscriptAuditTarget)theater.hidden=true;
    if(candSec)candSec.dataset.streaming='0';
    if(typeof authorSyncRightReopenStatus==='function'&&!authorManuscriptAuditTarget)authorSyncRightReopenStatus('idle');
+   authorSyncCenterDraftStage({mode:'hidden'});
   }
   if(railHost&&!authorManuscriptAuditTarget)railHost.innerHTML='';
   return;
@@ -12594,11 +12796,16 @@ function authorSyncLiveTheaterAndAudit(candidate){
  if(incomplete){
   if(railHost)railHost.innerHTML='';
   const failKey=String(candidate.ai_run_id||candidate.job_id||'incomplete');
+  const hasPartial=Boolean(String(candidate.text||'').trim());
+  if(hasPartial&&!authorDismissedFailedRuns.has(failKey)){
+   authorSyncCenterDraftStage({mode:'partial',candidate,label:AI_TASK_NAMES[candidate.task]||'正文'});
+  }else{
+   authorSyncCenterDraftStage({mode:'hidden'});
+  }
   if(authorDismissedFailedRuns.has(failKey)){
    if(theater)theater.hidden=true;
    return;
   }
-  const hasPartial=Boolean(String(candidate.text||'').trim());
   const rawReason=String(candidate.error||candidate.failure_reason||candidate.stop_reason||'').trim();
   const reasonText=rawReason||'模型回复超过长度上限或连接中断';
   if(theater){
@@ -12608,12 +12815,12 @@ function authorSyncLiveTheaterAndAudit(candidate){
    theater.innerHTML=`<div class="studio-theater-head">
     <div class="studio-theater-title"><span class="studio-theater-live-dot"></span><strong>⚠️ ${hasPartial?'本次生成未完整结束（已保留部分片段）':'上次生成未完成'}：${esc(reasonText)}</strong></div>
     <div class="studio-theater-head-actions">
-     ${hasPartial?'<button type="button" class="ghost-btn" data-theater-view-partial>查看保留片段</button>':''}
+     ${hasPartial?'<button type="button" class="ghost-btn" data-theater-view-partial>↙ 查看中间保留片段</button>':''}
      <button type="button" class="ghost-btn" data-theater-retry>↻ 重新生成</button>
      <button type="button" class="ghost-btn" data-theater-hide>× 关闭提示</button>
     </div>
    </div>`;
-   theater.querySelector('[data-theater-view-partial]')?.addEventListener('click',()=>authorRevealWorkbenchSection('workbenchCandidateSection','smooth'));
+   theater.querySelector('[data-theater-view-partial]')?.addEventListener('click',()=>authorScrollToCenterDraft());
    theater.querySelector('[data-theater-retry]')?.addEventListener('click',()=>{
     authorDismissedFailedRuns.add(failKey);
     theater.hidden=true;
@@ -12622,6 +12829,7 @@ function authorSyncLiveTheaterAndAudit(candidate){
    theater.querySelector('[data-theater-hide]')?.addEventListener('click',()=>{
     authorDismissedFailedRuns.add(failKey);
     theater.hidden=true;
+    authorSyncCenterDraftStage({mode:'hidden'});
     if(!hasPartial&&aiDraft===candidate){aiDraft=null}
    });
   }
@@ -12637,9 +12845,17 @@ function authorSyncLiveTheaterAndAudit(candidate){
  }
 
  const text=String(candidate.text||'').trim();
- if(!text||isAnalysisCandidate(candidate)){
+ const isAnalysis=typeof isAnalysisCandidate==='function'&&isAnalysisCandidate(candidate);
+ if(!text||decided){
+  if(theater)theater.hidden=true;
+  if(railHost&&!decided)railHost.innerHTML='';
+  authorSyncCenterDraftStage({mode:'hidden'});
+  return;
+ }
+ if(isAnalysis){
   if(theater)theater.hidden=true;
   if(railHost)railHost.innerHTML='';
+  authorSyncCenterDraftStage({mode:'analysis',candidate});
   return;
  }
 
@@ -12702,6 +12918,7 @@ function authorSyncLiveTheaterAndAudit(candidate){
  }
  const outBox=document.querySelector('#aiOutput');
  if(outBox)outBox.classList.toggle('is-empty',!text);
+ authorSyncCenterDraftStage({mode:'ready',candidate});
  if(typeof authorSyncRightReopenStatus==='function')authorSyncRightReopenStatus(decided?'idle':'audited',audit.total_score);
  if(theater){
   theater.hidden=true;
