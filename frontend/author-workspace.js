@@ -1959,7 +1959,7 @@ function authorRenderProjects(){
    recCount?`${recCount} 设定卡`:'',
    updatedText?`更新 ${updatedText}`:''
   ].filter(Boolean).join(' · ');
-  const summaryText=String(p.summary||'').trim()||'暂未填写故事核心简介，可点右侧「档案」改名与补充设定。';
+  const summaryText=String(p.summary||'').trim()||'暂未填写故事核心简介，可点下方「档案」改名与补充设定。';
   return `<article class="book-row studio-hub-card ${isRecent?'current-book':''}${p.archived?' is-archived-book':''}" data-cover="${esc(coverTheme)}" data-project-card="${safeId(p.id)}">
    <div class="studio-hub-card-body">
     <div class="studio-hub-card-top">
@@ -7785,12 +7785,15 @@ function authorCreateInlineRefineController({
  onBusyChange,
 }){
  const undoMap=new Map();
+ const boundEmptyInputs=new WeakSet();
  let activePop=null;
+ let activeBtn=null;
  let activeKey='';
  let busy=false;
 
  const closePop=()=>{
   if(activePop){activePop.remove();activePop=null}
+  if(activeBtn){activeBtn.classList.remove('is-open');activeBtn=null}
   activeKey='';
  };
  const flashEls=(els)=>{
@@ -7802,11 +7805,21 @@ function authorCreateInlineRefineController({
    setTimeout(()=>el.classList.remove('studio-wiz-flash-updated'),1100);
   }
  };
+ const syncEmptyButtons=()=>{
+  wrap.querySelectorAll('[data-wiz-inline-refine][data-refine-hide-empty="1"]').forEach(btn=>{
+   const key=btn.dataset.wizInlineRefine||'';
+   const sel=btn.dataset.refineTarget||'';
+   const el=sel?wrap.querySelector(sel):null;
+   const hasText=Boolean(el&&String(el.value||'').trim());
+   btn.hidden=!hasText&&!undoMap.has(key)&&activeKey!==key;
+  });
+ };
  const syncUndoButtons=()=>{
   wrap.querySelectorAll('[data-wiz-inline-undo]').forEach(btn=>{
    const k=btn.dataset.wizInlineUndo||'';
    btn.hidden=!undoMap.has(k);
   });
+  syncEmptyButtons();
  };
 
  async function runRefine(btn,instructionText){
@@ -7868,7 +7881,7 @@ function authorCreateInlineRefineController({
    closePop();
    syncUndoButtons();
    flashEls(touched);
-   toast(`✨ 已按意见微调「${label}」（点旁侧 ↩ 可随时撤回）`);
+   toast(`✨ 已按意见微调「${label}」（点旁侧「↩ 撤回」可随时还原）`);
   }catch(err){
    if(errEl){errEl.textContent=err.message||'微调失败，请重试';errEl.hidden=false}
    if(goBtn){goBtn.disabled=false;goBtn.textContent='✨ 按意见微调'}
@@ -7923,6 +7936,8 @@ function authorCreateInlineRefineController({
    btn.insertAdjacentElement('afterend',pop);
   }
   activePop=pop;
+  activeBtn=btn;
+  btn.classList.add('is-open');
   activeKey=key;
   const inp=pop.querySelector('.studio-wiz-inline-refine-input');
   pop.querySelector('.studio-wiz-inline-refine-go')?.addEventListener('click',()=>runRefine(btn,inp?.value||''));
@@ -7942,6 +7957,13 @@ function authorCreateInlineRefineController({
  function bind(){
   wrap.querySelectorAll('[data-wiz-inline-refine]').forEach(btn=>{
    btn.onclick=(e)=>{e.preventDefault();e.stopPropagation();openForButton(btn)};
+   if(btn.dataset.refineHideEmpty==='1'&&btn.dataset.refineTarget){
+    const el=wrap.querySelector(btn.dataset.refineTarget);
+    if(el&&!boundEmptyInputs.has(el)){
+     boundEmptyInputs.add(el);
+     el.addEventListener('input',syncEmptyButtons);
+    }
+   }
   });
   wrap.querySelectorAll('[data-wiz-inline-undo]').forEach(btn=>{
    btn.onclick=(e)=>{e.preventDefault();e.stopPropagation();triggerUndo(btn)};
@@ -7949,11 +7971,11 @@ function authorCreateInlineRefineController({
   syncUndoButtons();
  }
 
- return {bind,closePop,hasOpen:()=>Boolean(activePop?.isConnected),undoMap};
+ return {bind,closePop,syncEmptyButtons,hasOpen:()=>Boolean(activePop?.isConnected),undoMap};
 }
 
-function authorRefineChipHtml(key,label,{kind='text',stage='foundation',target='',placeholder='',btnText='✨ 微调'}={}){
- return `<span class="studio-wiz-inline-refine-wrap"><button type="button" class="studio-wiz-inline-refine-btn" data-wiz-inline-refine="${esc(key)}" data-refine-kind="${esc(kind)}" data-refine-label="${esc(label)}" data-refine-stage="${esc(stage)}"${target?` data-refine-target="${esc(target)}"`:''}${placeholder?` data-refine-placeholder="${esc(placeholder)}"`:''} title="对「${esc(label)}」输入一句话微调意见，由 AI 精准改写">${esc(btnText)}</button><button type="button" class="studio-wiz-inline-undo-btn" data-wiz-inline-undo="${esc(key)}" title="撤回上次微调" hidden>↩</button></span>`;
+function authorRefineChipHtml(key,label,{kind='text',stage='foundation',target='',placeholder='',btnText='✨ 微调',hideWhenEmpty=false}={}){
+ return `<span class="studio-wiz-inline-refine-wrap"><button type="button" class="studio-wiz-inline-refine-btn" data-wiz-inline-refine="${esc(key)}" data-refine-kind="${esc(kind)}" data-refine-label="${esc(label)}" data-refine-stage="${esc(stage)}"${target?` data-refine-target="${esc(target)}"`:''}${placeholder?` data-refine-placeholder="${esc(placeholder)}"`:''}${hideWhenEmpty?' data-refine-hide-empty="1" hidden':''} title="对「${esc(label)}」输入一句话微调意见，由 AI 精准改写">${esc(btnText)}</button><button type="button" class="studio-wiz-inline-undo-btn" data-wiz-inline-undo="${esc(key)}" title="撤回刚刚这次 AI 微调" hidden>↩ 撤回</button></span>`;
 }
 
 function authorOpenBookWizard({mode='new'}={}){
@@ -8024,6 +8046,12 @@ function authorOpenBookWizard({mode='new'}={}){
  let directionModelUsed='';
  let directionNotice='';
  let directionRefine='';
+ let dirInputsDirty=false;
+ const markDirDirty=()=>{
+  if(!directions.length)return;
+  dirInputsDirty=true;
+  wrap.querySelectorAll('.studio-wiz-regen-edited-btn').forEach(b=>b.classList.add('is-dirty'));
+ };
  let foundation=null;
  let foundationModelUsed='';
  let foundationRefine='';
@@ -8402,6 +8430,7 @@ function authorOpenBookWizard({mode='new'}={}){
    stopBusyTicker();if(!alive())return;
    directions=Array.isArray(res.directions)?res.directions:[];
    selectedDirIdx=0;directionModelUsed=res.model_used||'';directionNotice=res.notice||'';
+   dirInputsDirty=false;
    busyText='';renderWizard();
    requestAnimationFrame(()=>{wrap.querySelector('.studio-v33-dir-section')?.scrollIntoView({behavior:'smooth',block:'start'})});
   }catch(err){stopBusyTicker();if(alive()){busyText='';errorText=err.message;renderWizard()}}
@@ -8897,7 +8926,7 @@ function authorOpenBookWizard({mode='new'}={}){
      <p>未连接模型时仅使用本地内置样板拼装方向、地基与章纲，无法深度定制你的独特脑洞或自动续写长章正文。强烈推荐先连接在线大模型（如 DeepSeek、通义千问、Claude、GPT 等）以获得最佳创作效果！</p>
     </div>
     <div class="studio-wiz-notice-actions">
-     <button type="button" class="primary-btn studio-wiz-connect-btn" data-wiz-open-settings>🔌 去连接在线模型</button>
+     <button type="button" class="ghost-btn studio-wiz-connect-btn" data-wiz-open-settings>🔌 去配置在线模型</button>
     </div>
    </div>`
    :(isLocalModelUrl
@@ -8917,7 +8946,7 @@ function authorOpenBookWizard({mode='new'}={}){
     <h4>⏭ 老手极速建书（跳过 AI 引导流程）</h4>
     <p class="modal-help">已有现成大纲？选好频道与题材、填个书名立刻进入纯净三栏创作台，单书立项宪章也会同步钉选入记忆中枢。</p>
     <div class="studio-wiz-two-col">
-     <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>作品书名</span>${authorRefineChipHtml('skip.title','作品书名',{stage:'skip',target:'#wizSkipTitle'})}</span><input id="wizSkipTitle" maxlength="100" value="${esc(title)}" placeholder="输入你的书名"></label>
+     <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>作品书名</span>${authorRefineChipHtml('skip.title','作品书名',{stage:'skip',target:'#wizSkipTitle',hideWhenEmpty:true})}</span><input id="wizSkipTitle" maxlength="100" value="${esc(title)}" placeholder="输入你的书名"></label>
      <div class="studio-wiz-group"><span class="studio-wiz-label">频道与题材</span>
       <div class="studio-wiz-pills">
        <button type="button" class="studio-tpl-pill" data-wiz-channel="male" aria-pressed="${activeChannel==='male'}">🔥 男频</button>
@@ -8926,7 +8955,7 @@ function authorOpenBookWizard({mode='new'}={}){
       </div>
      </div>
     </div>
-    <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>一句话梗概（可选）</span>${authorRefineChipHtml('skip.premise','一句话梗概',{stage:'skip',target:'#wizSkipPremise'})}</span><textarea id="wizSkipPremise" rows="3" maxlength="1500" placeholder="可留空，稍后再写…">${esc(s.hint)}</textarea></label>
+    <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>一句话梗概（可选）</span>${authorRefineChipHtml('skip.premise','一句话梗概',{stage:'skip',target:'#wizSkipPremise',hideWhenEmpty:true})}</span><textarea id="wizSkipPremise" rows="3" maxlength="1500" placeholder="可留空，稍后再写…">${esc(s.hint)}</textarea></label>
     ${!authorHubActive&&!isExtend&&!isFreshProject()?`<div class="studio-wiz-target"><label><input type="radio" name="wizTarget" value="new" ${targetMode==='new'?'checked':''}> 新建一本独立新书</label><label><input type="radio" name="wizTarget" value="current" ${targetMode==='current'?'checked':''}> 应用到当前作品《${esc(state.project.title)}》</label></div>`:''}
    </section>
    ${busyText?`<p class="studio-wiz-status" role="status">${esc(busyText)}</p>`:''}${errorText?`<p class="form-error" role="alert">${esc(errorText)}</p>`:''}`;
@@ -8954,8 +8983,8 @@ function authorOpenBookWizard({mode='new'}={}){
     <div class="studio-wiz-sec-head">
      <h4>🧭 已严格按「${activeChannel==='female'?'女频':'男频'} · ${esc(activeGenreMeta.label)}${s.goldenFinger?` · ${esc(s.goldenFinger.slice(0,18))}`:''}」发散 3 套方向${directionModelUsed?` <small>（${esc(directionModelUsed)}）</small>`:''}</h4>
      <div class="studio-wiz-sec-tools">
-      <button type="button" class="primary-btn studio-wiz-mini-btn" data-wiz-regen-edited ${busyText?'disabled':''} title="手动改完上方选项、脑洞或下方选中方案后，点此严格基于你的最新改动重新生成">🔄 按改动重新生成</button>
       <button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen ${busyText?'disabled':''} title="保持大类锁定，彻底换 3 个全新的开局切口">↻ 换 3 个新方向</button>
+      <button type="button" class="ghost-btn studio-wiz-mini-btn studio-wiz-regen-edited-btn${dirInputsDirty?' is-dirty':''}" data-wiz-regen-edited ${busyText?'disabled':''} title="手动改完上方选项、脑洞或下方选中方案后，点此严格基于你的最新改动重新生成">🔄 按改动重新生成</button>
      </div>
     </div>
     ${directionNotice?`<p class="studio-wiz-status">${esc(directionNotice)}</p>`:''}
@@ -8972,9 +9001,9 @@ function authorOpenBookWizard({mode='new'}={}){
     }).join('')}</div>
     ${curPickedDir?`<div class="studio-v49-dir-editor">
      <div class="studio-v49-dir-ed-head">
-      <strong>✏️ 手动修改或微调当前选中方案（方向 ${selectedDirIdx+1}）</strong>
+      <strong>✏️ 手动修改当前选中方案（方向 ${selectedDirIdx+1}）</strong>
       <div class="studio-wiz-sec-tools">
-       ${authorRefineChipHtml('dir.whole',`方向 ${selectedDirIdx+1} 整套方案`,{kind:'direction',stage:'directions',btnText:'✨ 微调整套方案'})}
+       ${authorRefineChipHtml('dir.whole',`方向 ${selectedDirIdx+1} 整套方案`,{kind:'direction',stage:'directions',btnText:'✨ 一句话微调本方案'})}
       </div>
      </div>
      <div class="studio-wiz-two-col">
@@ -8991,7 +9020,7 @@ function authorOpenBookWizard({mode='new'}={}){
       <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>金手指名称</span>${authorRefineChipHtml('dir.gf_name','金手指名称',{stage:'directions',target:'#wizEditDirGfName'})}</span><input id="wizEditDirGfName" maxlength="60" value="${esc(curPickedGf?.name||'')}"></label>
       <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>金手指核心玩法</span>${authorRefineChipHtml('dir.gf_mech','金手指核心玩法',{stage:'directions',target:'#wizEditDirGfMech'})}</span><input id="wizEditDirGfMech" maxlength="300" value="${esc(curPickedGf?.mechanism||'')}"></label>
      </div>
-     <div class="studio-bible-refine-bar"><input id="wizDirRefine" maxlength="400" value="${esc(directionRefine)}" placeholder="手动改完想让 AI 顺着你的改动重出 3 套？可顺便写一句要求，点右侧「按改动重新生成」"><button type="button" class="ghost-btn" data-wiz-regen-edited ${busyText?'disabled':''}>🔄 按改动与意见重新生成</button></div>
+     <div class="studio-bible-refine-bar"><input id="wizDirRefine" maxlength="400" value="${esc(directionRefine)}" placeholder="想顺着你的改动重出方案？可补充一句要求（留空也行），回车立即重新生成"><button type="button" class="ghost-btn" data-wiz-regen-edited ${busyText?'disabled':''}>🔄 按改动重新生成</button></div>
     </div>`:''}
    </section>`:'';
    const gfLibrary=getActiveGfLibrary(activeChannel);
@@ -9103,7 +9132,7 @@ function authorOpenBookWizard({mode='new'}={}){
       return `<button type="button" class="studio-tpl-pill studio-v44-gf-chip studio-v46-scored-pill${on?' is-active':''}${it.is_live?' is-live-item':''}" data-wiz-gf-chip="${esc(gf)}" data-heat-score="${it.heat_score}" data-rec-score="${it.rec_score}" data-composite-score="${it.composite_score}" aria-pressed="${on}" title="${esc(buildScoreTitle(it))}"><span>⚡ ${esc(gf)}</span>${renderScorePill(it)}</button>`;
      }).join('')}</div>
      <div class="studio-wiz-field studio-v49-compact-field">
-      <span class="studio-wiz-field-head"><span>手写或叠加专属外挂</span>${authorRefineChipHtml('idea.golden_finger','核心金手指设定',{stage:'directions',target:'#wizGoldenFinger'})}</span>
+      <span class="studio-wiz-field-head"><span>手写或叠加专属外挂</span>${authorRefineChipHtml('idea.golden_finger','核心金手指设定',{stage:'directions',target:'#wizGoldenFinger',hideWhenEmpty:true})}</span>
       <input id="wizGoldenFinger" class="studio-v44-gf-input" maxlength="220" value="${esc(s.goldenFinger)}" placeholder="点上方金手指快选（可切百宝箱任意跨界组合），或手写你的专属外挂（留空则由 AI 按「${esc(activeGenreMeta.label)}」为你设计 3 种正宗金手指）">
      </div>
     </div>
@@ -9112,11 +9141,11 @@ function authorOpenBookWizard({mode='new'}={}){
      <div class="studio-v44-block-head">
       <strong>④ 补充一句脑洞或特殊要求 <small>（选填，留空也能直接按上面确诊方向生成 3 套方案）</small></strong>
       <div class="studio-wiz-sec-tools">
-       <label class="studio-v33-title-inline studio-v44-title-inline"><span>暂定书名</span><input id="wizBookTitle" maxlength="100" value="${esc(title)}" placeholder="${MoyuStudioBookWizard.isFastDopaminePlatform(s.platform)?'留空，AI按番茄公式起10-16字爆款名':'留空，由 AI 按本题材起高点击书名'}">${authorRefineChipHtml('idea.title','暂定书名',{stage:'directions',target:'#wizBookTitle'})}</label>
+       <label class="studio-v33-title-inline studio-v44-title-inline"><span>暂定书名</span><input id="wizBookTitle" maxlength="100" value="${esc(title)}" placeholder="${MoyuStudioBookWizard.isFastDopaminePlatform(s.platform)?'留空，AI按番茄公式起10-16字爆款名':'留空，由 AI 按本题材起高点击书名'}">${authorRefineChipHtml('idea.title','暂定书名',{stage:'directions',target:'#wizBookTitle',hideWhenEmpty:true})}</label>
       </div>
      </div>
      <div class="studio-wiz-field studio-v49-compact-field">
-      <span class="studio-wiz-field-head"><span>核心脑洞与开局要求</span>${authorRefineChipHtml('idea.hint','核心脑洞与特殊要求',{stage:'directions',target:'#wizHint'})}</span>
+      <span class="studio-wiz-field-head"><span>核心脑洞与开局要求</span>${authorRefineChipHtml('idea.hint','核心脑洞与特殊要求',{stage:'directions',target:'#wizHint',hideWhenEmpty:true})}</span>
       <textarea id="wizHint" class="studio-v33-idea-input" rows="2" maxlength="3000" placeholder="${esc(activeGenreMeta.seed_placeholder||'补充任何特别想写的开局冲突、首副本或人物设定；留空可直接按上方确诊单发散！')}">${esc(s.hint)}</textarea>
      </div>
      <div class="studio-v33-seeds-bar">
@@ -9134,8 +9163,8 @@ function authorOpenBookWizard({mode='new'}={}){
    ${dirCardsHtml}
    ${busyText?`<p class="studio-wiz-status" role="status">${esc(busyText)}</p>`:''}${errorText?`<p class="form-error" role="alert">${esc(errorText)}</p>`:''}`;
    actionsHtml=directions.length
-    ?`<button type="button" class="ghost-btn" data-wiz-close>取消</button><button type="button" class="ghost-btn" data-wiz-regen-edited ${busyText?'disabled':''}>🔄 按改动重新生成</button><button type="button" class="ghost-btn" data-wiz-regen ${busyText?'disabled':''}>↻ 换 3 个新方向</button><button type="button" class="primary-btn" data-wiz-to-foundation ${busyText?'disabled':''}>选定方向，拍板「${esc(activeGenreMeta.label)}」专属地基 →</button>`
-    :`<button type="button" class="ghost-btn" data-wiz-close>取消</button><button type="button" class="ghost-btn" data-wiz-direct-foundation ${busyText?'disabled':''}>已有明确思路，直接生成专属地基 →</button><button type="button" class="primary-btn" data-wiz-gen-directions ${busyText?'disabled':''}>✨ 按确诊方向发散 3 套方案 →</button>`;
+    ?`<button type="button" class="primary-btn" data-wiz-to-foundation ${busyText?'disabled':''}>选定方向 ${selectedDirIdx+1}，拍板「${esc(activeGenreMeta.label)}」专属地基 →</button>`
+    :`<button type="button" class="ghost-btn" data-wiz-direct-foundation ${busyText?'disabled':''}>跳过选方向，直接生成专属地基 →</button><button type="button" class="primary-btn" data-wiz-gen-directions ${busyText?'disabled':''}>✨ 按确诊方向发散 3 套方案 →</button>`;
   }else if(step==='foundation'&&foundation){
    const gf=foundation.golden_finger||{name:'',mechanism:'',hard_cost:'',growth_path:''};
    const wv=foundation.worldview||{era_and_stage:'',core_rules:'',factions_and_conflict:'',narrative_iron_rules:''};
@@ -9148,21 +9177,21 @@ function authorOpenBookWizard({mode='new'}={}){
    const pIron=pillars.narrative_iron_rules||{label:'④ 本书叙事铁律',placeholder:''};
    bodyHtml=`${proHtml}
    ${offlineNoticeHtml}
-   <div class="studio-v33-step-banner"><strong>🧱 第 2 站：${activeChannel==='female'?'女频':'男频'} · ${esc(activeGenreMeta.label)} 专属地基四柱${s.platformLabel?` × ${esc(s.platformLabel)}`:''}${foundationModelUsed?` · ${esc(foundationModelUsed)}`:''}</strong><span>每个输入框右上角都可点「✨ 微调」精准改写；手动改动任意一处后，可点「🔄 按改动联动重算」让全地基严丝合缝对齐。</span></div>
+   <div class="studio-v33-step-banner"><strong>🧱 第 2 站：${activeChannel==='female'?'女频':'男频'} · ${esc(activeGenreMeta.label)} 专属地基四柱${s.platformLabel?` × ${esc(s.platformLabel)}`:''}${foundationModelUsed?` · ${esc(foundationModelUsed)}`:''}</strong><span>每个输入框右上角都可点「✨ 微调」单独精修；手动改动后，在底部点一次「🔄 按改动与意见重修地基」即可联动对齐全地基。</span></div>
    <div class="studio-v33-top-meta">
     <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>确定书名</span>${authorRefineChipHtml('found.title','确定书名',{stage:'foundation',target:'#wizFoundTitle'})}</span><input id="wizFoundTitle" maxlength="100" value="${esc(foundation.title||title)}"></label>
     <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>一句话高概念钩子</span>${authorRefineChipHtml('found.hook','一句话高概念钩子',{stage:'foundation',target:'#wizFoundHook'})}</span><input id="wizFoundHook" maxlength="300" value="${esc(foundation.one_line_hook||'')}"></label>
    </div>
    <div class="studio-v33-found-grid">
     <section class="studio-v33-card">
-     <div class="studio-v33-card-head"><strong>${isFastPlat?'⚡ 核心金手指（趣味机制 · 零憋屈）':'⚡ 核心金手指（机制与限制）'}</strong><div class="studio-wiz-sec-tools"><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-sync-part="golden_finger" ${busyText?'disabled':''} title="按你当前手动改动重新打磨金手指并保持与其余地基对齐">🔄 按改动重算</button><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen-part="golden_finger" ${busyText?'disabled':''}>↻ 换一套</button></div></div>
+     <div class="studio-v33-card-head"><strong>${isFastPlat?'⚡ 核心金手指（趣味机制 · 零憋屈）':'⚡ 核心金手指（机制与限制）'}</strong><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen-part="golden_finger" ${busyText?'disabled':''}>↻ 换一套金手指</button></div>
      <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>金手指名称</span>${authorRefineChipHtml('found.gf.name','金手指名称',{stage:'foundation',target:'#wizGfName'})}</span><input id="wizGfName" maxlength="60" value="${esc(gf.name||'')}"></label>
      <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>核心机制与爽点</span>${authorRefineChipHtml('found.gf.mechanism','核心机制与爽点',{stage:'foundation',target:'#wizGfMech'})}</span><textarea id="wizGfMech" rows="2">${esc(gf.mechanism||'')}</textarea></label>
      <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>${isFastPlat?'趣味触发条件 / 爽点阀门（零憋屈，禁折寿虐主）':'硬代价与限制（防崩盘锁）'}</span>${authorRefineChipHtml('found.gf.hard_cost','触发条件与规则阀门',{stage:'foundation',target:'#wizGfCost'})}</span><textarea id="wizGfCost" rows="2">${esc(gf.hard_cost||'')}</textarea></label>
      <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>成长升级路线</span>${authorRefineChipHtml('found.gf.growth_path','成长升级路线',{stage:'foundation',target:'#wizGfGrowth'})}</span><input id="wizGfGrowth" maxlength="300" value="${esc(gf.growth_path||'')}"></label>
     </section>
     <section class="studio-v33-card">
-     <div class="studio-v33-card-head"><strong>🌍 ${esc(activeGenreMeta.label)} · 专属世界观四柱地基</strong><div class="studio-wiz-sec-tools"><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-sync-part="worldview" ${busyText?'disabled':''} title="按你刚手改的金手指与书名联动重算世界观四柱">🔄 按改动重算</button><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen-part="worldview" ${busyText?'disabled':''}>↻ 换一套</button></div></div>
+     <div class="studio-v33-card-head"><strong>🌍 ${esc(activeGenreMeta.label)} · 专属世界观四柱地基</strong><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-sync-part="worldview" ${busyText?'disabled':''} title="按你当前的金手指与书名重算世界观四柱">↻ 按金手指重算世界观</button></div>
      <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>${esc(pEra.label)}</span>${authorRefineChipHtml('found.wv.era_and_stage',pEra.label,{stage:'foundation',target:'#wizWvEra'})}</span><textarea id="wizWvEra" rows="2" placeholder="${esc(pEra.placeholder||'')}">${esc(wv.era_and_stage||'')}</textarea></label>
      <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>${esc(pRules.label)}</span>${authorRefineChipHtml('found.wv.core_rules',pRules.label,{stage:'foundation',target:'#wizWvRules'})}</span><textarea id="wizWvRules" rows="2" placeholder="${esc(pRules.placeholder||'')}">${esc(wv.core_rules||'')}</textarea></label>
      <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>${esc(pFac.label)}</span>${authorRefineChipHtml('found.wv.factions_and_conflict',pFac.label,{stage:'foundation',target:'#wizWvFactions'})}</span><textarea id="wizWvFactions" rows="2" placeholder="${esc(pFac.placeholder||'')}">${esc(wv.factions_and_conflict||'')}</textarea></label>
@@ -9170,13 +9199,13 @@ function authorOpenBookWizard({mode='new'}={}){
     </section>
    </div>
    <section class="studio-v33-card studio-v33-chars-card">
-    <div class="studio-v33-card-head"><strong>👤 核心人物组（${chars.length} 位）</strong><div class="studio-wiz-sec-tools"><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-add-char>＋ 加一位人物</button><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-sync-part="characters" ${busyText?'disabled':''} title="按你手改过的金手指与世界观联动重算核心人物组">🔄 按改动重算</button><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen-part="characters" ${busyText?'disabled':''}>↻ 重生人物</button></div></div>
+    <div class="studio-v33-card-head"><strong>👤 核心人物组（${chars.length} 位）</strong><div class="studio-wiz-sec-tools"><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-add-char>＋ 加人物</button><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-sync-part="characters" ${busyText?'disabled':''} title="按你当前的金手指与世界观重算核心人物组">↻ 按设定重算人物</button></div></div>
     <div class="studio-v33-char-list">${chars.map((ch,idx)=>`<div class="studio-v33-char-row" data-found-char-idx="${idx}">
-     <div class="studio-v33-char-top"><input class="studio-v33-char-role" data-char-f="role" value="${esc(ch.role||'人物')}" placeholder="定位"><input class="studio-v33-char-name" data-char-f="name" value="${esc(ch.name||'')}" placeholder="姓名"><input class="studio-v33-char-id" data-char-f="identity" value="${esc(ch.identity||'')}" placeholder="开局身份与处境">${authorRefineChipHtml(`found.char.${idx}`,`人物「${ch.name||ch.role||`第${idx+1}位`}」`,{kind:'character',stage:'foundation',btnText:'✨ 微调此人'})}${chars.length>1?`<button type="button" class="icon-btn studio-v33-char-del" data-wiz-del-char="${idx}" title="移除该人物">×</button>`:''}</div>
+     <div class="studio-v33-char-top"><input class="studio-v33-char-role" data-char-f="role" value="${esc(ch.role||'人物')}" placeholder="定位"><input class="studio-v33-char-name" data-char-f="name" value="${esc(ch.name||'')}" placeholder="姓名"><input class="studio-v33-char-id" data-char-f="identity" value="${esc(ch.identity||'')}" placeholder="开局身份与处境">${authorRefineChipHtml(`found.char.${idx}`,`人物「${ch.name||ch.role||`第${idx+1}位`}」`,{kind:'character',stage:'foundation',btnText:'✨ 微调'})}${chars.length>1?`<button type="button" class="icon-btn studio-v33-char-del" data-wiz-del-char="${idx}" title="移除该人物">×</button>`:''}</div>
      <div class="studio-v33-char-sub"><input data-char-f="desire" value="${esc(ch.desire||'')}" placeholder="核心欲望与动机"><input data-char-f="flaw" value="${esc(ch.flaw||'')}" placeholder="弱点 / 执念 / 可被反制的破绽"></div>
     </div>`).join('')}</div>
    </section>
-   <div class="studio-bible-refine-bar"><input id="wizFoundRefine" maxlength="400" value="${esc(foundationRefine)}" placeholder="${isFastPlat?'还想整体微调地基？输入一句要求（如：触发条件改成让反派破防就能抽奖、开局再爽一点）':'还想整体微调地基？输入一句要求（如：强化主角前期危机感与对手博弈）'}"><button type="button" class="ghost-btn" data-wiz-sync-part="all" ${busyText?'disabled':''} title="严格保留你手动修改过的核心设定，联动刷新全地基">🔄 按改动联动重算</button><button type="button" class="ghost-btn" data-wiz-regen-part="all" ${busyText?'disabled':''}>✨ 按意见微调地基</button></div>
+   <div class="studio-bible-refine-bar"><input id="wizFoundRefine" maxlength="400" value="${esc(foundationRefine)}" placeholder="想整体调整地基？写一句要求（留空则直接按上方手改联动对齐全地基），回车生效"><button type="button" class="ghost-btn" data-wiz-sync-part="all" ${busyText?'disabled':''}>🔄 按改动与意见重修地基</button></div>
    ${busyText?`<p class="studio-wiz-status" role="status">${esc(busyText)}</p>`:''}${errorText?`<p class="form-error" role="alert">${esc(errorText)}</p>`:''}`;
    actionsHtml=`<button type="button" class="ghost-btn" data-wiz-jump="idea" ${busyText?'disabled':''}>← 回第 1 站</button><button type="button" class="primary-btn" data-wiz-to-outline ${busyText?'disabled':''}>🔒 锁定地基，生成总纲与首卷大纲 →</button>`;
   }else if(step==='outline'&&outlineData){
@@ -9185,30 +9214,30 @@ function authorOpenBookWizard({mode='new'}={}){
    const threads=Array.isArray(outlineData.plot_threads)?outlineData.plot_threads:[];
    bodyHtml=`${proHtml}
    ${offlineNoticeHtml}
-   <div class="studio-v33-step-banner"><strong>🗺️ 第 3 站：总纲与首卷节奏骨架${outlineModelUsed?` · ${esc(outlineModelUsed)}`:''}</strong><span>每项均可点「✨ 微调」精准改写；手改总纲或首卷后，点「🔄 按改动重算」绝不覆盖你刚手改的内容。</span></div>
+   <div class="studio-v33-step-banner"><strong>🗺️ 第 3 站：总纲与首卷节奏骨架${outlineModelUsed?` · ${esc(outlineModelUsed)}`:''}</strong><span>每项右上角均可点「✨ 微调」精准改写；手改总纲或首卷后，点各卡「↻ 重算」或底部「🔄 按改动与意见重修总纲」绝不覆盖你保留的设定。</span></div>
    <div class="studio-v33-found-grid">
     <section class="studio-v33-card">
-     <div class="studio-v33-card-head"><strong>🎯 全书核心总纲</strong><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-outline-part="master" ${busyText?'disabled':''}>🔄 按改动重算总纲</button></div>
+     <div class="studio-v33-card-head"><strong>🎯 全书核心总纲</strong><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-outline-part="master" ${busyText?'disabled':''}>↻ 重算总纲</button></div>
      <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>全书主线梗概</span>${authorRefineChipHtml('outline.master_synopsis','全书主线梗概',{stage:'outline',target:'#wizOutlineSynopsis'})}</span><textarea id="wizOutlineSynopsis" rows="4">${esc(outlineData.master_synopsis||'')}</textarea></label>
      <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>核心商业爽点与期待感</span>${authorRefineChipHtml('outline.core_selling_point','核心商业爽点',{stage:'outline',target:'#wizOutlineSelling'})}</span><input id="wizOutlineSelling" maxlength="400" value="${esc(outlineData.core_selling_point||'')}"></label>
      <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>全书分卷升级路线</span>${authorRefineChipHtml('outline.volume_roadmap','全书分卷升级路线',{stage:'outline',target:'#wizOutlineRoadmap'})}</span><textarea id="wizOutlineRoadmap" rows="2">${esc(outlineData.volume_roadmap||'')}</textarea></label>
     </section>
     <section class="studio-v33-card">
-     <div class="studio-v33-card-head"><strong>📑 首卷大纲与卷末高潮</strong><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-outline-part="volume" ${busyText?'disabled':''}>🔄 按改动重算首卷</button></div>
+     <div class="studio-v33-card-head"><strong>📑 首卷大纲与卷末高潮</strong><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-outline-part="volume" ${busyText?'disabled':''}>↻ 重算首卷</button></div>
      <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>本卷名称</span>${authorRefineChipHtml('outline.vol.title','本卷名称',{stage:'outline',target:'#wizOutlineVolTitle'})}</span><input id="wizOutlineVolTitle" maxlength="100" value="${esc(vol.title||'')}"></label>
      <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>本卷主线推进</span>${authorRefineChipHtml('outline.vol.summary','本卷主线推进',{stage:'outline',target:'#wizOutlineVolSummary'})}</span><textarea id="wizOutlineVolSummary" rows="3">${esc(vol.summary||'')}</textarea></label>
      <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>卷末大高潮与反转</span>${authorRefineChipHtml('outline.vol.climax_goal','卷末大高潮与反转',{stage:'outline',target:'#wizOutlineVolClimax'})}</span><textarea id="wizOutlineVolClimax" rows="2">${esc(vol.climax_goal||'')}</textarea></label>
     </section>
    </div>
    <section class="studio-v33-card">
-    <div class="studio-v33-card-head"><strong>🥁 本卷四幕节奏节拍</strong><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-outline-part="beats" ${busyText?'disabled':''}>🔄 按改动重算节拍</button></div>
+    <div class="studio-v33-card-head"><strong>🥁 本卷四幕节奏节拍</strong><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-outline-part="beats" ${busyText?'disabled':''}>↻ 重算四幕节拍</button></div>
     <div class="studio-v33-beats-grid">${beats.map((b,idx)=>`<div class="studio-v33-beat-item" data-outline-beat-idx="${idx}"><div class="studio-wiz-field-head"><input data-beat-f="stage" value="${esc(b.stage||`阶段 ${idx+1}`)}">${authorRefineChipHtml(`outline.beat.${idx}`,`第 ${idx+1} 幕节拍`,{kind:'beat',stage:'outline'})}</div><textarea data-beat-f="goal" rows="2">${esc(b.goal||'')}</textarea></div>`).join('')}</div>
    </section>
    <section class="studio-v33-card">
-    <div class="studio-v33-card-head"><strong>🚩 预埋长线伏笔（勾选后自动写入「情节与伏笔」）</strong><div class="studio-wiz-sec-tools"><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-add-thread>＋ 新增伏笔</button><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-outline-part="plot_threads" ${busyText?'disabled':''}>🔄 按改动重算伏笔</button></div></div>
-    <div class="studio-v33-thread-list">${threads.map((th,idx)=>`<div class="studio-v33-thread-row" data-outline-thread-idx="${idx}"><input type="checkbox" data-wiz-thread-check="${idx}" ${checkedThreadIndices.has(idx)?'checked':''}><input class="studio-v33-thread-title" data-thread-f="title" value="${esc(th.title||'')}"><input class="studio-v33-thread-text" data-thread-f="text" value="${esc(th.text||'')}">${authorRefineChipHtml(`outline.thread.${idx}`,`伏笔「${th.title||idx+1}」`,{kind:'thread',stage:'outline'})}</div>`).join('')}</div>
+    <div class="studio-v33-card-head"><strong>🚩 预埋长线伏笔（勾选后自动写入「情节与伏笔」）</strong><div class="studio-wiz-sec-tools"><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-add-thread>＋ 新增伏笔</button><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-outline-part="plot_threads" ${busyText?'disabled':''}>↻ 重算伏笔</button></div></div>
+    <div class="studio-v33-thread-list">${threads.map((th,idx)=>`<div class="studio-v33-thread-row" data-outline-thread-idx="${idx}"><input type="checkbox" data-wiz-thread-check="${idx}" ${checkedThreadIndices.has(idx)?'checked':''}><input class="studio-v33-thread-title" data-thread-f="title" value="${esc(th.title||'')}"><input class="studio-v33-thread-text" data-thread-f="text" value="${esc(th.text||'')}">${authorRefineChipHtml(`outline.thread.${idx}`,`伏笔「${th.title||idx+1}」`,{kind:'thread',stage:'outline'})}${threads.length>1?`<button type="button" class="icon-btn studio-v33-thread-del" data-wiz-del-thread="${idx}" title="移除该伏笔">×</button>`:''}</div>`).join('')}</div>
    </section>
-   <div class="studio-bible-refine-bar"><input id="wizOutlineRefine" maxlength="400" value="${esc(outlineRefine)}" placeholder="对总纲或卷末高潮有新想法？写一句调整意见，点右侧重修"><button type="button" class="ghost-btn" data-wiz-outline-part="all" ${busyText?'disabled':''}>🔄 按改动重新生成</button><button type="button" class="ghost-btn" data-wiz-regen-outline ${busyText?'disabled':''}>✨ 按意见微调总纲与首卷</button></div>
+   <div class="studio-bible-refine-bar"><input id="wizOutlineRefine" maxlength="400" value="${esc(outlineRefine)}" placeholder="对总纲或卷末高潮有新想法？写一句调整意见（留空按上方手改联动重修），回车生效"><button type="button" class="ghost-btn" data-wiz-regen-outline ${busyText?'disabled':''}>🔄 按改动与意见重修总纲</button></div>
    ${busyText?`<p class="studio-wiz-status" role="status">${esc(busyText)}</p>`:''}${errorText?`<p class="form-error" role="alert">${esc(errorText)}</p>`:''}`;
    actionsHtml=`<button type="button" class="ghost-btn" data-wiz-jump="foundation" ${busyText?'disabled':''}>← 回第 2 站改地基</button>
     <div class="studio-v33-count-pick"><span>开局章纲：</span>${[3,5].map(n=>`<button type="button" class="studio-tpl-pill" data-wiz-count="${n}" aria-pressed="${openingCount===n}">${n} 章</button>`).join('')}</div>
@@ -9216,13 +9245,13 @@ function authorOpenBookWizard({mode='new'}={}){
   }else if(step==='chapters'){
    bodyHtml=`${proHtml}
    ${offlineNoticeHtml}
-   <div class="studio-v33-step-banner is-ready"><strong>📖 第 4 站：黄金前 ${openingChapters.length} 章可执行章纲${chaptersModelUsed?` · ${esc(chaptersModelUsed)}`:''}</strong><span>每章、每个字段与分场均可点「✨ 微调」；手改某章剧情或钩子后，可点「🔄 按本章改动重算后续章」无缝联动！</span></div>
+   <div class="studio-v33-step-banner is-ready"><strong>📖 第 4 站：黄金前 ${openingChapters.length} 章可执行章纲${chaptersModelUsed?` · ${esc(chaptersModelUsed)}`:''}</strong><span>每章及每个字段右上角均可点「✨ 微调」；手改某章剧情或断章钩子后，点「↻ 顺延重算后续章」即可无缝承接。</span></div>
    <div class="studio-v33-ch-list">${openingChapters.map((ch,idx)=>`<article class="studio-v33-ch-card" data-wiz-ch-idx="${idx}">
     <div class="studio-v49-ch-bar">
      <span class="studio-v49-ch-badge">第 ${idx+1} 章施工卡</span>
      <div class="studio-wiz-sec-tools">
       ${authorRefineChipHtml(`ch.${idx}.whole`,`第 ${idx+1} 章整章章纲`,{kind:'chapter',stage:'chapters',btnText:'✨ 微调本章'})}
-      ${idx<openingChapters.length-1?`<button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen-ch-after="${idx}" ${busyText?'disabled':''} title="保留前 ${idx+1} 章手改内容不动，严格承接本章最新钩子重算第 ${idx+2} 章及后续">🔄 按本章改动重算后续章</button>`:''}
+      ${idx<openingChapters.length-1?`<button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen-ch-after="${idx}" ${busyText?'disabled':''} title="保留前 ${idx+1} 章手改内容不动，严格承接本章最新钩子重算第 ${idx+2} 章及后续">↻ 顺延重算后续章</button>`:''}
      </div>
     </div>
     <div class="studio-v33-ch-head">
@@ -9236,7 +9265,7 @@ function authorOpenBookWizard({mode='new'}={}){
     </div>
     ${Array.isArray(ch.scenes)&&ch.scenes.length?`<details class="studio-v33-scenes-drawer"><summary>🎬 查看/微调本章 ${ch.scenes.length} 个分场施工点</summary><div class="studio-v33-scenes-list">${ch.scenes.map((sc,si)=>`<div class="studio-v33-scene-row" data-wiz-sc-idx="${si}"><input data-sc-f="title" value="${esc(sc.title||`场景 ${si+1}`)}" placeholder="场景名"><input data-sc-f="location" value="${esc(sc.location||'')}" placeholder="地点"><input data-sc-f="goal" value="${esc(sc.goal||'')}" placeholder="本场推进目标">${authorRefineChipHtml(`ch.${idx}.sc.${si}`,`第 ${idx+1} 章场景 ${si+1}`,{kind:'scene',stage:'chapters'})}</div>`).join('')}</div></details>`:''}
    </article>`).join('')}</div>
-   <div class="studio-bible-refine-bar"><input id="wizChapRefine" maxlength="400" value="${esc(chaptersRefine)}" placeholder="想把第 1 章开头写得更炸、或调整某章反转？输入一句意见点右侧重做"><button type="button" class="ghost-btn" data-wiz-regen-chapters-edited ${busyText?'disabled':''}>🔄 按手动改动重新生成</button><button type="button" class="ghost-btn" data-wiz-regen-chapters ${busyText?'disabled':''}>✨ 按意见重做章纲</button></div>
+   <div class="studio-bible-refine-bar"><input id="wizChapRefine" maxlength="400" value="${esc(chaptersRefine)}" placeholder="想把第 1 章开头写得更炸、或调整某章反转？写一句意见（留空按上方手改重修），回车生效"><button type="button" class="ghost-btn" data-wiz-regen-chapters ${busyText?'disabled':''}>🔄 按改动与意见重修章纲</button></div>
    ${busyText?`<p class="studio-wiz-status" role="status">${esc(busyText)}</p>`:''}${errorText?`<p class="form-error" role="alert">${esc(errorText)}</p>`:''}`;
    actionsHtml=`<button type="button" class="ghost-btn" data-wiz-jump="outline" ${busyText?'disabled':''}>← 回第 3 站改总纲</button><button type="button" class="primary-btn" data-wiz-finalize ${busyText?'disabled':''}>🚀 锁定设定，进入工作台开写第 1 章</button>`;
   }
@@ -9334,6 +9363,7 @@ function authorOpenBookWizard({mode='new'}={}){
   });
   wrap.querySelector('#wizGoldenFinger')?.addEventListener('input',e=>{
    spec.goldenFinger=e.target.value.trim().slice(0,220);
+   markDirDirty();
    const parts=spec.goldenFinger.split(/\s*\+\s*/).map(x=>x.trim()).filter(Boolean);
    wrap.querySelectorAll('[data-wiz-gf-chip]').forEach(b=>{
     const on=parts.includes(b.dataset.wizGfChip)||b.dataset.wizGfChip===spec.goldenFinger;
@@ -9349,6 +9379,12 @@ function authorOpenBookWizard({mode='new'}={}){
     }
    }
   });
+  wrap.querySelector('#wizBookTitle')?.addEventListener('input',()=>{markDirDirty()});
+  wrap.querySelector('#wizDirRefine')?.addEventListener('input',()=>{markDirDirty()});
+  wrap.querySelector('#wizDirRefine')?.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();runDirections({regenerateMode:'from_edits',useBaseDirection:true})}});
+  wrap.querySelector('#wizFoundRefine')?.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();runFoundation({focusPart:'all',useDirection:directions.length>0,regenerateFromEdits:true})}});
+  wrap.querySelector('#wizOutlineRefine')?.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();runOutline({focusPart:'all',fromEdits:true})}});
+  wrap.querySelector('#wizChapRefine')?.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();runOpeningChapters(openingCount,{fromEdits:true})}});
   wrap.querySelector('[data-wiz-refresh-trends]')?.addEventListener('click',runRefreshTrends);
   const addCustomSubgenre=()=>{
    syncCurrentStepInputs();
@@ -9356,6 +9392,7 @@ function authorOpenBookWizard({mode='new'}={}){
    if(!v)return;
    if(!spec.tropes.includes(v)){
     spec.tropes=spec.tropes.length<4?[...spec.tropes,v]:[...spec.tropes.slice(1),v];
+    if(directions.length)dirInputsDirty=true;
    }
    customSubgenreDraft='';
    renderWizard();
@@ -9376,6 +9413,7 @@ function authorOpenBookWizard({mode='new'}={}){
   });
   wrap.querySelector('#wizHint')?.addEventListener('input',e=>{
    spec.hint=e.target.value;
+   markDirDirty();
    if(platformManuallyPicked)return;
    const detected=MoyuStudioBookWizard.detectPlatformFromText(spec.hint);
    if(detected&&detected!==spec.platform){
@@ -9419,12 +9457,14 @@ function authorOpenBookWizard({mode='new'}={}){
    const v=btn.dataset.wizSubgenre;
    if(!v)return;
    spec.tropes=spec.tropes.includes(v)?spec.tropes.filter(x=>x!==v):(spec.tropes.length<4?[...spec.tropes,v]:[...spec.tropes.slice(1),v]);
+   if(directions.length)dirInputsDirty=true;
    renderWizard();
   });
   wrap.querySelectorAll('[data-wiz-tone]').forEach(btn=>btn.onclick=()=>{
    syncCurrentStepInputs();
    const v=btn.dataset.wizTone||'';
    spec.archetype=spec.archetype===v?'':v;
+   if(directions.length)dirInputsDirty=true;
    renderWizard();
   });
   wrap.querySelectorAll('[data-wiz-gf-chip]').forEach(btn=>btn.onclick=()=>{
@@ -9443,6 +9483,7 @@ function authorOpenBookWizard({mode='new'}={}){
    }else{
     spec.goldenFinger=spec.goldenFinger===v?'':v;
    }
+   if(directions.length)dirInputsDirty=true;
    renderWizard();
   });
   wrap.querySelectorAll('[data-wiz-pov]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();spec.pov=btn.dataset.wizPov;renderWizard()});
@@ -9482,6 +9523,7 @@ function authorOpenBookWizard({mode='new'}={}){
   wrap.querySelectorAll('[data-wiz-pick]').forEach(card=>{const pick=()=>{syncCurrentStepInputs();selectedDirIdx=Number(card.dataset.wizPick);renderWizard()};card.onclick=pick;card.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();pick()}}});
   const liveSyncDirCard=()=>{
    syncCurrentStepInputs();
+   markDirDirty();
    const selCard=wrap.querySelector(`.studio-v33-dir-card[data-wiz-pick="${selectedDirIdx}"]`);
    const d=directions[selectedDirIdx];
    if(!selCard||!d)return;
@@ -9505,30 +9547,18 @@ function authorOpenBookWizard({mode='new'}={}){
   wrap.querySelector('[data-wiz-to-outline]')?.addEventListener('click',()=>runOutline({focusPart:'all',fromEdits:false}));
   wrap.querySelectorAll('[data-wiz-outline-part]').forEach(btn=>btn.onclick=()=>runOutline({focusPart:btn.dataset.wizOutlinePart||'all',fromEdits:true}));
   wrap.querySelector('[data-wiz-add-thread]')?.addEventListener('click',()=>{syncCurrentStepInputs();if(!outlineData.plot_threads)outlineData.plot_threads=[];if(outlineData.plot_threads.length>=6)return toast('最多预埋 6 条长线伏笔');const idx=outlineData.plot_threads.length;outlineData.plot_threads.push({title:`长线伏笔 ${idx+1}`,text:''});checkedThreadIndices.add(idx);renderWizard()});
+  wrap.querySelectorAll('[data-wiz-del-thread]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();const i=Number(btn.dataset.wizDelThread);if(outlineData?.plot_threads&&outlineData.plot_threads.length>1){outlineData.plot_threads.splice(i,1);const nextChecked=new Set();checkedThreadIndices.forEach(idx=>{if(idx<i)nextChecked.add(idx);else if(idx>i)nextChecked.add(idx-1)});checkedThreadIndices=nextChecked;renderWizard()}});
   wrap.querySelectorAll('[data-wiz-thread-check]').forEach(cb=>cb.onchange=()=>{const i=Number(cb.dataset.wizThreadCheck);if(cb.checked)checkedThreadIndices.add(i);else checkedThreadIndices.delete(i)});
   wrap.querySelectorAll('[data-wiz-count]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();openingCount=Number(btn.dataset.wizCount)||3;renderWizard()});
   wrap.querySelector('[data-wiz-regen-outline]')?.addEventListener('click',()=>runOutline({focusPart:'all',fromEdits:true}));
   wrap.querySelector('[data-wiz-to-chapters]')?.addEventListener('click',()=>runOpeningChapters(openingCount,{fromEdits:false}));
   wrap.querySelector('[data-wiz-regen-chapters]')?.addEventListener('click',()=>runOpeningChapters(openingCount,{fromEdits:true}));
-  wrap.querySelector('[data-wiz-regen-chapters-edited]')?.addEventListener('click',()=>runOpeningChapters(openingCount,{fromEdits:true}));
   wrap.querySelectorAll('[data-wiz-regen-ch-after]').forEach(btn=>btn.onclick=()=>{const i=Number(btn.dataset.wizRegenChAfter||0);runOpeningChapters(Math.max(openingCount,openingChapters.length),{fromEdits:true,fromChapterIndex:i+1})});
   wrap.querySelector('[data-wiz-finalize]')?.addEventListener('click',finalizeFourStationBook);
   wizardRefineCtrl.bind();
  }
 
- let offlineToastShown=false;
- const maybeNotifyOfflineModel=(catObj)=>{
-  if(offlineToastShown||!alive())return;
-  const connected=Boolean(authorAIModelConfigured()||catObj?.planner_model?.configured);
-  if(!connected){
-   offlineToastShown=true;
-   toast('⚠️ 当前未连接 AI 模型，可能导致生成效果有差异，推荐使用在线模型！');
-  }
- };
  document.body.append(wrap);renderWizard();
- if(aiStatus&&!authorAIModelConfigured()&&!catalogData?.planner_model?.configured){
-  maybeNotifyOfflineModel(catalogData);
- }
  Promise.all([
   typeof loadAIStatus==='function'?loadAIStatus().catch(()=>null):Promise.resolve(null),
   authorFetchConceptionCatalog(true,spec.platform||'fanqie')
@@ -9543,7 +9573,6 @@ function authorOpenBookWizard({mode='new'}={}){
     bible_prompt:String((useSaved&&cat.saved_prompts.bible_prompt)||p.bible_prompt||'')
    };
   }
-  maybeNotifyOfflineModel(cat||catalogData);
   if(step==='idea'&&!busyText&&!directions.length)renderWizard();
  }).catch(()=>{});
 }
@@ -9733,23 +9762,26 @@ function authorOpenRollingOutlineModal(){
       <p>未连接模型时将按内置样板顺延生成章纲，无法深度承接正文细节与伏笔。推荐先连接在线大模型以获得最佳效果！</p>
      </div>
      <div class="studio-wiz-notice-actions">
-      <button type="button" class="primary-btn studio-wiz-connect-btn" data-roll-open-settings>🔌 去连接在线模型</button>
+      <button type="button" class="ghost-btn studio-wiz-connect-btn" data-roll-open-settings>🔌 去配置在线模型</button>
      </div>
     </div>`:''}
     <div class="studio-roll-controls">
      <div class="studio-v33-count-pick"><span>顺延章数：</span>${[3,5].map(n=>`<button type="button" class="studio-tpl-pill" data-roll-count="${n}" aria-pressed="${count===n}">续出 ${n} 章</button>`).join('')}</div>
      ${vols.length?`<label class="studio-roll-vol-select"><span>归入分卷</span><select id="studioRollVol">${vols.map(v=>`<option value="${esc(v.id)}" ${v.id===selectedVolId?'selected':''}>${esc(v.title)}</option>`).join('')}</select></label>`:''}
     </div>
-    <label class="studio-wiz-field">
-     <span class="studio-wiz-field-head"><span>接下来想怎么发展？（可选，留空由 AI 顺着当前伏笔与正文尾段自然推进）</span>${authorRefineChipHtml('roll.hint','后续剧情走向想法',{stage:'rolling',target:'#studioRollHint'})}</span>
-     <input id="studioRollHint" maxlength="400" value="${esc(hint)}" placeholder="例如：主角带伤潜入地下黑市打探旧案，意外撞见失踪多年的师兄…">
-    </label>
+    <div class="studio-wiz-field">
+     <span class="studio-wiz-field-head"><span>接下来想怎么发展？（可选，留空由 AI 顺着当前伏笔与正文尾段自然推进）</span>${authorRefineChipHtml('roll.hint','后续剧情走向想法',{stage:'rolling',target:'#studioRollHint',hideWhenEmpty:true})}</span>
+     <div class="studio-bible-refine-bar">
+      <input id="studioRollHint" maxlength="400" value="${esc(hint)}" placeholder="例如：主角带伤潜入地下黑市打探旧案，意外撞见失踪多年的师兄…">
+      ${generated.length?`<button type="button" class="ghost-btn" data-roll-regen-edited ${busyText?'disabled':''}>🔄 按改动与意见重修</button>`:''}
+     </div>
+    </div>
     ${generated.length?`<div class="studio-v33-ch-list">${generated.map((ch,idx)=>`<article class="studio-v33-ch-card" data-roll-ch-idx="${idx}">
      <div class="studio-v49-ch-bar">
       <span class="studio-v49-ch-badge">顺延第 ${idx+1} 章</span>
       <div class="studio-wiz-sec-tools">
        ${authorRefineChipHtml(`roll.ch.${idx}.whole`,`顺延第 ${idx+1} 章整章`,{kind:'chapter',stage:'rolling',btnText:'✨ 微调本章'})}
-       ${idx<generated.length-1?`<button type="button" class="ghost-btn studio-wiz-mini-btn" data-roll-regen-after="${idx}" ${busyText?'disabled':''}>🔄 按本章改动重算后续</button>`:''}
+       ${idx<generated.length-1?`<button type="button" class="ghost-btn studio-wiz-mini-btn" data-roll-regen-after="${idx}" ${busyText?'disabled':''}>↻ 顺延重算后续</button>`:''}
       </div>
      </div>
      <div class="studio-v33-ch-head">
@@ -9766,8 +9798,7 @@ function authorOpenRollingOutlineModal(){
     ${errorText?`<p class="form-error" role="alert">${esc(errorText)}</p>`:''}
    </div>
    <div class="modal-actions">
-    <button type="button" class="ghost-btn" data-roll-close>取消</button>
-    ${generated.length?`<button type="button" class="ghost-btn" data-roll-regen-edited ${busyText?'disabled':''}>🔄 按手动改动重新生成</button>`:''}
+    ${!generated.length?'<button type="button" class="ghost-btn" data-roll-close>取消</button>':''}
     <button type="button" class="${generated.length?'ghost-btn':'primary-btn'}" data-roll-gen ${busyText?'disabled':''}>${generated.length?'↻ 重新顺延生成':`✨ 紧承最新正文生成下 ${count} 章章纲`}</button>
     ${generated.length?`<button type="button" class="primary-btn" data-roll-apply ${busyText?'disabled':''}>✓ 写入大纲并同步章节目录（+${generated.length} 章）</button>`:''}
    </div>
@@ -9777,14 +9808,12 @@ function authorOpenRollingOutlineModal(){
   wrap.querySelectorAll('[data-roll-count]').forEach(b=>b.onclick=()=>{syncDom();count=Number(b.dataset.rollCount)||3;renderModal()});
   wrap.querySelector('[data-roll-gen]')?.addEventListener('click',()=>runGenerate({fromEdits:false}));
   wrap.querySelector('[data-roll-regen-edited]')?.addEventListener('click',()=>runGenerate({fromEdits:true}));
+  wrap.querySelector('#studioRollHint')?.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();runGenerate({fromEdits:generated.length>0})}});
   wrap.querySelectorAll('[data-roll-regen-after]').forEach(b=>b.onclick=()=>runGenerate({fromEdits:true,fromChapterIndex:Number(b.dataset.rollRegenAfter||0)+1}));
   wrap.querySelector('[data-roll-apply]')?.addEventListener('click',applyGenerated);
   rollRefineCtrl.bind();
  }
  document.body.append(wrap);renderModal();
- if(!authorAIModelConfigured()){
-  toast('⚠️ 当前未连接 AI 模型，可能导致章纲生成效果有差异，推荐使用在线模型！');
- }
 }
 
 /* ========== Studio 多智能体写作编辑部（4 角色协同接力） ========== */
