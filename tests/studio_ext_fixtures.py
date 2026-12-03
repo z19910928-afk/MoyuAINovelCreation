@@ -3444,6 +3444,376 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertIsInstance(dir_ok, dict)
         self.assertEqual(dir_ok["suggested_title"], "诸天：华山杂役练剑成仙")
 
+    def test_v53_p0_p1_p2_real_ai_transparency_and_inheritance(self):
+        """v53 全套 P0/P1/P2 端到端回归：跨书模型共享继承、禁静默降级、统一 ai_run 入账、章节记忆与多章抽卡真走 AI、协议参数清洗、存为默认提示词与活账本多任务保护。"""
+        from backend import moyu_model_connections, moyu_settings
+
+        # 搭建一个可控的本地 OpenAI Chat/SSE 模拟服务（按模式返回合法/残缺/报错响应）
+        mock_state = {"mode": "ok", "calls": []}
+
+        class MockOpenAIHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                payload = json.loads(raw)
+                mock_state["calls"].append(payload)
+                msgs = payload.get("messages") or []
+                full_prompt = "\n".join(str(m.get("content") or "") for m in msgs)
+                is_probe = "连接正常" in full_prompt and not payload.get("stream")
+                if is_probe:
+                    body = json.dumps({
+                        "id": "probe-1",
+                        "model": payload.get("model"),
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": "连接正常"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16},
+                    }, ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
+                mode = mock_state["mode"]
+                if mode == "http_500":
+                    body = json.dumps({"error": {"message": "upstream_timeout_simulated"}}).encode("utf-8")
+                    self.send_response(500)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
+                if mode == "bad_schema":
+                    text_out = json.dumps({"unrelated_key": "no_valid_fields"}, ensure_ascii=False)
+                elif "world_cards" in full_prompt or "设定库整理官" in full_prompt:
+                    text_out = json.dumps({
+                        "cards": [
+                            {"type": "人物", "name": "沈三爷", "aliases": ["老沈"], "description": "黑市掌柜，手握关外旧盐道线索。"},
+                            {"type": "地点", "name": "青瓦盐仓", "aliases": [], "description": "城南废弃盐仓，暗藏密道。"},
+                        ]
+                    }, ensure_ascii=False)
+                elif "世界账本记录官" in full_prompt:
+                    text_out = json.dumps({
+                        "recap": "谢长生在青瓦盐仓反杀截道死士，夺回半块铁牌。",
+                        "hook": "铁牌背面刻着沈三爷的私印，而盐仓外马蹄声骤起。",
+                        "next_brief": "谢长生需带着铁牌夜访沈三爷套出背后买主。",
+                        "character_states": [{"entity_name": "谢长生", "attribute": "当前位置", "value": "青瓦盐仓", "quote": "踏入盐仓"}],
+                        "relationships": [],
+                        "timeline_events": [{"title": "盐仓反杀夺牌", "event_time": "第 1 章", "summary": "反杀截道死士并拿到铁牌"}],
+                        "foreshadow_updates": [],
+                        "new_entities": [],
+                    }, ensure_ascii=False)
+                elif "三级审稿官" in full_prompt or "毒舌小编" in full_prompt:
+                    text_out = json.dumps({
+                        "junior_editor": {"summary": "开篇切口利落，但中段对话略显平直。", "issues": []},
+                        "chief_editor": {
+                            "comment": "冲突推进扎实，收尾钩子过关。",
+                            "dimensions": {"opening_hook": 13, "conflict_drive": 21, "character_dialogue": 16, "sensory_deslop": 12, "rhythm_density": 8, "ending_hook": 13},
+                            "issues": [],
+                        },
+                        "executive_editor": {"summary": "83分，准予签发。", "keep_strengths": ["开局压迫感足"], "must_fix_orders": []},
+                    }, ensure_ascii=False)
+                else:
+                    text_out = json.dumps({
+                        "directions": [{
+                            "suggested_title": "盐道长生：从青瓦盐仓开始苟成大能",
+                            "title": "盐仓长生切口",
+                            "tag": "诸天慢穿",
+                            "high_concept": "靠长生面板在盐仓苟住攒底蕴，熬走江湖豪强。",
+                            "core_selling_point": "反差稳健、实利直给。",
+                            "premise": "谢长生穿越成青瓦盐仓小管事，靠长生面板日积月累练武破限。",
+                            "protagonist": {"name": "谢长生", "identity": "盐仓管事", "personality": "沉稳老六", "desire": "长生逍遥", "flaw": "极度惜命"},
+                            "antagonist": {"name": "沈三爷", "identity": "黑市掌柜", "conflict_drive": "抢夺旧盐道"},
+                            "golden_finger": {"name": "长生面板", "mechanism": "每日练拳必涨熟练度", "upgrade_path": "凡武入仙", "hard_cost": "需亲手练满每日进度"},
+                            "world_rule": "武道分九品，诸界灵气递进。",
+                            "location": "青瓦盐仓",
+                            "conflict": "抢占盐仓暗道与功法",
+                            "hook": "深夜铁牌发烫，露出另一界门缝。",
+                            "golden_three_chapters": ["第1章：盐仓亮面板", "第2章：反杀抢铁牌", "第3章：推开界门"],
+                            "foreshadowing": "铁牌源自上古盐神遗府。",
+                            "chief_editor_score": 88,
+                            "chief_editor_verdict": "开局切口干净。",
+                        }]
+                    }, ensure_ascii=False)
+
+                if payload.get("stream"):
+                    chunks = [
+                        f"data: {json.dumps({'id': 'cmpl-1', 'model': payload.get('model'), 'choices': [{'index': 0, 'delta': {'content': text_out}, 'finish_reason': None}]}, ensure_ascii=False)}\n\n",
+                        f"data: {json.dumps({'id': 'cmpl-1', 'model': payload.get('model'), 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 120, 'completion_tokens': 80, 'total_tokens': 200, 'completion_tokens_details': {'reasoning_tokens': 30}}}, ensure_ascii=False)}\n\n",
+                        "data: [DONE]\n\n",
+                    ]
+                    raw_sse = "".join(chunks).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Content-Length", str(len(raw_sse)))
+                    self.end_headers()
+                    self.wfile.write(raw_sse)
+                else:
+                    body = json.dumps({
+                        "id": "cmpl-1",
+                        "model": payload.get("model"),
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": text_out}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 120, "completion_tokens": 80, "total_tokens": 200},
+                    }, ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), MockOpenAIHandler)
+        mock_srv.daemon_threads = True
+        mock_thread = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+        mock_thread.start()
+        mock_base = f"http://127.0.0.1:{mock_srv.server_port}/v1"
+
+        try:
+            # === 1. P0-1: 在默认项目 A 配置已验证模型、角色分工与写作总管，然后新建项目 B 验证跨书共享与安全独立私钥继承 ===
+            st_p, probe = self.api("POST", "/api/ai/connections/probe", {
+                "name": "主用深思模型",
+                "base_url": mock_base,
+                "model": "deepseek-v3-pro",
+                "api_key": "synthetic-v53-test-credential",
+                "api_protocol": "chat_completions",
+                "include_usage": True,
+            })
+            self.assertEqual(st_p, 200, probe)
+            st_s, saved_conn = self.api("POST", "/api/ai/connections", {
+                "verification_token": probe["verification_token"],
+                "name": "主用深思模型",
+                "use_as_default": True,
+            })
+            self.assertEqual(st_s, 200, saved_conn)
+            conn_id = saved_conn["connection"]["id"]
+
+            st_rr, _ = self.api("POST", "/api/studio/role-routing", {
+                "writer_connection_id": conn_id,
+                "editor_connection_id": conn_id,
+                "chief_editor_connection_id": conn_id,
+                "ai_audit_enabled": True,
+                "harshness": "savage",
+                "pass_score": 82,
+            })
+            self.assertEqual(st_rr, 200)
+            st_ag, _ = self.api("POST", "/api/agent-chat/settings", {"mode": "library", "connection_id": conn_id})
+            self.assertEqual(st_ag, 200)
+
+            st_np, np_res = self.api("POST", "/api/projects", {"title": "新书跨书继承测试", "genre": "诸天无限", "summary": "测试"})
+            self.assertEqual(st_np, 201, np_res)
+            proj_b = np_res["project"]["id"]
+            branch_b = (np_res.get("state") or {}).get("branch_id") or (np_res.get("project") or {}).get("default_branch_id") or ""
+            hdr_b = {"X-Moyu-Project": proj_b, **({"X-Moyu-Branch": branch_b} if branch_b else {})}
+
+            st_sum, summary_b = self.api("GET", "/api/studio/model-connections/shared-summary", headers=hdr_b)
+            self.assertEqual(st_sum, 200, summary_b)
+            self.assertFalse(summary_b["current_project_configured"])
+            self.assertTrue(summary_b["has_shared_models"])
+            self.assertEqual(summary_b["default_model"], "deepseek-v3-pro")
+            self.assertNotIn("synthetic-v53-test-credential", json.dumps(summary_b, ensure_ascii=False))
+
+            st_sync, sync_res = self.api("POST", "/api/studio/model-connections/sync-to-project", {
+                "target_project_id": proj_b,
+                "overwrite": False,
+            }, headers=hdr_b)
+            self.assertEqual(st_sync, 200, sync_res)
+            self.assertTrue(sync_res["synced"])
+            self.assertTrue(sync_res["settings"]["configured"])
+            self.assertEqual(sync_res["settings"]["model"], "deepseek-v3-pro")
+
+            # 校验项目 B 拥有独立前缀私钥文件且 _verified 通过，项目 A/B 不共享同一私钥引用
+            with server.connect() as db_c:
+                sav_a = moyu_settings._saved(db_c, "default-project")
+                sav_b = moyu_settings._saved(db_c, proj_b)
+                ref_a = sav_a["connections"][0]["_credential_ref"]
+                ref_b = sav_b["connections"][0]["_credential_ref"]
+                self.assertNotEqual(ref_a, ref_b, "跨书同步必须为目标作品签发独立项目前缀私钥文件")
+                self.assertTrue(ref_b.startswith(moyu_settings._project_prefix(db_c, proj_b) + "-"))
+                ver_ok, ver_key = moyu_model_connections._verified(db_c, proj_b, sav_b["connections"][0])
+                self.assertTrue(ver_ok)
+                self.assertEqual(ver_key, "synthetic-v53-test-credential")
+
+            # 再次调用 overwrite=False 应安全跳过
+            st_skip, skip_res = self.api("POST", "/api/studio/model-connections/sync-to-project", {
+                "target_project_id": proj_b,
+                "overwrite": False,
+            }, headers=hdr_b)
+            self.assertEqual(st_skip, 200)
+            self.assertFalse(skip_res["synced"])
+            self.assertEqual(len(skip_res["skipped_projects"]), 1)
+
+            # === 2. P0-3 + P2-1: 「存为我的默认」立项提示词自动生效 + 全接口真实调用统一写入 ai_run 与 /api/studio/ai-activity ===
+            custom_sys_marker = "【v53作者私房铁律：每套方向必须带青瓦盐仓地标】"
+            st_sp, _ = self.api("POST", "/api/studio/conception/save-prompt", {
+                "system_prompt": custom_sys_marker,
+                "bible_prompt": "详尽规则" * 300,
+            }, headers=hdr_b)
+            self.assertEqual(st_sp, 200)
+            # 验证前缀附加型用户修改不再被误判为内置回退模板
+            self.assertTrue(moyu_studio_ext._is_builtin_or_fallback_prompt_text(
+                moyu_studio_ext._LEGACY_FALLBACK_PROMPT_SIGNATURES[0]
+            ))
+            self.assertFalse(moyu_studio_ext._is_builtin_or_fallback_prompt_text(
+                moyu_studio_ext._LEGACY_FALLBACK_PROMPT_SIGNATURES[0] + "\n额外要求：主角绝不圣母。"
+            ))
+
+            mock_state["mode"] = "ok"
+            st_dir, dir_res = self.api("POST", "/api/studio/conception/directions", {
+                "title": "",
+                "seed_idea": "盐仓长生",
+                "spec": {"channel": "male", "platform": "fanqie", "genre": "诸天无限"},
+                "custom_prompts": {},
+            }, headers=hdr_b)
+            self.assertEqual(st_dir, 200, dir_res)
+            self.assertEqual(dir_res["source"], "ai")
+            self.assertIn(custom_sys_marker, dir_res["compiled_prompt"]["system"], "存为我的默认提示词必须自动生效于后续立项")
+            self.assertTrue(dir_res["telemetry"].get("ai_run_id"), "立项调用必须写入 ai_run 并返回 ai_run_id")
+            self.assertEqual(dir_res["telemetry"]["prompt_tokens"], 120)
+            self.assertEqual(dir_res["telemetry"]["reasoning_tokens"], 30)
+
+            # 编辑部三审也必须走流式、入账 ai_run 并返回 audit_mode + ai_telemetry
+            st_ed, ed_res = self.api("POST", "/api/studio/editorial-audit", {
+                "text": "夜色压在青瓦盐仓的飞檐上。谢长生握紧铁牌，听见墙外马蹄声由远及近，转身吹熄油灯，反手拔出藏在盐袋里的短刀。门栓咔哒一响，黑衣死士撞门而入，却扑了个空，梁上一道寒光已落到他咽喉半寸前。",
+                "task": "continue",
+                "use_ai_models": True,
+            }, headers=hdr_b)
+            self.assertEqual(st_ed, 200, ed_res)
+            ed_audit = ed_res.get("audit") or ed_res
+            self.assertTrue(ed_audit["ai_powered"])
+            self.assertEqual(ed_audit["audit_mode"], "single_model_3roles")
+            self.assertGreaterEqual(ed_audit["ai_telemetry"]["calls"], 1)
+
+            st_act, act_res = self.api("GET", "/api/studio/ai-activity?limit=20", headers=hdr_b)
+            self.assertEqual(st_act, 200, act_res)
+            self.assertGreaterEqual(act_res["today"]["provider_runs"], 2)
+            self.assertGreaterEqual(act_res["today"]["reported_tokens"], 400)
+            self.assertGreaterEqual(act_res["today"]["reasoning_tokens"], 60)
+
+            st_q, quota_res = self.api("GET", "/api/ai/quota", headers=hdr_b)
+            self.assertEqual(st_q, 200, quota_res)
+            self.assertGreaterEqual(quota_res["used_runs"], 2, "/api/ai/quota 今日用量必须计入 Studio 真实调用")
+            self.assertGreaterEqual(quota_res["used_tokens"], 400)
+
+            # === 3. P0-2: 模型返回缺字段/残缺 JSON 时严禁静默返回离线样板标 source=ai ===
+            mock_state["mode"] = "bad_schema"
+            for ep, payload in (
+                ("/api/studio/conception/chapters", {"mode": "opening", "count": 2, "spec": {"platform": "fanqie", "genre": "诸天无限"}}),
+                ("/api/studio/conception/foundation", {"title": "测试", "spec": {"platform": "fanqie", "genre": "诸天无限"}}),
+                ("/api/studio/conception/outline", {"title": "测试", "foundation": {"title": "测试"}, "spec": {"platform": "fanqie", "genre": "诸天无限"}}),
+                ("/api/studio/conception/refine-field", {"stage": "foundation", "target_kind": "character", "field_key": "char.0", "field_label": "主角", "current_object": {"role": "主角", "name": "谢长生", "identity": "管事", "desire": "长生", "flaw": "惜命"}, "instruction": "改酷一点", "spec": {"platform": "fanqie", "genre": "诸天无限"}}),
+            ):
+                bad_st, bad_body = self.api("POST", ep, payload, headers=hdr_b)
+                self.assertEqual(bad_st, 400, f"{ep} 返回残缺 JSON 时必须报错中止，不得静默伪装 source=ai: {bad_body!r}")
+
+            # 局部对象微调未改字段必须保留原始 current_object，严禁混入「已按意见微调」模板
+            _, ref_obj_clean = moyu_studio_ext._normalize_refined_field(
+                {"refined_object": {"name": "谢长庚"}},
+                target_kind="character", field_label="主角", current_value="",
+                current_object={"role": "主角", "name": "谢长生", "identity": "青瓦盐仓管事", "desire": "长生证道", "flaw": "极度惜命"},
+                instruction="把名字改沉稳", spec={"platform": "fanqie", "genre": "诸天无限"},
+                allow_offline_fallback=False,
+            )
+            self.assertEqual(ref_obj_clean["name"], "谢长庚")
+            self.assertEqual(ref_obj_clean["identity"], "青瓦盐仓管事")
+            self.assertNotIn("已按意见微调", json.dumps(ref_obj_clean, ensure_ascii=False))
+
+            # 上游 500 时 refresh-trends / editorial-audit / chapter-auto-digest 均必须透明标出 degraded + ai_error/ai_fallback_note
+            mock_state["mode"] = "http_500"
+            st_tr, tr_res = self.api("POST", "/api/studio/conception/refresh-trends", {
+                "channel": "male", "platform": "fanqie", "genre": "诸天无限",
+            }, headers=hdr_b)
+            self.assertEqual(st_tr, 200, tr_res)
+            self.assertTrue(tr_res["degraded"])
+            self.assertTrue(bool(tr_res["ai_error"]))
+
+            st_ed_fail, ed_fail = self.api("POST", "/api/studio/editorial-audit", {
+                "text": "夜色压在青瓦盐仓的飞檐上，谢长生握紧铁牌听着马蹄声缓缓逼近，冷静地把油灯吹灭并退至梁后伏击。",
+                "task": "continue", "use_ai_models": True,
+            }, headers=hdr_b)
+            self.assertEqual(st_ed_fail, 200, ed_fail)
+            ed_fail_audit = ed_fail.get("audit") or ed_fail
+            self.assertFalse(ed_fail_audit["ai_powered"])
+            self.assertTrue(ed_fail_audit["ai_degraded"])
+            self.assertEqual(ed_fail_audit["audit_mode"], "local_rules")
+            self.assertTrue(bool(ed_fail_audit.get("ai_fallback_note")))
+
+            # === 4. P1-1: 章节记忆沉淀与多章 AI 抽卡真走 AI 且不吞错 ===
+            st_c1, ch1 = self.api("POST", "/api/chapters", {
+                "title": "第1章 青瓦盐仓",
+                "body": "谢长生提着油灯走进青瓦盐仓，迎面撞上黑市掌柜沈三爷派来的死士。两人交手三招，谢长生借着长生面板练满的基础刀法逼退对手，顺手夺下半块刻着沈家私印的铁牌。墙外忽起急促马蹄声，他吹熄油灯翻上房梁，决定连夜潜往城南黑市查明幕后买主。",
+            }, headers=hdr_b)
+            self.assertIn(st_c1, (200, 201), ch1)
+            cid1 = (ch1.get("chapter") or {}).get("id") or ch1.get("id") or (ch1.get("state") or {}).get("chapters", [{}])[-1].get("id")
+            self.assertTrue(bool(cid1), ch1)
+
+            # 失败时不吞错
+            st_dig_err, dig_err = self.api("POST", "/api/studio/chapter-auto-digest", {
+                "chapter_id": cid1, "use_ai": True,
+            }, headers=hdr_b)
+            self.assertEqual(st_dig_err, 200, dig_err)
+            self.assertTrue(dig_err["degraded"])
+            self.assertTrue(bool(dig_err["ai_error"]))
+
+            # 恢复正常后真走 AI + 多章 AI 抽卡
+            mock_state["mode"] = "ok"
+            st_dig_ok, dig_ok = self.api("POST", "/api/studio/chapter-auto-digest", {
+                "chapter_id": cid1, "use_ai": True,
+            }, headers=hdr_b)
+            self.assertEqual(st_dig_ok, 200, dig_ok)
+            self.assertEqual(dig_ok["source"], "ai")
+            self.assertEqual(dig_ok["model_used"], "deepseek-v3-pro")
+            self.assertIn("青瓦盐仓", dig_ok["digest"]["recap"])
+
+            st_ex, ex_res = self.api("POST", "/api/studio/batch-extract-cards", {
+                "chapter_ids": [cid1],
+            }, headers=hdr_b)
+            self.assertEqual(st_ex, 200, ex_res)
+            self.assertEqual(ex_res["source"], "ai")
+            self.assertEqual(ex_res["chapters_analyzed"], 1)
+            card_names = [c["name"] for c in ex_res["cards"]]
+            self.assertIn("沈三爷", card_names)
+            self.assertIn("青瓦盐仓", card_names)
+
+            # === 5. P1-4: 跨协议参数清洗与用户温度尊重 ===
+            san_resp, p_resp = moyu_studio_ext._sanitize_studio_runtime_cfg(
+                {"api_protocol": "responses", "model": "gpt-5", "parameters": {"thinking": {"type": "enabled"}, "seed": 42, "temperature": 0.45}},
+                task="outline", default_temperature=0.72,
+            )
+            self.assertNotIn("thinking", san_resp["parameters"])
+            self.assertNotIn("seed", san_resp["parameters"])
+            self.assertEqual(san_resp["parameters"]["temperature"], 0.45)
+            self.assertEqual(p_resp, {}, "用户已配置温度时不得被硬编码温度覆盖")
+
+            san_anth, _ = moyu_studio_ext._sanitize_studio_runtime_cfg(
+                {"api_protocol": "anthropic_messages", "model": "claude-sonnet-4-5", "parameters": {"thinking": {"type": "enabled"}, "reasoning_effort": "high", "temperature": 1.6}},
+                task="brainstorm", default_temperature=0.72,
+            )
+            self.assertNotIn("thinking", san_anth["parameters"])
+            self.assertNotIn("reasoning_effort", san_anth["parameters"])
+            self.assertLessEqual(san_anth["parameters"]["temperature"], 1.0)
+
+            # === 6. P2-2: 全书活账本扩展至 outline/scene/brainstorm + prompt-preview 自动附带遵从指令 ===
+            st_wl, _ = self.api("POST", "/api/studio/world-ledger/commit", {
+                "chapter_id": cid1,
+                "digest": {"recap": "谢长生夺得半块铁牌"},
+                "timeline_events": [{"title": "盐仓夺牌", "event_time": "第1章", "summary": "击退死士"}],
+                "foreshadow_updates": [{"plot_text": "铁牌背面刻着沈三爷私印", "action": "setup", "note": "待追查"}],
+            }, headers=hdr_b)
+            self.assertEqual(st_wl, 200)
+            st_pp, pp_res = self.api("POST", "/api/ai/prompt-preview", {
+                "task": "outline", "chapter_id": cid1, "instruction": "规划第2章",
+            }, headers=hdr_b)
+            self.assertEqual(st_pp, 200, pp_res)
+            pp_blob = json.dumps(pp_res, ensure_ascii=False)
+            self.assertIn("story_bible_snapshot", pp_blob, "outline 任务必须挂载全书活账本 story_bible_snapshot")
+            self.assertIn("全书活账本强制遵从", pp_blob, "存在活账本时必须在系统指令中要求模型严格遵从")
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+            mock_thread.join(timeout=3)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

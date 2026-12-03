@@ -3276,10 +3276,7 @@ def _is_synthetic_test_config(cfg: Mapping[str, Any] | None, *, has_saved_settin
     base_url = str(cfg.get("base_url") or "").strip()
     if not model or not base_url:
         return True
-    if (
-        any(tok in model for tok in ("fixture", "mock", "synthetic", "test-only", "audit-model"))
-        or model.endswith("-local")
-    ):
+    if any(tok in model for tok in ("fixture", "mock", "synthetic", "test-only", "audit-model")):
         return True
     try:
         parsed_url = urlparse(base_url)
@@ -3289,16 +3286,20 @@ def _is_synthetic_test_config(cfg: Mapping[str, Any] | None, *, has_saved_settin
         return True
     if host in {"127.0.0.1", "localhost", "::1"} and port in {1, 9}:
         return True
+    api_key_str = str(cfg.get("api_key") or "").strip()
+    is_loopback_ephemeral = (
+        host in {"127.0.0.1", "localhost", "::1"}
+        and not api_key_str
+        and port not in _KNOWN_LOCAL_AI_PORTS
+    )
+    if model.endswith("-local"):
+        if not has_saved_settings or is_loopback_ephemeral:
+            return True
+        return False
     if cfg.get("id") or cfg.get("connection_id") or has_saved_settings:
         return False
     env_url = str(os.environ.get("MOYU_AI_BASE_URL") or "").strip()
-    if (
-        env_url
-        and base_url.rstrip("/") == env_url.rstrip("/")
-        and host in {"127.0.0.1", "localhost", "::1"}
-        and not str(cfg.get("api_key") or "").strip()
-        and port not in _KNOWN_LOCAL_AI_PORTS
-    ):
+    if env_url and base_url.rstrip("/") == env_url.rstrip("/") and is_loopback_ephemeral:
         return True
     return False
 
@@ -3337,16 +3338,383 @@ def _resolve_role_runtime_config(
     return None
 
 
+_STUDIO_TASK_LABELS: dict[str, str] = {
+    "directions": "立项 · 三向方案",
+    "refresh_trends": "立项 · 实时风口雷达",
+    "bible": "立项 · 全书企划圣经",
+    "foundation": "立项 · 核心地基",
+    "outline": "立项 · 总纲与首卷",
+    "chapters": "立项 · 黄金章纲",
+    "rolling_chapters": "连载 · 滚动续出章纲",
+    "refine": "局部 · 意见微调",
+    "editorial_audit": "编辑部 · 三级会审",
+    "editorial_junior": "编辑部 · 毒舌小编初审",
+    "editorial_chief": "编辑部 · 商业主编复审",
+    "editorial_executive": "编辑部 · 终审总编拍板",
+    "chapter_digest": "记忆中枢 · 章节深度提炼",
+    "batch_extract": "设定库 · AI 批量抽卡",
+    "continue": "正文 · 续写创作",
+    "polish": "正文 · 精修润色",
+    "scene": "编辑部 · 场景施工图",
+    "brainstorm": "灵感 · 剧情发散",
+    "summary": "记忆 · 章节摘要",
+    "chapter_analysis": "记忆 · 章节分析",
+    "check": "审校 · 逻辑初筛",
+    "semantic_review": "审校 · 语义深审",
+    "agent_chat": "写作总管 · 对话",
+}
+
+
+def _is_stream_options_error(msg: str) -> bool:
+    return bool(re.search(
+        r"stream_options|include_usage|unknown\s+field.*stream|unrecognized.*stream_options",
+        str(msg or ""),
+        flags=re.IGNORECASE,
+    ))
+
+
+def _sanitize_studio_runtime_cfg(
+    cfg: Mapping[str, Any],
+    *,
+    task: str,
+    default_temperature: float,
+    connect_timeout: int = 15,
+    idle_timeout: int = 120,
+    total_timeout: int = 240,
+    enable_usage: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """按实际接入协议与推理模型特征清洗采样参数，尊重用户已设温度并避免跨协议参数报错。"""
+    runtime_cfg = dict(cfg)
+    runtime_cfg["connect_timeout"] = connect_timeout
+    runtime_cfg["idle_timeout"] = idle_timeout
+    runtime_cfg["total_timeout"] = total_timeout
+    protocol = str(runtime_cfg.get("api_protocol") or "chat_completions").strip()
+    model_low = str(runtime_cfg.get("model") or "").strip().lower()
+
+    if enable_usage and protocol == "chat_completions":
+        runtime_cfg["include_usage"] = True
+
+    strip_keys: set[str] = set()
+    if protocol == "responses":
+        strip_keys = {"presence_penalty", "frequency_penalty", "seed", "stop", "thinking"}
+    elif protocol == "anthropic_messages":
+        strip_keys = {"presence_penalty", "frequency_penalty", "seed", "stop", "thinking", "reasoning_effort"}
+
+    raw_params = runtime_cfg.get("parameters")
+    clean_params = {
+        k: v for k, v in (raw_params.items() if isinstance(raw_params, Mapping) else ())
+        if k not in strip_keys
+    }
+    raw_task_params = runtime_cfg.get("task_parameters")
+    clean_task_params: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_task_params, Mapping):
+        for tk, tv in raw_task_params.items():
+            if isinstance(tv, Mapping):
+                clean_task_params[str(tk)] = {k: v for k, v in tv.items() if k not in strip_keys}
+
+    # Anthropic 原生接口温度上限为 1.0；若全局温度高于 1.0 则安全钳制
+    if protocol == "anthropic_messages":
+        if "temperature" in clean_params and isinstance(clean_params["temperature"], (int, float)):
+            clean_params["temperature"] = max(0.0, min(1.0, float(clean_params["temperature"])))
+        if task in clean_task_params and isinstance(clean_task_params[task].get("temperature"), (int, float)):
+            clean_task_params[task]["temperature"] = max(0.0, min(1.0, float(clean_task_params[task]["temperature"])))
+
+    # 仅在用户未显式配置温度时，套用该环节推荐温度；若用户已手动设温度则完全尊重
+    user_has_temp = ("temperature" in clean_params) or ("temperature" in clean_task_params.get(task, {}))
+    call_params: dict[str, Any] = {}
+    if not user_has_temp:
+        eff_temp = max(0.0, min(1.0, default_temperature)) if protocol == "anthropic_messages" else default_temperature
+        call_params["temperature"] = eff_temp
+
+    # 纯推理模型（o1/o3/o4/deepseek-reasoner）兼容保护：若全局未设温度则保持安全默认 1.0 或不覆盖用户自定义
+    if re.match(r"^o[134](?:$|[-_.])", model_low) and "temperature" in call_params:
+        call_params["temperature"] = 1.0
+
+    runtime_cfg["parameters"] = clean_params
+    runtime_cfg["task_parameters"] = clean_task_params
+    return runtime_cfg, call_params
+
+
+def _record_studio_ai_run(
+    service: Any,
+    moyu_provider: Any,
+    *,
+    pid: str,
+    bid: str,
+    task_name: str,
+    stage_label: str,
+    cfg: Mapping[str, Any],
+    sys_prompt: str,
+    user_prompt: str,
+    reply: Mapping[str, Any] | None,
+    latency_ms: int,
+    status: str,
+    started_at: str,
+    max_tokens: int,
+    error_msg: str = "",
+) -> str:
+    """将 Studio 扩展 AI 调用统一写入主库 ai_run，使 /api/ai/quota 与用量明细 100% 透明可查。"""
+    if service is None or not pid:
+        return ""
+    run_id = "run_studio_" + uuid.uuid4().hex[:16]
+    try:
+        raw_text = str((reply or {}).get("text") or "")
+        usage = (reply or {}).get("usage") if isinstance((reply or {}).get("usage"), Mapping) else None
+        usage_dict = dict(usage) if isinstance(usage, Mapping) else None
+        accounting = moyu_provider.usage_accounting(usage_dict) if hasattr(moyu_provider, "usage_accounting") else {
+            "state": "unknown", "total_tokens": None, "reported_tokens_lower_bound": 0, "source": "unknown"
+        }
+        comp_details = (usage_dict or {}).get("completion_tokens_details")
+        rt = int((comp_details.get("reasoning_tokens") if isinstance(comp_details, Mapping) else 0)
+                 or (usage_dict or {}).get("reasoning_tokens") or 0)
+        prompt_chars = len(sys_prompt) + len(user_prompt)
+        est_pt = (prompt_chars + 3) // 4
+        est_ct = (len(raw_text) + 3) // 4
+        req_model = str(cfg.get("model") or "")
+        ret_model = str((reply or {}).get("returned_model") or (reply or {}).get("model") or req_model)
+        token_data = {
+            "prompt_chars": prompt_chars,
+            "estimated_prompt_tokens": est_pt,
+            "completion_chars": len(raw_text),
+            "estimated_completion_tokens": est_ct,
+            "estimated_total_tokens": est_pt + est_ct,
+            "estimator": "rough_character_estimate_not_upper_bound",
+            "usage": usage_dict,
+            "usage_state": accounting.get("state", "unknown"),
+            "usage_accounting": accounting,
+            "reasoning_tokens": rt,
+            "requested_model": req_model,
+            "returned_model": ret_model,
+        }
+        total_for_cost = int(accounting.get("total_tokens") or (est_pt + est_ct))
+        rate = float(getattr(service, "AI_COST_PER_1K", 0.002) or 0.002)
+        cost_data = {
+            "currency": "USD",
+            "rate_per_1k_tokens": rate,
+            "estimated_cost": round(total_for_cost / 1000.0 * rate, 8),
+            "actual_cost": None,
+            "cost_state": "estimated_not_provider_bill",
+            "billing_state": "unknown",
+        }
+        sampling = {
+            "max_tokens": int(max_tokens),
+            "api_protocol": str(cfg.get("api_protocol") or "chat_completions"),
+            "stage": stage_label or task_name,
+        }
+        consent = {
+            "author_review_required": False,
+            "task": task_name,
+            "stage": stage_label or task_name,
+            "source": "studio_ext",
+            "api_protocol": str(cfg.get("api_protocol") or "chat_completions"),
+            "include_usage": bool(cfg.get("include_usage")),
+        }
+        hash_fn = getattr(service, "hash_text", lambda s: hashlib.sha256(str(s).encode("utf-8")).hexdigest())
+        now_fn = getattr(service, "now", lambda: datetime.now(timezone.utc).replace(microsecond=0).isoformat())
+        with _db_session(service) as log_conn:
+            log_conn.execute("BEGIN IMMEDIATE")
+            log_conn.execute(
+                "INSERT INTO ai_run("
+                "  id, project_id, branch_id, mode, provider, model, model_snapshot, "
+                "  system_prompt_hash, prompt_hash, input_hash, output_hash, "
+                "  sampling_json, tool_calls_json, seed, started_at, ended_at, "
+                "  status, error, context_item_ids_json, token_json, latency_ms, "
+                "  cost_json, author_decision, consent_json"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    run_id,
+                    pid,
+                    bid or "main",
+                    "provider",
+                    str(cfg.get("provider") or "openai_compatible"),
+                    req_model,
+                    ret_model,
+                    hash_fn(sys_prompt),
+                    hash_fn(f"{stage_label or task_name}\n{user_prompt[:4000]}"),
+                    hash_fn(user_prompt),
+                    hash_fn(raw_text) if raw_text else None,
+                    json.dumps(sampling, ensure_ascii=False),
+                    "[]",
+                    None,
+                    started_at,
+                    now_fn(),
+                    status,
+                    str(error_msg)[:2000] if error_msg else None,
+                    "[]",
+                    json.dumps(token_data, ensure_ascii=False),
+                    int(latency_ms),
+                    json.dumps(cost_data, ensure_ascii=False),
+                    "accepted" if status == "success" else "pending",
+                    json.dumps(consent, ensure_ascii=False),
+                ),
+            )
+            log_conn.commit()
+    except Exception:
+        return ""
+    return run_id
+
+
+def _studio_task_label(stage_or_task: str) -> str:
+    key = str(stage_or_task or "").strip()
+    if not key:
+        return "AI 调用"
+    if key in _STUDIO_TASK_LABELS:
+        return _STUDIO_TASK_LABELS[key]
+    prefix = key.split(":")[0].strip()
+    if prefix == "chapters" and "rolling" in key:
+        return _STUDIO_TASK_LABELS["rolling_chapters"]
+    if prefix in _STUDIO_TASK_LABELS:
+        return _STUDIO_TASK_LABELS[prefix]
+    return key[:24]
+
+
+def _build_studio_ai_activity(
+    conn: sqlite3.Connection,
+    pid: str,
+    *,
+    scope: str = "project",
+    limit: int = 30,
+) -> dict[str, Any]:
+    """汇总当前作品或本机全部作品的真实 AI 调用明细与今日账单。"""
+    lim = max(1, min(60, int(limit or 30)))
+    utc_day = datetime.now(timezone.utc).date().isoformat()
+    bj_day = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+    if scope == "all":
+        rows = conn.execute(
+            "SELECT a.id, a.project_id, COALESCE(p.name, '') AS project_title, a.mode, a.provider, "
+            "a.model, a.model_snapshot, a.started_at, a.ended_at, a.status, a.error, "
+            "a.token_json, a.latency_ms, a.consent_json "
+            "FROM ai_run a LEFT JOIN project p ON p.id = a.project_id "
+            "ORDER BY a.started_at DESC, a.rowid DESC LIMIT ?",
+            (lim,),
+        ).fetchall()
+        today_rows = conn.execute(
+            "SELECT a.mode, a.status, a.token_json, a.consent_json, a.started_at "
+            "FROM ai_run a WHERE a.started_at >= ? OR a.started_at LIKE ?",
+            (min(utc_day, bj_day), utc_day + "%"),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT a.id, a.project_id, COALESCE(p.name, '') AS project_title, a.mode, a.provider, "
+            "a.model, a.model_snapshot, a.started_at, a.ended_at, a.status, a.error, "
+            "a.token_json, a.latency_ms, a.consent_json "
+            "FROM ai_run a LEFT JOIN project p ON p.id = a.project_id "
+            "WHERE a.project_id = ? "
+            "ORDER BY a.started_at DESC, a.rowid DESC LIMIT ?",
+            (pid, lim),
+        ).fetchall()
+        today_rows = conn.execute(
+            "SELECT a.mode, a.status, a.token_json, a.consent_json, a.started_at "
+            "FROM ai_run a WHERE a.project_id = ? AND (a.started_at >= ? OR a.started_at LIKE ?)",
+            (pid, min(utc_day, bj_day), utc_day + "%"),
+        ).fetchall()
+
+    def _extract_tokens(tok_raw: Any) -> tuple[int, int, int, int, int]:
+        try:
+            td = json.loads(tok_raw or "{}") if isinstance(tok_raw, str) else {}
+        except Exception:
+            td = {}
+        if not isinstance(td, dict):
+            td = {}
+        u = td.get("usage") if isinstance(td.get("usage"), dict) else {}
+        cd = u.get("completion_tokens_details") if isinstance(u.get("completion_tokens_details"), dict) else {}
+        pt = int(u.get("prompt_tokens") or 0)
+        ct = int(u.get("completion_tokens") or 0)
+        tt = int(u.get("total_tokens") or (pt + ct) or 0)
+        rt = int(cd.get("reasoning_tokens") or u.get("reasoning_tokens") or td.get("reasoning_tokens") or 0)
+        est = int(td.get("estimated_total_tokens") or 0)
+        return pt, ct, tt, rt, est
+
+    def _extract_stage(consent_raw: Any) -> tuple[str, str]:
+        try:
+            c = json.loads(consent_raw or "{}") if isinstance(consent_raw, str) else {}
+        except Exception:
+            c = {}
+        if not isinstance(c, dict):
+            c = {}
+        stage = str(c.get("stage") or c.get("task") or "").strip()
+        src = str(c.get("source") or "native").strip()
+        return stage, src
+
+    today_runs = 0
+    today_provider_runs = 0
+    today_errors = 0
+    today_reported_tokens = 0
+    today_reasoning_tokens = 0
+    today_estimated_tokens = 0
+    by_task: dict[str, int] = {}
+    for tr in today_rows:
+        st_str = str(tr["started_at"] or "")
+        if not (st_str.startswith(utc_day) or st_str.startswith(bj_day)):
+            continue
+        today_runs += 1
+        if str(tr["mode"] or "") == "provider":
+            today_provider_runs += 1
+        if str(tr["status"] or "") in {"error", "failed"}:
+            today_errors += 1
+        _pt, _ct, tt, rt, est = _extract_tokens(tr["token_json"])
+        today_reported_tokens += tt
+        today_reasoning_tokens += rt
+        today_estimated_tokens += est
+        stg, _ = _extract_stage(tr["consent_json"])
+        lbl = _studio_task_label(stg)
+        by_task[lbl] = by_task.get(lbl, 0) + 1
+
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        pt, ct, tt, rt, est = _extract_tokens(r["token_json"])
+        stg, src = _extract_stage(r["consent_json"])
+        items.append({
+            "id": str(r["id"] or ""),
+            "project_id": str(r["project_id"] or ""),
+            "project_title": str(r["project_title"] or ""),
+            "mode": str(r["mode"] or ""),
+            "source": src,
+            "task": stg,
+            "task_label": _studio_task_label(stg),
+            "model": str(r["model"] or ""),
+            "returned_model": str(r["model_snapshot"] or r["model"] or ""),
+            "status": str(r["status"] or ""),
+            "error": str(r["error"] or "")[:240],
+            "latency_ms": int(r["latency_ms"] or 0),
+            "prompt_tokens": pt,
+            "completion_tokens": ct,
+            "total_tokens": tt,
+            "reasoning_tokens": rt,
+            "estimated_tokens": est,
+            "started_at": str(r["started_at"] or ""),
+        })
+
+    return {
+        "ok": True,
+        "scope": "all" if scope == "all" else "project",
+        "date": bj_day,
+        "today": {
+            "runs": today_runs,
+            "provider_runs": today_provider_runs,
+            "error_runs": today_errors,
+            "reported_tokens": today_reported_tokens,
+            "reasoning_tokens": today_reasoning_tokens,
+            "estimated_tokens": today_estimated_tokens,
+            "by_task": by_task,
+        },
+        "items": items,
+    }
+
+
 def _call_single_editorial_llm(
     moyu_provider: Any,
     cfg: Mapping[str, Any],
     system_prompt: str,
     user_prompt: str,
+    *,
+    service: Any = None,
+    pid: str = "",
+    bid: str = "main",
+    role_label: str = "editorial_audit",
+    task: str = "check",
+    telemetry_out: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    runtime_cfg = dict(cfg)
-    runtime_cfg["connect_timeout"] = 8
-    runtime_cfg["idle_timeout"] = 55
-    runtime_cfg["total_timeout"] = 75
     try:
         cfg_max = int(cfg.get("max_tokens") or 12288)
     except (TypeError, ValueError):
@@ -3356,20 +3724,89 @@ def _call_single_editorial_llm(
         str(system_prompt or "").rstrip()
         + "\n（若模型开启了思考推理，请将内部思考严格控制在 300 字以内，立即输出完整合法 JSON，严禁截断。）"
     )
-    params: dict[str, Any] = {"temperature": 0.35}
-    reply = moyu_provider.call_chat_completion(
-        runtime_cfg,
-        [
-            {"role": "system", "content": concise_sys},
-            {"role": "user", "content": user_prompt},
-        ],
-        task="check",
-        response_format="text",
-        max_tokens=audit_max_tokens,
-        stream=False,
-        parameters=params,
+    started_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    t0 = time.monotonic()
+    last_exc: Exception | None = None
+    reply: dict[str, Any] | None = None
+    for allow_usage in (True, False):
+        runtime_cfg, call_params = _sanitize_studio_runtime_cfg(
+            cfg,
+            task=task,
+            default_temperature=0.35,
+            connect_timeout=12,
+            idle_timeout=90,
+            total_timeout=150,
+            enable_usage=allow_usage,
+        )
+        try:
+            reply = moyu_provider.call_chat_completion(
+                runtime_cfg,
+                [
+                    {"role": "system", "content": concise_sys},
+                    {"role": "user", "content": user_prompt},
+                ],
+                task=task,
+                response_format="text",
+                max_tokens=audit_max_tokens,
+                stream=True,
+                parameters=call_params or None,
+            )
+            last_exc = None
+            break
+        except Exception as exc:
+            last_exc = exc
+            if allow_usage and _is_stream_options_error(str(exc)):
+                continue
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            _record_studio_ai_run(
+                service, moyu_provider,
+                pid=pid, bid=bid, task_name=task, stage_label=role_label,
+                cfg=runtime_cfg, sys_prompt=concise_sys, user_prompt=user_prompt,
+                reply=None, latency_ms=latency_ms, status="error",
+                started_at=started_at, max_tokens=audit_max_tokens, error_msg=str(exc),
+            )
+            raise
+    if last_exc is not None or reply is None:
+        raise last_exc or RuntimeError("审稿模型未返回结果")
+    latency_ms = int((time.monotonic() - t0) * 1000)
+    raw_text = str(reply.get("text") or "")
+    usage = reply.get("usage") if isinstance(reply.get("usage"), Mapping) else {}
+    comp_details = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), Mapping) else {}
+    pt = int(usage.get("prompt_tokens") or 0)
+    ct = int(usage.get("completion_tokens") or 0)
+    rt = int(comp_details.get("reasoning_tokens") or usage.get("reasoning_tokens") or 0)
+    req_model = str(cfg.get("model") or "")
+    ret_model = str(reply.get("returned_model") or reply.get("model") or req_model)
+    parsed = _strip_think_and_parse_json(raw_text)
+    _record_studio_ai_run(
+        service, moyu_provider,
+        pid=pid, bid=bid, task_name=task, stage_label=role_label,
+        cfg=cfg, sys_prompt=concise_sys, user_prompt=user_prompt,
+        reply=reply, latency_ms=latency_ms,
+        status="success" if isinstance(parsed, dict) else "error",
+        started_at=started_at, max_tokens=audit_max_tokens,
+        error_msg="" if isinstance(parsed, dict) else "审稿模型输出未能解析为有效 JSON",
     )
-    return _strip_think_and_parse_json(str(reply.get("text") or ""))
+    if isinstance(telemetry_out, dict):
+        telemetry_out.update({
+            "role": role_label,
+            "model": req_model,
+            "returned_model": ret_model,
+            "latency_ms": latency_ms,
+            "prompt_tokens": pt,
+            "completion_tokens": ct,
+            "reasoning_tokens": rt,
+            "parsed_ok": isinstance(parsed, dict),
+        })
+    try:
+        sys.stderr.write(
+            f"[studio-ai] stage={role_label} model={req_model} returned={ret_model} "
+            f"latency={latency_ms}ms out_chars={len(raw_text)} prompt_tok={pt} completion_tok={ct} reasoning_tok={rt}\n"
+        )
+        sys.stderr.flush()
+    except Exception:
+        pass
+    return parsed
 
 
 def _fuse_ai_editorial_audit(
@@ -3397,6 +3834,9 @@ def _fuse_ai_editorial_audit(
     open_plots_text: str = "",
     consistency_text: str = "",
     voice_guidance: str = "",
+    service: Any = None,
+    pid: str = "",
+    bid: str = "main",
 ) -> dict[str, Any]:
     """调用真实配置的编辑模型 + 主编模型 + 总编模型执行 AI 编辑部三级真审，并产出《总编退稿施工单》。"""
     if not je_cfg and not ce_cfg and not eic_cfg:
@@ -3484,6 +3924,7 @@ def _fuse_ai_editorial_audit(
     ce_ai: dict[str, Any] | None = None
     eic_ai: dict[str, Any] | None = None
     fallback_notes: list[str] = []
+    audit_telemetry_items: list[dict[str, Any]] = []
 
     if same_je_ce:
         sys_both = (
@@ -3498,8 +3939,15 @@ def _fuse_ai_editorial_audit(
             '"issues":[{"category":"开篇|冲突|对话|断章","severity":"high|medium","quote":"原文问题句","title":"致命硬伤标题","directive":"具体重写指令"}]},'
             '"executive_editor":{"summary":"总编拍板终审结论","keep_strengths":["必须保留的有效亮点"],"must_fix_orders":[{"priority":"P0","source_role":"总编","target_quote":"问题原句","order":"明确手术刀式整改命令"}]}}'
         )
+        t_both: dict[str, Any] = {}
         try:
-            parsed = _call_single_editorial_llm(moyu_provider, ce_active, sys_both, context_head)
+            parsed = _call_single_editorial_llm(
+                moyu_provider, ce_active, sys_both, context_head,
+                service=service, pid=pid, bid=bid, role_label="editorial_audit", task="semantic_review",
+                telemetry_out=t_both,
+            )
+            if t_both:
+                audit_telemetry_items.append(t_both)
             if isinstance(parsed, dict):
                 je_ai = parsed.get("junior_editor") if isinstance(parsed.get("junior_editor"), dict) else None
                 ce_ai = parsed.get("chief_editor") if isinstance(parsed.get("chief_editor"), dict) else None
@@ -3507,7 +3955,7 @@ def _fuse_ai_editorial_audit(
             else:
                 fallback_notes.append("AI 编辑部模型未返回可解析 JSON，已回退本机规则打分")
         except Exception as exc:
-            fallback_notes.append(f"AI 编辑部审稿调用回退：{str(exc)[:80]}")
+            fallback_notes.append(f"AI 编辑部审稿调用失败：{str(exc)[:100]}")
     else:
         sys_je = (
             "你是主流商业小说编辑部的【毒舌小编（责编初审）】。专抓：设定穿帮与擅自编造假规则、物理空间逻辑漏洞（如高度/距离矛盾）、AI 味塑料套话、人称视角串台、选区越界扩写与手机砖墙段。\n"
@@ -3521,25 +3969,39 @@ def _fuse_ai_editorial_audit(
             '严格只返回一个合法 JSON：{"comment":"毒舌主编一针见血总评","dimensions":{"opening_hook":12,"conflict_drive":18,"character_dialogue":15,"sensory_deslop":11,"rhythm_density":8,"ending_hook":10},"issues":[{"category":"开篇|冲突|人物|断章","severity":"high|medium","quote":"原文问题句","title":"致命短板标题","directive":"直接动刀的重写指令"}]}'
         )
 
-        def run_je() -> tuple[dict[str, Any] | None, str]:
+        def run_je() -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
+            t_je: dict[str, Any] = {}
             try:
-                res = _call_single_editorial_llm(moyu_provider, je_active, sys_je, context_head)
-                return (res, "") if isinstance(res, dict) else (None, "编辑模型输出非合法 JSON")
+                res = _call_single_editorial_llm(
+                    moyu_provider, je_active, sys_je, context_head,
+                    service=service, pid=pid, bid=bid, role_label="editorial_junior", task="check",
+                    telemetry_out=t_je,
+                )
+                return ((res, "", t_je) if isinstance(res, dict) else (None, "编辑模型输出非合法 JSON", t_je))
             except Exception as exc:
-                return None, f"编辑模型回退：{str(exc)[:60]}"
+                return None, f"编辑模型回退：{str(exc)[:80]}", t_je
 
-        def run_ce() -> tuple[dict[str, Any] | None, str]:
+        def run_ce() -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
+            t_ce: dict[str, Any] = {}
             try:
-                res = _call_single_editorial_llm(moyu_provider, ce_active, sys_ce, context_head)
-                return (res, "") if isinstance(res, dict) else (None, "主编模型输出非合法 JSON")
+                res = _call_single_editorial_llm(
+                    moyu_provider, ce_active, sys_ce, context_head,
+                    service=service, pid=pid, bid=bid, role_label="editorial_chief", task="semantic_review",
+                    telemetry_out=t_ce,
+                )
+                return ((res, "", t_ce) if isinstance(res, dict) else (None, "主编模型输出非合法 JSON", t_ce))
             except Exception as exc:
-                return None, f"主编模型回退：{str(exc)[:60]}"
+                return None, f"主编模型回退：{str(exc)[:80]}", t_ce
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             f_je = pool.submit(run_je)
             f_ce = pool.submit(run_ce)
-            je_ai, je_err = f_je.result()
-            ce_ai, ce_err = f_ce.result()
+            je_ai, je_err, t_je = f_je.result()
+            ce_ai, ce_err, t_ce = f_ce.result()
+        if t_je:
+            audit_telemetry_items.append(t_je)
+        if t_ce:
+            audit_telemetry_items.append(t_ce)
         if je_err:
             fallback_notes.append(je_err)
         if ce_err:
@@ -3557,20 +4019,42 @@ def _fuse_ai_editorial_audit(
             f"【编辑初审摘要】{json.dumps(je_ai or {}, ensure_ascii=False)[:800]}\n"
             f"【主编复审摘要】{json.dumps(ce_ai or {}, ensure_ascii=False)[:800]}"
         )
+        t_eic: dict[str, Any] = {}
         try:
-            parsed_eic = _call_single_editorial_llm(moyu_provider, eic_active, sys_eic, eic_user)
+            parsed_eic = _call_single_editorial_llm(
+                moyu_provider, eic_active, sys_eic, eic_user,
+                service=service, pid=pid, bid=bid, role_label="editorial_executive", task="semantic_review",
+                telemetry_out=t_eic,
+            )
+            if t_eic:
+                audit_telemetry_items.append(t_eic)
             if isinstance(parsed_eic, dict):
                 eic_ai = parsed_eic
         except Exception as exc:
-            fallback_notes.append(f"总编模型回退：{str(exc)[:60]}")
+            fallback_notes.append(f"总编模型回退：{str(exc)[:80]}")
+
+    telemetry_summary = {
+        "calls": len(audit_telemetry_items),
+        "latency_ms": sum(int(x.get("latency_ms") or 0) for x in audit_telemetry_items),
+        "prompt_tokens": sum(int(x.get("prompt_tokens") or 0) for x in audit_telemetry_items),
+        "completion_tokens": sum(int(x.get("completion_tokens") or 0) for x in audit_telemetry_items),
+        "reasoning_tokens": sum(int(x.get("reasoning_tokens") or 0) for x in audit_telemetry_items),
+        "models": list(dict.fromkeys(str(x.get("returned_model") or x.get("model") or "") for x in audit_telemetry_items if x.get("model") or x.get("returned_model"))),
+    }
 
     if not je_ai and not ce_ai and not eic_ai:
+        base_audit["audit_mode"] = "local_rules"
+        base_audit["ai_degraded"] = True
+        base_audit["ai_telemetry"] = telemetry_summary
         if fallback_notes:
             base_audit["ai_fallback_note"] = "；".join(fallback_notes)
         return base_audit
 
     merged = json.loads(json.dumps(base_audit, ensure_ascii=False))
     merged["ai_powered"] = True
+    merged["ai_degraded"] = False
+    merged["audit_mode"] = "single_model_3roles" if (same_je_ce and not dedicated_eic) else "multi_model_3roles"
+    merged["ai_telemetry"] = telemetry_summary
     merged["harshness"] = harshness
     if fallback_notes:
         merged["ai_fallback_note"] = "；".join(fallback_notes)
@@ -4004,16 +4488,16 @@ _CONCEPTION_URBAN_SLOP_BANS: tuple[str, ...] = (
     "极品亲戚", "打进手机", "全网直播", "全场直播", "刷分背景板", "全场跪服", "当众羞辱", "被人踩到泥里",
 )
 _LEGACY_FALLBACK_PROMPT_SIGNATURES: tuple[str, ...] = (
-    "你是拥有十年起点白金签约经验的资深频道总编辑与金牌长篇架构师。每个方案须具强差异化高概念",
-    "你是深谙番茄/七猫/飞卢流量推荐算法与留存曲线的爆款主编。书名必须采用10-16字强冲击白话公式",
-    "你是精通规则怪谈、克苏鲁与硬核智斗推理的首席策划主编。诡异感源于正常秩序中的逻辑错位",
-    "你是融合雪花法与救猫咪节拍的顶级故事架构师。故事由人物内在缺陷与外部生死危机双轮咬合驱动",
-    "你是深耕晋江高口碑频道的资深情感与群像总编。人设反差与立场错位是核心张力",
-    "你是擅长硬核历史权谋与现实主义长篇的资深出版与连载主编。冲突须扎根制度与资源断层线",
-    "围绕作者书名（留空则由你拟定爆款书名）、核心脑洞与立项规格，按「起点内投黄金十问」构思 3 套气质截然不同的商业内投方案",
-    "围绕作者一句话点子与目标平台，构思 3 套点击率拉满、书名一眼吸睛（10-16字反差/身份+外挂公式）",
-    "扩写为番茄爆款全书企划、高爽感金手指（趣味触发条件而非折寿虐主）、接地气立体角色卡",
-    "将选定方案扩写为完整六维商业立项企划圣经、6-10张立体设定卡",
+    "你是拥有十年起点白金签约经验的资深频道总编辑与金牌长篇架构师。每个方案须具强差异化高概念、带硬代价的金手指、智商在线反派与防崩盘长线格局；严禁使用林尘/陆沉/陈默/沈砚/林岚/苏清雪/青云宗/雾港等AI高频重名（除非作者指定）。只输出合法JSON。",
+    "你是深谙番茄/七猫/飞卢流量推荐算法与留存曲线的爆款主编。书名必须采用10-16字强冲击白话公式（严禁《XX录/簿/手札/档案》4-6字文青名）；金手指必须3秒看懂、上手就爽、零憋屈（严禁强加折寿/掉血/反噬虐主）；人名接地气绝不使用林尘/陆沉/陈默/林岚/苏清雪/青云宗/雾港。只输出合法JSON。",
+    "你是精通规则怪谈、克苏鲁与硬核智斗推理的首席策划主编。诡异感源于正常秩序中的逻辑错位，所有破局须基于前文公平线索或守则漏洞，代价真实；严禁AI高频重名。只输出合法JSON。",
+    "你是融合雪花法与救猫咪节拍的顶级故事架构师。故事由人物内在缺陷与外部生死危机双轮咬合驱动，因果紧密咬合；严禁AI高频重名。只输出合法JSON。",
+    "你是深耕晋江高口碑频道的资深情感与群像总编。人设反差与立场错位是核心张力，感情推进必与现实利益/危机线咬合，配角各有血肉；严禁AI高频重名。只输出合法JSON。",
+    "你是擅长硬核历史权谋与现实主义长篇的资深出版与连载主编。冲突须扎根制度与资源断层线，人物利益计算严密；严禁AI高频重名。只输出合法JSON。",
+    "围绕作者书名（留空则由你拟定爆款书名）、核心脑洞与立项规格，按「起点内投黄金十问」构思 3 套气质截然不同的商业内投方案，写透高概念卖点、主角欲望与缺陷、金手指机制与硬代价、开局对手、黄金三章逐章爆点、长线伏笔与毒舌主编内投评分。",
+    "围绕作者一句话点子与目标平台，构思 3 套点击率拉满、书名一眼吸睛（10-16字反差/身份+外挂公式）、开篇300字立刻见爽点、绝无憋屈代价的番茄爆款立项方向，并给出留存率与首秀验证评估。",
+    "扩写为番茄爆款全书企划、高爽感金手指（趣味触发条件而非折寿虐主）、接地气立体角色卡与对标「黄金三章→4-10章首秀→3万字一测→10万字验证期」的强卡点分章细纲（单章约2000字短段快节奏）。",
+    "将选定方案扩写为完整六维商业立项企划圣经、6-10张立体设定卡（主角/反派/关键配角/金手指规则/开篇舞台/压迫势力）、3-5条长线伏笔与精确匹配卷章场数的开局施工图。",
 )
 
 # ==================== v34/v44/v48 五大主流网文平台真实读者场景与商业漏斗引擎 ====================
@@ -6929,7 +7413,8 @@ def _is_builtin_or_fallback_prompt_text(val: str) -> bool:
     if not norm:
         return True
     for sig in _LEGACY_FALLBACK_PROMPT_SIGNATURES:
-        if sig in norm:
+        sig_norm = re.sub(r"\s+", " ", sig.strip())
+        if sig_norm and norm == sig_norm:
             return True
     for item in CONCEPTION_PROMPT_PRESETS:
         for k in ("system_prompt", "directions_prompt", "bible_prompt"):
@@ -7812,6 +8297,24 @@ def _read_saved_conception_prompts(conn: sqlite3.Connection, moyu_prompt_templat
     }
 
 
+def _merge_saved_conception_prompts(
+    conn: sqlite3.Connection,
+    moyu_prompt_templates: Any,
+    req_custom: Mapping[str, Any] | None,
+) -> dict[str, str]:
+    """合并本次请求 custom_prompts 与用户通过「存为我的默认」持久化的立项自定义提示词。"""
+    saved = _read_saved_conception_prompts(conn, moyu_prompt_templates)
+    req = req_custom if isinstance(req_custom, Mapping) else {}
+    merged: dict[str, str] = {}
+    for key in ("system_prompt", "directions_prompt", "bible_prompt"):
+        req_val = str(req.get(key) or "").strip()
+        if req_val:
+            merged[key] = req_val
+        elif saved.get(key):
+            merged[key] = str(saved[key]).strip()
+    return merged
+
+
 def _save_conception_prompts(
     conn: sqlite3.Connection,
     moyu_prompt_templates: Any,
@@ -7976,75 +8479,112 @@ def _call_conception_llm(
     total_timeout: int = 300,
     stage_label: str = "",
     telemetry_out: dict[str, Any] | None = None,
+    task: str = "outline",
+    service: Any = None,
+    pid: str = "",
+    bid: str = "main",
 ) -> tuple[dict[str, Any] | None, str]:
     caps = moyu_provider.resolve_model_capabilities(
         str(cfg.get("model") or ""),
         str(cfg.get("base_url") or ""),
     )
     cap_out = int(caps.get("max_output_tokens") or 0)
-    first_max = min(64000, max(preferred_max_tokens, cap_out)) if cap_out > 0 else preferred_max_tokens
+    try:
+        user_max = int(cfg.get("max_tokens") or 0)
+    except (TypeError, ValueError):
+        user_max = 0
+    # 尊重用户已调高的 max_tokens，同时保底 preferred_max_tokens（防止思考模型截断 JSON）
+    base_max = max(preferred_max_tokens, cap_out, user_max) if (cap_out > 0 or user_max > 0) else preferred_max_tokens
+    first_max = min(64000, base_max)
     tiers = [first_max]
     for fallback_cap in (16384, 8192, 4096):
         if fallback_cap < tiers[-1]:
             tiers.append(fallback_cap)
 
+    started_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     last_err: Exception | None = None
+    allow_usage = True
     for idx, tok_limit in enumerate(tiers):
-        runtime_cfg = dict(cfg)
-        runtime_cfg["connect_timeout"] = 15
-        runtime_cfg["idle_timeout"] = idle_timeout
-        runtime_cfg["total_timeout"] = total_timeout
-        t0 = time.monotonic()
-        try:
-            reply = moyu_provider.call_chat_completion(
-                runtime_cfg,
-                [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                task="outline",
-                response_format="text",
-                max_tokens=tok_limit,
-                stream=True,
-                parameters={"temperature": temperature},
+        for usage_try in (True, False) if allow_usage else (False,):
+            runtime_cfg, call_params = _sanitize_studio_runtime_cfg(
+                cfg,
+                task=task,
+                default_temperature=temperature,
+                connect_timeout=15,
+                idle_timeout=idle_timeout,
+                total_timeout=total_timeout,
+                enable_usage=usage_try,
             )
-            latency_ms = int((time.monotonic() - t0) * 1000)
-            raw_text = str(reply.get("text") or "")
-            usage = reply.get("usage") if isinstance(reply.get("usage"), Mapping) else {}
-            comp_details = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), Mapping) else {}
-            pt = int(usage.get("prompt_tokens") or 0)
-            ct = int(usage.get("completion_tokens") or 0)
-            rt = int(comp_details.get("reasoning_tokens") or usage.get("reasoning_tokens") or 0)
-            req_model = str(cfg.get("model") or "")
-            ret_model = str(reply.get("returned_model") or reply.get("model") or req_model)
-            if isinstance(telemetry_out, dict):
-                telemetry_out.update({
-                    "stage": stage_label or "conception",
-                    "model": req_model,
-                    "returned_model": ret_model,
-                    "latency_ms": latency_ms,
-                    "prompt_chars": len(system_prompt) + len(user_prompt),
-                    "output_chars": len(raw_text),
-                    "prompt_tokens": pt,
-                    "completion_tokens": ct,
-                    "reasoning_tokens": rt,
-                })
+            t0 = time.monotonic()
             try:
-                sys.stderr.write(
-                    f"[studio-ai] stage={stage_label or 'conception'} model={req_model} returned={ret_model} "
-                    f"latency={latency_ms}ms prompt_chars={len(system_prompt) + len(user_prompt)} "
-                    f"out_chars={len(raw_text)} prompt_tok={pt} completion_tok={ct} reasoning_tok={rt}\n"
+                reply = moyu_provider.call_chat_completion(
+                    runtime_cfg,
+                    [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    task=task,
+                    response_format="text",
+                    max_tokens=tok_limit,
+                    stream=True,
+                    parameters=call_params or None,
                 )
-                sys.stderr.flush()
-            except Exception:
-                pass
-            parsed = _strip_think_and_parse_json(raw_text)
-            return parsed, raw_text
-        except Exception as exc:
-            last_err = exc
-            if idx + 1 < len(tiers) and _is_max_tokens_range_error(str(exc)):
-                continue
-            raise
+                latency_ms = int((time.monotonic() - t0) * 1000)
+                raw_text = str(reply.get("text") or "")
+                usage = reply.get("usage") if isinstance(reply.get("usage"), Mapping) else {}
+                comp_details = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), Mapping) else {}
+                pt = int(usage.get("prompt_tokens") or 0)
+                ct = int(usage.get("completion_tokens") or 0)
+                rt = int(comp_details.get("reasoning_tokens") or usage.get("reasoning_tokens") or 0)
+                req_model = str(cfg.get("model") or "")
+                ret_model = str(reply.get("returned_model") or reply.get("model") or req_model)
+                run_id = _record_studio_ai_run(
+                    service, moyu_provider,
+                    pid=pid, bid=bid, task_name=task, stage_label=stage_label or task,
+                    cfg=runtime_cfg, sys_prompt=system_prompt, user_prompt=user_prompt,
+                    reply=reply, latency_ms=latency_ms, status="success",
+                    started_at=started_at, max_tokens=tok_limit,
+                )
+                if isinstance(telemetry_out, dict):
+                    telemetry_out.update({
+                        "ai_run_id": run_id,
+                        "stage": stage_label or "conception",
+                        "model": req_model,
+                        "returned_model": ret_model,
+                        "latency_ms": latency_ms,
+                        "prompt_chars": len(system_prompt) + len(user_prompt),
+                        "output_chars": len(raw_text),
+                        "prompt_tokens": pt,
+                        "completion_tokens": ct,
+                        "reasoning_tokens": rt,
+                    })
+                try:
+                    sys.stderr.write(
+                        f"[studio-ai] stage={stage_label or 'conception'} model={req_model} returned={ret_model} "
+                        f"latency={latency_ms}ms prompt_chars={len(system_prompt) + len(user_prompt)} "
+                        f"out_chars={len(raw_text)} prompt_tok={pt} completion_tok={ct} reasoning_tok={rt}\n"
+                    )
+                    sys.stderr.flush()
+                except Exception:
+                    pass
+                parsed = _strip_think_and_parse_json(raw_text)
+                return parsed, raw_text
+            except Exception as exc:
+                last_err = exc
+                if usage_try and _is_stream_options_error(str(exc)):
+                    allow_usage = False
+                    continue
+                if idx + 1 < len(tiers) and _is_max_tokens_range_error(str(exc)):
+                    break
+                latency_ms = int((time.monotonic() - t0) * 1000)
+                _record_studio_ai_run(
+                    service, moyu_provider,
+                    pid=pid, bid=bid, task_name=task, stage_label=stage_label or task,
+                    cfg=runtime_cfg, sys_prompt=system_prompt, user_prompt=user_prompt,
+                    reply=None, latency_ms=latency_ms, status="error",
+                    started_at=started_at, max_tokens=tok_limit, error_msg=str(exc),
+                )
+                raise
     if last_err is not None:
         raise last_err
     return None, ""
@@ -8595,6 +9135,7 @@ def _normalize_conception_directions(
     title: str,
     seed_idea: str,
     spec: Mapping[str, Any],
+    allow_offline_fallback: bool = True,
 ) -> list[dict[str, Any]]:
     fallback = _build_offline_conception_directions(title=title, seed_idea=seed_idea, spec=spec)
     normalized: list[dict[str, Any]] = []
@@ -8745,9 +9286,12 @@ def _normalize_conception_directions(
             "locked_anchors": anchor_meta,
         })
 
+    if not allow_offline_fallback and not normalized:
+        return []
     while len(normalized) < 3:
         pad = dict(fallback[len(normalized)])
         pad["tag"] = f"{'·'.join(tropes[:2])} · 备选切口"[:36] if tropes else "备选补充方案"
+        pad["is_offline_pad"] = True
         normalized.append(pad)
     return normalized[:3]
 
@@ -9427,7 +9971,7 @@ def _build_conception_foundation_messages(
     if direction:
         dir_block = f"\n作者选定的切入方向：\n{json.dumps(direction, ensure_ascii=False)[:1800]}\n"
     refine_block = f"\n作者本轮特别调整要求：{refinement_note}\n" if refinement_note else ""
-    bible_block = f"\n【大纲与设定附加指令】\n{bible_extra[:600]}\n" if bible_extra else ""
+    bible_block = f"\n【大纲与设定附加指令】\n{bible_extra[:2000]}\n" if bible_extra else ""
     hard_cost_desc = (
         "趣味触发条件、冷却或爽点放大规则（⛔ 严禁强行写折寿、吐血、失忆等憋屈虐主代价！）"
         if is_fast
@@ -9483,7 +10027,8 @@ def _normalize_foundation(
     direction: Mapping[str, Any],
     focus_part: str = "all",
     current_foundation: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
+    allow_offline_fallback: bool = True,
+) -> dict[str, Any] | None:
     fb = _build_offline_foundation(title=title, seed_idea=seed_idea, spec=spec, direction=direction)
     all_bans, non_zhushen, is_fast_plat, slop_bans = _collect_scrub_context(spec, seed_idea)
     _sc = lambda val: _scrub_direction_text(val, all_bans, non_zhushen, fast_dopamine=is_fast_plat, extra_slop_bans=slop_bans)
@@ -9517,34 +10062,51 @@ def _normalize_foundation(
             ] or fb["characters"]
 
     if not isinstance(parsed, Mapping):
-        return base
+        return base if allow_offline_fallback else None
 
+    src_parsed: Mapping[str, Any] = parsed
+    for wrap_key in ("foundation", "data", "result"):
+        cand = src_parsed.get(wrap_key)
+        if isinstance(cand, Mapping) and any(
+            k in cand for k in ("golden_finger", "worldview", "characters", "one_line_hook", "title")
+        ):
+            src_parsed = cand
+            break
+
+    matched_ai_fields = 0
     out = dict(base)
     if focus_part == "all":
-        t_val = _sc(str(parsed.get("title") or "").strip())[:100]
-        if t_val and not title:
-            out["title"] = t_val
-        hook_val = _sc(str(parsed.get("one_line_hook") or "").strip())[:300]
+        t_val = _sc(str(src_parsed.get("title") or "").strip())[:100]
+        if t_val:
+            matched_ai_fields += 1
+            if not title:
+                out["title"] = t_val
+        hook_val = _sc(str(src_parsed.get("one_line_hook") or "").strip())[:300]
         if hook_val:
+            matched_ai_fields += 1
             out["one_line_hook"] = hook_val
 
-    if focus_part in {"all", "golden_finger"} and isinstance(parsed.get("golden_finger"), Mapping):
-        rg = parsed["golden_finger"]
+    if focus_part in {"all", "golden_finger"} and isinstance(src_parsed.get("golden_finger"), Mapping):
+        rg = src_parsed["golden_finger"]
+        if any(str(rg.get(k) or "").strip() for k in ("name", "mechanism", "hard_cost", "growth_path")):
+            matched_ai_fields += 1
         out["golden_finger"] = {
             k: _sc(str(rg.get(k) or base["golden_finger"][k]).strip())[:400] or base["golden_finger"][k]
             for k in ("name", "mechanism", "hard_cost", "growth_path")
         }
-    if focus_part in {"all", "worldview"} and isinstance(parsed.get("worldview"), Mapping):
-        rw = parsed["worldview"]
+    if focus_part in {"all", "worldview"} and isinstance(src_parsed.get("worldview"), Mapping):
+        rw = src_parsed["worldview"]
+        if any(str(rw.get(k) or "").strip() for k in ("era_and_stage", "core_rules", "factions_and_conflict", "narrative_iron_rules")):
+            matched_ai_fields += 1
         out["worldview"] = {
             k: _sc(str(rw.get(k) or base["worldview"][k]).strip())[:600] or base["worldview"][k]
             for k in ("era_and_stage", "core_rules", "factions_and_conflict", "narrative_iron_rules")
         }
-    if focus_part in {"all", "characters"} and isinstance(parsed.get("characters"), list):
+    if focus_part in {"all", "characters"} and isinstance(src_parsed.get("characters"), list):
         hero_custom = str(spec.get("protagonistName") or "").strip()
         chars: list[dict[str, str]] = []
         seen: set[str] = set()
-        for idx_c, item in enumerate(parsed["characters"][:6]):
+        for idx_c, item in enumerate(src_parsed["characters"][:6]):
             if not isinstance(item, Mapping):
                 continue
             allow_exact = bool(idx_c == 0 and hero_custom and hero_custom == str(item.get("name") or "").strip())
@@ -9566,7 +10128,10 @@ def _normalize_foundation(
                 "flaw": _sc(str(item.get("flaw") or "").strip())[:220],
             })
         if chars:
+            matched_ai_fields += 1
             out["characters"] = chars
+    if not allow_offline_fallback and matched_ai_fields == 0:
+        return None
     return out
 
 
@@ -9787,7 +10352,7 @@ def _build_conception_outline_messages(
             f"{json.dumps(current_outline, ensure_ascii=False)[:2600]}\n"
         )
     refine_block = f"\n作者本轮特别调整要求：{refinement_note}\n" if refinement_note else ""
-    bible_block = f"\n【大纲附加指令】\n{bible_extra[:600]}\n" if bible_extra else ""
+    bible_block = f"\n【大纲附加指令】\n{bible_extra[:2000]}\n" if bible_extra else ""
     beats_schema = str(plat.get("beats_schema") or PLATFORM_PROFILES["qidian"]["beats_schema"])
     dir_hint = (
         f"已选立项方向锚点：{str(direction.get('title') or '')}｜高概念：{str(direction.get('high_concept') or '')[:180]}\n"
@@ -9847,7 +10412,8 @@ def _normalize_outline(
     current_outline: Mapping[str, Any] | None = None,
     focus_part: str = "all",
     refinement_note: str = "",
-) -> dict[str, Any]:
+    allow_offline_fallback: bool = True,
+) -> dict[str, Any] | None:
     fb = _build_offline_outline(
         title=title, spec=spec, foundation=foundation, volume_offset=volume_offset, seed_idea=seed_idea,
     )
@@ -9898,6 +10464,8 @@ def _normalize_outline(
                 base["plot_threads"] = kept_t
 
     if not isinstance(parsed, Mapping):
+        if not allow_offline_fallback:
+            return None
         if refinement_note:
             clean_note = _sc(refinement_note)[:160]
             if clean_note:
@@ -9911,6 +10479,15 @@ def _normalize_outline(
                     base["plot_threads"][0]["text"] = f"{base['plot_threads'][0]['text']}（微调重点：{clean_note}）"[:400]
         return base
 
+    src_parsed: Mapping[str, Any] = parsed
+    for wrap_key in ("outline", "data", "result"):
+        cand = src_parsed.get(wrap_key)
+        if isinstance(cand, Mapping) and any(
+            k in cand for k in ("master_synopsis", "core_selling_point", "volume_roadmap", "volume", "plot_threads", "beats")
+        ):
+            src_parsed = cand
+            break
+
     out: dict[str, Any] = {
         "master_synopsis": base["master_synopsis"],
         "core_selling_point": base["core_selling_point"],
@@ -9923,18 +10500,39 @@ def _normalize_outline(
         },
         "plot_threads": [dict(t) for t in base["plot_threads"]],
     }
-    vol_raw = parsed.get("volume") if isinstance(parsed.get("volume"), Mapping) else {}
+    vol_raw = src_parsed.get("volume") if isinstance(src_parsed.get("volume"), Mapping) else {}
+    matched_ai_fields = 0
 
     if focus_part in {"all", "master"}:
-        out["master_synopsis"] = _sc(str(parsed.get("master_synopsis") or base["master_synopsis"]).strip())[:2000] or base["master_synopsis"]
-        out["core_selling_point"] = _sc(str(parsed.get("core_selling_point") or base["core_selling_point"]).strip())[:600] or base["core_selling_point"]
-        out["volume_roadmap"] = _sc(str(parsed.get("volume_roadmap") or base["volume_roadmap"]).strip())[:1200] or base["volume_roadmap"]
+        ms = _sc(str(src_parsed.get("master_synopsis") or "").strip())[:2000]
+        csp = _sc(str(src_parsed.get("core_selling_point") or "").strip())[:600]
+        vr = _sc(str(src_parsed.get("volume_roadmap") or "").strip())[:1200]
+        if ms:
+            out["master_synopsis"] = ms
+            matched_ai_fields += 1
+        if csp:
+            out["core_selling_point"] = csp
+            matched_ai_fields += 1
+        if vr:
+            out["volume_roadmap"] = vr
+            matched_ai_fields += 1
     if focus_part in {"all", "volume"}:
-        out["volume"]["title"] = _sc(str(vol_raw.get("title") or base["volume"]["title"]).strip())[:120] or base["volume"]["title"]
-        out["volume"]["summary"] = _sc(str(vol_raw.get("summary") or base["volume"]["summary"]).strip())[:1500] or base["volume"]["summary"]
-        out["volume"]["climax_goal"] = _sc(str(vol_raw.get("climax_goal") or base["volume"]["climax_goal"]).strip())[:800] or base["volume"]["climax_goal"]
+        vt = _sc(str(vol_raw.get("title") or "").strip())[:120]
+        vs = _sc(str(vol_raw.get("summary") or "").strip())[:1500]
+        vc = _sc(str(vol_raw.get("climax_goal") or "").strip())[:800]
+        if vt:
+            out["volume"]["title"] = vt
+            matched_ai_fields += 1
+        if vs:
+            out["volume"]["summary"] = vs
+            matched_ai_fields += 1
+        if vc:
+            out["volume"]["climax_goal"] = vc
+            matched_ai_fields += 1
     if focus_part in {"all", "beats"}:
-        raw_beats = vol_raw.get("beats") if isinstance(vol_raw.get("beats"), list) else []
+        raw_beats = vol_raw.get("beats") if isinstance(vol_raw.get("beats"), list) else (
+            src_parsed.get("beats") if isinstance(src_parsed.get("beats"), list) else []
+        )
         beats: list[dict[str, str]] = []
         for idx, b in enumerate(raw_beats[:6]):
             if not isinstance(b, Mapping):
@@ -9945,8 +10543,9 @@ def _normalize_outline(
                 beats.append({"stage": stg or f"阶段 {idx + 1}", "goal": gl})
         if beats:
             out["volume"]["beats"] = beats
+            matched_ai_fields += 1
     if focus_part in {"all", "plot_threads"}:
-        raw_threads = parsed.get("plot_threads") if isinstance(parsed.get("plot_threads"), list) else []
+        raw_threads = src_parsed.get("plot_threads") if isinstance(src_parsed.get("plot_threads"), list) else []
         threads: list[dict[str, str]] = []
         for idx, t in enumerate(raw_threads[:6]):
             if not isinstance(t, Mapping):
@@ -9957,6 +10556,9 @@ def _normalize_outline(
                 threads.append({"title": tt or f"长线伏笔 {idx + 1}", "text": tx})
         if threads:
             out["plot_threads"] = threads
+            matched_ai_fields += 1
+    if not allow_offline_fallback and matched_ai_fields == 0:
+        return None
     return out
 
 
@@ -10238,7 +10840,7 @@ def _build_conception_chapters_messages(
         else f"这是【{CHANNEL_GUARDRAILS[channel_id]['short_label']} · {gc['label']} × {plat['label']}连载中滚动续出第 {start_ordinal}–{end_ordinal} 章章纲】：必须紧承最近已写正文末尾悬念、已确认设定与未回收伏笔无缝推进，严禁吃设定、严禁串频、严禁推翻已发生事实！"
     )
     refine_block = f"\n作者本轮特别指示：{refinement_note}\n" if refinement_note else ""
-    bible_block = f"\n【大纲与章纲附加指令】\n{bible_extra[:500]}\n" if bible_extra else ""
+    bible_block = f"\n【大纲与章纲附加指令】\n{bible_extra[:2000]}\n" if bible_extra else ""
     ch_title_hint = str(plat.get("chapter_title_hint") or "第 {n} 章 简短抓人章名").format(n=start_ordinal)
     user_prompt = (
         f"{mode_hint}\n\n"
@@ -10282,10 +10884,28 @@ def _normalize_conception_chapters(
     spec: Mapping[str, Any] | None = None,
     seed_idea: str = "",
     platform_id: str | None = None,
+    allow_offline_fallback: bool = True,
 ) -> list[dict[str, Any]]:
-    raw_list = parsed.get("chapters") if isinstance(parsed, Mapping) and isinstance(parsed.get("chapters"), list) else []
-    if not raw_list:
-        return fallback
+    raw_list: list[Any] = []
+    if isinstance(parsed, Mapping):
+        for k in ("chapters", "chapter_list", "items"):
+            cand = parsed.get(k)
+            if isinstance(cand, list) and cand:
+                raw_list = cand
+                break
+        if not raw_list:
+            for wrap_k in ("outline", "data", "result", "volume"):
+                sub = parsed.get(wrap_k)
+                if isinstance(sub, Mapping) and isinstance(sub.get("chapters"), list) and sub["chapters"]:
+                    raw_list = sub["chapters"]
+                    break
+    valid_raw = [
+        rc for rc in raw_list
+        if isinstance(rc, Mapping) and (str(rc.get("title") or "").strip() or str(rc.get("goal") or "").strip())
+    ]
+    if not valid_raw:
+        return fallback if allow_offline_fallback else []
+    raw_list = valid_raw
     all_bans, non_zhushen, is_fast_plat, slop_bans = _collect_scrub_context(spec, seed_idea, platform_id)
     _sc = lambda val: _scrub_direction_text(val, all_bans, non_zhushen, fast_dopamine=is_fast_plat, extra_slop_bans=slop_bans)
     out: list[dict[str, Any]] = []
@@ -10353,15 +10973,20 @@ def _build_conception_refine_field_messages(
     locks = _extract_author_locks(spec)
     all_bans, non_zhushen, is_fast_plat, slop_bans = _collect_scrub_context(spec, hint_seed, plat_id)
     ban_preview = "、".join(list(dict.fromkeys([*all_bans[:10], *slop_bans[:8]])))
+    cp_clean = _resolve_effective_custom_prompts(custom_prompts, preset)
+    custom_sys_note = str(cp_clean.get("system_prompt") or "").strip()[:600]
     # 局部微调使用高聚焦短系统提示，绝不用几千字立项口号淹没作者本轮的精准修改意见！
-    sys_prompt = "\n".join([
+    sys_lines = [
         f"你是【{plat['label']} × {ch_rule['label']} · {gc['label']}】顶尖网文主笔编辑，负责按作者要求对指定条目做精准高水平改写。",
         "【微调铁律】",
         "1. 彻底落实作者本轮修改意见：必须根据意见实质性重写到位，写出画面感、爽点与逻辑自洽，严禁敷衍照抄原文、严禁只在末尾加括号备注！",
         "2. 严守原著考据与设定洁癖：点名武侠/影视原著世界时必须用真实原著门派地名人物，严禁硬造廉价龙套地名；作者没选分身/聊天群/主神时严禁乱加。",
         f"3. 严禁串频与套话黑话（禁词：{ban_preview}）；{'禁折寿吐血虐主，语言大白话适合听书。' if is_fast_plat else '保持题材质感与自洽张力。'}",
         "4. 只输出严格合法 JSON，不要解释、不要 Markdown 代码块。",
-    ])
+    ]
+    if custom_sys_note:
+        sys_lines.append(f"【作者自定义立项铁律】{custom_sys_note}")
+    sys_prompt = "\n".join(sys_lines)
     eff_inst = instruction.strip() or (
         f"保留作者核心意图，按【{plat['label']} × {gc['label']}】高点击高完读标准把本项重写得更有画面感、冲突更直给、逻辑完全自洽、零机器套话。"
     )
@@ -10605,7 +11230,10 @@ def _normalize_refined_field(
     expected_ks = expected_keys_by_kind.get(target_kind, ())
     if not allow_offline_fallback and expected_ks and not any(k in raw_obj for k in expected_ks):
         return "", None
-    base = dict(fb_obj or {})
+    base = (
+        dict(current_object) if (not allow_offline_fallback and isinstance(current_object, Mapping))
+        else ({} if not allow_offline_fallback else dict(fb_obj or {}))
+    )
     if target_kind == "character":
         nm = _clean_conception_name(raw_obj.get("name"), reject_cliche=True, fast_dopamine=is_fast_plat) or base.get("name") or "主角"
         return "", {
@@ -10687,9 +11315,355 @@ def _normalize_refined_field(
     return fb_text, fb_obj
 
 
+def _saved_project_model_info(
+    conn: sqlite3.Connection,
+    project_id: str,
+    moyu_settings: Any,
+) -> dict[str, Any]:
+    """检查指定作品是否已在 SQLite 持久化配置过可用的在线/本地模型（不含仅环境变量兜底）。"""
+    try:
+        saved = moyu_settings._saved(conn, project_id)
+    except Exception:
+        saved = None
+    if not isinstance(saved, dict):
+        return {
+            "has_saved": False,
+            "configured": False,
+            "verified_count": 0,
+            "default_model": "",
+            "default_connection_name": "",
+            "models": [],
+        }
+    try:
+        pub = moyu_settings.public_settings(conn, project_id)
+    except Exception:
+        return {
+            "has_saved": True,
+            "configured": False,
+            "verified_count": 0,
+            "default_model": "",
+            "default_connection_name": "",
+            "models": [],
+        }
+    conns = [c for c in (pub.get("connections") or []) if isinstance(c, dict)]
+    verified_conns = [c for c in conns if c.get("verified") is True]
+    default_id = str(pub.get("default_connection_id") or "")
+    default_conn = next((c for c in verified_conns if str(c.get("id") or "") == default_id), None)
+    if default_conn is None and verified_conns:
+        default_conn = verified_conns[0]
+    has_legacy = (not pub.get("connection_workflow")) and bool(pub.get("base_url") and pub.get("model"))
+    configured = bool(verified_conns) or has_legacy
+    models = [
+        {
+            "id": str(c.get("id") or ""),
+            "name": str(c.get("name") or c.get("model") or ""),
+            "model": str(c.get("model") or ""),
+            "api_protocol": str(c.get("api_protocol") or "chat_completions"),
+            "verified": True,
+            "is_default": str(c.get("id") or "") == default_id,
+        }
+        for c in verified_conns
+    ]
+    if not models and has_legacy:
+        models = [{
+            "id": "legacy",
+            "name": str(pub.get("model") or ""),
+            "model": str(pub.get("model") or ""),
+            "api_protocol": str(pub.get("api_protocol") or "chat_completions"),
+            "verified": True,
+            "is_default": True,
+        }]
+    default_model = (
+        str(default_conn.get("model") or "")
+        if default_conn is not None
+        else (str(pub.get("model") or "") if has_legacy else "")
+    )
+    default_name = (
+        str(default_conn.get("name") or default_conn.get("model") or "")
+        if default_conn is not None
+        else default_model
+    )
+    return {
+        "has_saved": True,
+        "configured": configured,
+        "default_verified": bool(pub.get("configured")) and configured,
+        "verified_count": len(verified_conns) if verified_conns else (1 if has_legacy else 0),
+        "default_model": default_model,
+        "default_connection_name": default_name,
+        "models": models,
+    }
+
+
+def _find_best_model_source_project(
+    conn: sqlite3.Connection,
+    moyu_settings: Any,
+    *,
+    preferred_pid: str | None = None,
+    exclude_pid: str | None = None,
+) -> tuple[str | None, str, dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT s.project_id, s.updated_at, COALESCE(p.name, '') AS title "
+        "FROM app_model_settings s JOIN project p ON p.id = s.project_id "
+        "ORDER BY s.updated_at DESC"
+    ).fetchall()
+    best_pid: str | None = None
+    best_title = ""
+    best_info: dict[str, Any] = {}
+    best_score: tuple[int, int, int, str] = (-1, -1, -1, "")
+    for row in rows:
+        cand_pid = str(row["project_id"] or "")
+        if not cand_pid or (exclude_pid and cand_pid == exclude_pid):
+            continue
+        info = _saved_project_model_info(conn, cand_pid, moyu_settings)
+        if not info.get("configured"):
+            continue
+        score = (
+            1 if (preferred_pid and cand_pid == preferred_pid) else 0,
+            1 if info.get("default_verified") else 0,
+            int(info.get("verified_count") or 0),
+            str(row["updated_at"] or ""),
+        )
+        if score > best_score:
+            best_score = score
+            best_pid = cand_pid
+            best_title = str(row["title"] or "")
+            best_info = info
+    return best_pid, best_title, best_info
+
+
+def _build_shared_model_summary(
+    conn: sqlite3.Connection,
+    service: Any,
+    current_pid: str,
+    moyu_settings: Any,
+) -> dict[str, Any]:
+    cur_info = _saved_project_model_info(conn, current_pid, moyu_settings)
+    src_pid, src_title, src_info = _find_best_model_source_project(
+        conn, moyu_settings, preferred_pid=current_pid if cur_info.get("configured") else None
+    )
+    active_projects = [
+        item for item in service.workspace.project_rows(conn)
+        if not item.get("archived")
+    ]
+    unconfigured_projects: list[dict[str, str]] = []
+    for proj in active_projects:
+        p_id = str(proj.get("id") or "")
+        if not p_id:
+            continue
+        p_info = cur_info if p_id == current_pid else _saved_project_model_info(conn, p_id, moyu_settings)
+        if not p_info.get("configured"):
+            unconfigured_projects.append({
+                "id": p_id,
+                "title": str(proj.get("title") or "未命名作品"),
+            })
+    return {
+        "ok": True,
+        "current_project_id": current_pid,
+        "current_project_configured": bool(cur_info.get("configured")),
+        "has_shared_models": bool(src_pid and src_info.get("configured")),
+        "source_project_id": src_pid or "",
+        "source_project_title": src_title,
+        "verified_count": int(src_info.get("verified_count") or 0),
+        "default_model": str(src_info.get("default_model") or ""),
+        "default_connection_name": str(src_info.get("default_connection_name") or ""),
+        "models": list(src_info.get("models") or []),
+        "unconfigured_projects": unconfigured_projects,
+        "total_projects": len(active_projects),
+    }
+
+
+def _clone_model_settings_between_projects(
+    conn: sqlite3.Connection,
+    src_pid: str,
+    dst_pid: str,
+    moyu_settings: Any,
+    moyu_model_connections: Any,
+    moyu_agent_settings: Any,
+    *,
+    overwrite: bool = False,
+    sync_role_routing: bool = True,
+    sync_agent_chat: bool = True,
+) -> dict[str, Any]:
+    """将来源作品已验证的模型连接库、私钥文件（重新生成目标项目前缀 0o600 文件）、五角色分工与写作总管配置安全继承至目标作品。"""
+    if src_pid == dst_pid:
+        return {"project_id": dst_pid, "synced": False, "skipped": True, "reason": "same_project"}
+    exists = conn.execute("SELECT 1 FROM project WHERE id = ?", (dst_pid,)).fetchone()
+    if exists is None:
+        raise ValueError("目标作品不存在")
+    dst_info = _saved_project_model_info(conn, dst_pid, moyu_settings)
+    if dst_info.get("configured") and not overwrite:
+        return {"project_id": dst_pid, "synced": False, "skipped": True, "reason": "already_configured"}
+
+    src_saved = moyu_settings._saved(conn, src_pid)
+    if not isinstance(src_saved, dict):
+        raise ValueError("来源作品尚未保存模型配置")
+    dst_saved = moyu_settings._saved(conn, dst_pid)
+
+    cloned = json.loads(json.dumps(src_saved, ensure_ascii=False))
+    cloned.pop("_pending_connection_probes", None)
+
+    # 跨书同步模型连接时保留目标书已有的专属文风/写作要求，避免覆盖单书风格
+    if isinstance(dst_saved, dict) and isinstance(dst_saved.get("styles"), dict):
+        dst_styles = dst_saved["styles"]
+        if str(dst_styles.get("tone") or "").strip() or str(dst_styles.get("instructions") or "").strip():
+            cloned["styles"] = dict(dst_styles)
+
+    valid_conns: list[dict[str, Any]] = []
+    valid_ids: set[str] = set()
+    for raw_entry in (cloned.get("connections") or []):
+        if not isinstance(raw_entry, dict) or not raw_entry.get("id"):
+            continue
+        verified_ok, raw_key = moyu_model_connections._verified(conn, src_pid, raw_entry)
+        if not verified_ok:
+            continue
+        entry_copy = dict(raw_entry)
+        if raw_key:
+            entry_copy["_credential_ref"] = moyu_settings._store_key(conn, dst_pid, raw_key)
+        else:
+            entry_copy["_credential_ref"] = None
+        valid_conns.append(entry_copy)
+        valid_ids.add(str(entry_copy["id"]))
+
+    if cloned.get("connection_workflow") is True or src_saved.get("connections"):
+        if not valid_conns:
+            raise ValueError("来源作品中没有已通过测试的可复用模型连接")
+        cloned["connections"] = valid_conns
+        cloned["connection_workflow"] = True
+        default_cid = str(cloned.get("default_connection_id") or "")
+        if default_cid not in valid_ids:
+            cloned["default_connection_id"] = valid_conns[0]["id"]
+        raw_tc = cloned.get("task_connections") if isinstance(cloned.get("task_connections"), dict) else {}
+        cloned["task_connections"] = {
+            str(k): str(v) for k, v in raw_tc.items() if str(v) in valid_ids
+        }
+    else:
+        cloned.pop("connections", None)
+
+    if cloned.get("_credential_ref"):
+        legacy_key, _ = moyu_settings._read_project_key(conn, src_pid, cloned.get("_credential_ref"))
+        cloned["_credential_ref"] = moyu_settings._store_key(conn, dst_pid, legacy_key) if legacy_key else None
+
+    moyu_settings._write_settings(conn, dst_pid, cloned)
+
+    if sync_role_routing:
+        _ensure_role_routing_schema(conn)
+        _ensure_editorial_policy_schema(conn)
+        src_rr = conn.execute(
+            "SELECT writer_connection_id, editor_connection_id, junior_editor_connection_id, "
+            "chief_editor_connection_id, ai_audit_enabled, harshness "
+            "FROM app_studio_role_routing WHERE project_id = ?",
+            (src_pid,),
+        ).fetchone()
+        now_ts = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        if src_rr is not None:
+            def _keep_cid(val: Any) -> str:
+                s = str(val or "").strip()
+                return s if (s and s in valid_ids) else ""
+
+            conn.execute(
+                "INSERT INTO app_studio_role_routing("
+                "  project_id, writer_connection_id, editor_connection_id, "
+                "  junior_editor_connection_id, chief_editor_connection_id, "
+                "  ai_audit_enabled, harshness, updated_at"
+                ") VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(project_id) DO UPDATE SET "
+                "  writer_connection_id = excluded.writer_connection_id, "
+                "  editor_connection_id = excluded.editor_connection_id, "
+                "  junior_editor_connection_id = excluded.junior_editor_connection_id, "
+                "  chief_editor_connection_id = excluded.chief_editor_connection_id, "
+                "  ai_audit_enabled = excluded.ai_audit_enabled, "
+                "  harshness = excluded.harshness, "
+                "  updated_at = excluded.updated_at",
+                (
+                    dst_pid,
+                    _keep_cid(src_rr["writer_connection_id"]),
+                    _keep_cid(src_rr["editor_connection_id"]),
+                    _keep_cid(src_rr["junior_editor_connection_id"]),
+                    _keep_cid(src_rr["chief_editor_connection_id"]),
+                    int(src_rr["ai_audit_enabled"]),
+                    str(src_rr["harshness"] or "savage"),
+                    now_ts,
+                ),
+            )
+        src_pol = conn.execute(
+            "SELECT executive_editor_connection_id, auto_revise_rounds, pass_score "
+            "FROM app_studio_editorial_policy WHERE project_id = ?",
+            (src_pid,),
+        ).fetchone()
+        if src_pol is not None:
+            eic_cid = str(src_pol["executive_editor_connection_id"] or "").strip()
+            eic_cid = eic_cid if (eic_cid and eic_cid in valid_ids) else ""
+            conn.execute(
+                "INSERT INTO app_studio_editorial_policy("
+                "  project_id, executive_editor_connection_id, auto_revise_rounds, pass_score, updated_at"
+                ") VALUES(?, ?, ?, ?, ?) "
+                "ON CONFLICT(project_id) DO UPDATE SET "
+                "  executive_editor_connection_id = excluded.executive_editor_connection_id, "
+                "  auto_revise_rounds = excluded.auto_revise_rounds, "
+                "  pass_score = excluded.pass_score, "
+                "  updated_at = excluded.updated_at",
+                (
+                    dst_pid,
+                    eic_cid,
+                    int(src_pol["auto_revise_rounds"]),
+                    int(src_pol["pass_score"]),
+                    now_ts,
+                ),
+            )
+
+    if sync_agent_chat:
+        try:
+            moyu_agent_settings.install_schema(conn)
+            src_ag_row = conn.execute(
+                "SELECT settings_json FROM app_agent_connection WHERE project_id = ?",
+                (src_pid,),
+            ).fetchone()
+            if src_ag_row is not None and src_ag_row["settings_json"]:
+                ag_obj = json.loads(src_ag_row["settings_json"])
+                if isinstance(ag_obj, dict):
+                    ag_obj.pop("_pending_probe", None)
+                    ag_mode = str(ag_obj.get("mode") or "inherit")
+                    if ag_mode == "library":
+                        if str(ag_obj.get("connection_id") or "") not in valid_ids:
+                            ag_obj["mode"] = "inherit"
+                            ag_obj["connection_id"] = ""
+                    elif ag_mode == "independent":
+                        try:
+                            raw_ag_key = moyu_agent_settings._key(conn, src_pid, ag_obj)
+                            ag_obj["_credential_ref"] = (
+                                moyu_settings._store_key(conn, dst_pid, raw_ag_key) if raw_ag_key else None
+                            )
+                        except Exception:
+                            ag_obj["mode"] = "inherit"
+                            ag_obj["_credential_ref"] = None
+                    moyu_agent_settings._write(conn, dst_pid, ag_obj)
+        except Exception:
+            pass
+
+    after = _saved_project_model_info(conn, dst_pid, moyu_settings)
+    return {
+        "project_id": dst_pid,
+        "synced": True,
+        "skipped": False,
+        "verified_count": int(after.get("verified_count") or 0),
+        "default_model": str(after.get("default_model") or ""),
+    }
+
+
 def install(service: Any) -> None:
     """以幂等方式把 /api/studio/* 路由挂载到 service.Handler，并同步放开全量上下文配额上限。"""
-    from . import moyu_analysis, moyu_consistency, moyu_context, moyu_extract, moyu_model_connections, moyu_prompt_templates, moyu_provider, moyu_settings, moyu_workspace
+    from . import (
+        moyu_agent_settings,
+        moyu_analysis,
+        moyu_consistency,
+        moyu_context,
+        moyu_extract,
+        moyu_model_connections,
+        moyu_prompt_templates,
+        moyu_provider,
+        moyu_settings,
+        moyu_workspace,
+    )
 
     if isinstance(getattr(service, "CONTEXT_PROFILE_LIMITS", None), dict):
         service.CONTEXT_PROFILE_LIMITS.update(moyu_context.PROFILE_LIMITS)
@@ -10721,7 +11695,7 @@ def install(service: Any) -> None:
             )
             if (
                 isinstance(context, dict)
-                and task in {"continue", "polish"}
+                and task in {"continue", "polish", "outline", "scene", "brainstorm"}
                 and isinstance(context.get("context_budget"), dict)
             ):
                 try:
@@ -10731,8 +11705,8 @@ def install(service: Any) -> None:
                     allowance = int(meta.get("max_context_utf8_bytes") or 0)
                     reserve_bytes = int(meta.get("prompt_reserve_bytes") or 1800)
                     cur_bytes = int(meta.get("estimated_utf8_bytes") or 0)
-                    slack = allowance - cur_bytes - 180
-                    if slack >= 420:
+                    slack = allowance - cur_bytes - 140
+                    if slack >= 180:
                         cur_ord = None
                         cur_cid = str((chapter or {}).get("id") or chapter_id or "") or None
                         if cur_cid:
@@ -10764,11 +11738,17 @@ def install(service: Any) -> None:
                         )
                         if has_real_ledger:
                             cap_bytes = 9600 if allowance >= 40000 else 4400
-                            max_bible_bytes = min(int(slack * 0.65), cap_bytes)
-                            # UTF-8 中文按约 3 字节估算字符预算并二次按字节精确裁切
-                            bible_txt = _format_story_bible_text(snap, max_chars=max(120, max_bible_bytes // 3))
+                            if slack < 420:
+                                # 紧凑预算保护模式：优先保留高密度核心账本，不因余量窄而整块丢弃
+                                max_bible_bytes = max(120, min(slack - 60, 1200))
+                            else:
+                                max_bible_bytes = min(int(slack * 0.65), cap_bytes)
+                            bible_txt = _format_story_bible_text(snap, max_chars=max(80, max_bible_bytes // 3))
                             while bible_txt and len(bible_txt.encode("utf-8")) > max_bible_bytes:
-                                bible_txt = bible_txt[: max(60, int(len(bible_txt) * 0.85))] + "…"
+                                next_len = max(48, int(len(bible_txt) * 0.82))
+                                if next_len >= len(bible_txt):
+                                    break
+                                bible_txt = bible_txt[:next_len] + "…"
                             if bible_txt:
                                 hidden_keys = {k: context.pop(k) for k in list(context.keys()) if str(k).startswith("_")}
                                 old_meta_tuple = (
@@ -10776,18 +11756,26 @@ def install(service: Any) -> None:
                                     meta.get("estimated_tokens"),
                                     meta.get("estimated_utf8_bytes"),
                                 )
-                                context["story_bible_snapshot"] = bible_txt
                                 try:
-                                    for _ in range(6):
-                                        encoded = json.dumps(context, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-                                        sz = len(encoded.encode("utf-8"))
-                                        prev_t = (meta.get("estimated_chars"), meta.get("estimated_tokens"), meta.get("estimated_utf8_bytes"))
-                                        meta["estimated_chars"] = len(encoded)
-                                        meta["estimated_tokens"] = sz + reserve_bytes
-                                        meta["estimated_utf8_bytes"] = sz
-                                        if prev_t == (meta["estimated_chars"], meta["estimated_tokens"], meta["estimated_utf8_bytes"]):
+                                    attached = False
+                                    for _shrink in range(4):
+                                        context["story_bible_snapshot"] = bible_txt
+                                        for _ in range(6):
+                                            encoded = json.dumps(context, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+                                            sz = len(encoded.encode("utf-8"))
+                                            prev_t = (meta.get("estimated_chars"), meta.get("estimated_tokens"), meta.get("estimated_utf8_bytes"))
+                                            meta["estimated_chars"] = len(encoded)
+                                            meta["estimated_tokens"] = sz + reserve_bytes
+                                            meta["estimated_utf8_bytes"] = sz
+                                            if prev_t == (meta["estimated_chars"], meta["estimated_tokens"], meta["estimated_utf8_bytes"]):
+                                                break
+                                        if int(meta.get("estimated_utf8_bytes") or 0) <= allowance:
+                                            attached = True
                                             break
-                                    if int(meta.get("estimated_utf8_bytes") or 0) > allowance:
+                                        if len(bible_txt) <= 80:
+                                            break
+                                        bible_txt = bible_txt[:max(60, int(len(bible_txt) * 0.7))] + "…"
+                                    if not attached:
                                         context.pop("story_bible_snapshot", None)
                                         meta["estimated_chars"], meta["estimated_tokens"], meta["estimated_utf8_bytes"] = old_meta_tuple
                                 except Exception:
@@ -10828,12 +11816,22 @@ def install(service: Any) -> None:
                             task=task,
                             moyu_prompt_templates=moyu_prompt_templates,
                         )
+                        extra_directives: list[str] = []
                         if directive:
+                            extra_directives.append(directive)
+                        if isinstance(context, Mapping) and str(context.get("story_bible_snapshot") or "").strip():
+                            extra_directives.append(
+                                "【全书活账本强制遵从】请优先严格遵守上下文 story_bible_snapshot 中的人物实时状态、关系网、时间线、未回收伏笔与作者置顶铁律，严禁吃设定或前后矛盾。"
+                            )
+                        if extra_directives:
                             base_cfg = dict(config) if isinstance(config, Mapping) else dict(service.ai_settings())
                             styles = dict(base_cfg.get("styles") or {}) if isinstance(base_cfg.get("styles"), Mapping) else {}
                             existing_inst = str(styles.get("instructions") or "").strip()
-                            if "本书开书确诊红线宪章" not in existing_inst:
-                                styles["instructions"] = (existing_inst + "\n\n" + directive).strip() if existing_inst else directive
+                            for d_item in extra_directives:
+                                marker = "本书开书确诊红线宪章" if "本书开书确诊红线宪章" in d_item else "全书活账本强制遵从"
+                                if marker not in existing_inst:
+                                    existing_inst = (existing_inst + "\n\n" + d_item).strip() if existing_inst else d_item
+                            styles["instructions"] = existing_inst
                             base_cfg["styles"] = styles
                             eff_config = base_cfg
                 except Exception:
@@ -11084,6 +12082,7 @@ def install(service: Any) -> None:
                     )
                     workshop = moyu_prompt_templates.prompt_workshop_catalog(conn)
                     saved_prompts = _read_saved_conception_prompts(conn, moyu_prompt_templates)
+                    shared_summary = _build_shared_model_summary(conn, service, pid, moyu_settings)
                     return self.send_json(200, {
                         "ok": True,
                         "presets": CONCEPTION_PROMPT_PRESETS,
@@ -11120,6 +12119,15 @@ def install(service: Any) -> None:
                             "name": str((editor_cfg or {}).get("name") or (editor_cfg or {}).get("model") or ""),
                             "dedicated": bool(role_routing.get("editor_connection_id")),
                         },
+                        "shared_models": {
+                            "has_shared_models": shared_summary["has_shared_models"],
+                            "current_project_configured": shared_summary["current_project_configured"],
+                            "source_project_id": shared_summary["source_project_id"],
+                            "source_project_title": shared_summary["source_project_title"],
+                            "verified_count": shared_summary["verified_count"],
+                            "default_model": shared_summary["default_model"],
+                            "default_connection_name": shared_summary["default_connection_name"],
+                        },
                     })
             except Exception as exc:
                 return self.send_json(500, {"error": str(exc)})
@@ -11137,6 +12145,33 @@ def install(service: Any) -> None:
                     self._transaction_conn = conn
                     _ensure_studio_db_ready(service, conn)
                     return self.send_json(200, moyu_prompt_templates.export_custom_pack(conn))
+            except Exception as exc:
+                return self.send_json(500, {"error": str(exc)})
+        if parsed.path == "/api/studio/ai-activity":
+            try:
+                with _db_session(service) as conn:
+                    self._transaction_conn = conn
+                    _ensure_studio_db_ready(service, conn)
+                    service.ensure_seed(conn)
+                    pid = service.project_id()
+                    qs = parse_qs(parsed.query)
+                    scope = str((qs.get("scope") or ["project"])[0] or "project").strip().lower()
+                    lim_raw = (qs.get("limit") or ["30"])[0]
+                    try:
+                        lim_val = int(lim_raw)
+                    except (TypeError, ValueError):
+                        lim_val = 30
+                    return self.send_json(200, _build_studio_ai_activity(conn, pid, scope=scope, limit=lim_val))
+            except Exception as exc:
+                return self.send_json(500, {"error": str(exc)})
+        if parsed.path == "/api/studio/model-connections/shared-summary":
+            try:
+                with _db_session(service) as conn:
+                    self._transaction_conn = conn
+                    _ensure_studio_db_ready(service, conn)
+                    service.ensure_seed(conn)
+                    pid = service.project_id()
+                    return self.send_json(200, _build_shared_model_summary(conn, service, pid, moyu_settings))
             except Exception as exc:
                 return self.send_json(500, {"error": str(exc)})
         if parsed.path == "/api/studio/projects/hub":
@@ -11566,6 +12601,10 @@ def install(service: Any) -> None:
                     ledger_new_entities: list[dict[str, str]] = []
                     use_ai_digest = bool(data.get("use_ai", False))
                     digest_source = "heuristic"
+                    digest_model_used = ""
+                    digest_telemetry: dict[str, Any] = {}
+                    digest_degraded = False
+                    digest_ai_error = ""
 
                     # 规则兜底：如正文满 200 字，自动生成 1 条关键时间线事件，并扫描是否呼应已有未回收伏笔
                     if len(body_val) >= 120:
@@ -11592,7 +12631,7 @@ def install(service: Any) -> None:
                                 "note": f"本章正文提及「{'、'.join(hits[:3])}」，推进了该条伏笔。",
                             })
 
-                    if use_ai_digest and len(body_val) >= 80:
+                    if use_ai_digest and len(body_val) >= 40:
                         try:
                             settings_payload_dig = moyu_model_connections._payload(conn, pid)
                             rr_dig = _read_role_routing(conn, pid, settings_payload_dig)
@@ -11601,7 +12640,7 @@ def install(service: Any) -> None:
                                 rr_dig.get("editor_connection_id") or rr_dig.get("junior_editor_connection_id") or "",
                                 "summary", moyu_model_connections,
                             )
-                            has_saved_dig = bool(settings_payload_dig.get("connections") or settings_payload_dig.get("model"))
+                            has_saved_dig = bool(settings_payload_dig.get("connections") or settings_payload_dig.get("base_url") or settings_payload_dig.get("model"))
                             if dig_cfg and dig_cfg.get("base_url") and not _is_synthetic_test_config(dig_cfg, has_saved_settings=has_saved_dig):
                                 known_names = [str(er["canonical_name"]) for er in ent_rows_dig[:30] if er["canonical_name"]]
                                 plot_ctx = "\n".join(f"- [{p['id']}] {str(p['text'] or '')[:80]}" for p in open_plots_dig[:8])
@@ -11625,11 +12664,14 @@ def install(service: Any) -> None:
                                 conn.commit()
                                 parsed_dig, _raw_dig = _call_conception_llm(
                                     moyu_provider, dig_cfg, sys_dig, usr_dig,
-                                    preferred_max_tokens=2048, temperature=0.25,
-                                    idle_timeout=45, total_timeout=90,
+                                    preferred_max_tokens=4096, temperature=0.25,
+                                    idle_timeout=60, total_timeout=120,
+                                    stage_label="chapter_digest", telemetry_out=digest_telemetry,
+                                    task="summary", service=service, pid=pid, bid=bid,
                                 )
                                 if isinstance(parsed_dig, Mapping):
                                     digest_source = "ai"
+                                    digest_model_used = str(dig_cfg.get("model") or "")
                                     if str(parsed_dig.get("recap") or "").strip():
                                         auto_recap = str(parsed_dig["recap"]).strip()
                                     if str(parsed_dig.get("hook") or "").strip():
@@ -11689,12 +12731,23 @@ def install(service: Any) -> None:
                                             for x in parsed_dig["new_entities"][:6]
                                             if isinstance(x, Mapping) and str(x.get("name") or "").strip() and str(x.get("name") or "").strip() not in name_to_ent_dig
                                         ]
-                        except Exception:
-                            pass
+                                else:
+                                    digest_degraded = True
+                                    digest_ai_error = "模型未返回可解析的章节记忆 JSON"
+                            else:
+                                digest_degraded = True
+                                digest_ai_error = "当前作品未连接可用在线模型"
+                        except Exception as exc:
+                            digest_degraded = True
+                            digest_ai_error = str(exc)[:160]
 
                     return self.send_json(200, {
                         "ok": True,
                         "source": digest_source,
+                        "model_used": digest_model_used,
+                        "degraded": digest_degraded,
+                        "ai_error": digest_ai_error,
+                        "telemetry": digest_telemetry,
                         "chapter_id": cur_ch["id"],
                         "ordinal": ord_num,
                         "total_chapters": total_chs,
@@ -11713,6 +12766,113 @@ def install(service: Any) -> None:
                             "foreshadow_updates": ledger_foreshadow,
                             "new_entities": ledger_new_entities,
                         },
+                    })
+
+                if parsed.path == "/api/studio/batch-extract-cards":
+                    if not isinstance(data, dict):
+                        raise ValueError("批量抽卡参数必须为 JSON 对象")
+                    raw_cids = data.get("chapter_ids")
+                    if not isinstance(raw_cids, list) or not raw_cids:
+                        raise ValueError("请先选择至少 1 个待分析章节")
+                    picked_ids = [str(cid).strip() for cid in raw_cids if str(cid).strip()][:5]
+                    if not picked_ids:
+                        raise ValueError("未提供有效的章节编号")
+                    selected_chs = _select_chapters(service, conn, picked_ids)
+                    non_empty_chs = [c for c in selected_chs if str(c.get("body") or "").strip()]
+                    if not non_empty_chs:
+                        raise ValueError("所选章节正文均为空，无法用 AI 提炼设定卡")
+                    settings_payload_ex = moyu_model_connections._payload(conn, pid)
+                    has_saved_ex = bool(settings_payload_ex.get("connections") or settings_payload_ex.get("base_url") or settings_payload_ex.get("model"))
+                    rr_ex = _read_role_routing(conn, pid, settings_payload_ex)
+                    ex_cfg = _resolve_role_runtime_config(
+                        conn, pid, settings_payload_ex,
+                        rr_ex.get("editor_connection_id") or rr_ex.get("junior_editor_connection_id") or "",
+                        "summary", moyu_model_connections,
+                    )
+                    force_ai_ex = bool(data.get("force_ai", False))
+                    if not ex_cfg or not ex_cfg.get("base_url") or (not force_ai_ex and _is_synthetic_test_config(ex_cfg, has_saved_settings=has_saved_ex)):
+                        raise ValueError("当前作品尚未连接可用在线模型，请先在「模型与风格」连接或复用已连模型")
+                    ent_rows_ex = conn.execute(
+                        "SELECT canonical_name, aliases_json FROM entity WHERE project_id = ? AND status != 'archived' LIMIT 200",
+                        (pid,),
+                    ).fetchall()
+                    existing_names_lower: set[str] = set()
+                    known_list_ex: list[str] = []
+                    for er in ent_rows_ex:
+                        nm = str(er["canonical_name"] or "").strip()
+                        if nm:
+                            existing_names_lower.add(nm.lower())
+                            known_list_ex.append(nm)
+                        for al in _decode_tags_json(er["aliases_json"]):
+                            if al:
+                                existing_names_lower.add(al.lower())
+                    per_ch_cap = max(1400, min(3200, 12000 // max(1, len(non_empty_chs))))
+                    excerpts: list[str] = []
+                    for ch_item in non_empty_chs:
+                        b_txt = str(ch_item.get("body") or "").strip()
+                        if len(b_txt) > per_ch_cap:
+                            half = per_ch_cap // 2
+                            b_txt = b_txt[:half] + "\n……（中段略）……\n" + b_txt[-half:]
+                        excerpts.append(f"【章节：《{ch_item.get('title') or '未命名章节'}》】\n{b_txt}")
+                    sys_ex = (
+                        "你是长篇小说【世界设定库整理官】，负责从多章正文中精准提炼尚未入库的核心人物、地点、物品、势力与世界规则设定卡。"
+                        "严禁把剧情句子截断充当卡片名；每张卡片必须有准确短名称、明确分类和凝练可复用的设定描述。严格只输出合法 JSON 对象，不要解释或 Markdown 代码块。"
+                    )
+                    usr_ex = (
+                        f"已入库设定（请跳过，避免重复）：{('、'.join(known_list_ex[:50])) or '暂无'}\n\n"
+                        f"以下为连续 {len(non_empty_chs)} 章正文：\n" + "\n\n".join(excerpts) + "\n\n"
+                        "请提炼 3–12 张高价值未入库设定卡，严格按以下 JSON 格式返回：\n"
+                        '{"cards":[{"type":"人物|地点|物品|势力|规则","name":"2-16字准确专有名词","aliases":["可选别名"],"description":"40-160字清晰设定描述（身份/功能/立场/原文关键线索）"}]}'
+                    )
+                    conn.commit()
+                    ex_telemetry: dict[str, Any] = {}
+                    parsed_ex, _raw_ex = _call_conception_llm(
+                        moyu_provider, ex_cfg, sys_ex, usr_ex,
+                        preferred_max_tokens=4096, temperature=0.25,
+                        idle_timeout=90, total_timeout=180,
+                        stage_label="batch_extract", telemetry_out=ex_telemetry,
+                        task="summary", service=service, pid=pid, bid=bid,
+                    )
+                    raw_cards = []
+                    if isinstance(parsed_ex, Mapping):
+                        for k in ("cards", "entities", "records", "items"):
+                            if isinstance(parsed_ex.get(k), list):
+                                raw_cards = parsed_ex[k]
+                                break
+                    valid_types = {"人物", "地点", "物品", "势力", "规则", "设定"}
+                    cleaned_cards: list[dict[str, Any]] = []
+                    seen_new: set[str] = set()
+                    for item in raw_cards[:20]:
+                        if not isinstance(item, Mapping):
+                            continue
+                        nm = str(item.get("name") or "").strip()[:36]
+                        if not nm or len(nm) < 2 or nm.lower() in existing_names_lower or nm.lower() in seen_new:
+                            continue
+                        seen_new.add(nm.lower())
+                        tp = str(item.get("type") or item.get("kind") or "设定").strip()
+                        if tp not in valid_types:
+                            tp = "设定"
+                        desc = str(item.get("description") or "").strip()[:360]
+                        raw_al = item.get("aliases")
+                        aliases = [str(a).strip()[:24] for a in raw_al if str(a).strip()][:5] if isinstance(raw_al, list) else []
+                        cleaned_cards.append({
+                            "name": nm,
+                            "type": tp,
+                            "aliases": aliases,
+                            "description": desc or f"AI 从《{non_empty_chs[0].get('title') or '正文'}》等章节提炼的{tp}",
+                            "count": 1,
+                            "chapterCount": len(non_empty_chs),
+                            "source": "ai",
+                        })
+                    if not cleaned_cards:
+                        raise ValueError("模型未从所选章节中提取到新的有效设定卡（可能均已入库或输出格式异常），请换章节范围或重试")
+                    return self.send_json(200, {
+                        "ok": True,
+                        "source": "ai",
+                        "model_used": str(ex_cfg.get("model") or ""),
+                        "telemetry": ex_telemetry,
+                        "chapters_analyzed": len(non_empty_chs),
+                        "cards": cleaned_cards,
                     })
 
                 if parsed.path == "/api/studio/world-ledger/commit":
@@ -12113,6 +13273,79 @@ def install(service: Any) -> None:
                         "settings": pub,
                     })
 
+                if parsed.path == "/api/studio/model-connections/sync-to-project":
+                    if not isinstance(data, dict):
+                        raise ValueError("同步模型参数必须为 JSON 对象")
+                    sync_all = bool(data.get("sync_all", False))
+                    overwrite = bool(data.get("overwrite", False))
+                    sync_role_routing = bool(data.get("sync_role_routing", True))
+                    sync_agent_chat = bool(data.get("sync_agent_chat", True))
+                    req_src = str(data.get("source_project_id") or "").strip() or None
+                    req_dst = str(data.get("target_project_id") or pid).strip() or pid
+                    if req_src:
+                        src_info = _saved_project_model_info(conn, req_src, moyu_settings)
+                        if not src_info.get("configured"):
+                            raise ValueError("指定的来源作品尚未配置可用模型")
+                        src_pid = req_src
+                    else:
+                        preferred = pid if sync_all else None
+                        exclude = None if sync_all else req_dst
+                        src_pid, _src_title, _src_info = _find_best_model_source_project(
+                            conn, moyu_settings, preferred_pid=preferred, exclude_pid=exclude
+                        )
+                    if not src_pid:
+                        return self.send_json(200, {
+                            "ok": True,
+                            "synced": False,
+                            "source_project_id": "",
+                            "synced_projects": [],
+                            "skipped_projects": [],
+                            "notice": "本机暂无已通过测试的在线模型可复用，请先连接并测试模型。",
+                            "summary": _build_shared_model_summary(conn, service, pid, moyu_settings),
+                        })
+                    if sync_all:
+                        targets = [
+                            str(item["id"])
+                            for item in service.workspace.project_rows(conn)
+                            if not item.get("archived") and str(item.get("id") or "") != src_pid
+                        ]
+                    else:
+                        targets = [req_dst]
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+                    synced_projects: list[dict[str, Any]] = []
+                    skipped_projects: list[dict[str, Any]] = []
+                    for t_pid in targets:
+                        res_one = _clone_model_settings_between_projects(
+                            conn,
+                            src_pid,
+                            t_pid,
+                            moyu_settings,
+                            moyu_model_connections,
+                            moyu_agent_settings,
+                            overwrite=overwrite,
+                            sync_role_routing=sync_role_routing,
+                            sync_agent_chat=sync_agent_chat,
+                        )
+                        if res_one.get("synced"):
+                            synced_projects.append(res_one)
+                        else:
+                            skipped_projects.append(res_one)
+                    conn.commit()
+                    summary_after = _build_shared_model_summary(conn, service, pid, moyu_settings)
+                    pub_after = moyu_settings.public_settings(conn, pid)
+                    return self.send_json(200, {
+                        "ok": True,
+                        "synced": len(synced_projects) > 0,
+                        "source_project_id": src_pid,
+                        "synced_projects": synced_projects,
+                        "skipped_projects": skipped_projects,
+                        "verified_count": summary_after["verified_count"],
+                        "default_model": summary_after["default_model"],
+                        "summary": summary_after,
+                        "settings": pub_after,
+                    })
+
                 if parsed.path == "/api/studio/conception/save-prompt":
                     if not isinstance(data, dict):
                         raise ValueError("请求参数必须为 JSON 对象")
@@ -12134,7 +13367,10 @@ def install(service: Any) -> None:
                     if regenerate_mode not in {"fresh", "from_edits"}:
                         regenerate_mode = "fresh"
                     preset = _get_conception_preset(data.get("preset_id"))
-                    custom_prompts = data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {}
+                    custom_prompts = _merge_saved_conception_prompts(
+                        conn, moyu_prompt_templates,
+                        data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {},
+                    )
                     force_offline = bool(data.get("force_offline", False))
                     force_ai = bool(data.get("force_ai", False))
                     sys_prompt, user_prompt = _build_conception_directions_messages(
@@ -12142,13 +13378,16 @@ def install(service: Any) -> None:
                         refinement_note=refinement_note, base_direction=base_direction, regenerate_mode=regenerate_mode,
                     )
                     settings_payload = moyu_model_connections._payload(conn, pid)
+                    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
                     role_routing = _read_role_routing(conn, pid, settings_payload)
                     editor_cfg = _resolve_role_runtime_config(
                         conn, pid, settings_payload,
                         role_routing.get("editor_connection_id", ""),
                         "brainstorm", moyu_model_connections,
                     )
-                    use_ai = (not force_offline) and bool(editor_cfg) and (force_ai or not _is_synthetic_test_config(editor_cfg))
+                    use_ai = (not force_offline) and bool(editor_cfg) and (
+                        force_ai or not _is_synthetic_test_config(editor_cfg, has_saved_settings=has_saved_cfg)
+                    )
                     conn.commit()
                     if not use_ai:
                         dirs = _build_offline_conception_directions(
@@ -12171,6 +13410,7 @@ def install(service: Any) -> None:
                         moyu_provider, editor_cfg, sys_prompt, user_prompt,
                         preferred_max_tokens=16384, temperature=0.72, idle_timeout=150, total_timeout=300,
                         stage_label="directions", telemetry_out=ai_telemetry,
+                        task="brainstorm", service=service, pid=pid, bid=bid,
                     )
                     raw_list = parsed_obj.get("directions") if isinstance(parsed_obj, dict) and isinstance(parsed_obj.get("directions"), list) else []
                     notice = ""
@@ -12181,7 +13421,15 @@ def install(service: Any) -> None:
                             notice = f"模型思考非常充分，已自动无损抢救出 {len(salvaged)} 套完整商业内投方案并补齐备选。"
                     if not raw_list:
                         raise ValueError("模型未返回有效的商业立项方案 JSON，请点重试或适当精简自定义提示词后再试")
-                    dirs = _normalize_conception_directions(raw_list, title=title, seed_idea=seed_idea, spec=spec)
+                    dirs = _normalize_conception_directions(
+                        raw_list, title=title, seed_idea=seed_idea, spec=spec,
+                        allow_offline_fallback=False,
+                    )
+                    if not dirs:
+                        raise ValueError("模型返回的方向方案均缺少核心剧情字段，为防静默回落离线样板已中止，请点重试")
+                    padded_n = sum(1 for item in dirs if item.get("is_offline_pad"))
+                    if padded_n > 0 and not notice:
+                        notice = f"模型本轮产出 {len(dirs) - padded_n} 套有效方向，剩余 {padded_n} 套为备选参考，可点「换 3 个新方向」重新发散。"
                     return self.send_json(200, {
                         "ok": True,
                         "source": "ai",
@@ -12239,40 +13487,54 @@ def install(service: Any) -> None:
                         })
 
                     settings_payload = moyu_model_connections._payload(conn, pid)
+                    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
                     role_routing = _read_role_routing(conn, pid, settings_payload)
                     editor_cfg = _resolve_role_runtime_config(
                         conn, pid, settings_payload,
                         role_routing.get("editor_connection_id", ""),
                         "brainstorm", moyu_model_connections,
                     )
-                    use_ai = (not force_offline) and bool(editor_cfg) and (force_ai or not _is_synthetic_test_config(editor_cfg))
+                    use_ai = (not force_offline) and bool(editor_cfg) and (
+                        force_ai or not _is_synthetic_test_config(editor_cfg, has_saved_settings=has_saved_cfg)
+                    )
                     conn.commit()
 
                     source = "curated_radar"
                     model_used = ""
                     notice = ""
+                    ai_error = ""
+                    degraded = False
+                    trend_telemetry: dict[str, Any] = {}
                     wave_payload: dict[str, Any] | None = None
                     if use_ai and editor_cfg is not None:
                         try:
                             t_sys, t_user = _build_trend_refresh_messages(channel_id, plat_id, gc)
                             parsed_trend, _raw_t = _call_conception_llm(
                                 moyu_provider, editor_cfg, t_sys, t_user,
-                                preferred_max_tokens=2048, temperature=0.72, idle_timeout=60, total_timeout=90,
+                                preferred_max_tokens=4096, temperature=0.72, idle_timeout=90, total_timeout=150,
+                                stage_label="refresh_trends", telemetry_out=trend_telemetry,
+                                task="brainstorm", service=service, pid=pid, bid=bid,
                             )
                             wave_payload = _normalize_live_trend_payload(parsed_trend, channel_id, plat_id, gc)
                             if wave_payload:
                                 source = "ai"
                                 model_used = str(editor_cfg.get("model") or "")
                                 notice = f"已由模型「{model_used or '当前规划模型'}」实时更新【{PLATFORM_PROFILES[plat_id]['label']} · {gc['label']}】最新风口并按热度×推荐重排！"
-                        except Exception:
+                            else:
+                                degraded = True
+                                ai_error = "模型返回内容未包含有效风口 JSON 字段"
+                                notice = f"⚠️ 在线模型未返回可解析的风口结构（{ai_error}），已透明降级为本地 2026 风口库更新【{gc['label']}】。"
+                        except Exception as exc:
                             wave_payload = None
-                            notice = f"模型实时雷达暂未响应，已自动切换本地 2026 实时风口库更新【{gc['label']}】并重排热榜。"
+                            degraded = True
+                            ai_error = str(exc)[:140]
+                            notice = f"⚠️ 在线模型实时风口调用失败（{ai_error}），已透明降级为本地 2026 风口库更新【{gc['label']}】。"
 
                     if not wave_payload:
                         wave_payload = _build_curated_live_trend_wave(channel_id, plat_id, gc)
                         source = "curated_radar"
                         if not notice:
-                            notice = f"已按 2026 当季风口雷达更新【{PLATFORM_PROFILES[plat_id]['label']} · {gc['label']}】最新高热流派与金手指，并按综合分自动置顶！"
+                            notice = f"已按本地 2026 当季风口雷达更新【{PLATFORM_PROFILES[plat_id]['label']} · {gc['label']}】高热流派与金手指，并按综合分自动置顶！"
 
                     with _TREND_RADAR_LOCK:
                         cache = _read_trend_radar_cache(service)
@@ -12298,6 +13560,9 @@ def install(service: Any) -> None:
                         "ok": True,
                         "source": source,
                         "model_used": model_used,
+                        "degraded": degraded,
+                        "ai_error": ai_error,
+                        "telemetry": trend_telemetry,
                         "channel": channel_id,
                         "platform": plat_id,
                         "genre": gc["id"],
@@ -12328,7 +13593,10 @@ def install(service: Any) -> None:
                     }
                     volume_offset = max(0, min(50, int(data.get("volume_offset") or 0)))
                     preset = _get_conception_preset(data.get("preset_id"))
-                    custom_prompts = data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {}
+                    custom_prompts = _merge_saved_conception_prompts(
+                        conn, moyu_prompt_templates,
+                        data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {},
+                    )
                     force_offline = bool(data.get("force_offline", False))
                     force_ai = bool(data.get("force_ai", False))
                     sys_prompt, user_prompt = _build_conception_bible_messages(
@@ -12336,13 +13604,16 @@ def install(service: Any) -> None:
                         counts=counts, refinement_note=refinement_note, preset=preset, custom_prompts=custom_prompts,
                     )
                     settings_payload = moyu_model_connections._payload(conn, pid)
+                    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
                     role_routing = _read_role_routing(conn, pid, settings_payload)
                     editor_cfg = _resolve_role_runtime_config(
                         conn, pid, settings_payload,
                         role_routing.get("editor_connection_id", ""),
                         "outline", moyu_model_connections,
                     )
-                    use_ai = (not force_offline) and bool(editor_cfg) and (force_ai or not _is_synthetic_test_config(editor_cfg))
+                    use_ai = (not force_offline) and bool(editor_cfg) and (
+                        force_ai or not _is_synthetic_test_config(editor_cfg, has_saved_settings=has_saved_cfg)
+                    )
                     conn.commit()
                     if not use_ai:
                         res = _normalize_conception_bible(
@@ -12358,9 +13629,12 @@ def install(service: Any) -> None:
                             **res,
                         })
                     assert editor_cfg is not None
+                    bible_telemetry: dict[str, Any] = {}
                     parsed_obj, raw_text = _call_conception_llm(
                         moyu_provider, editor_cfg, sys_prompt, user_prompt,
                         preferred_max_tokens=24576, temperature=0.62, idle_timeout=180, total_timeout=360,
+                        stage_label="bible", telemetry_out=bible_telemetry,
+                        task="outline", service=service, pid=pid, bid=bid,
                     )
                     notice = ""
                     if parsed_obj is None:
@@ -12379,6 +13653,7 @@ def install(service: Any) -> None:
                         "ok": True,
                         "source": "ai",
                         "model_used": str(editor_cfg.get("model") or ""),
+                        "telemetry": bible_telemetry,
                         "notice": notice,
                         "compiled_prompt": {"system": sys_prompt, "user": user_prompt},
                         **res,
@@ -12398,7 +13673,10 @@ def install(service: Any) -> None:
                     current_foundation = data.get("current_foundation") if isinstance(data.get("current_foundation"), Mapping) else None
                     regenerate_from_edits = bool(data.get("regenerate_from_edits", False))
                     preset = _get_conception_preset(data.get("preset_id"))
-                    custom_prompts = data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {}
+                    custom_prompts = _merge_saved_conception_prompts(
+                        conn, moyu_prompt_templates,
+                        data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {},
+                    )
                     force_offline = bool(data.get("force_offline", False))
                     force_ai = bool(data.get("force_ai", False))
                     sys_prompt, user_prompt = _build_conception_foundation_messages(
@@ -12435,13 +13713,17 @@ def install(service: Any) -> None:
                         moyu_provider, editor_cfg, sys_prompt, user_prompt,
                         preferred_max_tokens=8192, temperature=0.68, idle_timeout=120, total_timeout=240,
                         stage_label=f"foundation:{focus_part}", telemetry_out=ai_telemetry,
+                        task="brainstorm", service=service, pid=pid, bid=bid,
                     )
                     if parsed_obj is None:
                         raise ValueError("模型未返回有效的核心地基 JSON，请点重试")
                     found = _normalize_foundation(
                         parsed_obj, title=title, seed_idea=seed_idea, spec=spec, direction=direction,
                         focus_part=focus_part, current_foundation=current_foundation,
+                        allow_offline_fallback=False,
                     )
+                    if found is None:
+                        raise ValueError("模型返回的地基 JSON 缺少核心设定字段，为防静默回落离线样板已中止，请点重试")
                     return self.send_json(200, {
                         "ok": True, "source": "ai", "model_used": str(editor_cfg.get("model") or ""),
                         "telemetry": ai_telemetry,
@@ -12462,7 +13744,10 @@ def install(service: Any) -> None:
                         focus_part = "all"
                     current_outline = data.get("current_outline") if isinstance(data.get("current_outline"), Mapping) else None
                     preset = _get_conception_preset(data.get("preset_id"))
-                    custom_prompts = data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {}
+                    custom_prompts = _merge_saved_conception_prompts(
+                        conn, moyu_prompt_templates,
+                        data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {},
+                    )
                     force_offline = bool(data.get("force_offline", False))
                     force_ai = bool(data.get("force_ai", False))
                     direction_in = data.get("direction") if isinstance(data.get("direction"), Mapping) else None
@@ -12500,6 +13785,7 @@ def install(service: Any) -> None:
                         moyu_provider, editor_cfg, sys_prompt, user_prompt,
                         preferred_max_tokens=8192, temperature=0.64, idle_timeout=120, total_timeout=240,
                         stage_label=f"outline:{focus_part}", telemetry_out=ai_telemetry,
+                        task="outline", service=service, pid=pid, bid=bid,
                     )
                     if parsed_obj is None:
                         raise ValueError("模型未返回有效的总纲与首卷 JSON，请点重试")
@@ -12508,7 +13794,10 @@ def install(service: Any) -> None:
                         volume_offset=volume_offset, seed_idea=seed_idea,
                         current_outline=current_outline, focus_part=focus_part,
                         refinement_note=refinement_note,
+                        allow_offline_fallback=False,
                     )
+                    if outline is None:
+                        raise ValueError("模型返回的总纲/首卷 JSON 缺少核心字段，为防静默回落离线样板已中止，请点重试")
                     return self.send_json(200, {
                         "ok": True, "source": "ai", "model_used": str(editor_cfg.get("model") or ""),
                         "telemetry": ai_telemetry,
@@ -12528,7 +13817,10 @@ def install(service: Any) -> None:
                     if seed_idea_req and not spec.get("hint"):
                         spec["hint"] = seed_idea_req
                     preset = _get_conception_preset(data.get("preset_id"))
-                    custom_prompts = data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {}
+                    custom_prompts = _merge_saved_conception_prompts(
+                        conn, moyu_prompt_templates,
+                        data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {},
+                    )
                     force_offline = bool(data.get("force_offline", False))
                     force_ai = bool(data.get("force_ai", False))
 
@@ -12781,6 +14073,7 @@ def install(service: Any) -> None:
                         moyu_provider, editor_cfg, sys_prompt, user_prompt,
                         preferred_max_tokens=12288, temperature=0.66, idle_timeout=150, total_timeout=280,
                         stage_label=f"chapters:{mode}", telemetry_out=ai_telemetry,
+                        task="outline", service=service, pid=pid, bid=bid,
                     )
                     if parsed_obj is None:
                         salvaged = _salvage_json_objects_from_array(raw_text, "chapters")
@@ -12791,8 +14084,10 @@ def install(service: Any) -> None:
                     chapters_slice = _normalize_conception_chapters(
                         parsed_obj, fallback=fallback_chs, pov_label=pov_label, start_ordinal=eff_start_ordinal,
                         spec=spec, seed_idea=seed_idea_req or str(spec.get("hint") or ""),
-                        platform_id=resolved_plat,
+                        platform_id=resolved_plat, allow_offline_fallback=False,
                     )
+                    if not chapters_slice:
+                        raise ValueError("模型返回的章纲 JSON 缺少有效章节内容（chapters），为防静默回落离线样板已中止，请点重试")
                     chapters_out = [*prefix_chs, *chapters_slice, *suffix_chs] if (prefix_chs or suffix_chs) else chapters_slice
                     return self.send_json(200, {
                         "ok": True, "source": "ai", "model_used": str(editor_cfg.get("model") or ""),
@@ -12817,7 +14112,10 @@ def install(service: Any) -> None:
                     seed_idea = str(data.get("seed_idea") or (data.get("spec") or {}).get("hint") or "").strip()[:3000]
                     spec = data.get("spec") if isinstance(data.get("spec"), Mapping) else {}
                     preset = _get_conception_preset(data.get("preset_id"))
-                    custom_prompts = data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {}
+                    custom_prompts = _merge_saved_conception_prompts(
+                        conn, moyu_prompt_templates,
+                        data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {},
+                    )
                     direction_in = data.get("direction") if isinstance(data.get("direction"), Mapping) else None
                     foundation_in = data.get("foundation") if isinstance(data.get("foundation"), Mapping) else None
                     outline_in = data.get("outline") if isinstance(data.get("outline"), Mapping) else None
@@ -12859,6 +14157,7 @@ def install(service: Any) -> None:
                         moyu_provider, editor_cfg, sys_prompt, user_prompt,
                         preferred_max_tokens=4096, temperature=0.65, idle_timeout=90, total_timeout=180,
                         stage_label=f"refine:{field_key}", telemetry_out=ai_telemetry,
+                        task="brainstorm", service=service, pid=pid, bid=bid,
                     )
                     if parsed_obj is None and target_kind == "text":
                         plain = re.sub(r"<\s*(?:think|analysis|reasoning)\s*>[\s\S]*?<\s*/\s*(?:think|analysis|reasoning)\s*>", "", str(raw_text or ""), flags=re.IGNORECASE).strip()
@@ -13384,6 +14683,9 @@ def install(service: Any) -> None:
                             open_plots_text=open_plots_txt,
                             consistency_text=cx_findings_txt,
                             voice_guidance=voice_guide_txt,
+                            service=service,
+                            pid=pid,
+                            bid=bid,
                         )
                     # 安全打通：现稿全文通过总编签发且无未决人工语义审稿阻断时，加写锁重验最新非删章 hash 后回写（零竞态、零 409）
                     chapter_review_sync = None
