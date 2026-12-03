@@ -115,6 +115,34 @@ function authorCacheHubProjects(list,summary=null){
  }
  if(summary&&typeof summary==='object')authorHubSummary=summary;
 }
+let authorStaleHealInFlight=false;
+function authorHealStaleRequestedProject(projects){
+ if(!Array.isArray(projects)||!projects.length)return false;
+ if(requestedProject&&projects.some(p=>p?.id===requestedProject))return false;
+ const fallback=projects.find(p=>!p.archived)||projects[0];
+ if(!fallback?.id)return false;
+ requestedProject=fallback.id;
+ storage.set(CURRENT_PROJECT_KEY,fallback.id);
+ if(state)state.branch_id=fallback.branch_id||'main';
+ try{
+  const entered=sessionStorage.getItem(AUTHOR_HUB_SESSION_KEY)||'';
+  if(entered&&!projects.some(p=>p?.id===entered))sessionStorage.removeItem(AUTHOR_HUB_SESSION_KEY);
+ }catch{}
+ if(!authorStaleHealInFlight){
+  authorStaleHealInFlight=true;
+  Promise.resolve().then(async()=>{
+   try{
+    if(typeof hydrate==='function')await hydrate();
+    if(backendOnline&&typeof loadAIStatus==='function')await loadAIStatus().catch(()=>{});
+    globalThis.MoyuAgentChat?.sync?.();
+    if(view==='library')authorRenderProjects();
+    else if(['settings','blueprint','backups','references'].includes(view))await authorLoadPage();
+   }catch{}
+   finally{authorStaleHealInFlight=false}
+  });
+ }
+ return true;
+}
 async function authorSaveProjectProfile(pid,patch){
  const id=String(pid||requestedProject||state?.project?.id||'');
  if(!id||!backendOnline)return null;
@@ -132,6 +160,7 @@ async function authorRefreshHubProfile(pid=requestedProject){
   const data=await authorJSON('/api/studio/projects/hub');
   if(seq!==authorHubProfileFetchSeq)return;
   authorCacheHubProjects(data.projects||[],data.summary||null);
+  authorHealStaleRequestedProject(data.projects||[]);
   if(view==='library')authorRenderProjects();
   else if(view==='dashboard'&&(!pid||pid===requestedProject))render();
  }catch{}
@@ -1813,9 +1842,11 @@ async function authorLoadPage(){
     data=await authorJSON('/api/studio/projects/hub');
     if(token!==authorLoadToken)return;
     authorCacheHubProjects(data.projects||[],data.summary||null);
+    authorHealStaleRequestedProject(data.projects||[]);
    }catch{
     const fallback=await authorJSON('/api/projects');if(token!==authorLoadToken)return;
     authorCacheHubProjects(fallback.projects||[],null);
+    authorHealStaleRequestedProject(fallback.projects||[]);
    }
    authorRenderProjects();
   }
@@ -1853,10 +1884,19 @@ async function authorLoadPage(){
    const data=await authorJSON('/api/references');if(token!==authorLoadToken||owner!==requestedProject)return;
    authorReferences=data.references||[];authorRenderReferences();
   }
- }catch(error){if(token===authorLoadToken&&owner===requestedProject&&
+ }catch(error){
+  if(/project not found/i.test(String(error?.message||''))&&which!=='library'){
+   try{
+    const hub=await authorJSON('/api/studio/projects/hub');
+    authorCacheHubProjects(hub.projects||[],hub.summary||null);
+    if(authorHealStaleRequestedProject(hub.projects||[]))return;
+   }catch{}
+  }
+  if(token===authorLoadToken&&owner===requestedProject&&
    (which!=='settings'||settingsSequence===authorSettingsSeq)){
-  const host=document.querySelector({library:'#projectList',blueprint:'#blueprintHost',settings:'#settingsHost',backups:'#backupList',references:'#referenceList'}[which]||'#taskList');if(host)host.innerHTML=`<div class="empty">${esc(error.message)}<button class="ghost-btn" data-author-reload>重新连接</button></div>`;host?.querySelector('[data-author-reload]')?.addEventListener('click',authorLoadPage)
- }}
+   const host=document.querySelector({library:'#projectList',blueprint:'#blueprintHost',settings:'#settingsHost',backups:'#backupList',references:'#referenceList'}[which]||'#taskList');if(host)host.innerHTML=`<div class="empty">${esc(error.message)}<button class="ghost-btn" data-author-reload>重新连接</button></div>`;host?.querySelector('[data-author-reload]')?.addEventListener('click',authorLoadPage)
+  }
+ }
 }
 
 function authorLoadEditorBlueprint(){

@@ -13836,18 +13836,81 @@ def install(service: Any) -> None:
         except Exception as exc:
             return self.send_json(500, {"error": str(exc)})
 
+    def _resolve_live_default_scope() -> tuple[str, str] | None:
+        try:
+            with _db_session(service) as conn:
+                purged = conn.execute(
+                    "SELECT 1 FROM event_log WHERE project_id = ? AND event_type = 'project.purged' LIMIT 1",
+                    (service.PROJECT_ID,),
+                ).fetchone()
+                if purged is None:
+                    return None
+                rows = service.workspace.project_rows(conn)
+                if not rows:
+                    return None
+                picked = next((r for r in rows if not r.get("archived")), rows[0])
+                return (str(picked["id"]), str(picked.get("branch_id") or ""))
+        except Exception:
+            return None
+
+    def _maybe_redirect_purged_default_headers(handler: Any) -> None:
+        """若默认项目已被作者彻底清理且请求未显式指定 X-Moyu-Project，自动指向首个存活项目，避免前端写入已清理 ID 陷入 404 死循环。"""
+        if handler.headers.get("X-Moyu-Project"):
+            return
+        live = _resolve_live_default_scope()
+        if not live:
+            return
+        live_pid, live_bid = live
+        try:
+            del handler.headers["X-Moyu-Project"]
+            handler.headers["X-Moyu-Project"] = live_pid
+            cur_branch = (handler.headers.get("X-Moyu-Branch") or "").strip()
+            if live_bid and (not cur_branch or cur_branch == service.BRANCH_ID):
+                del handler.headers["X-Moyu-Branch"]
+                handler.headers["X-Moyu-Branch"] = live_bid
+        except Exception:
+            pass
+
+    def _serve_unscoped_projects_hub(handler: Any) -> None:
+        try:
+            with _db_session(service) as conn:
+                handler._transaction_conn = conn
+                _ensure_studio_db_ready(service, conn)
+                service.ensure_seed(conn)
+                projects = _enriched_project_rows(conn, service)
+                summary = _build_projects_hub_summary(projects)
+                return handler.send_json(200, {
+                    "projects": projects,
+                    "summary": summary,
+                })
+        except Exception as exc:
+            return handler.send_json(500, {"error": str(exc)})
+
     def wrapped_do_get(self: Any) -> None:
-        if urlparse(self.path).path.startswith("/api/studio/"):
+        path = urlparse(self.path).path
+        if path == "/api/studio/app-update/status":
+            return self.send_json(200, _build_web_update_status())
+        if path == "/api/studio/projects/hub":
+            return _serve_unscoped_projects_hub(self)
+        if path.startswith("/api/"):
+            _maybe_redirect_purged_default_headers(self)
+        if path.startswith("/api/studio/"):
             return _handle_studio_get(self)
         return orig_do_get(self)
 
     def wrapped_do_post(self: Any) -> None:
-        if urlparse(self.path).path.startswith("/api/studio/"):
+        path = urlparse(self.path).path
+        if path.startswith("/api/"):
+            _maybe_redirect_purged_default_headers(self)
+        if path.startswith("/api/studio/"):
             return _handle_studio_post(self)
         return orig_do_post(self)
 
     def wrapped_do_delete(self: Any) -> None:
-        if urlparse(self.path).path.startswith("/api/studio/"):
+        path = urlparse(self.path).path
+        if path.startswith("/api/"):
+            _maybe_redirect_purged_default_headers(self)
+        if path.startswith("/api/studio/"):
             return _handle_studio_delete(self)
         return orig_do_delete(self)
 

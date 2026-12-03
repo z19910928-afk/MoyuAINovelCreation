@@ -3318,6 +3318,35 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             else:
                 self.assertIsInstance(res_r.get("refined_object"), dict)
 
+    def test_v51_purged_default_project_hub_recovery_and_fallback(self):
+        """v51 回归：彻底清理 default-project 后，大厅接口在携带失效项目头时仍返回 200，无头 /api/state 自动落到存活作品而非已清理幽灵项目。"""
+        st_new, created = self.api("POST", "/api/projects", {"title": "存活新书测试", "genre": "诸天无限"})
+        self.assertEqual(st_new, 201)
+        live_pid = created["project"]["id"]
+
+        # 归档并彻底清理 default-project
+        st_arch, _ = self.api("PATCH", "/api/projects/default-project", {"archived": True}, headers={"X-Moyu-Project": live_pid})
+        self.assertEqual(st_arch, 200)
+        st_del, del_res = self.api("DELETE", "/api/studio/projects/default-project", {"confirm_delete": True}, headers={"X-Moyu-Project": live_pid})
+        self.assertEqual(st_del, 200)
+        self.assertEqual(del_res["deleted"], "default-project")
+
+        # 1. 携带已清理的 X-Moyu-Project: default-project 请求 /api/studio/projects/hub 必须仍返回 200，供前端自愈
+        st_hub, hub = self.api("GET", "/api/studio/projects/hub", headers={"X-Moyu-Project": "default-project"})
+        self.assertEqual(st_hub, 200, f"失效项目头不应阻断大厅列表: {hub!r}")
+        hub_ids = [p["id"] for p in hub.get("projects") or []]
+        self.assertIn(live_pid, hub_ids)
+        self.assertNotIn("default-project", hub_ids)
+
+        # 2. 不带 X-Moyu-Project 请求 /api/state（新标签页首次加载）必须自动指向存活项目，绝不返回已清理 default-project
+        st_def, def_state = self.api("GET", "/api/state")
+        self.assertEqual(st_def, 200, f"默认项目被清理后无头 /api/state 应自动回落到存活项目: {def_state!r}")
+        self.assertEqual(def_state["project"]["id"], live_pid)
+
+        # 3. 显式指定 X-Moyu-Project: default-project 访问项目级 /api/state 仍必须返回 404（隔离不放水）
+        st_ghost, _ = self.api("GET", "/api/state", headers={"X-Moyu-Project": "default-project"})
+        self.assertEqual(st_ghost, 404)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
