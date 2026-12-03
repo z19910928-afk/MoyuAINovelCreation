@@ -17654,7 +17654,7 @@ var MoyuStudioAppUpdater=(()=>{
    if(!status){
     status={
      desktop:isDesktop,supported:true,packaged:false,can_self_update:false,
-     current_version:'0.1.8',state:'error',release_url:'https://github.com/z19910928-afk/MoyuAINovelCreation/releases',
+     current_version:'0.1.9',state:'error',release_url:'https://github.com/z19910928-afk/MoyuAINovelCreation/releases',
      error:'暂时无法读取当前更新状态，请点击「立即检查更新」重试。',checked_at:''
     };
    }
@@ -17673,7 +17673,7 @@ var MoyuStudioAppUpdater=(()=>{
    status=await req(url,'POST',{});
    renderAll();
    schedulePoll();
-   if(status.state==='up-to-date')toast(`当前已是最新版本（v${status.current_version||'0.1.8'}）`);
+   if(status.state==='up-to-date')toast(`当前已是最新版本（v${status.current_version||'0.1.9'}）`);
    else if(status.state==='available')toast(`发现墨屿新版本 ${status.latest_tag||('v'+status.latest_version)}`);
    else if(status.state==='downloaded')toast(`新版本 ${status.latest_tag} 已就绪，可点击立即更新并重启`);
    else if(status.state==='error'&&status.error)toast(status.error);
@@ -17851,7 +17851,7 @@ var MoyuStudioAppUpdater=(()=>{
     <div>
      <div class="studio-upd-title-row">
       <h3 id="studioAppUpdateHeading">🔄 软件版本与自动更新</h3>
-      <span class="studio-upd-ver-pill">当前 v${esc(st.current_version||'0.1.8')}</span>
+      <span class="studio-upd-ver-pill">当前 v${esc(st.current_version||'0.1.9')}</span>
       <span class="studio-upd-state-pill ${badgeCls}">${esc(badgeText)}</span>
      </div>
      <p class="studio-upd-desc">${esc(modeHint)}</p>

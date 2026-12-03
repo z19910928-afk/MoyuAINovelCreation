@@ -1409,12 +1409,14 @@ def _db_session(service: Any):
 
 
 def _read_voice_profile(conn: sqlite3.Connection, project_id: str) -> dict[str, Any]:
-    _ensure_voice_profile_schema(conn)
-    row = conn.execute(
-        "SELECT sample_text, banned_words_json, style_preset, updated_at "
-        "FROM app_studio_voice_profile WHERE project_id = ?",
-        (project_id,),
-    ).fetchone()
+    try:
+        row = conn.execute(
+            "SELECT sample_text, banned_words_json, style_preset, updated_at "
+            "FROM app_studio_voice_profile WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        row = None
     if row is None:
         return {"sample_text": "", "banned_words": [], "style_preset": "", "updated_at": ""}
     try:
@@ -1759,7 +1761,6 @@ def _build_obsidian_wiki_graph(
     include_all_chapter_bodies: bool = True,
 ) -> dict[str, Any]:
     """将全书设定卡、人物状态、人物关系、伏笔、时间线、章节与双链笔记编织成墨屿实时记忆中枢图谱。"""
-    _ensure_wiki_note_schema(conn)
     nodes: dict[str, dict[str, Any]] = {}
     title_index: dict[str, str] = {}
 
@@ -1834,11 +1835,14 @@ def _build_obsidian_wiki_graph(
             states_by_entity.setdefault(eid, {}).setdefault(attr, vs[:80])
 
     custom_by_entity: dict[str, sqlite3.Row] = {}
-    custom_rows = conn.execute(
-        "SELECT id, slug, title, note_type, aliases_json, tags_json, properties_json, markdown_body, outlinks_json, source_entity_id, pinned, updated_at "
-        "FROM app_studio_wiki_note WHERE project_id = ? AND branch_id = ? ORDER BY pinned DESC, updated_at DESC, rowid DESC",
-        (project_id, branch_id),
-    ).fetchall()
+    try:
+        custom_rows = conn.execute(
+            "SELECT id, slug, title, note_type, aliases_json, tags_json, properties_json, markdown_body, outlinks_json, source_entity_id, pinned, updated_at "
+            "FROM app_studio_wiki_note WHERE project_id = ? AND branch_id = ? ORDER BY pinned DESC, updated_at DESC, rowid DESC",
+            (project_id, branch_id),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        custom_rows = []
     for cr in custom_rows:
         seid = str(cr["source_entity_id"] or "").strip()
         if seid:
@@ -7261,7 +7265,6 @@ def _upsert_project_charter_note(
 
 def _read_project_charter(conn: sqlite3.Connection, pid: str, bid: str) -> dict[str, Any] | None:
     try:
-        _ensure_wiki_note_schema(conn)
         row = conn.execute(
             "SELECT properties_json, markdown_body FROM app_studio_wiki_note "
             "WHERE project_id = ? AND branch_id = ? AND slug = ? LIMIT 1",
@@ -10773,7 +10776,7 @@ def install(service: Any) -> None:
                 return ver
         except Exception:
             pass
-        return "0.1.8"
+        return "0.1.9"
 
     def _parse_semver_tuple(raw: str) -> tuple[int, int, int] | None:
         m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(raw or "").strip())

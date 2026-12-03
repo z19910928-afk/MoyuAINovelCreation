@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/latest">
-    <img alt="最新版本 v0.1.8" src="https://img.shields.io/badge/最新版本-v0.1.8-0f766e?style=flat-square">
+    <img alt="最新版本 v0.1.9" src="https://img.shields.io/badge/最新版本-v0.1.9-0f766e?style=flat-square">
   </a>
   <img alt="支持系统 macOS 15+ / Windows 64" src="https://img.shields.io/badge/支持系统-macOS%2015%2B%20%7C%20Windows%2064-1e293b?style=flat-square">
   <img alt="数据隐私 100% 本地存储" src="https://img.shields.io/badge/数据隐私-100%25%20本地存储-059669?style=flat-square">
@@ -18,11 +18,11 @@
 </p>
 
 <p>
-  <strong>⬇️ 免费下载 v0.1.8：</strong>
-  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.8/Moyu-0.1.8-mac-arm64.dmg"><strong>🍎 Mac Apple 芯片 (M1–M4)</strong></a> ·
-  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.8/Moyu-0.1.8-mac-x64.dmg"><strong>💻 Mac Intel</strong></a> ·
-  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.8/Moyu-0.1.8-win-x64.exe"><strong>🪟 Windows 64 位</strong></a> ·
-  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/tag/v0.1.8">全部发布包</a>
+  <strong>⬇️ 免费下载 v0.1.9：</strong>
+  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.9/Moyu-0.1.9-mac-arm64.dmg"><strong>🍎 Mac Apple 芯片 (M1–M4)</strong></a> ·
+  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.9/Moyu-0.1.9-mac-x64.dmg"><strong>💻 Mac Intel</strong></a> ·
+  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.9/Moyu-0.1.9-win-x64.exe"><strong>🪟 Windows 64 位</strong></a> ·
+  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/tag/v0.1.9">全部发布包</a>
   <br>
   <sub>不卖算力包、不按字数抽成 · 自带 DeepSeek / Claude / GPT / 千问 API 或零费用本机 Ollama · 装好后自动检查新版并一键升级</sub>
 </p>
@@ -135,9 +135,9 @@
 
 | 你的电脑 | 下载桌面安装包（开箱即用，装好后自动检查更新并一键升级） | 版本 |
 | :--- | :--- | :---: |
-| 🍎 **Mac · Apple 芯片（M1–M4，需 macOS 15+）** | [**立即下载 DMG 安装包**](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.8/Moyu-0.1.8-mac-arm64.dmg) | `v0.1.8` |
-| 💻 **Mac · Intel 芯片（需 macOS 15+）** | [**立即下载 DMG 安装包**](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.8/Moyu-0.1.8-mac-x64.dmg) | `v0.1.8` |
-| 🪟 **Windows · 64 位系统** | [**立即下载 EXE 安装程序**](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.8/Moyu-0.1.8-win-x64.exe) | `v0.1.8` |
+| 🍎 **Mac · Apple 芯片（M1–M4，需 macOS 15+）** | [**立即下载 DMG 安装包**](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.9/Moyu-0.1.9-mac-arm64.dmg) | `v0.1.9` |
+| 💻 **Mac · Intel 芯片（需 macOS 15+）** | [**立即下载 DMG 安装包**](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.9/Moyu-0.1.9-mac-x64.dmg) | `v0.1.9` |
+| 🪟 **Windows · 64 位系统** | [**立即下载 EXE 安装程序**](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.9/Moyu-0.1.9-win-x64.exe) | `v0.1.9` |
 
 1. **安装打开**：Mac 双击 `.dmg` 将「墨屿」拖进 **「应用程序」文件夹** 运行；Windows 双击 `.exe` 安装（升级和卸载均保留你的全部小说数据）。
 2. **接上你的模型**：进入「⚙️ 模型连接」，支持 DeepSeek、Claude、OpenAI、通义千问、硅基流动或零费用本机 **Ollama**，自动拉取模型列表、测试通过即可开写。
@@ -192,7 +192,7 @@ tests/     前后端契约测试、自动更新端到端测试与真实桌面冒
 <details>
 <summary><strong>📚 文档索引与诚实工程边界</strong></summary>
 
-- **文档直达**：[桌面安装与自动更新说明](docs/desktop-packaging.md) · [v0.1.8 发布说明](docs/releases/v0.1.8.md) · [更新记录](docs/CHANGELOG.md) · [使用与开发参考](docs/reference-guide.md) · [七类一致性引擎](docs/consistency-engine.md) · [贡献指南](CONTRIBUTING.md) · [安全说明](.github/SECURITY.md)
+- **文档直达**：[桌面安装与自动更新说明](docs/desktop-packaging.md) · [v0.1.9 发布说明](docs/releases/v0.1.9.md) · [更新记录](docs/CHANGELOG.md) · [使用与开发参考](docs/reference-guide.md) · [七类一致性引擎](docs/consistency-engine.md) · [贡献指南](CONTRIBUTING.md) · [安全说明](.github/SECURITY.md)
 - **诚实边界**：墨屿当前为单人本机技术预览版（不含多人协同或公网多租户）；三平台安装包自动验收均在隔离临时库与本机模拟服务下完成；3,000 字预算续写一次通过率基准（Q1）为 `7/9 = 77.8%`。故事的灵魂与每一次采纳决定始终属于作者本人。
 
 </details>

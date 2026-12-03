@@ -3347,6 +3347,20 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         st_ghost, _ = self.api("GET", "/api/state", headers={"X-Moyu-Project": "default-project"})
         self.assertEqual(st_ghost, 404)
 
+    def test_v51_fresh_db_prompt_preview_no_sqlite_lock_deadlock(self):
+        """v0.1.9 回归：全新数据库尚未建扩展表时直接调用 POST /api/ai/prompt-preview 不得因只读路径触发建表写锁而死锁超时。"""
+        import time
+
+        t0 = time.monotonic()
+        st, body = self.api("POST", "/api/ai/prompt-preview", {
+            "task": "continue",
+            "instruction": "全新数据库首次预览测试",
+        })
+        elapsed = time.monotonic() - t0
+        self.assertEqual(st, 200, f"全新库首次 prompt-preview 失败: {body!r}")
+        self.assertLess(elapsed, 5.0, f"全新库 prompt-preview 耗时过长（疑似 SQLite 写锁竞争）: {elapsed:.2f}s")
+        self.assertIsInstance(body.get("messages"), list)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
