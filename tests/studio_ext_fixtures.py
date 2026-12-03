@@ -2944,6 +2944,232 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         for forbidden in ("主神空间", "抹杀任务", "偷听心声", "轮回广场"):
             self.assertNotIn(forbidden, s0_blob, f"后置规范化器必须清扫跑偏/违禁词「{forbidden}」: {s0_blob}")
 
+    def test_v48_platform_reader_habits_and_four_station_route_lock(self):
+        """v48 回归：五大平台真实读者习惯/商业漏斗独立解耦 + 四站全链路路线死锁 + 去都市套话 + 防旧custom_prompts劫持 + 单书宪章套装运行时继承。"""
+        # 1. 五大平台画像独立完整：人设、读者场景、总纲铁律、漏斗节拍、章名提示绝不串台
+        for pid in ("fanqie", "qidian", "jinjiang", "qimao", "feilu"):
+            prof = moyu_studio_ext.PLATFORM_PROFILES[pid]
+            for field in (
+                "editor_persona", "reader_scene_rule", "synopsis_rule",
+                "outline_beats_rule", "beats_schema", "chapters_rule", "chapter_title_hint",
+            ):
+                self.assertTrue(str(prof.get(field) or "").strip(), f"平台 {pid} 缺失必填字段 {field}")
+
+        self.assertIn("听书", moyu_studio_ext.PLATFORM_PROFILES["fanqie"]["reader_scene_rule"])
+        self.assertIn("新书首秀", moyu_studio_ext.PLATFORM_PROFILES["fanqie"]["beats_schema"])
+        self.assertIn("12-15万字", moyu_studio_ext.PLATFORM_PROFILES["qidian"]["beats_schema"])
+        self.assertIn("入V", moyu_studio_ext.PLATFORM_PROFILES["jinjiang"]["beats_schema"])
+        self.assertNotIn("势力交锋", moyu_studio_ext.PLATFORM_PROFILES["jinjiang"]["beats_schema"])
+        self.assertNotIn("番茄", moyu_studio_ext.PLATFORM_PROFILES["qimao"]["editor_persona"])
+        self.assertNotIn("番茄", moyu_studio_ext.PLATFORM_PROFILES["feilu"]["editor_persona"])
+        self.assertNotIn("番茄章名", moyu_studio_ext.PLATFORM_PROFILES["qimao"]["chapter_title_hint"])
+        self.assertNotIn("番茄章名", moyu_studio_ext.PLATFORM_PROFILES["feilu"]["chapter_title_hint"])
+
+        # 七猫/飞卢系统提示词与章纲提示词绝不自称“番茄小说主编”或“番茄章名”
+        fq_preset = moyu_studio_ext._get_conception_preset("fanqie-golden3-hook")
+        for alt_plat, alt_name in (("qimao", "七猫免费小说"), ("feilu", "飞卢小说网")):
+            s_alt, u_alt = moyu_studio_ext._build_conception_chapters_messages(
+                mode="opening", title="测试新书",
+                spec={"platform": alt_plat, "channel": "male", "genre": "玄幻修仙", "wordsPerChapter": 2000},
+                count=3, start_ordinal=1, volume_title="第 1 卷", context_summary="测试上下文",
+                preset=fq_preset,
+            )
+            self.assertIn(alt_name, s_alt)
+            self.assertNotIn("番茄小说巅峰榜", s_alt, f"{alt_plat} 系统提示词不应冒充番茄主编")
+            self.assertNotIn("番茄章名", u_alt, f"{alt_plat} 章名提示不应硬编码番茄章名")
+
+        # 2. 四站全链路路线死锁：番茄 × 男频 × 诸天长生慢穿 × 万界不老不死长生体 × 长生稳健老六
+        fanqie_zt_spec = {
+            "platform": "fanqie",
+            "channel": "male",
+            "genre": "诸天无限",
+            "tropes": ["影视诸天长生慢穿"],
+            "goldenFinger": "万界不老不死长生体",
+            "archetype": "长生稳健老六",
+            "romance": "无女主",
+            "pacing": "稳健长生快爽",
+            "pov": "third_limited",
+            "povLabel": "第三人称限知",
+            "wordsPerChapter": 2000,
+            "totalChapters": 300,
+            "totalVolumes": 6,
+            "hint": "男频番茄诸天长生慢穿，从笑傲江湖开始熬死一代代掌门",
+        }
+        # 2a. 离线跑通 4 站 API，严查零都市打脸脏词、零企划黑话、零跨频主神词、对齐番茄真实四阶段漏斗
+        st1, r1 = self.api("POST", "/api/studio/conception/directions", {
+            "title": "", "seed_idea": fanqie_zt_spec["hint"], "spec": fanqie_zt_spec,
+            "preset_id": "fanqie-golden3-hook", "force_offline": True,
+        })
+        self.assertEqual(st1, 200)
+        picked_dir = r1["directions"][0]
+
+        st2, r2 = self.api("POST", "/api/studio/conception/foundation", {
+            "title": picked_dir["suggested_title"], "seed_idea": fanqie_zt_spec["hint"],
+            "spec": fanqie_zt_spec, "direction": picked_dir,
+            "preset_id": "fanqie-golden3-hook", "force_offline": True,
+        })
+        self.assertEqual(st2, 200)
+        found = r2["foundation"]
+
+        st3, r3 = self.api("POST", "/api/studio/conception/outline", {
+            "title": found["title"], "seed_idea": fanqie_zt_spec["hint"],
+            "spec": fanqie_zt_spec, "foundation": found, "direction": picked_dir,
+            "preset_id": "fanqie-golden3-hook", "force_offline": True,
+        })
+        self.assertEqual(st3, 200)
+        outline = r3["outline"]
+        outline_blob = json.dumps(outline, ensure_ascii=False)
+        beats_stages = [b["stage"] for b in outline["volume"]["beats"]]
+        self.assertTrue(any("黄金三章" in s for s in beats_stages), beats_stages)
+        self.assertTrue(any("首测" in s for s in beats_stages), beats_stages)
+        self.assertTrue(any("新书首秀PK" in s for s in beats_stages), beats_stages)
+        self.assertTrue(any("十万字验证期" in s for s in beats_stages), beats_stages)
+
+        st4, r4 = self.api("POST", "/api/studio/conception/chapters", {
+            "mode": "opening", "title": found["title"], "seed_idea": fanqie_zt_spec["hint"],
+            "spec": fanqie_zt_spec, "direction": picked_dir, "foundation": found, "outline": outline,
+            "count": 5, "start_ordinal": 1, "preset_id": "fanqie-golden3-hook", "force_offline": True,
+        })
+        self.assertEqual(st4, 200)
+        chapters = r4["chapters"]
+        self.assertEqual(len(chapters), 5)
+        chapters_blob = json.dumps(chapters, ensure_ascii=False)
+        for bad_slop in (
+            "极品亲戚", "当众羞辱", "打进手机", "全网直播", "全场直播", "全场跪服",
+            "被人踩到泥里", "利益断层线", "执律司", "底层公理", "回声测试", "破规立威",
+            "偷听心声", "主神空间", "轮回广场",
+        ):
+            self.assertNotIn(bad_slop, outline_blob, f"番茄诸天长生总纲不得出现跨界/黑话词「{bad_slop}」")
+            self.assertNotIn(bad_slop, chapters_blob, f"番茄诸天长生章纲不得出现跨界/黑话词「{bad_slop}」")
+
+        # 2b. 校验 Step 3 / Step 4 提示词全链路注入路线死锁合同、题材宪章与节拍对齐表
+        qd_preset = moyu_studio_ext._get_conception_preset("qidian-platinum-pitch")
+        stale_qidian_cp = {
+            "system_prompt": qd_preset["system_prompt"],
+            "directions_prompt": qd_preset["directions_prompt"],
+            "bible_prompt": qd_preset["bible_prompt"],
+        }
+        o_sys, o_user = moyu_studio_ext._build_conception_outline_messages(
+            title=found["title"], seed_idea=fanqie_zt_spec["hint"], spec=fanqie_zt_spec,
+            foundation=found, direction=picked_dir, preset=qd_preset, custom_prompts=stale_qidian_cp,
+        )
+        o_blob = f"{o_sys}\n{o_user}"
+        self.assertIn("番茄小说", o_sys, "旧起点内置预设 custom_prompts 不得劫持番茄平台系统提示词")
+        self.assertIn("听书", o_blob)
+        self.assertIn("全链路路线死锁合同", o_blob)
+        self.assertIn("影视诸天长生慢穿", o_blob)
+        self.assertIn("万界不老不死长生体", o_blob)
+        self.assertIn("长生稳健老六", o_blob)
+        self.assertIn("非主神空间诸天格局铁律", o_blob)
+        self.assertIn("新书首秀PK", o_blob)
+        self.assertIn('"master_synopsis"', o_user)
+        self.assertNotIn('"chapters": [', o_user)
+
+        c_sys, c_user = moyu_studio_ext._build_conception_chapters_messages(
+            mode="opening", title=found["title"], spec=fanqie_zt_spec, count=3, start_ordinal=1,
+            volume_title=outline["volume"]["title"], context_summary="锁定上下文",
+            preset=qd_preset, custom_prompts=stale_qidian_cp,
+            foundation=found, outline=outline, direction=picked_dir, seed_idea=fanqie_zt_spec["hint"],
+        )
+        c_blob = f"{c_sys}\n{c_user}"
+        self.assertIn("番茄小说", c_sys)
+        self.assertIn("全链路路线死锁合同", c_blob)
+        self.assertIn("本卷节拍强制对齐表", c_blob)
+        self.assertIn("严禁机械套娃", c_blob)
+        self.assertIn('"chapters": [', c_user)
+
+        # 3. 真实用户手写的 custom_prompts 必须原样保留
+        true_custom = {"system_prompt": "【作者私房铁律：每段必须以具体器物细节落笔】"}
+        c_sys_custom, _ = moyu_studio_ext._build_conception_outline_messages(
+            title=found["title"], seed_idea=fanqie_zt_spec["hint"], spec=fanqie_zt_spec,
+            foundation=found, preset=fq_preset, custom_prompts=true_custom,
+        )
+        self.assertIn("【作者私房铁律：每段必须以具体器物细节落笔】", c_sys_custom)
+
+        # 4. 后置清洗：脏 AI 输出在 foundation / outline / chapters 全部被清扫干净
+        dirty_found = moyu_studio_ext._normalize_foundation(
+            {
+                "title": "诸天长生慢穿",
+                "one_line_hook": "在利益断层线里被极品亲戚偷听心声并打进手机",
+                "golden_finger": {"name": "长生体", "mechanism": "主神空间抹杀任务里全网直播", "hard_cost": "无", "growth_path": "升级"},
+                "worldview": {"era_and_stage": "笑傲江湖", "core_rules": "执律司底层公理", "factions_and_conflict": "回声测试", "narrative_iron_rules": "破规立威"},
+                "characters": [{"role": "主角", "name": "林尘", "identity": "剑客", "desire": "长生", "flaw": "稳健"}],
+            },
+            title="", seed_idea=fanqie_zt_spec["hint"], spec=fanqie_zt_spec, direction=picked_dir,
+        )
+        df_blob = json.dumps(dirty_found, ensure_ascii=False)
+        for bad in ("利益断层线", "极品亲戚", "偷听心声", "打进手机", "全网直播", "主神空间", "执律司", "回声测试", "破规立威"):
+            self.assertNotIn(bad, df_blob, f"foundation 规范化必须清洗「{bad}」")
+        self.assertNotEqual(dirty_found["characters"][0]["name"], "林尘", "AI 高频重名林尘应被替换为题材原生名字")
+
+        dirty_outline = moyu_studio_ext._normalize_outline(
+            {
+                "master_synopsis": "主角在利益断层线被极品亲戚打进手机全网直播并进入主神空间。",
+                "core_selling_point": "破规立威与执律司",
+                "volume_roadmap": "第一卷回声测试",
+                "volume": {"title": "第1卷 破规立威", "summary": "当众羞辱全场跪服", "climax_goal": "偷听心声翻盘", "beats": [{"stage": "1", "goal": "打进手机找极品亲戚"}]},
+                "plot_threads": [{"title": "执律司暗线", "text": "底层公理与主神空间"}],
+            },
+            title=found["title"], spec=fanqie_zt_spec, foundation=found, seed_idea=fanqie_zt_spec["hint"],
+        )
+        do_blob = json.dumps(dirty_outline, ensure_ascii=False)
+        for bad in ("利益断层线", "极品亲戚", "打进手机", "全网直播", "主神空间", "执律司", "破规立威", "回声测试", "偷听心声"):
+            self.assertNotIn(bad, do_blob, f"outline 规范化必须清洗「{bad}」")
+
+        dirty_chs = moyu_studio_ext._normalize_conception_chapters(
+            {
+                "chapters": [{
+                    "title": "第 1 章 被极品亲戚当众羞辱破规立威",
+                    "goal": "一道急电打进手机，在主神空间开启全网直播偷听心声",
+                    "hook": "执律司发来回声测试警报",
+                    "conflict_beat": "利益断层线反杀",
+                    "scenes": [{"title": "极品亲戚挑衅", "goal": "全场跪服", "location": "轮回广场"}],
+                }]
+            },
+            fallback=chapters[:1], pov_label="第三人称限知", start_ordinal=1,
+            spec=fanqie_zt_spec, seed_idea=fanqie_zt_spec["hint"], platform_id="fanqie",
+        )
+        dc_blob = json.dumps(dirty_chs, ensure_ascii=False)
+        for bad in ("极品亲戚", "当众羞辱", "破规立威", "打进手机", "主神空间", "全网直播", "偷听心声", "执律司", "回声测试", "利益断层线", "全场跪服", "轮回广场"):
+            self.assertNotIn(bad, dc_blob, f"chapters 规范化必须清洗「{bad}」")
+
+        # 5. 单书立项宪章运行时继承 suite_id（fanqie-fast-hook）+ 平台读者场景纪律
+        st_prof, prof_res = self.api("POST", "/api/studio/projects/default-project/profile", {
+            "platform": "fanqie",
+            "preset_id": "fanqie-golden3-hook",
+            "channel": "男频连载",
+            "pov": "第三人称限知",
+            "protagonist": "沈玄机",
+            "tags": ["影视诸天长生慢穿"],
+            "charter": {
+                "channel": "male",
+                "platform": "fanqie",
+                "genre": "诸天无限",
+                "tropes": ["影视诸天长生慢穿"],
+                "golden_finger_name": "万界不老不死长生体",
+                "golden_finger": "寿元无限且可自由穿越影视武侠世界",
+                "archetype": "长生稳健老六",
+                "pov": "第三人称限知",
+                "words_per_chapter": 2000,
+                "suite_id": "fanqie-fast-hook",
+                "preset_id": "fanqie-golden3-hook",
+            },
+        })
+        self.assertEqual(st_prof, 200, f"写入单书宪章失败: {prof_res!r}")
+        st_s0, state0 = self.api("GET", "/api/state")
+        self.assertEqual(st_s0, 200)
+        ch0_id = state0["chapters"][0]["id"]
+        st_prev, preview = self.api("POST", "/api/ai/prompt-preview", {
+            "task": "continue", "chapter_id": ch0_id, "instruction": "续写开篇",
+        })
+        self.assertEqual(st_prev, 200, f"prompt-preview 失败: {preview!r}")
+        preview_blob = json.dumps(preview, ensure_ascii=False)
+        self.assertIn("本书开书确诊红线宪章", preview_blob)
+        self.assertIn("单书挂载平台套装", preview_blob)
+        self.assertIn("番茄爆款", preview_blob)
+        self.assertIn("听书", preview_blob)
+        self.assertIn("跨界时间差与不死底蕴碾压", preview_blob)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

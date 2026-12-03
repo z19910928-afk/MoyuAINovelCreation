@@ -3988,7 +3988,29 @@ _CONCEPTION_GENERIC_NAMES = frozenset({
     "全知视角", "无", "暂无", "新人物", "新地点", "默认", "男主", "女主", "反派",
 })
 
-# ==================== v34/v44 五大主流网文平台节奏引擎 + 男女频物理隔离 18 大题材金手指矩阵 ====================
+_CONCEPTION_AI_CLICHE_NAMES = frozenset({
+    "林尘", "陆沉", "陈默", "沈砚", "林岚", "苏清雪", "顾言", "叶凡", "萧炎", "裴长夜", "傅斯年",
+})
+_CONCEPTION_FAST_JARGON_BANS: tuple[str, ...] = (
+    "利益断层线", "利益断层", "制度断层线", "执律司", "底层公理", "回声测试", "破规立威", "幕后执棋者",
+)
+_CONCEPTION_URBAN_SLOP_BANS: tuple[str, ...] = (
+    "极品亲戚", "打进手机", "全网直播", "全场直播", "刷分背景板", "全场跪服", "当众羞辱", "被人踩到泥里",
+)
+_LEGACY_FALLBACK_PROMPT_SIGNATURES: tuple[str, ...] = (
+    "你是拥有十年起点白金签约经验的资深频道总编辑与金牌长篇架构师。每个方案须具强差异化高概念",
+    "你是深谙番茄/七猫/飞卢流量推荐算法与留存曲线的爆款主编。书名必须采用10-16字强冲击白话公式",
+    "你是精通规则怪谈、克苏鲁与硬核智斗推理的首席策划主编。诡异感源于正常秩序中的逻辑错位",
+    "你是融合雪花法与救猫咪节拍的顶级故事架构师。故事由人物内在缺陷与外部生死危机双轮咬合驱动",
+    "你是深耕晋江高口碑频道的资深情感与群像总编。人设反差与立场错位是核心张力",
+    "你是擅长硬核历史权谋与现实主义长篇的资深出版与连载主编。冲突须扎根制度与资源断层线",
+    "围绕作者书名（留空则由你拟定爆款书名）、核心脑洞与立项规格，按「起点内投黄金十问」构思 3 套气质截然不同的商业内投方案",
+    "围绕作者一句话点子与目标平台，构思 3 套点击率拉满、书名一眼吸睛（10-16字反差/身份+外挂公式）",
+    "扩写为番茄爆款全书企划、高爽感金手指（趣味触发条件而非折寿虐主）、接地气立体角色卡",
+    "将选定方案扩写为完整六维商业立项企划圣经、6-10张立体设定卡",
+)
+
+# ==================== v34/v44/v48 五大主流网文平台真实读者场景与商业漏斗引擎 ====================
 PLATFORM_PROFILES: dict[str, dict[str, Any]] = {
     "fanqie": {
         "id": "fanqie",
@@ -3997,6 +4019,16 @@ PLATFORM_PROFILES: dict[str, dict[str, Any]] = {
         "default_preset": "fanqie-golden3-hook",
         "default_suite": "fanqie-fast-hook",
         "fast_dopamine": True,
+        "editor_persona": (
+            "你是深谙 2025–2026 番茄小说巅峰榜、信息流书测点击率（CTR）、35%+ 听书用户习惯与 10 万字验证期完读率算法的头部爆款主编。"
+        ),
+        "reader_scene_rule": (
+            "【番茄小说真实读者场景铁律（手机竖屏拇指速滑 + 35%+ 听书 TTS 高占比）】\n"
+            "- 阅读场景：读者通勤/睡前单手刷免费信息流，或开启 AI 语音听书（占比超 35%），耐心窗口只有 10 秒！\n"
+            "- 听书与竖屏适配：表达必须大白话、短句直给、每段 1–3 句（≤80 字），主语清晰不串人名，严禁堆砌视觉生僻词、超长定语从句与“前文背景百科科普”。\n"
+            "- 情绪账单铁律：前 300 字必须见具体场景冲突/身份反差动作，前 800 字亮出本书专属金手指并兑现首次实利/奇观/破局；严禁折寿/吐血/长时间憋屈吃瘪！\n"
+            "- ⚠️ 绝不跨题材硬套：爽点必须 100% 源自本书确诊题材本身（如诸天长生靠跨界截胡/熬死宿敌/白嫖绝学，历史靠降维基建/实利破局），**严禁把都市神豪式的「极品亲戚/当众羞辱/打进手机/全网直播跪服」硬套进非都市题材！**"
+        ),
         "title_rule": (
             "【番茄小说书名铁律（点击率 CTR 生死线｜只管句式与冲击力，内容必须 100% 紧贴本书题材）】\n"
             "- 书名长度必须控制在 10–16 个汉字，前 3–4 字就要抓眼球，让手机信息流读者 0.5 秒看懂「本书题材身份 + 专属金手指/反差动作 + 爽感结果」！\n"
@@ -4007,28 +4039,46 @@ PLATFORM_PROFILES: dict[str, dict[str, Any]] = {
             "- ⛔ 死刑禁区：绝对禁止起 4–7 字文青/古风/出版风短书名！严禁使用《XX录》《XX簿》《XX手札》《XX档案》《XX守则》《XX司》《XX传》这类在番茄点击率直接暴毙的书名！"
         ),
         "golden_finger_rule": (
-            "【番茄金手指铁律（零憋屈 + 爽且好玩｜必须严格贴合本书题材）】\n"
-            "- 必须一眼看懂、第 1 章就能用、能围绕本书所选题材持续产出预期违背或碾压爽感；若作者已确诊金手指种类或机制，必须严格围绕它深化，严禁擅自更换成其他频道老梗。\n"
+            "【番茄金手指铁律（0.5 秒看懂 + 零憋屈 + 爽且好玩｜必须严格贴合本书题材）】\n"
+            "- 必须一眼看懂、第 1 章就能用、能围绕本书所选题材持续产出预期违背、实利落袋或奇观碾压；若作者已确诊金手指种类或机制，必须 100% 围绕它深化，严禁擅自更换。\n"
             "- ⚠️ hard_cost 字段在番茄模式下指【趣味触发条件 / 冷却或爽点放大规则】（例如触发条件、次数阀门、高风险高收益博弈规则），**严禁为了虐主强行塞入「折寿、吐血、失忆、每次动用都惨烈反噬」等让番茄读者极度反感的憋屈硬代价**！"
         ),
         "world_and_cast_rule": (
             "【番茄世界观与人物大白话铁律】\n"
             "- 全部用接地气、有画面感的大白话写，**严禁**堆砌“利益断层线、执律司、底层公理、幕后执棋者、破规立威、回声测试”这类文青企划黑话！\n"
-            "- 世界观三句话讲清规矩即可，绝不写冗长历史科普；人物设定鲜明带记忆点、紧贴本书频道与题材（绝不跨频乱塞其他频道刻板角色），人名顺口好记，不用装深沉生僻字。"
+            "- 世界观三句话讲清规矩即可，绝不写冗长历史科普；人物设定鲜明带记忆点、紧贴本书频道与题材（绝不跨频乱塞其他频道刻板角色），人名顺口好记且适合听书朗读，不用装深沉生僻字。"
+        ),
+        "synopsis_rule": (
+            "【番茄全书总纲与卷纲铁律（严禁写成抽象电视剧/出版汇报梗概！）】\n"
+            "- ⛔ 严禁写“本书讲述了……在波谲云诡的世界里历经考验……最终揭开惊天真相”这类毫无抓手的抽象汇报！\n"
+            "- ✅ 必须直接写出番茄读者最关心的四笔实在账：\n"
+            "  1. 开局具体处境与反差钩子（主角是谁、身处何地、面临什么紧迫局或惊人奇遇）；\n"
+            "  2. 专属金手指如何第 1 章就落地生钱/涨修为/截机缘/破死局（写具体动作与可感知实利）；\n"
+            "  3. 本卷实打实的爽点兑现路径（压迫者或目标具体是谁、主角靠什么差异化手段反制/收割）；\n"
+            "  4. 长线换地图/换世界/解锁高阶形态的大期待感，让人看完总纲就想点进第 1 章！"
         ),
         "outline_beats_rule": (
-            "【番茄 10 万字验证期算法节奏（必须严格对齐商业留存节点）】\n"
-            "- 1. 黄金三章（第 1–3 章 · 加书架生死线）：第 1 章前 300 字进冲突、前 800 字亮金手指；第 2 章立刻完成第一次痛快破局/反杀/奇观展示；第 3 章收益落袋并引出更大舞台钩子。\n"
-            "- 2. 首秀爬坡（第 4–10 章 · 保读完率防腰斩）：每章约 2000 字，绝不注水，连环推进 2–3 次反转/碾压/震撼反馈，第 10 章前拿下第一个漂亮阶段胜利。\n"
-            "- 3. 一测爆点（约 3 万字 · 实力/地位首次惊艳全场）：彻底清算初期障碍与对手，主角资源/战力/话语权完成首次跃迁。\n"
-            "- 4. 十万字验证期大高潮（冲大推起飞）：爆发足以引爆评论区的阶段大爽点与越级碾压，同时自然掀开更大地图/更高维舞台与新期待。"
+            "【番茄真实商业算法四阶段漏斗（必须严格对齐 2万字首测 / 5-6万字首秀PK / 10万字验证期）】\n"
+            "- 1. 黄金三章（第 1–3 章 · 加书架生死线）：第 1 章前 300 字直切具体场景冲突/奇遇、前 800 字亮出本书专属金手指；第 2 章立刻完成首轮题材原生破局或机缘截胡；第 3 章实利落袋并抛开更大舞台钩子。\n"
+            "- 2. 首测爬坡（第 4–10 章 · 约 2 万字一测保完读防腰斩）：每章约 2000 字零注水，在冲突破局、搜刮结算、信息差设局间交替推进，第 10 章前拿下首个漂亮阶段胜利，稳住一测留存率。\n"
+            "- 3. 新书首秀 PK（第 11–30 章 · 约 5–6 万字冲首秀爆量翻倍）：完成首轮小地图/小副本彻底清算与底蕴跃迁，爆发足以引爆评论区催更与二刷的中段大爽点，强势冲破新书首秀流量池！\n"
+            "- 4. 十万字验证期大高潮（第 31–50 章 · 决战大推起飞）：正面碾压或彻底改写首卷顶级势力/世界格局，兑现开篇核心期待，同时自然推开下一卷更高维地图/新世界大门。"
+        ),
+        "beats_schema": (
+            '      {"stage": "1. 黄金三章（第1-3章·加书架生死线）", "goal": "具体写清前300字场景切口、前800字亮专属金手指、首轮题材原生破局与实利落袋钩子"},\n'
+            '      {"stage": "2. 首测爬坡（第4-10章·约2万字一测保完读）", "goal": "具体写清2-3次不同形式的破局/收割/信息差反转，拿下首个漂亮阶段成果稳住留存"},\n'
+            '      {"stage": "3. 新书首秀PK（第11-30章·约5-6万字冲爆量）", "goal": "具体写清清算首图宿敌/核心势力、金手指首次进阶与引爆评论区的中段大爽点"},\n'
+            '      {"stage": "4. 十万字验证期大高潮（第31-50章·决战大推）", "goal": "具体写清首卷终极收网/越级改写格局的大高潮，并自然掀开下一卷新地图/新世界"}'
         ),
         "chapters_rule": (
-            "【番茄 2000 字短章施工铁律】\n"
-            "- 每章瞄准 2000–2300 字手机竖屏阅读习惯；章名要直白吸睛带冲突或反差（10–16 字口语张力），严禁 4 字文青章名（如「绝境入局」「借规反制」）。\n"
-            "- 每章目标必须写清：开篇 300 字冲突切口 → 危机/对手施压 → 亮出本书专属金手指制造预期违背与震撼反馈 → 实利落袋 + 章末硬卡点钩子。"
+            "【番茄 2000 字竖屏短章施工铁律（单章聚焦 + 钩子咬合 + 严禁同质化套娃）】\n"
+            "- 篇幅与听书：每章瞄准 2000–2300 字手机竖屏短段节奏，开篇前 300 字必须直接承接上一章末尾钩子进入具体动作或对话，零寒暄零背景科普。\n"
+            "- 章名：10–16 字直白吸睛、紧贴本书题材的口语反差章名，严禁 4 字文青章名（如「绝境入局」「借规反制」）。\n"
+            "- ⛔ 严禁机械套娃：绝对禁止连续多章都写成“反派挑衅→亮挂打脸→路人震惊”同一个模子！各章必须在【冲突破局章 / 搜刮结算变强章 / 信息差设局章 / 收网大反转章】之间交替轮换，确保每章都有独特的题材原生看点与实打实的进展！\n"
+            "- 1:1 对齐本卷节拍：第 1–3 章必须严格落位「黄金三章」，第 4–10 章必须紧扣「首测爬坡」，每章结尾精准卡在反转刚炸开、底牌异变或更大威胁/机缘刚露头的硬悬念！"
         ),
-        "audit_focus": "本书目标平台为【番茄小说】（免费信息流高完读算法）：请重点苛审前300字有没有立刻进冲突/亮底牌、是否文青腔说教或砖墙长段（单段超过100字扣分）、主角有没有憋屈受气、每400字有没有情绪爽点与章末追读钩子；同时严格遵守本书频道与题材边界！",
+        "chapter_title_hint": "第 {n} 章 10-16字直白吸睛、紧贴本书题材的番茄口语章名（禁4字文青名）",
+        "audit_focus": "本书目标平台为【番茄小说】（免费信息流+35%听书高完读算法）：请重点苛审前300字是否立刻进场景冲突/亮底牌、是否短段顺耳适合听书（单段超100字扣分）、是否零憋屈无折寿虐主、每400字有无题材原生爽点与实利落袋、章末钩子是否勾人，且绝不跨题材乱塞都市低俗打脸词！",
     },
     "qidian": {
         "id": "qidian",
@@ -4037,6 +4087,14 @@ PLATFORM_PROFILES: dict[str, dict[str, Any]] = {
         "default_preset": "qidian-platinum-pitch",
         "default_suite": "qidian-xuanhuan-power",
         "fast_dopamine": False,
+        "editor_persona": (
+            "你是一位拥有十年起点中文网白金签约、内投过稿与上架首订实战经验的资深男频频道总编辑与长篇架构师。"
+        ),
+        "reader_scene_rule": (
+            "【起点中文网真实读者场景铁律（付费订阅老书虫 · 重逻辑自洽与长线纵深）】\n"
+            "- 阅读场景：核心读者是经验丰富的付费订阅老书虫，单章 3000–4000 字，极其敏感于逻辑漏洞、战力崩盘与反派降智。\n"
+            "- 留存与付费驱动：前 300 字仍需干净利落立住主角处境与悬念质感（忌枯燥百科说明书），靠独特世界观氛围、体系成长实感、高智商博弈与层层递进的草蛇灰线留住追读并冲刺 12–15 万字上架首订！"
+        ),
         "title_rule": (
             "【起点中文网书名铁律】\n"
             "- 走两大高订阅派系之一：① 4–7 字大气凝练意象流（如《玄鉴仙族》《夜无疆》《捞尸人》《深海余烬》《青山》）；② 7–12 字精悍反套路/设定直给流（如《苟在武道世界成圣》《没钱修什么仙？》）。\n"
@@ -4046,19 +4104,32 @@ PLATFORM_PROFILES: dict[str, dict[str, Any]] = {
             "【起点金手指铁律】机制清晰有新意、成长阶梯严密，具备清晰边界或代价权衡（防止 30 万字后战力通胀崩盘），鼓励主角靠智商与体系规则放大金手指价值。"
         ),
         "world_and_cast_rule": (
-            "【起点世界观与群像铁律】世界观与力量/社会生态须自洽有纵深，势力之间有真实资源博弈；反派与配角智商在线、有独立利益诉求，绝不无脑降智送经验。"
+            "【起点世界观与群像铁律】世界观与力量/社会生态须自洽有纵深，势力之间有真实资源博弈；反派与配角智商在线、有独立利益诉求，绝不无脑降智送经验，禁用空洞企划黑话。"
+        ),
+        "synopsis_rule": (
+            "【起点全书总纲与卷纲铁律】\n"
+            "- 用扎实具象的商业企划笔法写清：独特世界观切口与力量/社会生态、主角核心执念与金手指玩法边界、各方势力利益棋盘、以及 12–15 万字上架前如何将首卷矛盾推到首订最高点。"
         ),
         "outline_beats_rule": (
-            "【起点长篇签约与上架节奏】\n"
-            "- 1. 黄金三章与内投前 3 万字：迅速立住主角处境、金手指玩法与世界观独特质感，拿稳签约内投。\n"
-            "- 2. 卷中势力交锋与地图拓展：小舞台收束后平滑过渡到更大宗门/城市/阵营棋盘。\n"
-            "- 3. 上架前大蓄势（约 12–15 万字）：埋设多重悬念与强敌压迫，拉满首订期待。\n"
-            "- 4. 卷末大高潮与境界/格局跃迁：彻底回收本卷伏笔并打开下一卷更高维地图。"
+            "【起点长篇签约、试水推与 12–15 万字上架首订节奏】\n"
+            "- 1. 黄金三章与内投签约段（第 1–10 章 · 约 3 万字）：迅速立住主角处境、金手指核心玩法与世界观独特质感，拿稳签约与一轮试水追读。\n"
+            "- 2. 卷中势力交锋与体系升级（3–10 万字）：小舞台收束后切入宗门/城邦/阵营棋盘，配角群像立体，主角靠智商与体系红利完成阶段跃迁。\n"
+            "- 3. 上架前大蓄势（约 12–15 万字 · 首订生死线）：多重伏笔与强敌压迫同时收紧，悬念拉满，把读者追读欲推至上架首订峰值！\n"
+            "- 4. 卷末大高潮与地图升维：彻底回收首卷暗线、完成境界或格局跃迁，并自然推开下一卷更宏大的世界版图。"
+        ),
+        "beats_schema": (
+            '      {"stage": "1. 黄金三章与内投起势（第1-10章·约3万字）", "goal": "立住主角处境、金手指玩法与独特世界质感，完成首轮扎实破局拿稳追读"},\n'
+            '      {"stage": "2. 势力交锋与体系进阶（3-10万字）", "goal": "切入更大势力棋盘，具体写清资源博弈、群像互动与主角战力/筹码阶梯升级"},\n'
+            '      {"stage": "3. 上架前大蓄势（12-15万字·首订生死线）", "goal": "强敌加码与多条暗线同时汇流，制造不可回避的大危机把首订期待拉满"},\n'
+            '      {"stage": "4. 卷末大高潮与地图跃迁（收束换图）", "goal": "智斗与实力双重翻盘回收本卷核心伏笔，并打开下一卷更高维地图"}'
         ),
         "chapters_rule": (
-            "【起点 3000 字长章施工铁律】逻辑严密、细节扎实、伏笔公平铺陈，兼顾剧情推进与世界观自然渗透，每章有明确冲突进展与章尾悬念。"
+            "【起点 3000 字长章施工铁律】\n"
+            "- 每章瞄准 3000 字扎实推进，紧承上一章钩子，逻辑严密、细节饱满、伏笔公平铺陈。\n"
+            "- 各章在【冲突试探 / 体系修炼与筹谋 / 势力交锋 / 伏笔反转收网】间自然起伏，兼顾剧情张力与世界观浸润，绝不注水流水账，每章结尾留有耐人寻味的悬念钩子。"
         ),
-        "audit_focus": "本书目标平台为【起点中文网】（付费订阅长线精品）：请重点苛审世界观与力量体系是否自洽、配角与反派是否智商在线不降智、节奏是否拖沓注水、伏笔铺垫与章尾追读钩子是否到位。",
+        "chapter_title_hint": "第 {n} 章 4-10字凝练抓人、有画面感的起点章名",
+        "audit_focus": "本书目标平台为【起点中文网】（付费订阅长线精品）：请重点苛审世界观与力量体系是否自洽、配角与反派是否智商在线不降智、节奏是否拖沓注水、伏笔铺垫与 12–15 万字上架追读钩子是否到位。",
     },
     "jinjiang": {
         "id": "jinjiang",
@@ -4067,27 +4138,48 @@ PLATFORM_PROFILES: dict[str, dict[str, Any]] = {
         "default_preset": "jinjiang-tension-cast",
         "default_suite": "jinjiang-emotional-subtext",
         "fast_dopamine": False,
+        "editor_persona": (
+            "你是深耕晋江文学城高收藏榜单、夹子涨幅与 6–8 万字入 V 高口碑赛道的资深女性向情感与群像总编辑。"
+        ),
+        "reader_scene_rule": (
+            "【晋江文学城真实读者场景铁律（重人设萌点、情感拉扯张力与高口碑夹子留存）】\n"
+            "- 阅读场景：读者极其看重人设辨识度（清醒、鲜活、不憋屈也不油腻）、双人互动的潜台词与情绪余韵，以及评论区可二创讨论的“名场面”。\n"
+            "- 核心雷区：严禁男频暴力打脸风、油腻爹味霸总台词、低智雌竞和脱离现实剧情的空洞工业糖精；所有情感拉扯必须长在具体事业/危机/身份错位事件里！"
+        ),
         "title_rule": (
             "【晋江文学城书名铁律】\n"
             "- 长度 6–12 字，克制、有画面感/宿命张力或直戳核心人设萌点（如《偏偏宠爱》《错咬》《弟弟为何这样？》《难哄》）。\n"
             "- 严禁男频暴力打脸风或浮夸土味霸总标题，重人设反差、CP 感与氛围记忆点。"
         ),
         "golden_finger_rule": (
-            "【晋江核心机制/筹码铁律】可以是身份错位、特殊羁绊、穿书先知、事业底牌或轻幻想异能；核心作用是制造男女主/核心双人不得不绑定的张力与女主清醒独立成长，严禁枯燥男频数值面板刷屏。"
+            "【晋江核心机制/筹码铁律】可以是身份错位、特殊羁绊、穿书先知、事业底牌或轻幻想异能；核心作用是制造男女主/核心双人不得不绑定的张力与主角清醒独立成长，严禁枯燥男频数值面板刷屏。"
         ),
         "world_and_cast_rule": (
             "【晋江人设与情感张力铁律】人设高于一切：清醒有主见的主角 + 极强反差感/宿命感的另一方（如清冷克制却只对主角失控、钓系与宿敌双向博弈），配角立体有尊严，严禁低智雌竞和油腻爹味说教。"
         ),
+        "synopsis_rule": (
+            "【晋江高收藏文案级总纲铁律】\n"
+            "- 必须写出能直接当高收藏文案底稿的三大抓手：① 主角与核心对手/CP 极具反差感的人设萌点与立场错位；② 现实事业/生存破局线如何与感情极限推拉深度咬合；③ 6–8 万字入 V 前后最戳心的名场面（掉马、失控偏爱、身份反转或火葬场）。"
+        ),
         "outline_beats_rule": (
-            "【晋江高收藏情感与事业双线节奏】\n"
-            "- 1. 惊艳初遇与立场错位（第 1–3 章）：迅速立住主角鲜活人设与双人关系张力。\n"
-            "- 2. 危机/利益绑定与极限推拉（前中段）：事业破局与克制试探交织，酸涩与心动并行。\n"
-            "- 3. 秘密揭开/掉马与情感破防（中后段）：误会升级或立场撕裂，引出高能情感爆发与偏爱护短。\n"
-            "- 4. 双向奔赴与事业高光（卷末高潮）：人格独立、事业登顶与感情唯一性双重兑现。"
+            "【晋江高收藏夹子与 6–8 万字入 V 双线节奏】\n"
+            "- 1. 惊艳初遇与立场错位（第 1–3 章 · 留收藏生死线）：迅速立住主角鲜活清醒人设与双人高张力初遇名场面，种下不得不产生交集的钩子。\n"
+            "- 2. 利益/危机绑定与极限推拉（第 4–15 章 · 冲夹子涨收）：事业破局/搞钱/解困与克制试探交织，酸涩、拉扯与隐秘心动并行。\n"
+            "- 3. 入 V 大高潮：掉马/秘密撕裂/修罗场破防（约 6–8 万字 · 入 V 订阅转化线）：压抑许久的秘密或立场矛盾彻底引爆，触发极强情感破防、偏爱护短或追妻火葬场！\n"
+            "- 4. 双向奔赴与事业高光（卷末收束）：人格独立、事业/困局漂亮翻盘与感情唯一性双重兑现，同时引出下一卷更高层身世或世局悬念。"
+        ),
+        "beats_schema": (
+            '      {"stage": "1. 惊艳初遇与立场错位（第1-3章·留收藏）", "goal": "立住主角清醒人设与双人宿命/错位初遇名场面，埋下被迫绑定的情绪钩子"},\n'
+            '      {"stage": "2. 危机绑定与极限推拉（第4-15章·冲夹子）", "goal": "具体写清事业/现实破局线与关系试探拉扯如何双线咬合，产出高口碑名场面"},\n'
+            '      {"stage": "3. 入V高潮：掉马与情感破防（6-8万字·入V线）", "goal": "核心秘密/身份揭开或修罗场矛盾爆发，把情感张力与偏爱护短推向入V订阅峰值"},\n'
+            '      {"stage": "4. 双向奔赴与事业登顶（卷末高光）", "goal": "事业/困局彻底翻盘与感情确认双重兑现，顺势揭开下一卷更大格局悬念"}'
         ),
         "chapters_rule": (
-            "【晋江章纲施工铁律】每章同步推进「现实事件/事业线」与「人物关系微妙升温/拉扯线」，注重对话潜台词、微动作与情绪余韵，严禁脱离剧情的空洞工业糖精。"
+            "【晋江双线咬合章纲施工铁律】\n"
+            "- 每章瞄准 3000 字，同步推进「现实事件/事业破局线」与「人物关系微妙升温/拉扯线」，紧承上一章情绪余韵与钩子。\n"
+            "- 注重对话潜台词、微动作、心理反差与名场面构图，严禁脱离剧情的空洞工业糖精、低智雌竞或男频式粗暴打脸套话。"
         ),
+        "chapter_title_hint": "第 {n} 章 克制有氛围感或人设张力的晋江章名",
         "audit_focus": "本书目标平台为【晋江文学城】（女性向高口碑）：请重点苛审人设是否立体清醒、CP情感推拉是否有细节潜台词、是否存在油腻霸总套话或低智雌竞、事业线与感情线是否自然咬合。",
     },
     "qimao": {
@@ -4097,6 +4189,14 @@ PLATFORM_PROFILES: dict[str, dict[str, Any]] = {
         "default_preset": "fanqie-golden3-hook",
         "default_suite": "fanqie-fast-hook",
         "fast_dopamine": True,
+        "editor_persona": (
+            "你是深耕七猫免费小说畅销榜与短剧化爆款改编赛道的资深主编，深谙下沉免费读者强共鸣、极简直白与高频反转的追读心理。"
+        ),
+        "reader_scene_rule": (
+            "【七猫免费小说真实读者场景铁律（下沉强共鸣 + 短剧级直白反转节奏）】\n"
+            "- 阅读场景：手机免费长阅读与音频听书并重，读者爱恨分明、偏好是非清楚、冲突干脆、翻盘彻底的短剧级爽感。\n"
+            "- 表达纪律：极简直白顺口、不绕弯子不装深沉，主角稳准狠不圣母、恩怨分明；同时必须严格紧贴本书确诊题材与时代舞台，绝不跨题材生搬硬套无关套词！"
+        ),
         "title_rule": (
             "【七猫免费小说书名铁律（下沉爆款 + 短剧感｜必须紧贴本书题材）】\n"
             "- 长度 10–14 字，极简直白、戏剧对立拉满、自带短剧级冲突网感，具体题材元素必须严格契合本书确诊的频道与题材！\n"
@@ -4108,16 +4208,29 @@ PLATFORM_PROFILES: dict[str, dict[str, Any]] = {
         "world_and_cast_rule": (
             "【七猫人物与冲突铁律】大白话、强冲突、对手形象鲜明、主角稳准狠不圣母，绝不弯弯绕绕说文青黑话，严禁串入其他频道套路。"
         ),
+        "synopsis_rule": (
+            "【七猫短剧感总纲铁律】\n"
+            "- 像爆款短剧提纲一样直白有劲：先亮开局死局/压迫矛盾，再亮主角如何凭专属底牌/金手指干脆利落反击收割，写清反派下场与主角一路扬眉吐气的大格局！"
+        ),
         "outline_beats_rule": (
-            "【七猫前 30 章短剧级连环反转节奏】\n"
-            "- 1. 黄金三章：强压迫危机开局 → 亮明专属金手指/底牌瞬间首轮反击。\n"
-            "- 2. 前 10 章：对手与小反派轮番作死撞铁板，破局收益爽感不断。\n"
-            "- 3. 前 30 章：幕后势力浮出或核心实力爆发，彻底逆转局面。\n"
-            "- 4. 卷末跃迁：彻底扬眉吐气并切入更大世界/更高层级舞台。"
+            "【七猫前 30 章短剧级连环反转商业节奏】\n"
+            "- 1. 黄金三章（第 1–3 章 · 立稳强冲突）：强压迫/危机开局 → 亮明专属金手指/底牌瞬间完成首轮干脆反击。\n"
+            "- 2. 首秀留存段（第 4–10 章 · 连环反转）：对手与既得利益者连续试探撞铁板，主角稳准狠步步反客为主、实利不断落袋。\n"
+            "- 3. 三万字一测破局（第 11–20 章 · 地位跃迁）：彻底清算初期压迫势力，幕后真正操盘者浮出水面，主角身份或实力大幅升格。\n"
+            "- 4. 首卷大高潮（第 21–40 章 · 彻底翻盘）：正面掀翻首卷顶级靠山，彻底扬眉吐气并切入更大世界/更高层级舞台。"
+        ),
+        "beats_schema": (
+            '      {"stage": "1. 黄金三章（第1-3章·强冲突首反击）", "goal": "开篇直切强压迫死局，亮出本书专属底牌/金手指当场完成首轮痛快反制"},\n'
+            '      {"stage": "2. 首秀十章（第4-10章·短剧级连环反转）", "goal": "对手轮番施压反被主角稳准狠反杀，实利、名声或势力连续落袋"},\n'
+            '      {"stage": "3. 三万字一测（第11-20章·格局起势）", "goal": "彻底清算初期阻碍，幕后大势力浮出水面，主角完成首次硬核地位跃迁"},\n'
+            '      {"stage": "4. 卷末大高潮（第21-40章·扬眉吐气）", "goal": "正面击溃幕后强敌彻底翻盘，自然掀开下一卷更高层级大舞台"}'
         ),
         "chapters_rule": (
-            "【七猫短段强反转章纲铁律】每章 2000–2500 字，章名直白有火药味，高密度情绪起伏，每章必有一次实打实的反转打脸或发家收获与强钩子。"
+            "【七猫 2200 字短剧感强反转章纲铁律】\n"
+            "- 每章 2000–2400 字，章名 10–14 字直白有火药味，承接上一章钩子直接进冲突。\n"
+            "- 高密度情绪起伏但避免单调重复：在正面硬刚、暗中设套、实利收割、真相翻盘间轮换推进，每章必有一次实打实的反转或收获与强断章钩子。"
         ),
+        "chapter_title_hint": "第 {n} 章 10-14字直白有火药味的七猫短剧感章名",
         "audit_focus": "本书目标平台为【七猫免费小说】（下沉强反转+短剧节奏）：请重点苛审是否够直白顺口、冲突是否直接、主角是否圣母犹豫、前300字是否入戏以及章尾悬念是否勾人。",
     },
     "feilu": {
@@ -4127,28 +4240,49 @@ PLATFORM_PROFILES: dict[str, dict[str, Any]] = {
         "default_preset": "fanqie-golden3-hook",
         "default_suite": "fanqie-fast-hook",
         "fast_dopamine": True,
+        "editor_persona": (
+            "你是精通飞卢小说网极速脑洞、开局王炸与首日十章冲鲜花/评价票/首日 V 收算法的资深畅销主编。"
+        ),
+        "reader_scene_rule": (
+            "【飞卢小说网真实读者场景铁律（开局即王炸 · 首日 10 章冲鲜花评价票）】\n"
+            "- 阅读场景：读者追求极致解压、无敌脑洞与瞬时反馈，容忍度极低——任何铺垫超 300 字、任何吃瘪受气或扣属性代价都会直接点叉弃书！\n"
+            "- 节奏纪律：第 1 章必须王炸开局即刻起飞，数据/境界/底蕴反馈直观爆炸，全程干脆霸气横推，同时 100% 紧贴本书所选题材与脑洞设定！"
+        ),
         "title_rule": (
             "【飞卢小说网书名铁律（极速脑洞/开局王炸）】\n"
-            "- 极度直观夸张，采用「题材/身份：开局王炸动作/神级金手指 + 震惊全场结果」（如《全民领主：我的兵种能无限进化》《名义：开局进部，汉大帮献上忠诚》《开局满级悟性，我吓哭全宗门》）。\n"
+            "- 极度直观夸张，采用「题材/身份：开局王炸动作/神级金手指 + 震惊全场结果」（紧贴本书确诊题材，绝不串频）。\n"
             "- 严禁含蓄文艺名，必须开篇一秒引爆爽感预期！"
         ),
         "golden_finger_rule": (
-            "【飞卢金手指铁律】开局即满级/无限暴击/无敌数据面板，**绝对零憋屈、零虐主、零坑爹反噬**，只留趣味升级任务与更夸张的数值爽感。"
+            "【飞卢金手指铁律】开局即满级/无限暴击/无上限成长外挂，**绝对零憋屈、零虐主、零坑爹反噬**，只留趣味升级任务与更夸张的数值/底蕴爽感。"
         ),
         "world_and_cast_rule": (
-            "【飞卢人物与节奏铁律】直奔主题，省去一切冗长背景科普；主角果断霸气、数据面板与全场震惊反应拉满。"
+            "【飞卢人物与节奏铁律】直奔主题，省去一切冗长背景科普；主角果断霸气、核心外挂反馈与全场震惊反应拉满，绝不给主角塞恶心人的憋屈配角。"
+        ),
+        "synopsis_rule": (
+            "【飞卢开局王炸总纲铁律】\n"
+            "- 一句话直接炸出顶级脑洞与无敌外挂，写清主角如何开局起飞、前 10 章连环震撼收割、一路横推当前世界/诸界天花板的极致爽线！"
         ),
         "outline_beats_rule": (
-            "【飞卢极速狂飙节奏】\n"
-            "- 1. 第 1–3 章：开局王炸绑定无敌系统，当场起飞震惊所有人。\n"
-            "- 2. 第 4–10 章：数值暴涨连续碾压，收服势力/震撼全网。\n"
-            "- 3. 上架前大高潮：正面横推顶尖强敌，登顶当前地图战力/权力巅峰。\n"
-            "- 4. 跨界/万界扩张：开启更宏大的诸天/星际/更高层级碾压舞台。"
+            "【飞卢首日十章冲鲜花与极速上架狂飙节奏】\n"
+            "- 1. 开局王炸（第 1–3 章 · 即刻起飞）：零铺垫激活顶级外挂，当场亮出离谱战果震惊所有人，彻底立住无敌爽感。\n"
+            "- 2. 首日十章连环炸场（第 4–10 章 · 冲鲜花/评价票生死线）：能力/底蕴指数级暴涨，连环碾压截胡大机缘，引爆读者投鲜花催更欲。\n"
+            "- 3. 上架前横推首图（第 11–25 章 · 冲首日 V 收）：正面横推首图顶尖强者或核心势力，登顶当前世界战力/权势天花板。\n"
+            "- 4. 跨界/万界升维（第 26–40 章 · 无上限扩张）：推开更高维世界/诸天大舞台，开启新一轮降维横推。"
+        ),
+        "beats_schema": (
+            '      {"stage": "1. 开局王炸（第1-3章·即刻起飞）", "goal": "零铺垫激活神级外挂，当场兑现离谱成果震惊四座，彻底零憋屈"},\n'
+            '      {"stage": "2. 首日十章（第4-10章·冲鲜花评价票）", "goal": "外挂连续暴击/截胡顶级机缘，实力与收获指数级狂飙"},\n'
+            '      {"stage": "3. 上架前横推（第11-25章·冲首日V收）", "goal": "正面碾压当前世界顶尖强者或势力，登顶首图巅峰引爆高潮"},\n'
+            '      {"stage": "4. 升维扩张（第26-40章·跨界横推）", "goal": "开启更高维度世界/新副本，抛出更夸张的无上限爽感期待"}'
         ),
         "chapters_rule": (
-            "【飞卢 2000 字极速章纲铁律】章名直接带爆点，开篇零废话、数据面板直观暴涨、全程无憋屈、每章留震惊级断章钩子。"
+            "【飞卢 2000 字极速无敌章纲铁律】\n"
+            "- 章名 10–16 字直接带爆点，开篇零废话紧接上章爽点，面板/底蕴/战果直观暴涨。\n"
+            "- 全程零吃瘪零降智，每章留震惊级或新机缘/新强敌降临的硬断章钩子。"
         ),
-        "audit_focus": "本书目标平台为【飞卢小说网】（极速无敌爽文）：请重点苛审节奏是否足够快、有没有让主角吃瘪憋屈的毒点、爽点与面板反馈是否足够直观刺激。",
+        "chapter_title_hint": "第 {n} 章 10-16字炸裂直观的飞卢王炸感章名",
+        "audit_focus": "本书目标平台为【飞卢小说网】（极速无敌爽文）：请重点苛审节奏是否足够快、有没有让主角吃瘪憋屈的毒点、爽点与核心外挂反馈是否足够直观刺激。",
     },
 }
 
@@ -4181,6 +4315,12 @@ def _resolve_platform_id(
         return "jinjiang"
     if pid in {"qidian-platinum-pitch", "historical-grit-strategy", "mystery-rule-closedloop"}:
         return "qidian"
+    try:
+        raw_wpc = sp.get("wordsPerChapter") or sp.get("words_per_chapter")
+        if raw_wpc is not None and int(raw_wpc) <= 2200:
+            return "fanqie"
+    except (TypeError, ValueError):
+        pass
     return "qidian"
 
 
@@ -6677,10 +6817,267 @@ def _is_non_zhushen_zhutian(
     return True
 
 
+_ANTI_SLOP_CONCRETENESS_LAW = (
+    "【具象落地与反套话铁律（所有立项/地基/总纲/章纲强制执行）】\n"
+    "- 严禁使用「利益断层线、执律司、底层公理、回声测试、破规立威、幕后执棋者、情绪张力拉满、开启全新篇章」等空洞企划黑话。\n"
+    "- 每一个总纲、卷纲节拍、章纲目标与钩子都必须落到【具体人物 + 具体场景 + 具体动作/金手指触发 + 可感知的实利/局面改变】，严禁抽象概括喊口号！\n"
+    "- 严禁跨题材借用低俗都市套路：除非本书题材本身就是都市商战/神豪，否则**绝对禁止**出现「极品亲戚、当众羞辱、打进手机、全网直播跪服、富二代踩脸」等出戏桥段！"
+)
+
+_URBAN_GENRE_IDS = frozenset({"都市异能", "都市神豪", "都市日常", "现言豪门", "青春职场"})
+
+GENRE_DOPAMINE_PAYLOADS: dict[str, dict[str, Any]] = {
+    "诸天长生自由穿": {
+        "dopamine_axis": "跨界时间差与不死底蕴碾压（熬走宿敌与旧时代、提前截胡原著核心机缘、跨世界白嫖绝学与资源、以长生久视降维改写名场面）",
+        "scene_flavor": "武侠江湖/民国乱世/仙侠古界/影视名场面跨界穿梭，沉稳老练、暗中落子、不急不躁却次次吃干抹净",
+        "forbidden_slop": ["极品亲戚", "当众羞辱", "打进手机", "全网直播", "全场跪服", "主神空间", "轮回广场", "抹杀任务"],
+        "chapter_modes": ["跨界入世截胡机缘", "长生沉淀消化底蕴", "时间差破局改写名场面", "熬走旧敌收割遗产", "新世界门扉开启钩子"],
+    },
+    "诸天无限": {
+        "dopamine_axis": "跨界词条/机缘收割 + 信息差越级破副本 + 战力体系跨界融合碾压",
+        "scene_flavor": "高危副本/位面裂隙/诸界试炼交锋，规则洞察与果断截胡并重",
+        "forbidden_slop": ["极品亲戚", "打进手机", "全网直播", "全场跪服"],
+        "chapter_modes": ["入界首遇危机亮挂", "信息差截胡隐藏奖励", "越级反杀强敌收词条", "副本结算战力跃迁", "下一高阶界域悬念"],
+    },
+    "玄幻修仙": {
+        "dopamine_axis": "破境飞跃 + 越级反杀抢机缘 + 丹阵器法底牌碾压 + 秘境截胡长生登顶",
+        "scene_flavor": "宗门外门/古宗秘境/仙城坊市/灵脉福地，境界分明、出手果断",
+        "forbidden_slop": ["极品亲戚", "打进手机", "全网直播", "全场跪服"],
+        "chapter_modes": ["灵脉/秘境首破困局", "底牌炼化境界跃迁", "暗算反杀收割宝物", "宗门/坊市震慑群修", "上界秘辛或古修遗迹钩子"],
+    },
+    "仙侠洪荒": {
+        "dopamine_axis": "抢占量劫先机 + 截胡先天灵宝与功德 + 证道合道布局算计大能",
+        "scene_flavor": "道场洞府/洪荒灵山/天庭因果棋盘，气运与道果之争",
+        "forbidden_slop": ["极品亲戚", "打进手机", "全网直播", "全场跪服"],
+        "chapter_modes": ["先知抢占先天机缘", "道场推演法则圆满", "因果借势反制大能", "量劫收割海量功德", "更高纪元大劫异动钩子"],
+    },
+    "历史权谋": {
+        "dopamine_axis": "钱粮兵权实利破局 + 超前见识/军工基建降维打击 + 朝堂沙场借势掀桌",
+        "scene_flavor": "边关卫所/州府衙门/京城朝堂/盐铁商道，扎实有时代质感",
+        "forbidden_slop": ["打进手机", "全网直播", "全场跪服", "主神空间"],
+        "chapter_modes": ["实利/案情破冰立威", "钱粮军工降维造物", "朝堂信息差借刀反制", "沙场/盐政实控翻盘", "京城密旨或边患升级钩子"],
+    },
+    "年代重生": {
+        "dopamine_axis": "时代信息差精准搞钱 + 赶山打猎/物资变现 + 护家人改写遗憾 + 步步做大实业",
+        "scene_flavor": "七八十年代林场/供销社/国营厂/大院集市，烟火气浓、物价细节真",
+        "forbidden_slop": ["全网直播", "全场跪服", "主神空间"],
+        "chapter_modes": ["进山/抢先机赚第一桶金", "实惠物资换人脉立威", "信息差反制眼红对手", "实业/资产翻倍跃迁", "时代政策风口或新商机钩子"],
+    },
+    "诡道克系": {
+        "dopamine_axis": "致命异常规则拆解 + 诡物代价反利用 + 步步揭开世界冰冷真相的寒意爽感",
+        "scene_flavor": "雾夜旧街/民俗禁忌/诡秘序列仪式，冷峻克制、细节毛骨悚然",
+        "forbidden_slop": ["极品亲戚", "打进手机", "全网直播", "全场跪服"],
+        "chapter_modes": ["日常异变直面诡谲", "试探规则摸清致命漏洞", "反用禁忌完成诡物收容", "拼合残酷旧案碎片", "更深层不可名状异象钩子"],
+    },
+    "规则怪谈": {
+        "dopamine_axis": "字面守则致命漏洞推演 + 反向拿捏诡异规则 + 极限心理博弈反杀",
+        "scene_flavor": "封闭异化场景与猩红纸条守则，真假条文交错、细思极恐",
+        "forbidden_slop": ["极品亲戚", "打进手机", "全场跪服"],
+        "chapter_modes": ["规则降临首个违规惨案", "发现条文矛盾逆向卡bug", "反客为主拿捏规则执法者", "通关结算带出核心线索", "下一层异化怪谈警报"],
+    },
+    "科幻末世": {
+        "dopamine_axis": "科技树/安全屋/物资指数囤积 + 进化异能降维生存 + 文明火种逆袭反推",
+        "scene_flavor": "极寒废土/庇护所/星舰残骸/数据洪流，硬核物资清单与生存压迫感",
+        "forbidden_slop": ["极品亲戚", "全网直播", "全场跪服"],
+        "chapter_modes": ["末世危机极限囤货/改造", "科技/异能碾压掠夺者", "庇护所升级与团队凝聚", "核心变异体/星海遗迹探索", "更高维灾变信号钩子"],
+    },
+    "古言宅斗": {
+        "dopamine_axis": "清醒谋算反杀伪善算计 + 掌家财权步步回收 + 双强身份错位拉扯与偏爱护短",
+        "scene_flavor": "侯府内宅/京城世家/金陵商号，规矩森严、机锋暗藏、情绪拉扯到位",
+        "forbidden_slop": ["打进手机", "全网直播", "主神空间"],
+        "chapter_modes": ["反客为主拆穿内宅暗算", "收拢财权/暗桩立稳脚跟", "与男主/盟友高张力试探", "宴席/公堂当众反将一军", "身世旧案或朝局变数钩子"],
+    },
+    "现言豪门": {
+        "dopamine_axis": "清醒独立搞事业打脸轻视 + 身份反差掉马爽感 + 高张力拉扯与偏爱护短",
+        "scene_flavor": "都市名利场/职场项目/顶级圈层，对话锋利有潜台词、绝不油腻",
+        "forbidden_slop": ["主神空间", "轮回广场"],
+        "chapter_modes": ["职场/圈层正面立威", "利益绑定下的克制拉扯", "马甲/底牌半露震动全场", "事业项目翻盘与感情升温", "旧日真相或强敌入局钩子"],
+    },
+}
+
+
+def _resolve_genre_dopamine_payload(
+    gc: Mapping[str, Any],
+    tropes: Sequence[str] = (),
+    gf_text: str = "",
+    seed_idea: str = "",
+) -> dict[str, Any]:
+    gc_id = str(gc.get("id") or "玄幻修仙")
+    if _is_non_zhushen_zhutian(gc_id, list(tropes), gf_text, seed_idea):
+        return GENRE_DOPAMINE_PAYLOADS["诸天长生自由穿"]
+    if gc_id in GENRE_DOPAMINE_PAYLOADS:
+        return GENRE_DOPAMINE_PAYLOADS[gc_id]
+    is_urban = gc_id in _URBAN_GENRE_IDS
+    return {
+        "dopamine_axis": f"紧扣【{gc.get('label') or gc_id}】核心魅力：{gc.get('tagline') or '破局成长与实利兑现'}",
+        "scene_flavor": f"扎根【{gc.get('label') or gc_id}】原生舞台与人物生态，细节具象可画面化",
+        "forbidden_slop": [] if is_urban else list(_CONCEPTION_URBAN_SLOP_BANS),
+        "chapter_modes": ["开局核心冲突破局", "底牌深化与实利结算", "信息差设局反制", "阶段高潮收网翻盘", "更大舞台新悬念钩子"],
+    }
+
+
+def _is_builtin_or_fallback_prompt_text(val: str) -> bool:
+    norm = re.sub(r"\s+", " ", str(val or "").strip())
+    if not norm:
+        return True
+    for sig in _LEGACY_FALLBACK_PROMPT_SIGNATURES:
+        if sig in norm:
+            return True
+    for item in CONCEPTION_PROMPT_PRESETS:
+        for k in ("system_prompt", "directions_prompt", "bible_prompt"):
+            builtin_norm = re.sub(r"\s+", " ", str(item.get(k) or "").strip())
+            if builtin_norm and norm == builtin_norm:
+                return True
+    return False
+
+
+def _resolve_effective_custom_prompts(
+    custom_prompts: Mapping[str, Any] | None,
+    effective_preset: Mapping[str, Any],
+) -> dict[str, str]:
+    """仅保留用户真正手改过的自定义提示词；忽略与任一内置预设/前端旧回退预设雷同的脏值，彻底杜绝跨平台劫持！"""
+    cp = custom_prompts if isinstance(custom_prompts, Mapping) else {}
+    cleaned: dict[str, str] = {}
+    for key in ("system_prompt", "directions_prompt", "bible_prompt"):
+        raw = str(cp.get(key) or "").strip()
+        if not raw or _is_builtin_or_fallback_prompt_text(raw):
+            cleaned[key] = ""
+        else:
+            cleaned[key] = raw
+    return cleaned
+
+
+def _compose_conception_system_prompt(
+    cp_clean: Mapping[str, str],
+    effective_preset: Mapping[str, Any],
+    plat: Mapping[str, Any],
+    channel_id: str,
+) -> str:
+    plat_id = str(plat.get("id") or "qidian")
+    ch_rule = CHANNEL_GUARDRAILS["female" if channel_id == "female" else "male"]
+    user_sys = str(cp_clean.get("system_prompt") or "").strip()
+    if user_sys:
+        base_sys = user_sys
+    else:
+        preset_sys = str(effective_preset.get("system_prompt") or "").strip()
+        # 七猫/飞卢沿用快节奏预设时自动把首句“番茄小说”主编人设替换为本平台专属主编人设，绝不串台！
+        if plat_id in {"qimao", "feilu"} and "番茄小说" in preset_sys:
+            preset_sys = re.sub(
+                r"^你是[^\n]+主编。\n?",
+                f"{plat['editor_persona']}\n",
+                preset_sys,
+                count=1,
+            ).replace("番茄爆款生死铁律", f"{plat['label']}爆款生死铁律")
+        base_sys = f"{plat['editor_persona']}\n\n{preset_sys}" if plat["editor_persona"] not in preset_sys else preset_sys
+    return "\n\n".join([
+        base_sys,
+        str(plat.get("reader_scene_rule") or "").strip(),
+        ch_rule["hard_rule"],
+    ]).strip()
+
+
+def _build_locked_route_contract_block(
+    *,
+    spec: Mapping[str, Any] | None,
+    plat: Mapping[str, Any],
+    channel_id: str,
+    gc: Mapping[str, Any],
+    seed_idea: str = "",
+    direction: Mapping[str, Any] | None = None,
+    foundation: Mapping[str, Any] | None = None,
+    outline: Mapping[str, Any] | None = None,
+    stage: str = "directions",
+    start_ordinal: int = 1,
+    count: int = 3,
+) -> str:
+    sp = spec if isinstance(spec, Mapping) else {}
+    locks = _extract_author_locks(sp)
+    tropes = locks["tropes"]
+    gf_spec = locks["golden_finger"]
+    archetype = locks["archetype"]
+    raw_rom = str(sp.get("romance") or "").strip()
+    raw_pace = str(sp.get("pacing") or "").strip()
+    pov_label = str(sp.get("povLabel") or sp.get("pov") or "第三人称限知").strip()
+    wpc = int(sp.get("wordsPerChapter") or sp.get("words_per_chapter") or plat.get("default_wpc") or 3000)
+
+    hero_name = str(sp.get("protagonistName") or "").strip()
+    gf_name = ""
+    gf_mech = gf_spec
+    antag_name = ""
+    if isinstance(direction, Mapping) and direction:
+        dp = direction.get("protagonist")
+        if not hero_name:
+            hero_name = str((dp.get("name") if isinstance(dp, Mapping) else dp) or direction.get("protagonist_name") or "").strip()
+        dgf = direction.get("golden_finger")
+        if isinstance(dgf, Mapping):
+            gf_name = str(dgf.get("name") or "").strip()
+            if str(dgf.get("mechanism") or "").strip():
+                gf_mech = str(dgf.get("mechanism") or "").strip()
+        da = direction.get("antagonist")
+        if isinstance(da, Mapping):
+            antag_name = str(da.get("name") or "").strip()
+    if isinstance(foundation, Mapping) and foundation:
+        chars = foundation.get("characters") if isinstance(foundation.get("characters"), list) else []
+        if chars and isinstance(chars[0], Mapping) and str(chars[0].get("name") or "").strip():
+            hero_name = str(chars[0]["name"]).strip()
+        if len(chars) > 1 and isinstance(chars[1], Mapping) and str(chars[1].get("name") or "").strip():
+            antag_name = str(chars[1]["name"]).strip()
+        fgf = foundation.get("golden_finger")
+        if isinstance(fgf, Mapping):
+            if str(fgf.get("name") or "").strip():
+                gf_name = str(fgf["name"]).strip()
+            if str(fgf.get("mechanism") or "").strip():
+                gf_mech = str(fgf["mechanism"]).strip()
+
+    payload = _resolve_genre_dopamine_payload(gc, tropes, f"{gf_name} {gf_mech}", seed_idea)
+    ch_label = CHANNEL_GUARDRAILS["female" if channel_id == "female" else "male"]["label"]
+    lines = [
+        f"【全链路路线死锁合同（当前工位：{stage} · 严禁任何环节跑偏/换题/跨题材套模板）】",
+        f"- 锁定赛道：{ch_label} × {plat['label']}（单章约 {wpc} 字 · 视角：{pov_label}）× 题材【{gc['label']}】",
+    ]
+    if tropes:
+        lines.append(f"- 锁定子流派：{' + '.join(tropes)}（100% 沿此子流派推进，严禁换流派）")
+    if gf_name or gf_mech:
+        gf_disp = f"「{gf_name}」：{gf_mech[:220]}" if gf_name and gf_mech and gf_name not in gf_mech else (gf_mech[:220] or gf_name)
+        lines.append(f"- 锁定核心金手指：{gf_disp}")
+    if hero_name:
+        lines.append(f"- 锁定主角姓名：{hero_name}（严禁私自改名）" + (f"｜初期对手：{antag_name}" if antag_name else ""))
+    if archetype:
+        lines.append(f"- 锁定主角/爽点底色：{archetype}")
+    if raw_rom and raw_rom not in {"auto", "不限"}:
+        lines.append(f"- 锁定感情线：{raw_rom}")
+    if raw_pace and raw_pace not in {"auto", "不限"}:
+        lines.append(f"- 锁定节奏倾向：{raw_pace}")
+    lines.append(f"- 本题材原生爽点引擎（必须写这些）：{payload['dopamine_axis']}")
+    lines.append(f"- 本题材画面风味：{payload['scene_flavor']}")
+    if payload.get("forbidden_slop"):
+        lines.append(f"- ⛔ 严禁跨题材低俗套词：绝不允许出现「{'、'.join(payload['forbidden_slop'])}」！")
+
+    if stage == "chapters" and isinstance(outline, Mapping):
+        vol = outline.get("volume") if isinstance(outline.get("volume"), Mapping) else {}
+        beats = vol.get("beats") if isinstance(vol.get("beats"), list) else []
+        if beats:
+            end_ord = start_ordinal + max(1, count) - 1
+            beat_lines = [
+                f"  · {str(b.get('stage') or '').strip()} → {str(b.get('goal') or '').strip()[:160]}"
+                for b in beats[:4]
+                if isinstance(b, Mapping) and str(b.get("goal") or "").strip()
+            ]
+            if beat_lines:
+                lines.append(f"- 本卷节拍强制对齐表（本次第 {start_ordinal}–{end_ord} 章必须严丝合缝落在对应节拍里，严禁脱节重起炉灶）：")
+                lines.extend(beat_lines)
+        modes = payload.get("chapter_modes") or []
+        if modes:
+            lines.append(f"- 本批章节推荐轮换模式（禁止连续两章套同一打脸模子）：{' → '.join(modes[:5])}")
+    return "\n".join(lines)
+
+
 def _build_genre_charter_prompt_section(
     spec: Mapping[str, Any] | None,
     plat_id: str,
     seed_idea: str = "",
+    *,
+    stage: str = "directions",
 ) -> str:
     sp = spec if isinstance(spec, Mapping) else {}
     channel_id = _resolve_channel_id(sp, seed_idea)
@@ -6694,7 +7091,12 @@ def _build_genre_charter_prompt_section(
     gf_custom = locks["golden_finger"]
     tropes = locks["tropes"]
     archetype = locks["archetype"]
-    all_bans = list(dict.fromkeys([*ch_rule["forbidden_tropes"], *gc.get("forbidden_tropes", [])]))
+    payload = _resolve_genre_dopamine_payload(gc, tropes, gf_custom, seed_idea)
+    all_bans = list(dict.fromkeys([
+        *ch_rule["forbidden_tropes"],
+        *gc.get("forbidden_tropes", []),
+        *payload.get("forbidden_slop", []),
+    ]))
     pillars = gc.get("foundation_pillars") or {}
     pillar_lines = [
         f"  - {key}（{val['label']}）：{val['placeholder']}"
@@ -6706,6 +7108,7 @@ def _build_genre_charter_prompt_section(
         "",
         f"【本次已确诊细分题材铁律：{ch_rule['short_label']} · {gc['label']}】",
         f"- 题材核心基因：{('聚焦【' + gc['label'] + ' × ' + ' + '.join(tropes) + '】专属跑道') if locks['has_trope_lock'] else gc['tagline']}",
+        f"- 本题材原生爽点核心：{payload['dopamine_axis']}",
         f"- 对味书名参考范式（仅学气口结构，严禁照抄）：{'、'.join(title_examples)}",
         f"- 已锁定子流派：{' + '.join(tropes) if tropes else '紧贴本题材核心玩法（' + ' / '.join(gc['sub_genres'][:4]) + '）'}",
         f"- 已锁定核心金手指：{gf_custom or ('请严格从本题材对味金手指中取材深化：' + '、'.join(gc['golden_fingers'][:6]))}",
@@ -6718,36 +7121,41 @@ def _build_genre_charter_prompt_section(
             "**严禁强行套用「主神空间发布抹杀任务、轮回广场结算点数、资深轮回小队猎杀」等陈旧无限流模板！**"
             "请充分打开格局，突出主角自由穿梭影视/武侠/民国/仙侠诸天、长生久视沉淀底蕴或跨界改写时代风云的宏大魅力！"
         )
-    if locks["has_trope_lock"]:
-        lock_combo_parts = [f"子流派「{' + '.join(tropes)}」"]
-        if gf_custom:
-            lock_combo_parts.append(f"金手指「{gf_custom}」")
-        if archetype:
-            lock_combo_parts.append(f"主角底色「{archetype}」")
-        lock_summary = " × ".join(lock_combo_parts)
-        parts.append("- 🔒【作者已锁死核心散发锚点（同核三切口死锁模式）— 绝对禁止跑偏换题！】")
-        parts.append(
-            f"  * 作者已明确选定：{lock_summary}。"
-            "全部 3 套立项方案必须 100% 全部围绕上述锁定组合展开，**严禁在方案 2 或方案 3 擅自更换成其他流派、其他金手指或违背主角底色！**"
-        )
-        parts.append("  * 3 套方案只允许在「开局身份切口 / 首章破局钩子 / 中后期滚雪球纵深」上拉开差异：")
-        parts.append(f"    1. 方向 1【王道高燃直球切口】：100% 立足「{lock_summary}」，采用最直观炸裂的开局身份与首章高燃亮挂直击核心爽点。")
-        parts.append(f"    2. 方向 2【身份反差奇招切口】：100% 立足「{lock_summary}」，换一种更具反差感的开局处境与信息差奇招破局，绝不更换作者已选流派与金手指。")
-        parts.append(f"    3. 方向 3【长线底蕴大格局切口】：100% 立足「{lock_summary}」，从纵深最大的初始舞台切入，放大长线滚雪球成长与高上限大地图。")
-    else:
-        if gf_custom or archetype:
-            extra_locks = []
+    if stage == "directions":
+        if locks["has_trope_lock"]:
+            lock_combo_parts = [f"子流派「{' + '.join(tropes)}」"]
             if gf_custom:
-                extra_locks.append(f"金手指「{gf_custom}」")
+                lock_combo_parts.append(f"金手指「{gf_custom}」")
             if archetype:
-                extra_locks.append(f"主角底色「{archetype}」")
+                lock_combo_parts.append(f"主角底色「{archetype}」")
+            lock_summary = " × ".join(lock_combo_parts)
+            parts.append("- 🔒【作者已锁死核心散发锚点（同核三切口死锁模式）— 绝对禁止跑偏换题！】")
             parts.append(
-                f"- 🔒【作者锁定要求】：全部 3 套方案必须 100% 保留{'与'.join(extra_locks)}，严禁私自替换成其他金手指或冲突人设！"
+                f"  * 作者已明确选定：{lock_summary}。"
+                "全部 3 套立项方案必须 100% 全部围绕上述锁定组合展开，**严禁在方案 2 或方案 3 擅自更换成其他流派、其他金手指或违背主角底色！**"
             )
-        parts.append("- 同题材 3 套差异化发散轴（3 套方案必须 100% 全部属于【" + gc["label"] + "】内部的不同流派，绝不准跳出本题材！）：")
-        for ax in gc["direction_axes"]:
-            parts.append(f"  * {ax}")
-    if pillar_lines:
+            parts.append("  * 3 套方案只允许在「开局身份切口 / 首章破局钩子 / 中后期滚雪球纵深」上拉开差异：")
+            parts.append(f"    1. 方向 1【王道高燃直球切口】：100% 立足「{lock_summary}」，采用最直观炸裂的开局身份与首章高燃亮挂直击核心爽点。")
+            parts.append(f"    2. 方向 2【身份反差奇招切口】：100% 立足「{lock_summary}」，换一种更具反差感的开局处境与信息差奇招破局，绝不更换作者已选流派与金手指。")
+            parts.append(f"    3. 方向 3【长线底蕴大格局切口】：100% 立足「{lock_summary}」，从纵深最大的初始舞台切入，放大长线滚雪球成长与高上限大地图。")
+        else:
+            if gf_custom or archetype:
+                extra_locks = []
+                if gf_custom:
+                    extra_locks.append(f"金手指「{gf_custom}」")
+                if archetype:
+                    extra_locks.append(f"主角底色「{archetype}」")
+                parts.append(
+                    f"- 🔒【作者锁定要求】：全部 3 套方案必须 100% 保留{'与'.join(extra_locks)}，严禁私自替换成其他金手指或冲突人设！"
+                )
+            parts.append("- 同题材 3 套差异化发散轴（3 套方案必须 100% 全部属于【" + gc["label"] + "】内部的不同流派，绝不准跳出本题材！）：")
+            for ax in gc["direction_axes"]:
+                parts.append(f"  * {ax}")
+    else:
+        parts.append(
+            "- 🔒【单一路线贯穿铁律】当前已进入立项深化阶段，必须 100% 延续已拍板的子流派、金手指、主角性格与本题材原生爽点，严禁中途换流派或回退为都市打脸流水账！"
+        )
+    if pillar_lines and stage in {"directions", "foundation", "bible"}:
         parts.append("- 本题材专属小说地基四柱要求：")
         parts.extend(pillar_lines)
     parts.append(f"- ⛔ 本题材绝对禁词与防串频黑名单：严禁出现「{'、'.join(all_bans)}」！")
@@ -6869,7 +7277,12 @@ def _read_project_charter(conn: sqlite3.Connection, pid: str, bid: str) -> dict[
     return None
 
 
-def _build_charter_runtime_directive(charter: Mapping[str, Any] | None) -> str:
+def _build_charter_runtime_directive(
+    charter: Mapping[str, Any] | None,
+    *,
+    task: str = "",
+    moyu_prompt_templates: Any = None,
+) -> str:
     if not isinstance(charter, Mapping) or not charter.get("is_conception_charter"):
         return ""
     ch_id = "female" if str(charter.get("channel") or "") == "female" else "male"
@@ -6883,17 +7296,41 @@ def _build_charter_runtime_directive(charter: Mapping[str, Any] | None) -> str:
     gf_mech = str(charter.get("golden_finger") or "").strip()
     gf_cost = str(charter.get("golden_finger_cost") or "").strip()
     archetype = str(charter.get("archetype") or "").strip()
-    bans = charter.get("forbidden_tropes") if isinstance(charter.get("forbidden_tropes"), list) else ch_rule["forbidden_tropes"]
+    suite_id = str(charter.get("suite_id") or plat.get("default_suite") or "").strip()
+    payload = _resolve_genre_dopamine_payload(gc, [str(x) for x in tropes], f"{gf_name} {gf_mech}")
+    bans = list(dict.fromkeys([
+        *(charter.get("forbidden_tropes") if isinstance(charter.get("forbidden_tropes"), list) else ch_rule["forbidden_tropes"]),
+        *payload.get("forbidden_slop", []),
+    ]))
     lines = [
         f"【本书开书确诊红线宪章（单书独立生效 · 最高防跑偏优先级）】",
         f"- 频道与平台：{ch_rule['label']} × {plat['label']}（目标单章约 {charter.get('words_per_chapter') or plat['default_wpc']} 字）",
         f"- 锁定题材：{genre or gc['label']}" + (f"（子流派：{' + '.join(str(x) for x in tropes[:4])}）" if tropes else "") + (f"｜爽点底色：{archetype}" if archetype else ""),
+        f"- 本题材原生爽点引擎：{payload['dopamine_axis']}",
     ]
     if gf_name or gf_mech:
         gf_txt = f"{gf_name}：{gf_mech}" if gf_name and gf_mech and gf_name not in gf_mech else (gf_mech or gf_name)
         lines.append(f"- 锁定金手指：{gf_txt[:240]}" + (f"｜触发/限制：{gf_cost[:140]}" if gf_cost else ""))
+    lines.append(f"- 平台读者场景纪律：{plat['reader_scene_rule']}")
     lines.append(f"- 平台节奏标尺：{plat['audit_focus']}")
-    lines.append(f"- ⛔ 严禁串频黑名单：绝对禁止出现「{'、'.join(str(x) for x in bans[:12])}」等违背本书频道与题材的套路！")
+    if suite_id and moyu_prompt_templates is not None:
+        suites = getattr(moyu_prompt_templates, "CURATED_PROMPT_SUITES", None)
+        if isinstance(suites, list):
+            matched_suite = next(
+                (s for s in suites if isinstance(s, Mapping) and str(s.get("id") or "") == suite_id),
+                None,
+            )
+            if isinstance(matched_suite, Mapping):
+                tpls = matched_suite.get("templates") if isinstance(matched_suite.get("templates"), Mapping) else {}
+                sys_body = str(tpls.get("ai.system") or "").strip()
+                task_body = str(tpls.get(f"ai.task.{task}") or "").strip() if task else ""
+                if sys_body or task_body:
+                    lines.append(f"- 单书挂载平台套装（{matched_suite.get('name') or suite_id}）：")
+                    if sys_body:
+                        lines.append(f"  · 平台文风红线：{sys_body[:420]}")
+                    if task_body:
+                        lines.append(f"  · 本次动作规范（{task}）：{task_body[:480]}")
+    lines.append(f"- ⛔ 严禁串频与跨题材套词黑名单：绝对禁止出现「{'、'.join(str(x) for x in bans[:16])}」！")
     return "\n".join(lines)
 
 
@@ -7189,24 +7626,24 @@ CONCEPTION_PROMPT_PRESETS: list[dict[str, Any]] = [
         "channel_fit": "番茄高完读节奏通用（自动按男频/女频与所选题材精准隔离）",
         "genres": ["诸天无限", "玄幻修仙", "诡道克系", "都市异能", "都市神豪", "系统脑洞", "规则怪谈", "历史权谋", "科幻末世", "游戏轻小说", "古言宅斗", "现言豪门", "穿书自救", "年代致富", "读心团宠", "快穿攻略", "女强修仙", "悬疑救赎"],
         "linked_suite_id": "fanqie-fast-hook",
-        "summary": "专为番茄小说免费信息流与 10 万字验证期算法打造：10–16 字高点击率大白话长书名、零憋屈趣味金手指、前 300 字进冲突亮挂、2000 字短章高频爽点，且严格按确诊频道与题材生成绝不串味。",
+        "summary": "专为番茄小说免费信息流、35%+听书人群与 10 万字验证期算法打造：10–16 字高点击率大白话长书名、零憋屈趣味金手指、前 300 字进冲突亮挂、2000 字竖屏短章对齐「黄金三章→2万字首测→5-6万字首秀PK→10万字验证期」，且严格按确诊频道与题材生成绝不串味。",
         "system_prompt": (
-            "你是深谙 2025–2026 番茄小说巅峰榜、书测点击率（CTR）与 10 万字验证期完读率算法的头部爆款主编。\n"
+            "你是深谙 2025–2026 番茄小说巅峰榜、书测点击率（CTR）、35%+ 听书（TTS）用户习惯与 10 万字验证期完读率算法的头部爆款主编。\n"
             "【番茄爆款生死铁律】\n"
-            "1. 严格锁死频道与细分题材：作者确诊了什么频道（男频/女频）、什么题材种类、什么金手指，就 100% 围绕它深化，绝不跨频乱塞无关题材梗（如男频严禁心声/团宠/豪门认亲）！\n"
+            "1. 严格锁死频道与细分题材：作者确诊了什么频道（男频/女频）、什么题材种类、什么金手指，就 100% 围绕它深化，绝不跨频乱塞无关题材梗，也严禁把都市神豪式的「极品亲戚/当众羞辱/打进手机/全网直播跪服」硬套进非都市题材！\n"
             "2. 书名就是广告牌（生死第一关）：拟定书名必须 10–16 字大白话强钩子，前 4 字立见本书题材身份、反差动作或爽感预期。⛔ 严禁起 4–7 字文青短名，严禁《XX录》《XX簿》《XX手札》《XX档案》《XX司》！\n"
             "3. 金手指要「0.5 秒看懂 + 零憋屈 + 爽且好玩」：严格围绕作者点选的题材与金手指机制设计触发阀门，⛔ 严禁为了虐主强行塞入「折寿、吐血、失忆、每次动用都惨烈反噬」等憋屈代价！\n"
-            "4. 语言必须极简大白话、极具网感与画面感：⛔ 严禁堆砌“利益断层、执律司、底层公理、破规立威、回声测试、幕后执棋者”等装腔作势的企划黑话！\n"
-            "5. 黄金三章 + 10 万字验证期节奏：第 1 章前 300 字进冲突、前 800 字亮金手指；第 2 章立刻首波反击破局兑现爽感；第 3 章战果落袋并抛大钩子；每章适配 2000 字手机竖屏短章，第 4–10 章连环小高潮保读完率，3 万字一测爆点、10 万字验证期大高潮！\n"
-            f"6. 反 AI 重名：人名必须顺口接地气且贴合题材，严禁使用「{_CONCEPTION_CLICHE_BANNED_NAMES}」等机器高频重名（除非作者指定）。\n"
+            "4. 竖屏与听书顺耳铁律：语言必须极简大白话、主语清晰、具象可画面化；⛔ 严禁堆砌“利益断层、执律司、底层公理、破规立威、回声测试、幕后执棋者”等企划黑话，也严禁把总纲写成“本书讲述了……历经考验……”式抽象电视剧汇报！\n"
+            "5. 真实四阶段商业漏斗：黄金三章（第 1–3 章加书架，第 1 章前 300 字进场景冲突、前 800 字亮挂）→ 2 万字首测爬坡（第 4–10 章保完读）→ 5–6 万字新书首秀 PK（第 11–30 章冲爆量）→ 10 万字验证期大高潮（第 31–50 章决战大推）；每章 2000 字短章，在冲突破局、搜刮结算、信息差设局、收网高潮间轮换，绝不机械套娃！\n"
+            f"6. 反 AI 重名：人名必须顺口接地气、适合听书且贴合题材，严禁使用「{_CONCEPTION_CLICHE_BANNED_NAMES}」等机器高频重名（除非作者指定）。\n"
             "7. 只输出严格合法 JSON。"
         ),
         "directions_prompt": (
-            "请严格按照番茄小说信息流高点击率、高完读率爆款逻辑，**100% 锁死在作者确诊的频道（男频/女频）、细分题材与核心金手指跑道内**，构思 3 套同题材不同切入角、一眼上头的立项方案（必须严格遵循下方【本题材同赛道 3 套差异化发散轴】，绝不准跳出题材乱套其他频道老梗！）。\n"
-            "每套方案必须给出：10–16 字贴合本题材的番茄高点击率大白话书名（绝不准用 4–6 字文青名）、一句让普通读者 3 秒上头的钩子、爽且好玩的零憋屈金手指与趣味触发条件、极度鲜明的初期强敌/对手、精准到前 300 字的黄金三章爽点拆解、支撑 10 万字验证期起飞的大期待感，以及主编从「书名点击率 + 前10章读完率」角度的毒辣评分与实操建议！"
+            "请严格按照番茄小说信息流高点击率、高完读率与听书爆款逻辑，**100% 锁死在作者确诊的频道（男频/女频）、细分题材与核心金手指跑道内**，构思 3 套同题材不同切入角、一眼上头的立项方案（必须严格遵循下方锁定锚点与发散轴，绝不跳出题材乱套都市低俗打脸词或其他频道老梗！）。\n"
+            "每套方案必须给出：10–16 字贴合本题材的番茄高点击率大白话书名（绝不准用 4–6 字文青名）、一句让普通读者 3 秒上头的钩子、爽且好玩的零憋屈金手指与趣味触发条件、极度鲜明的初期强敌/对手、精准到前 300 字的黄金三章爽点拆解、支撑 5–6 万字首秀 PK 与 10 万字验证期起飞的大期待感，以及主编从「书名点击率 + 前10章完读率」角度的毒辣评分与实操建议！"
         ),
         "bible_prompt": (
-            "请严格用番茄爆款实操大白话展开设定、总纲与章纲：严守本书确诊的频道、细分题材与专属地基四柱，全程零文青黑话、零折寿虐主憋屈设定、零跨频串味；总纲必须对齐「黄金三章加书架 → 第4-10章首秀保完读 → 3万字一测爽点 → 10万字验证期大高潮」四大商业节点；每章适配 2000 字短章，写清直白吸睛章名、开篇 300 字冲突、主角亮挂破局反转、震撼反馈和章末硬卡点钩子。"
+            "请严格用番茄爆款实操大白话展开设定、总纲与章纲：严守本书确诊的频道、细分题材与专属地基四柱，全程零文青黑话、零抽象电视剧梗概、零折寿虐主憋屈设定、零跨频跨题材串味；总纲必须对齐「黄金三章加书架（1-3章）→ 2万字首测保完读（4-10章）→ 5-6万字新书首秀PK（11-30章）→ 10万字验证期大高潮（31-50章）」四大商业节点；每章适配 2000 字竖屏听书短章，交替轮换推进模式，写清直白吸睛章名、承接上章的开篇 300 字切口、题材原生破局实利与章末硬卡点钩子。"
         ),
     },
     {
@@ -7560,16 +7997,27 @@ def _call_conception_llm(
     return None, ""
 
 
-def _clean_conception_name(raw: Any) -> str:
+def _clean_conception_name(
+    raw: Any,
+    *,
+    reject_cliche: bool = False,
+    fast_dopamine: bool = False,
+) -> str:
     text = re.sub(r"[（(][^）)]*[）)]", "", str(raw or "").strip())
     text = re.split(r"[、,，/｜|·\s]", text)[0].strip()
     if not text or len(text) > 24 or text in _CONCEPTION_GENERIC_NAMES:
         return ""
+    if reject_cliche:
+        if text in _CONCEPTION_AI_CLICHE_NAMES:
+            return ""
+        if fast_dopamine and text == "周临渊":
+            return ""
     return text
 
 
 def _format_conception_spec_summary(spec: Mapping[str, Any]) -> str:
     channel = str(spec.get("channelLabel") or spec.get("channel") or "长篇连载").strip()
+    plat = _platform_profile(_resolve_platform_id(spec))
     genre = str(spec.get("genre") or "玄幻修仙").strip()
     tropes_raw = spec.get("tropes")
     tropes = [str(x).strip() for x in tropes_raw if str(x).strip()] if isinstance(tropes_raw, list) else []
@@ -7577,10 +8025,24 @@ def _format_conception_spec_summary(spec: Mapping[str, Any]) -> str:
     pov = str(spec.get("povLabel") or spec.get("pov") or "第三人称限知").strip()
     total_ch = max(3, min(5000, int(spec.get("totalChapters") or 300)))
     total_vol = max(1, min(60, int(spec.get("totalVolumes") or max(1, round(total_ch / 50)))))
-    wpc = max(1000, min(10000, int(spec.get("wordsPerChapter") or 3000)))
+    wpc = max(1000, min(10000, int(spec.get("wordsPerChapter") or plat.get("default_wpc") or 3000)))
     wan = round(total_ch * wpc / 10000, 1)
     wan_txt = f"{int(round(wan))} 万字" if wan >= 10 else f"{wan:g} 万字"
-    return f"{channel} · {genre} · {trope_text} · {pov} · 共 {total_vol} 卷 · 预计 {total_ch} 章（单章 {wpc} 字，约 {wan_txt}）"
+    extras: list[str] = []
+    gf = str(spec.get("goldenFinger") or spec.get("goldenFingerType") or "").strip()
+    if gf:
+        extras.append(f"金手指：{gf[:40]}")
+    arch = str(spec.get("archetype") or "").strip()
+    if arch and arch not in {"auto", "不限"}:
+        extras.append(f"底色：{arch}")
+    rom = str(spec.get("romance") or "").strip()
+    if rom and rom not in {"auto", "不限"}:
+        extras.append(f"感情线：{rom}")
+    pace = str(spec.get("pacing") or "").strip()
+    if pace and pace not in {"auto", "不限"}:
+        extras.append(f"节奏：{pace}")
+    extra_suffix = (" · " + " · ".join(extras)) if extras else ""
+    return f"{channel} · {plat['label']} · {genre} · {trope_text} · {pov} · 共 {total_vol} 卷 · 预计 {total_ch} 章（单章 {wpc} 字，约 {wan_txt}）{extra_suffix}"
 
 
 def _build_conception_directions_messages(
@@ -7591,7 +8053,6 @@ def _build_conception_directions_messages(
     preset: Mapping[str, Any],
     custom_prompts: Mapping[str, Any] | None = None,
 ) -> tuple[str, str]:
-    cp = custom_prompts if isinstance(custom_prompts, Mapping) else {}
     plat_id = _resolve_platform_id(spec, seed_idea, str(preset.get("id") or ""))
     plat = _platform_profile(plat_id)
     channel_id = _resolve_channel_id(spec, seed_idea)
@@ -7599,13 +8060,13 @@ def _build_conception_directions_messages(
     effective_preset = _get_conception_preset(plat["default_preset"]) if (
         plat_id in {"fanqie", "qimao", "feilu"} and str(preset.get("id") or "") == "qidian-platinum-pitch"
     ) else preset
-    charter_section = _build_genre_charter_prompt_section(spec, plat_id, seed_idea)
-    sys_prompt = (
-        str(cp.get("system_prompt") or effective_preset["system_prompt"]).strip()
-        + "\n\n"
-        + CHANNEL_GUARDRAILS[channel_id]["hard_rule"]
+    cp_clean = _resolve_effective_custom_prompts(custom_prompts, effective_preset)
+    charter_section = _build_genre_charter_prompt_section(spec, plat_id, seed_idea, stage="directions")
+    route_contract = _build_locked_route_contract_block(
+        spec=spec, plat=plat, channel_id=channel_id, gc=gc, seed_idea=seed_idea, stage="directions",
     )
-    dir_prompt = str(cp.get("directions_prompt") or effective_preset["directions_prompt"]).strip()
+    sys_prompt = _compose_conception_system_prompt(cp_clean, effective_preset, plat, channel_id)
+    dir_prompt = str(cp_clean.get("directions_prompt") or effective_preset["directions_prompt"]).strip()
     tropes_raw = spec.get("tropes")
     tropes = [str(x).strip() for x in tropes_raw if str(x).strip()] if isinstance(tropes_raw, list) else []
     trope_text = "、".join(tropes) if tropes else f"紧贴「{gc['label']}」核心玩法（{' / '.join(gc['sub_genres'][:3])}）"
@@ -7674,12 +8135,16 @@ def _build_conception_directions_messages(
     user_prompt = "\n".join([
         dir_prompt,
         "",
+        route_contract,
+        "",
         charter_section,
         "",
         f"【目标发书平台强制准则：{plat['label']}】",
+        plat["reader_scene_rule"],
         plat["title_rule"],
         plat["golden_finger_rule"],
         plat["world_and_cast_rule"],
+        _ANTI_SLOP_CONCRETENESS_LAW,
         "",
         "【本次立项确诊输入资料】",
         f"- 目标频道：{CHANNEL_GUARDRAILS[channel_id]['label']}（绝对锁定，严禁串频）",
@@ -7968,11 +8433,21 @@ def _scrub_direction_text(
     text: str,
     banned_terms: Sequence[str],
     non_zhushen: bool = False,
+    *,
+    fast_dopamine: bool = False,
+    extra_slop_bans: Sequence[str] = (),
 ) -> str:
     res = str(text or "")
     for term in banned_terms:
         if term and term in res:
             res = res.replace(term, "")
+    if fast_dopamine:
+        for jargon in _CONCEPTION_FAST_JARGON_BANS:
+            if jargon in res:
+                res = res.replace(jargon, "")
+    for slop in extra_slop_bans:
+        if slop and slop in res:
+            res = res.replace(slop, "")
     if non_zhushen:
         for old, repl in (
             ("主神空间", "自由诸天界域"),
@@ -7985,6 +8460,24 @@ def _scrub_direction_text(
             if old in res:
                 res = res.replace(old, repl)
     return re.sub(r"\s{2,}", " ", res).strip()
+
+
+def _collect_scrub_context(
+    spec: Mapping[str, Any] | None,
+    seed_idea: str = "",
+    platform_id: str | None = None,
+) -> tuple[list[str], bool, bool, list[str]]:
+    sp = spec if isinstance(spec, Mapping) else {}
+    ch_id = _resolve_channel_id(sp, seed_idea)
+    ch_rule = CHANNEL_GUARDRAILS["female" if ch_id == "female" else "male"]
+    gc = _resolve_genre_charter(str(sp.get("genre") or "").strip(), ch_id)
+    plat_id = platform_id or _resolve_platform_id(sp, seed_idea)
+    plat = _platform_profile(plat_id)
+    locks = _extract_author_locks(sp)
+    non_zhushen = _is_non_zhushen_zhutian(gc["id"], locks["tropes"], locks["golden_finger"], seed_idea)
+    payload = _resolve_genre_dopamine_payload(gc, locks["tropes"], locks["golden_finger"], seed_idea)
+    all_bans = list(dict.fromkeys([*ch_rule["forbidden_tropes"], *(gc.get("forbidden_tropes") or [])]))
+    return all_bans, non_zhushen, bool(plat.get("fast_dopamine")), list(payload.get("forbidden_slop") or [])
 
 
 def _normalize_conception_directions(
@@ -8005,9 +8498,8 @@ def _normalize_conception_directions(
     gf_hint = locks["golden_finger"]
     gf_short_name = gf_hint.split("：")[0][:36] if gf_hint else ""
     archetype = locks["archetype"]
-    ch_rule = CHANNEL_GUARDRAILS["female" if channel_id == "female" else "male"]
-    all_bans = list(dict.fromkeys([*ch_rule["forbidden_tropes"], *(gc.get("forbidden_tropes") or [])]))
-    non_zhushen = _is_non_zhushen_zhutian(gc["id"], tropes, gf_hint, seed_idea)
+    all_bans, non_zhushen, is_fast_plat, slop_bans = _collect_scrub_context(spec, seed_idea, plat_id)
+    _sc = lambda val: _scrub_direction_text(val, all_bans, non_zhushen, fast_dopamine=is_fast_plat, extra_slop_bans=slop_bans)
     anchor_meta = {
         "channel": channel_id,
         "platform": plat_id,
@@ -8027,12 +8519,12 @@ def _normalize_conception_directions(
         base = fallback[idx] if idx < len(fallback) else fallback[0]
         if not isinstance(entry, Mapping):
             continue
-        sug_title = _scrub_direction_text(str(entry.get("suggested_title") or title or base["suggested_title"]).strip().strip("《》"), all_bans, non_zhushen)[:60]
-        raw_title = _scrub_direction_text(str(entry.get("title") or entry.get("name") or base["title"]).strip(), all_bans, non_zhushen)[:48]
-        tag = _scrub_direction_text(str(entry.get("tag") or entry.get("style") or base["tag"]).strip(), all_bans, non_zhushen)[:36]
-        high_concept = _scrub_direction_text(str(entry.get("high_concept") or "").strip(), all_bans, non_zhushen)[:260]
-        selling_point = _scrub_direction_text(str(entry.get("core_selling_point") or "").strip(), all_bans, non_zhushen)[:360]
-        premise = _scrub_direction_text(str(entry.get("premise") or entry.get("summary") or "").strip(), all_bans, non_zhushen)[:900]
+        sug_title = _sc(str(entry.get("suggested_title") or title or base["suggested_title"]).strip().strip("《》"))[:60]
+        raw_title = _sc(str(entry.get("title") or entry.get("name") or base["title"]).strip())[:48]
+        tag = _sc(str(entry.get("tag") or entry.get("style") or base["tag"]).strip())[:36]
+        high_concept = _sc(str(entry.get("high_concept") or "").strip())[:260]
+        selling_point = _sc(str(entry.get("core_selling_point") or "").strip())[:360]
+        premise = _sc(str(entry.get("premise") or entry.get("summary") or "").strip())[:900]
         if not premise and not high_concept:
             continue
         if not premise:
@@ -8049,19 +8541,19 @@ def _normalize_conception_directions(
 
         p_raw = entry.get("protagonist")
         if isinstance(p_raw, Mapping):
-            p_name = hero_custom or _clean_conception_name(p_raw.get("name")) or base["protagonist"]["name"]
-            p_pers = _scrub_direction_text(str(p_raw.get("personality") or base["protagonist"]["personality"]).strip(), all_bans, non_zhushen)
+            p_name = hero_custom or _clean_conception_name(p_raw.get("name"), reject_cliche=True, fast_dopamine=is_fast_plat) or base["protagonist"]["name"]
+            p_pers = _sc(str(p_raw.get("personality") or base["protagonist"]["personality"]).strip())
             if archetype and archetype[:3] not in p_pers:
                 p_pers = f"{archetype}｜{p_pers}" if p_pers else archetype
             protagonist = {
                 "name": p_name,
-                "identity": _scrub_direction_text(str(p_raw.get("identity") or base["protagonist"]["identity"]).strip(), all_bans, non_zhushen)[:120],
+                "identity": _sc(str(p_raw.get("identity") or base["protagonist"]["identity"]).strip())[:120],
                 "personality": p_pers[:120],
-                "desire": _scrub_direction_text(str(p_raw.get("desire") or base["protagonist"]["desire"]).strip(), all_bans, non_zhushen)[:180],
-                "flaw": _scrub_direction_text(str(p_raw.get("flaw") or base["protagonist"]["flaw"]).strip(), all_bans, non_zhushen)[:180],
+                "desire": _sc(str(p_raw.get("desire") or base["protagonist"]["desire"]).strip())[:180],
+                "flaw": _sc(str(p_raw.get("flaw") or base["protagonist"]["flaw"]).strip())[:180],
             }
         else:
-            p_name = hero_custom or _clean_conception_name(p_raw) or base["protagonist"]["name"]
+            p_name = hero_custom or _clean_conception_name(p_raw, reject_cliche=True, fast_dopamine=is_fast_plat) or base["protagonist"]["name"]
             protagonist = {**base["protagonist"], "name": p_name}
 
         a_raw = entry.get("antagonist")
@@ -8153,9 +8645,21 @@ def _build_conception_bible_messages(
     preset: Mapping[str, Any],
     custom_prompts: Mapping[str, Any] | None = None,
 ) -> tuple[str, str]:
-    cp = custom_prompts if isinstance(custom_prompts, Mapping) else {}
-    sys_prompt = str(cp.get("system_prompt") or preset["system_prompt"]).strip()
-    bible_prompt = str(cp.get("bible_prompt") or preset["bible_prompt"]).strip()
+    plat_id = _resolve_platform_id(spec, seed_idea, str(preset.get("id") or ""))
+    plat = _platform_profile(plat_id)
+    channel_id = _resolve_channel_id(spec, seed_idea)
+    gc = _resolve_genre_charter(str(spec.get("genre") or ""), channel_id)
+    effective_preset = _get_conception_preset(plat["default_preset"]) if (
+        plat_id in {"fanqie", "qimao", "feilu"} and str(preset.get("id") or "") == "qidian-platinum-pitch"
+    ) else preset
+    cp_clean = _resolve_effective_custom_prompts(custom_prompts, effective_preset)
+    sys_prompt = _compose_conception_system_prompt(cp_clean, effective_preset, plat, channel_id)
+    bible_prompt = str(cp_clean.get("bible_prompt") or effective_preset["bible_prompt"]).strip()
+    charter_section = _build_genre_charter_prompt_section(spec, plat_id, seed_idea, stage="bible")
+    route_contract = _build_locked_route_contract_block(
+        spec=spec, plat=plat, channel_id=channel_id, gc=gc, seed_idea=seed_idea,
+        direction=direction, stage="bible",
+    )
     vol_n = counts["volumes"]
     ch_n = counts["chapters_per_volume"]
     sc_n = counts["scenes_per_chapter"]
@@ -8169,22 +8673,33 @@ def _build_conception_bible_messages(
     antag_desc = json.dumps(antag, ensure_ascii=False) if isinstance(antag, Mapping) else str(antag or "")
     g3 = direction.get("golden_three_chapters")
     g3_desc = "\n  ".join(str(x) for x in g3) if isinstance(g3, list) else ""
+    ch_title_tpl = str(plat.get("chapter_title_hint") or "第 {n} 章 简短抓人章名").format(n=1)
 
     schema_hint = (
         '{"overview_bible":{"high_concept":"一句话高概念","market_positioning":"目标读者与差异化卖点",'
-        '"golden_finger_design":"金手指机制、成长阶梯与硬代价锁","world_and_factions":"世界观与利益断层线",'
+        '"golden_finger_design":"金手指机制、成长阶梯与触发边界","world_and_factions":"世界观与核心势力格局",'
         '"volume_escalation":"全书分卷换地图与高潮阶梯","narrative_iron_rules":"叙事视角与质量红线"},'
         '"world_cards":[{"type":"人物|规则|地点|势力|物品","name":"卡片名（禁泛称代词）","aliases":["别名"],"description":"带【字段】的结构化详尽设定"}],'
         '"plot_threads":[{"title":"伏笔名","text":"埋设章与中后期反转回收规划"}],'
-        '"chief_editor_audit":{"score":85,"grade":"A","summary":"毒舌主编对整份企划书与开局细纲的尖锐评估","strengths":["亮点1","亮点2"],"risks":["中后期风险预警1","风险预警2"]},'
+        '"chief_editor_audit":{"score":85,"grade":"A","summary":"平台主编对整份企划书与开局细纲的尖锐评估","strengths":["亮点1","亮点2"],"risks":["中后期风险预警1","风险预警2"]},'
         '"volumes":[{"title":"第1卷 卷名","summary":"本卷核心主线冲突与高潮变化","chapters":['
-        '{"title":"第1章 章节名","goal":"本章核心冲突、爽点/反转推进与任务目标","pov":"视角人物与人称","hook":"章末强追读断章钩子",'
+        f'{{"title":"{ch_title_tpl}","goal":"本章核心冲突、题材原生爽点与推进目标","pov":"视角人物与人称","hook":"章末强追读断章钩子",'
         '"scenes":[{"title":"场景标题","goal":"本场动作博弈与转折出口","location":"具体地点","pov":"视角人物"}]}'
         "]}]}"
     )
 
     lines = [
         bible_prompt,
+        "",
+        route_contract,
+        "",
+        charter_section,
+        "",
+        f"【目标发书平台强制准则：{plat['label']}】",
+        plat["synopsis_rule"],
+        plat["outline_beats_rule"],
+        plat["chapters_rule"],
+        _ANTI_SLOP_CONCRETENESS_LAW,
         "",
         "【已敲定立项方案与参数】",
         f"- 作品书名：《{title}》",
@@ -8195,13 +8710,13 @@ def _build_conception_bible_messages(
         f"- 故事主线：{direction.get('premise', '')}",
         f"- 核心主角：{hero_desc}",
         f"- 开局对手/压迫源：{antag_desc}",
-        f"- 金手指与代价：{gf_desc}",
+        f"- 金手指与边界：{gf_desc}",
         f"- 世界规则：{direction.get('world_rule', '')}｜开篇舞台：{direction.get('location', '')}",
         f"- 黄金三章基调：\n  {g3_desc}" if g3_desc else "",
         f"- 长线伏笔种子：{direction.get('foreshadowing', '')}",
         f"- 作者额外打磨要求：{refinement_note}" if refinement_note else "",
         "",
-        f"【本次落地结构硬要求】",
+        "【本次落地结构硬要求】",
         f"- volumes 数组长度必须精确为 {vol_n} 卷，每卷 chapters 数组长度必须精确为 {ch_n} 章，每章 scenes 数组长度必须精确为 {sc_n} 场。",
         "- world_cards 必须提供 6 到 10 张高质量立体设定卡（至少含：核心主角、开局反派/压迫者、1-2位鲜活配角、金手指/体系硬规则、核心开篇舞台、核心势力阵营）。",
         "- plot_threads 必须提供 3 到 5 条贯穿全书的长线伏笔。",
@@ -8745,7 +9260,6 @@ def _build_conception_foundation_messages(
     focus_part: str = "all",
     current_foundation: Mapping[str, Any] | None = None,
 ) -> tuple[str, str]:
-    cp = custom_prompts if isinstance(custom_prompts, Mapping) else {}
     plat_id = _resolve_platform_id(spec, seed_idea, str(preset.get("id") or ""))
     plat = _platform_profile(plat_id)
     channel_id = _resolve_channel_id(spec, seed_idea)
@@ -8754,13 +9268,14 @@ def _build_conception_foundation_messages(
     effective_preset = _get_conception_preset(plat["default_preset"]) if (
         plat_id in {"fanqie", "qimao", "feilu"} and str(preset.get("id") or "") == "qidian-platinum-pitch"
     ) else preset
-    charter_section = _build_genre_charter_prompt_section(spec, plat_id, seed_idea)
-    sys_prompt = (
-        str(cp.get("system_prompt") or effective_preset["system_prompt"]).strip()
-        + "\n\n"
-        + CHANNEL_GUARDRAILS[channel_id]["hard_rule"]
+    cp_clean = _resolve_effective_custom_prompts(custom_prompts, effective_preset)
+    charter_section = _build_genre_charter_prompt_section(spec, plat_id, seed_idea, stage="foundation")
+    route_contract = _build_locked_route_contract_block(
+        spec=spec, plat=plat, channel_id=channel_id, gc=gc, seed_idea=seed_idea,
+        direction=direction, foundation=current_foundation, stage="foundation",
     )
-    bible_extra = str(cp.get("bible_prompt") or effective_preset.get("bible_prompt") or "").strip()
+    sys_prompt = _compose_conception_system_prompt(cp_clean, effective_preset, plat, channel_id)
+    bible_extra = str(cp_clean.get("bible_prompt") or effective_preset.get("bible_prompt") or "").strip()
     pov_label = str(spec.get("povLabel") or spec.get("pov") or "第三人称限知").strip()
     is_fast = bool(plat["fast_dopamine"])
     focus_map = {
@@ -8793,11 +9308,14 @@ def _build_conception_foundation_messages(
     )
     user_prompt = (
         f"{focus_inst}\n\n"
+        f"{route_contract}\n\n"
         f"{charter_section}\n\n"
         f"【目标发书平台强制准则：{plat['label']}】\n"
+        f"{plat['reader_scene_rule']}\n"
         f"{plat['title_rule']}\n"
         f"{plat['golden_finger_rule']}\n"
         f"{plat['world_and_cast_rule']}\n"
+        f"{_ANTI_SLOP_CONCRETENESS_LAW}\n"
         f"{bible_block}\n"
         f"书名：{title or str(direction.get('suggested_title') or '请严格按平台与本题材公式拟定爆款书名')}\n"
         f"核心脑洞：{seed_idea or str(direction.get('premise') or '紧贴已确诊题材与金手指展开')}\n"
@@ -8841,6 +9359,8 @@ def _normalize_foundation(
     current_foundation: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     fb = _build_offline_foundation(title=title, seed_idea=seed_idea, spec=spec, direction=direction)
+    all_bans, non_zhushen, is_fast_plat, slop_bans = _collect_scrub_context(spec, seed_idea)
+    _sc = lambda val: _scrub_direction_text(val, all_bans, non_zhushen, fast_dopamine=is_fast_plat, extra_slop_bans=slop_bans)
     base = dict(fb)
     if isinstance(current_foundation, Mapping) and current_foundation:
         if str(current_foundation.get("title") or "").strip():
@@ -8875,41 +9395,49 @@ def _normalize_foundation(
 
     out = dict(base)
     if focus_part == "all":
-        t_val = str(parsed.get("title") or "").strip()[:100]
+        t_val = _sc(str(parsed.get("title") or "").strip())[:100]
         if t_val and not title:
             out["title"] = t_val
-        hook_val = str(parsed.get("one_line_hook") or "").strip()[:300]
+        hook_val = _sc(str(parsed.get("one_line_hook") or "").strip())[:300]
         if hook_val:
             out["one_line_hook"] = hook_val
 
     if focus_part in {"all", "golden_finger"} and isinstance(parsed.get("golden_finger"), Mapping):
         rg = parsed["golden_finger"]
         out["golden_finger"] = {
-            k: str(rg.get(k) or base["golden_finger"][k]).strip()[:400] or base["golden_finger"][k]
+            k: _sc(str(rg.get(k) or base["golden_finger"][k]).strip())[:400] or base["golden_finger"][k]
             for k in ("name", "mechanism", "hard_cost", "growth_path")
         }
     if focus_part in {"all", "worldview"} and isinstance(parsed.get("worldview"), Mapping):
         rw = parsed["worldview"]
         out["worldview"] = {
-            k: str(rw.get(k) or base["worldview"][k]).strip()[:600] or base["worldview"][k]
+            k: _sc(str(rw.get(k) or base["worldview"][k]).strip())[:600] or base["worldview"][k]
             for k in ("era_and_stage", "core_rules", "factions_and_conflict", "narrative_iron_rules")
         }
     if focus_part in {"all", "characters"} and isinstance(parsed.get("characters"), list):
+        hero_custom = str(spec.get("protagonistName") or "").strip()
         chars: list[dict[str, str]] = []
         seen: set[str] = set()
-        for item in parsed["characters"][:6]:
+        for idx_c, item in enumerate(parsed["characters"][:6]):
             if not isinstance(item, Mapping):
                 continue
-            nm = _clean_conception_name(item.get("name"))
+            allow_exact = bool(idx_c == 0 and hero_custom and hero_custom == str(item.get("name") or "").strip())
+            nm = _clean_conception_name(
+                item.get("name"),
+                reject_cliche=not allow_exact,
+                fast_dopamine=is_fast_plat,
+            )
+            if not nm and idx_c == 0:
+                nm = hero_custom or base["characters"][0]["name"]
             if not nm or nm.lower() in seen:
                 continue
             seen.add(nm.lower())
             chars.append({
-                "role": str(item.get("role") or ("主角" if not chars else "关键人物")).strip()[:24],
+                "role": _sc(str(item.get("role") or ("主角" if not chars else "关键人物")).strip())[:24],
                 "name": nm,
-                "identity": str(item.get("identity") or "").strip()[:160],
-                "desire": str(item.get("desire") or "").strip()[:240],
-                "flaw": str(item.get("flaw") or "").strip()[:220],
+                "identity": _sc(str(item.get("identity") or "").strip())[:160],
+                "desire": _sc(str(item.get("desire") or "").strip())[:240],
+                "flaw": _sc(str(item.get("flaw") or "").strip())[:220],
             })
         if chars:
             out["characters"] = chars
@@ -8922,72 +9450,167 @@ def _build_offline_outline(
     spec: Mapping[str, Any],
     foundation: Mapping[str, Any],
     volume_offset: int = 0,
+    seed_idea: str = "",
 ) -> dict[str, Any]:
-    plat = _platform_profile(_resolve_platform_id(spec, str(spec.get("hint") or "")))
-    is_fast = bool(plat["fast_dopamine"])
-    book = (title or str(foundation.get("title") or "")).strip() or "未命名长篇"
+    plat_id = _resolve_platform_id(spec, seed_idea or str(spec.get("hint") or ""))
+    plat = _platform_profile(plat_id)
+    channel_id = _resolve_channel_id(spec, seed_idea or str(spec.get("hint") or ""))
+    gc = _resolve_genre_charter(str(spec.get("genre") or "").strip(), channel_id)
+    pool = gc["offline_pool"]
+    locks = _extract_author_locks(spec)
+    tropes = locks["tropes"]
+    trope_txt = " + ".join(tropes[:2]) if tropes else gc["label"]
+    book = (title or str(foundation.get("title") or "")).strip() or (
+        pool["fast_titles"][0] if plat["fast_dopamine"] else pool["classic_titles"][0]
+    )
     gf = foundation.get("golden_finger") if isinstance(foundation.get("golden_finger"), Mapping) else {}
     chars = foundation.get("characters") if isinstance(foundation.get("characters"), list) else []
-    hero = str((chars[0] if chars and isinstance(chars[0], Mapping) else {}).get("name") or "主角")
-    antag = str((chars[1] if len(chars) > 1 and isinstance(chars[1], Mapping) else {}).get("name") or "初期对手")
-    gf_name = str(gf.get("name") or "核心金手指")
+    hero = str((chars[0] if chars and isinstance(chars[0], Mapping) else {}).get("name") or pool["heroes"][0])
+    antag = str((chars[1] if len(chars) > 1 and isinstance(chars[1], Mapping) else {}).get("name") or pool["foes"][0])
+    ally = str((chars[2] if len(chars) > 2 and isinstance(chars[2], Mapping) else {}).get("name") or (pool["heroes"][1] if len(pool["heroes"]) > 1 else "关键同行者"))
+    gf_name = str(gf.get("name") or (locks["golden_finger"].split("：")[0][:24] if locks["golden_finger"] else "") or gc["golden_fingers"][0])
+    gf_mech = str(gf.get("mechanism") or locks["golden_finger"] or pool["default_gf"])[:90]
+    place0 = pool["places"][0]
+    place1 = pool["places"][1] if len(pool["places"]) > 1 else f"{gc['label']}核心大舞台"
     vol_no = volume_offset + 1
-    hook = str(foundation.get("one_line_hook") or f"{hero}凭借「{gf_name}」在绝境中反客为主。").strip()
-    if is_fast:
+    hook = str(foundation.get("one_line_hook") or f"{hero}在{place0}启用「{gf_name}」，直接打破{antag}掌控的死局。").strip()
+    payload = _resolve_genre_dopamine_payload(gc, tropes, f"{gf_name} {gf_mech}", seed_idea)
+    is_free_zhutian = _is_non_zhushen_zhutian(gc["id"], tropes, f"{gf_name} {gf_mech}", seed_idea)
+
+    if plat_id == "fanqie":
+        if is_free_zhutian:
+            vol_title = f"第 {vol_no} 卷 首穿{place0[:10]}熬走群雄"
+            master_syn = (
+                f"{hero}携「{gf_name}」踏入{place0}（{trope_txt}），别人争一朝之气、拼尽寿元，他偏凭长生久视与先知先觉提前截胡核心机缘。"
+                f"面对{antag}步步封锁，{hero}不硬耗、不吃瘪，靠时间差与暗中攒底蕴把对方熬到油尽灯枯、反手收割绝学与遗产；"
+                f"从第 {vol_no} 卷小界试水起飞，一路穿行武侠/民国/仙侠诸天，每换一个世界底蕴翻倍，终成横跨万界的不死幕后大能！"
+            )
+            beats = [
+                {"stage": "1. 黄金三章（第1-3章·加书架生死线）", "goal": f"前300字切入{place0}险境，{hero}激活「{gf_name}」抢先截胡首份核心机缘，识破{antag}算计完成零憋屈首轮反制并落袋实利。"},
+                {"stage": "2. 首测爬坡（第4-10章·约2万字一测保完读）", "goal": f"{hero}借长生体与跨界信息差连环收割{place0}隐藏武学/资源，避开正面消耗反手设局让{antag}吃暗亏，第10章拿下首个阶段大胜。"},
+                {"stage": "3. 新书首秀PK（第11-30章·约5-6万字冲爆量）", "goal": f"岁月流转间{hero}底蕴彻底质变，借时间差与「{gf_name}」进阶效果正面碾压{antag}所在旧势力，接管首界核心资源，引爆高潮！"},
+                {"stage": "4. 十万字验证期大高潮（第31-50章·决战大推）", "goal": f"彻底改写{place0}时代结局、熬走或镇压首卷顶级巨头，携满身诸界绝学推开通往{place1}的下一扇时空大门！"},
+            ]
+        else:
+            vol_title = f"第 {vol_no} 卷 {place0[:10]}亮挂翻盘"
+            master_syn = (
+                f"{hero}开局置身{place0}（{gc['label']} · {trope_txt}），前脚刚遭{antag}堵死退路，后脚直接启动「{gf_name}」（{gf_mech[:45]}），零憋屈当场撕开缺口！"
+                f"从首卷反制{antag}、收割{place0}第一笔硬核底蕴起步，每一阶段都有实打实的境界/资源/地位账单落袋，5万字首秀清算初期障碍，10万字验证期直接掀翻首图格局杀入{place1}！"
+            )
+            beats = [
+                {"stage": "1. 黄金三章（第1-3章·加书架生死线）", "goal": f"前300字直切{place0}紧迫困局，{hero}前800字亮出「{gf_name}」完成首轮{gc['label']}原生破局，反压{antag}拿稳第一笔实在收获与钩子。"},
+                {"stage": "2. 首测爬坡（第4-10章·约2万字一测保完读）", "goal": f"紧扣「{payload['dopamine_axis'][:46]}」，{hero}在冲突破局、搜刮变强与信息差设局间交替推进，连破{antag}多轮施压拿下首胜。"},
+                {"stage": "3. 新书首秀PK（第11-30章·约5-6万字冲爆量）", "goal": f"{hero}借「{gf_name}」首次进阶彻底清算{place0}初期压迫势力，实力与话语权实现质变跃迁，引爆高燃高潮冲破首秀流量池。"},
+                {"stage": "4. 十万字验证期大高潮（第31-50章·决战大推）", "goal": f"正面掀翻{antag}背后顶级阵营彻底改写首卷格局，携丰厚底蕴推开第 {vol_no + 1} 卷「{place1}」更高维舞台大门。"},
+            ]
         return {
-            "master_synopsis": (
-                f"《{book}》讲述{hero}开局被人踩到泥里，直接激活「{gf_name}」，零憋屈当场反击打脸{antag}。"
-                f"从第 {vol_no} 卷一路靠高密度爽点、预期违背与全场震惊滚雪球做大，最终登顶全图焦点！"
-            ),
-            "core_selling_point": f"{plat['label']}高完读组合：{hook[:80]} + 零憋屈趣味金手指 + 2000字短章高频打脸与震惊爽感",
+            "master_synopsis": master_syn,
+            "core_selling_point": f"番茄小说高完读 × {gc['label']}（{trope_txt}）：{hook[:72]} + 零憋屈「{gf_name}」 + 2000字竖屏听书高频实利账单",
             "volume_roadmap": (
-                f"第 {vol_no} 卷：开局反杀{antag}与极品圈子，10 万字验证期引爆全城/全网震惊 → "
-                f"第 {vol_no + 1} 卷：踏入更大地图与顶级圈层，解锁「{gf_name}」进阶形态降维碾压 → "
-                f"终卷：横推幕后顶级阵营，彻底登顶。"
+                f"第 {vol_no} 卷（{place0}起势）：黄金三章亮挂破局 → 2万字首测连环收割 → 5-6万字首秀PK清算{antag} → 10万字验证期掀翻首图 → "
+                f"第 {vol_no + 1} 卷（进军{place1}）：解锁「{gf_name}」进阶形态降维横推更高层级势力 → 终卷：汇聚全书伏笔登顶巅峰。"
             ),
             "volume": {
-                "title": f"第 {vol_no} 卷 开局翻盘震全场",
-                "summary": f"{hero}凭借「{gf_name}」一路痛快反击{antag}及其靠山，从被所有人看不起到全场跪服，彻底坐稳新舞台话语权。",
-                "climax_goal": f"十万字验证期大高潮：{hero}在全城/全网注视下当众掀翻{antag}幕后大靠山，身份或终极底牌轰动全场！",
+                "title": vol_title,
+                "summary": f"在{place0}，{hero}凭「{gf_name}」打破{antag}的封锁与压迫，紧扣{gc['label']}原生爽点一路滚雪球壮大，最终彻底改写首卷势力版图并迈向{place1}。",
+                "climax_goal": f"十万字验证期大高潮：{hero}借进阶版「{gf_name}」与前期沉淀底蕴，正面碾压{antag}背后的首卷顶级势力，战果轰动全界并推开{place1}新门！",
+                "beats": beats,
+            },
+            "plot_threads": [
+                {"title": f"「{gf_name}」的进阶触发规则", "text": f"首卷在2万字首测与5万字首秀PK分别解锁隐藏玩法，让爽感持续升级不疲软。"},
+                {"title": f"{antag}背后的首卷真正操盘手", "text": f"清算{antag}后露出真正把持{place0}核心资源的幕后巨头，直接支撑10万字验证期决战。"},
+                {"title": f"通往{place1}的越界契机", "text": f"首卷中段埋下高阶地图线索，卷末大战后顺理成章切入第 {vol_no + 1} 卷更大舞台。"},
+            ],
+        }
+
+    if plat_id == "jinjiang":
+        return {
+            "master_synopsis": (
+                f"清醒独立的{hero}在{place0}撞破{antag}织就的困局，被迫与立场错位的{ally}结成危险同盟。"
+                f"一边凭「{gf_name}」稳步在{gc['label']}（{trope_txt}）棋盘上翻身立业，一边在克制试探与极限推拉中彼此动心；"
+                f"当 6–8 万字入 V 掉马与身世秘密轰然撕裂，偏爱护短与双向奔赴同步引爆，最终事业登顶、人心归位！"
+            ),
+            "core_selling_point": f"晋江高口碑 × {gc['label']}：{hook[:72]} + 清醒事业破局 + 极限情感拉扯与掉马名场面",
+            "volume_roadmap": (
+                f"第 {vol_no} 卷（{place0}初遇绑定）：立场错位交锋 → 夹子期双线推拉搞事业 → 6–8万字入V掉马破防 → 卷末并肩翻盘 → "
+                f"第 {vol_no + 1} 卷（{place1}棋盘升级）：揭开旧案与身世暗线，双向奔赴登顶。"
+            ),
+            "volume": {
+                "title": f"第 {vol_no} 卷 错位同盟与入局",
+                "summary": f"{hero}在{place0}借「{gf_name}」反制{antag}算计，与{ally}从互相戒备到暗生偏爱，在事业破局与身份掉马危机中完成首卷蜕变。",
+                "climax_goal": f"入V与卷末双高光：{hero}当众反杀{antag}夺回主动权，隐藏身份彻底揭开后与{ally}打破心防双向奔赴！",
                 "beats": [
-                    {"stage": "1. 黄金三章（第 1–3 章 · 加书架）", "goal": f"前 300 字爆发当众羞辱/危机，{hero}亮出「{gf_name}」当场首轮打脸{antag}，收获第一笔硬通货与强钩子。"},
-                    {"stage": "2. 首秀爬坡（第 4–10 章 · 保完读）", "goal": f"极品亲戚与小反派轮番作死撞枪口，{hero}靠反差操作连环打脸、引发围观群众阶梯式震惊。"},
-                    {"stage": "3. 一测爆点（约 3 万字 · 身份起飞）", "goal": f"彻底清算初期所有憋屈障碍，收获大人物赏识或核心资产，资源与实力迈上新台阶。"},
-                    {"stage": "4. 十万字验证期大高潮（冲大推）", "goal": f"当众正面击溃{antag}背后顶级靠山，引爆全场震惊并自然掀开第 {vol_no + 1} 卷更大舞台。"},
+                    {"stage": "1. 惊艳初遇与立场错位（第1-3章·留收藏）", "goal": f"在{place0}抛出紧迫算计，{hero}清醒破局并亮出「{gf_name}」，与{ally}形成高张力立场错位初遇。"},
+                    {"stage": "2. 危机绑定与极限推拉（第4-15章·冲夹子）", "goal": f"{hero}借势搞事业/破困局连削{antag}羽翼，与{ally}在合作试探间产出密集潜台词与克制心动名场面。"},
+                    {"stage": "3. 入V高潮：掉马与情感破防（6-8万字·入V线）", "goal": f"围绕「{gf_name}」或真实身份的秘密在关键修罗场撕裂，触发情感破防、偏爱护短与局势惊天逆转。"},
+                    {"stage": "4. 双向奔赴与事业登顶（卷末高光）", "goal": f"彻底清算{antag}拿稳首卷事业高光，两人并肩推开第 {vol_no + 1} 卷「{place1}」更高层暗局。"},
                 ],
             },
             "plot_threads": [
-                {"title": f"「{gf_name}」的隐藏进阶词条", "text": f"前期只露出冰山一角，3 万字与 10 万字节点连续解锁更离谱的新玩法，拉满长期期待感。"},
-                {"title": f"{antag}背后的神秘大靠山", "text": f"打倒小反派后才发现对方背后牵着更大圈层的资源垄断者，顺理成章引出下一轮大打脸。"},
-                {"title": "主角隐藏身世 / 更大舞台邀请函", "text": f"首卷末尾突然送来一张来自更高层级圈子的请帖，直接吊足读者点进下一卷的胃口。"},
+                {"title": f"{hero}与{ally}的隐秘旧渊源", "text": f"开篇埋下错位初遇线索，6–8万字入V节点引爆掉马与情感破防。"},
+                {"title": f"「{gf_name}」背后的真正代价与机密", "text": f"伴随事业推进逐步显露深层牵连，把感情线与主线牢牢咬死。"},
+                {"title": f"{antag}背后的世家/高层暗棋", "text": f"首卷收束时指向{place1}真正掌局者，自然过渡至下一卷。"},
             ],
         }
+
+    if plat_id in {"qimao", "feilu"}:
+        stage2 = "2. 首日十章（第4-10章·冲鲜花评价票）" if plat_id == "feilu" else "2. 首秀十章（第4-10章·短剧级连环反转）"
+        stage3 = "3. 上架前横推（第11-25章·冲首日V收）" if plat_id == "feilu" else "3. 三万字一测（第11-20章·格局起势）"
+        stage4 = "4. 升维扩张（第26-40章·跨界横推）" if plat_id == "feilu" else "4. 卷末大高潮（第21-40章·扬眉吐气）"
+        return {
+            "master_synopsis": (
+                f"{hero}在{place0}（{gc['label']} · {trope_txt}）开局即遇{antag}绝境施压，反手直接激活「{gf_name}」，零憋屈当场强势翻盘！"
+                f"前10章连环反转、实利暴涨，首卷横推{place0}所有阻拦势力后，携升级底牌直接杀入{place1}开启更高维碾压！"
+            ),
+            "core_selling_point": f"{plat['label']}极速爽线 × {gc['label']}：{hook[:72]} + 零憋屈「{gf_name}」 + 高频反转直白爽感",
+            "volume_roadmap": (
+                f"第 {vol_no} 卷（{place0}横推）：开局王炸反击{antag} → 前10章连环收割起飞 → 清算首图登顶 → "
+                f"第 {vol_no + 1} 卷（杀入{place1}）：解锁高阶玩法继续升维横推。"
+            ),
+            "volume": {
+                "title": f"第 {vol_no} 卷 {place0[:10]}强势翻盘",
+                "summary": f"{hero}凭借「{gf_name}」在{place0}稳准狠反击{antag}与背后靠山，一路收割核心资源彻底扬眉吐气并进军{place1}。",
+                "climax_goal": f"卷末横推大高潮：{hero}当众击溃{antag}背后顶级势力，彻底登顶{place0}并开启{place1}更高层级舞台！",
+                "beats": [
+                    {"stage": "1. 黄金三章（第1-3章·强冲突首反击）", "goal": f"开局直入{place0}高压死局，{hero}果断激活「{gf_name}」当场首轮反击{antag}，实利立刻落袋。"},
+                    {"stage": stage2, "goal": f"围绕「{payload['dopamine_axis'][:46]}」，{hero}连环反转碾压多方试探，资源与战力肉眼可见飙升。"},
+                    {"stage": stage3, "goal": f"彻底清算{place0}初期阻碍势力，逼出幕后真正强敌并完成关键阶位跃迁。"},
+                    {"stage": stage4, "goal": f"正面横推首卷顶级靠山彻底翻盘，直接推开第 {vol_no + 1} 卷「{place1}」大舞台。"},
+                ],
+            },
+            "plot_threads": [
+                {"title": f"「{gf_name}」的高阶解锁形态", "text": f"每次横推强敌都会解锁更猛的玩法与收益，全程爽点不断档。"},
+                {"title": f"{antag}背后的顶层大势力", "text": f"前10章反杀后顺势扯出真正巨头，撑起首卷中后段大高潮。"},
+                {"title": f"{place1}的跨级入场券", "text": f"首卷登顶后立刻引出更高维地图悬念，无缝衔接下一卷。"},
+            ],
+        }
+
+    # qidian 默认精品长线漏斗
     return {
         "master_synopsis": (
-            f"《{book}》讲述{hero}身处困局却凭「{gf_name}」与过人决断步步破局。"
-            f"从第 {vol_no} 卷小舞台立威起步，联合关键同行者撬动{antag}背后的势力格局，最终揭开更高层世界真相。"
+            f"在{place0}的{gc['label']}（{trope_txt}）棋盘上，{hero}身陷{antag}主导的资源与生存困局，凭借「{gf_name}」与冷静谋算步步破冰。"
+            f"从第 {vol_no} 卷小舞台摸清体系规矩、联合{ally}借势反制起步，在 12–15 万字上架节点引爆首卷势力总决战，最终推开{place1}更高维世界版图。"
         ),
-        "core_selling_point": f"强高概念卖点（{hook[:90]}）+ 体系成长感 + 智商在线博弈",
+        "core_selling_point": f"起点高订精品 × {gc['label']}：{hook[:78]} + 严密体系成长 + 高智商阵营博弈",
         "volume_roadmap": (
-            f"第 {vol_no} 卷：小舞台破局立威，反制{antag}拿到上升门票 → "
-            f"第 {vol_no + 1} 卷：切入更大势力棋盘，揭开「{gf_name}」深层来历 → "
-            f"终卷：重塑格局登顶巅峰。"
+            f"第 {vol_no} 卷（{place0}立根）：内投前3万字立稳人设与外挂边界 → 势力棋盘博弈 → 12–15万字上架前大蓄势与翻盘 → "
+            f"第 {vol_no + 1} 卷（{place1}换图）：揭开「{gf_name}」深层来历，格局全面升维。"
         ),
         "volume": {
-            "title": f"第 {vol_no} 卷 初露锋芒",
-            "summary": f"{hero}在重压下借「{gf_name}」迅速成长，在多方势力夹缝中步步反制{antag}并赢得立足之地。",
-            "climax_goal": f"{hero}在关键公开节点借势反制{antag}，收获阶段性大胜并开启更大地图悬念。",
+            "title": f"第 {vol_no} 卷 {place0[:10]}初露锋芒",
+            "summary": f"{hero}在{place0}重压下借「{gf_name}」稳步夯实底蕴，与{ally}联手在多方势力夹缝中步步反制{antag}，于卷末决战赢得进入{place1}的入场券。",
+            "climax_goal": f"上架与卷末大高潮：{hero}在关键公域节点拆穿并反杀{antag}的终极布局，完成境界/格局跃迁并揭开{place1}序幕。",
             "beats": [
-                {"stage": "1. 黄金开局（第 1–3 章）", "goal": f"开篇抛出紧迫矛盾，{hero}首次展现「{gf_name}」完成首轮反制。"},
-                {"stage": "2. 结盟博弈（前中段）", "goal": f"{antag}察觉威胁持续施压，{hero}联合关键搭档抢占关键筹码。"},
-                {"stage": "3. 格局升级（上架前蓄势）", "goal": f"冲突升级牵动多方势力，{hero}看穿对手布局暗中落子反制。"},
-                {"stage": "4. 卷末大高潮（收束）", "goal": f"当众翻盘击败{antag}，回收首卷伏笔并打开第 {vol_no + 1} 卷新舞台。"},
+                {"stage": "1. 黄金三章与内投起势（第1-10章·约3万字）", "goal": f"开篇直入{place0}紧迫变故，{hero}首次展现「{gf_name}」完成扎实破局，立住世界质感与首轮悬念。"},
+                {"stage": "2. 势力交锋与体系进阶（3-10万字）", "goal": f"{antag}察觉威胁持续施压，{hero}联手{ally}切入更大资源棋盘，靠谋略与体系红利完成阶段升级。"},
+                {"stage": "3. 上架前大蓄势（12-15万字·首订生死线）", "goal": f"多方势力围猎与旧案暗线同时汇流，{hero}看穿杀局暗中落子，把首订期待推至顶峰。"},
+                {"stage": "4. 卷末大高潮与地图跃迁（收束换图）", "goal": f"正面翻盘击败{antag}回收本卷核心伏笔，顺势推开第 {vol_no + 1} 卷「{place1}」宏大新图。"},
             ],
         },
         "plot_threads": [
-            {"title": f"「{gf_name}」的真正来历", "text": f"首卷中段露出线索，指向更高维势力或上代遗留秘密。"},
-            {"title": f"{antag}背后的核心派系", "text": f"{antag}只是台前人物，真正操盘的势力在卷末露出端倪。"},
-            {"title": "旧案与身份拼图", "text": f"主角与搭档各自追查的线索在卷末交汇，引出更大世界观悬念。"},
+            {"title": f"「{gf_name}」的真正来历与法则上限", "text": f"首卷中段露出关键线索，指向{place1}更高层势力或上古遗留秘密。"},
+            {"title": f"{antag}背后的核心派系利益链", "text": f"{antag}只是台前棋子，真正操盘势力在上架前蓄势阶段浮出水面。"},
+            {"title": f"{place0}旧案与身份拼图", "text": f"{hero}与{ally}各自追查的线索在卷末交汇，撬动下一卷更大世界格局。"},
         ],
     }
 
@@ -9002,8 +9625,8 @@ def _build_conception_outline_messages(
     custom_prompts: Mapping[str, Any] | None = None,
     refinement_note: str = "",
     volume_offset: int = 0,
+    direction: Mapping[str, Any] | None = None,
 ) -> tuple[str, str]:
-    cp = custom_prompts if isinstance(custom_prompts, Mapping) else {}
     plat_id = _resolve_platform_id(spec, seed_idea, str(preset.get("id") or ""))
     plat = _platform_profile(plat_id)
     channel_id = _resolve_channel_id(spec, seed_idea)
@@ -9011,49 +9634,50 @@ def _build_conception_outline_messages(
     effective_preset = _get_conception_preset(plat["default_preset"]) if (
         plat_id in {"fanqie", "qimao", "feilu"} and str(preset.get("id") or "") == "qidian-platinum-pitch"
     ) else preset
-    sys_prompt = (
-        str(cp.get("system_prompt") or effective_preset["system_prompt"]).strip()
-        + "\n\n"
-        + CHANNEL_GUARDRAILS[channel_id]["hard_rule"]
+    cp_clean = _resolve_effective_custom_prompts(custom_prompts, effective_preset)
+    sys_prompt = _compose_conception_system_prompt(cp_clean, effective_preset, plat, channel_id)
+    bible_extra = str(cp_clean.get("bible_prompt") or effective_preset.get("bible_prompt") or "").strip()
+    charter_section = _build_genre_charter_prompt_section(spec, plat_id, seed_idea, stage="outline")
+    route_contract = _build_locked_route_contract_block(
+        spec=spec, plat=plat, channel_id=channel_id, gc=gc, seed_idea=seed_idea,
+        direction=direction, foundation=foundation, stage="outline",
     )
-    bible_extra = str(cp.get("bible_prompt") or effective_preset.get("bible_prompt") or "").strip()
     vol_no = volume_offset + 1
-    is_fast = bool(plat["fast_dopamine"])
     refine_block = f"\n作者本轮特别调整要求：{refinement_note}\n" if refinement_note else ""
     bible_block = f"\n【大纲附加指令】\n{bible_extra[:600]}\n" if bible_extra else ""
-    beats_schema = (
-        '      {"stage": "1. 黄金三章（第1-3章·加书架）", "goal": "前300字冲突+亮挂+首轮痛快破局"},\n'
-        '      {"stage": "2. 首秀爬坡（第4-10章·保完读）", "goal": "连环小高潮、反差碾压与震撼反馈"},\n'
-        '      {"stage": "3. 一测爆点（约3万字·起飞）", "goal": "清算初期障碍，实力/战果/地位跃迁"},\n'
-        '      {"stage": "4. 十万字验证期大高潮", "goal": "轰动级反转爽点 + 开启更大舞台/新副本"}'
-        if is_fast
-        else (
-            '      {"stage": "1. 黄金开局（第1-3章）", "goal": "具体事件、立住人设与首轮冲突"},\n'
-            '      {"stage": "2. 势力交锋（前中段）", "goal": "具体事件、关系推进与实力升级"},\n'
-            '      {"stage": "3. 中后段蓄势与危机升级", "goal": "强敌加码、线索汇聚与关键抉择"},\n'
-            '      {"stage": "4. 卷末大高潮（收束）", "goal": "终极破局翻盘并开启下一卷新局"}'
-        )
+    beats_schema = str(plat.get("beats_schema") or PLATFORM_PROFILES["qidian"]["beats_schema"])
+    dir_hint = (
+        f"已选立项方向锚点：{str(direction.get('title') or '')}｜高概念：{str(direction.get('high_concept') or '')[:180]}\n"
+        if isinstance(direction, Mapping) and direction else ""
     )
     user_prompt = (
-        f"作者已【锁定核心地基】（书名、金手指、世界观、核心人物均已拍板，严禁擅自更改主角名、推翻已定金手指或串入其他频道题材）。\n"
-        f"请你严格按【{CHANNEL_GUARDRAILS[channel_id]['short_label']} · {gc['label']} × {plat['label']}】商业节奏，在此地基之上产出全书总纲与第 {vol_no} 卷节奏骨架（远粗近细，暂不展开逐章细纲）。\n\n"
-        f"{CHANNEL_GUARDRAILS[channel_id]['hard_rule']}\n"
+        f"作者已【锁定核心地基】（书名、金手指、世界观、核心人物均已拍板，严禁擅自更改主角名、推翻已定金手指、跨题材套都市打脸词或串入其他频道题材）。\n"
+        f"请你严格按【{CHANNEL_GUARDRAILS[channel_id]['short_label']} · {gc['label']} × {plat['label']}】真实读者习惯与商业漏斗，在此地基之上产出全书总纲与第 {vol_no} 卷节奏骨架（远粗近细，暂不展开逐章细纲）。\n\n"
+        f"{route_contract}\n\n"
+        f"{charter_section}\n\n"
+        f"【目标发书平台强制准则：{plat['label']}】\n"
+        f"{plat['reader_scene_rule']}\n"
+        f"{plat['synopsis_rule']}\n"
         f"{plat['outline_beats_rule']}\n"
+        f"{plat['golden_finger_rule']}\n"
+        f"{plat['world_and_cast_rule']}\n"
+        f"{_ANTI_SLOP_CONCRETENESS_LAW}\n"
         f"{bible_block}\n"
         f"书名：《{title or str(foundation.get('title') or '未命名长篇')}》\n"
         f"原始点子：{seed_idea}\n"
         f"规格：{_format_conception_spec_summary(spec)}\n"
+        f"{dir_hint}"
         f"已锁定核心地基：\n{json.dumps(foundation, ensure_ascii=False)[:2600]}\n"
         f"{refine_block}\n"
         "请只输出一个合法 JSON 对象（不要 Markdown 代码块、不要解释），结构如下：\n"
         "{\n"
-        '  "master_synopsis": "180-300字全书总纲（大白话生动清晰，拒绝黑话）",\n'
-        '  "core_selling_point": "核心商业爽点与追读期待感",\n'
-        '  "volume_roadmap": "全书分卷地图与升级阶梯",\n'
+        f'  "master_synopsis": "180-320字【{plat["label"]} × {gc["label"]}】全书总纲（严格按上述平台总纲铁律写具象动作与实在账单，严禁抽象影视汇报与企划黑话）",\n'
+        '  "core_selling_point": "核心商业爽点、读者期待感与差异化钩子",\n'
+        '  "volume_roadmap": "全书分卷地图与升级阶梯（写清各卷具体舞台与战力/格局跃迁）",\n'
         '  "volume": {\n'
-        f'    "title": "第 {vol_no} 卷 接地气有力卷名",\n'
-        '    "summary": "本卷核心矛盾与主线推进",\n'
-        '    "climax_goal": "本卷卷末大高潮与爆点",\n'
+        f'    "title": "第 {vol_no} 卷 贴合{plat["label"]}与{gc["label"]}的有力卷名",\n'
+        '    "summary": "本卷核心矛盾、金手指实利主线与阶段结局",\n'
+        '    "climax_goal": "本卷卷末大高潮与爆点（写清具体对手、底牌与结果）",\n'
         '    "beats": [\n'
         f"{beats_schema}\n"
         "    ]\n"
@@ -9075,20 +9699,25 @@ def _normalize_outline(
     spec: Mapping[str, Any],
     foundation: Mapping[str, Any],
     volume_offset: int = 0,
+    seed_idea: str = "",
 ) -> dict[str, Any]:
-    fb = _build_offline_outline(title=title, spec=spec, foundation=foundation, volume_offset=volume_offset)
+    fb = _build_offline_outline(
+        title=title, spec=spec, foundation=foundation, volume_offset=volume_offset, seed_idea=seed_idea,
+    )
     if not isinstance(parsed, Mapping):
         return fb
+    all_bans, non_zhushen, is_fast_plat, slop_bans = _collect_scrub_context(spec, seed_idea)
+    _sc = lambda val: _scrub_direction_text(val, all_bans, non_zhushen, fast_dopamine=is_fast_plat, extra_slop_bans=slop_bans)
     vol_raw = parsed.get("volume") if isinstance(parsed.get("volume"), Mapping) else {}
     raw_beats = vol_raw.get("beats") if isinstance(vol_raw.get("beats"), list) else []
     beats: list[dict[str, str]] = []
     for idx, b in enumerate(raw_beats[:6]):
         if not isinstance(b, Mapping):
             continue
-        stg = str(b.get("stage") or f"阶段 {idx + 1}").strip()[:60]
-        gl = str(b.get("goal") or "").strip()[:360]
+        stg = _sc(str(b.get("stage") or f"阶段 {idx + 1}").strip())[:60]
+        gl = _sc(str(b.get("goal") or "").strip())[:360]
         if gl:
-            beats.append({"stage": stg, "goal": gl})
+            beats.append({"stage": stg or f"阶段 {idx + 1}", "goal": gl})
     if not beats:
         beats = fb["volume"]["beats"]
 
@@ -9097,21 +9726,21 @@ def _normalize_outline(
     for idx, t in enumerate(raw_threads[:6]):
         if not isinstance(t, Mapping):
             continue
-        tt = str(t.get("title") or f"长线伏笔 {idx + 1}").strip()[:60]
-        tx = str(t.get("text") or "").strip()[:400]
+        tt = _sc(str(t.get("title") or f"长线伏笔 {idx + 1}").strip())[:60]
+        tx = _sc(str(t.get("text") or "").strip())[:400]
         if tx:
-            threads.append({"title": tt, "text": tx})
+            threads.append({"title": tt or f"长线伏笔 {idx + 1}", "text": tx})
     if not threads:
         threads = fb["plot_threads"]
 
     return {
-        "master_synopsis": str(parsed.get("master_synopsis") or fb["master_synopsis"]).strip()[:2000] or fb["master_synopsis"],
-        "core_selling_point": str(parsed.get("core_selling_point") or fb["core_selling_point"]).strip()[:600] or fb["core_selling_point"],
-        "volume_roadmap": str(parsed.get("volume_roadmap") or fb["volume_roadmap"]).strip()[:1200] or fb["volume_roadmap"],
+        "master_synopsis": _sc(str(parsed.get("master_synopsis") or fb["master_synopsis"]).strip())[:2000] or fb["master_synopsis"],
+        "core_selling_point": _sc(str(parsed.get("core_selling_point") or fb["core_selling_point"]).strip())[:600] or fb["core_selling_point"],
+        "volume_roadmap": _sc(str(parsed.get("volume_roadmap") or fb["volume_roadmap"]).strip())[:1200] or fb["volume_roadmap"],
         "volume": {
-            "title": str(vol_raw.get("title") or fb["volume"]["title"]).strip()[:120] or fb["volume"]["title"],
-            "summary": str(vol_raw.get("summary") or fb["volume"]["summary"]).strip()[:1500] or fb["volume"]["summary"],
-            "climax_goal": str(vol_raw.get("climax_goal") or fb["volume"]["climax_goal"]).strip()[:800] or fb["volume"]["climax_goal"],
+            "title": _sc(str(vol_raw.get("title") or fb["volume"]["title"]).strip())[:120] or fb["volume"]["title"],
+            "summary": _sc(str(vol_raw.get("summary") or fb["volume"]["summary"]).strip())[:1500] or fb["volume"]["summary"],
+            "climax_goal": _sc(str(vol_raw.get("climax_goal") or fb["volume"]["climax_goal"]).strip())[:800] or fb["volume"]["climax_goal"],
             "beats": beats,
         },
         "plot_threads": threads,
@@ -9129,29 +9758,201 @@ def _build_offline_chapters(
     volume_title: str,
     recent_hook: str = "",
     platform_id: str = "qidian",
+    spec: Mapping[str, Any] | None = None,
+    seed_idea: str = "",
+    outline: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    is_fast = bool(_platform_profile(platform_id)["fast_dopamine"])
-    templates = (
-        [
-            (f"当众羞辱？反手激活{gf_name[:8]}！", f"前 300 字直切{antag_name}当众踩低羞辱现场，{hero_name}直接激活「{gf_name}」，零憋屈准备当场反击！", f"{hero_name}淡定亮出第一手底牌，围观人群瞬间鸦雀无声，{antag_name}脸色骤变！", "300字冲突切口 + 金手指到账"),
-            (f"打脸不隔夜！全场看傻了", f"{antag_name}还在嘴硬嘲讽，{hero_name}当众用「{gf_name}」打出离谱效果，极品脸被抽肿、围观路人疯狂倒吸凉气！", f"首笔丰厚收益刚落袋，{antag_name}背后更大的靠山突然带着人杀到了门口。", "当众暴爽打脸 + 阶梯式围观震惊"),
-            (f"以为搬救兵就稳了？正好一起刷奖励！", f"面对升级版挑衅，{hero_name}借反差操作轻松碾压新对手，当场收获大佬赏识或重磅资源，彻底坐稳风头！", f"面板突然弹出一条全城级隐藏新提示，直指下一个更炸裂的暴富/升级机会。", "爽点连环兑现 + 加书架硬钩子"),
-            (f"换个场地继续爆爽，幕后人坐不住了", f"紧承上一章提示，{hero_name}踏入新场景轻松破局，顺手收服关键搭档，让原本看笑话的圈子集体破防。", f"一道顶级大人物的急电突然打进手机：点名要见{hero_name}！", "新场景爽点 + 身份升格"),
-            (f"全员震动！这哪是新人分明是大佬", f"{antag_name}勾结外援设局围堵，反被{hero_name}反客为主当成全场直播的刷分背景板，彻底扬眉吐气！", f"风波刚定，更大的跨界/升级舞台大门悄然打开。", "高潮碾压 + 强断章钩子"),
+    sp = spec if isinstance(spec, Mapping) else {}
+    plat = _platform_profile(platform_id)
+    is_fast = bool(plat["fast_dopamine"])
+    channel_id = _resolve_channel_id(sp, seed_idea)
+    gc = _resolve_genre_charter(str(sp.get("genre") or "").strip(), channel_id)
+    pool = gc["offline_pool"]
+    locks = _extract_author_locks(sp)
+    tropes = locks["tropes"]
+    place0 = pool["places"][0]
+    place1 = pool["places"][1] if len(pool["places"]) > 1 else f"{volume_title}深处"
+    is_free_zhutian = _is_non_zhushen_zhutian(gc["id"], tropes, f"{gf_name} {locks['golden_finger']}", seed_idea)
+    payload = _resolve_genre_dopamine_payload(gc, tropes, f"{gf_name} {locks['golden_finger']}", seed_idea)
+    modes = payload.get("chapter_modes") or ["破局", "沉淀", "设局", "收网", "新门"]
+
+    if is_fast and is_free_zhutian:
+        templates = [
+            (
+                f"初临{place0[:6]}，反手截胡首份大机缘！",
+                f"前300字直切{place0}险局，{hero_name}识破{antag_name}暗手，果断凭「{gf_name}」提前截走本该落入他人之手的核心机缘，零憋屈立稳开局！",
+                f"刚收好机缘，{antag_name}的探子已封锁前街，而{hero_name}体内的「{gf_name}」却突然浮现出下一道百年罕见的隐藏异动！",
+                f"{modes[0]}：前300字跨界切口 + 首份机缘落袋",
+                ("跨界入世与险局切口", f"前300字直入{place0}现场，点明紧迫变故与{antag_name}压迫。"),
+                ("凭挂截胡与硬卡点", f"{hero_name}启用「{gf_name}」抢先截胡核心机缘，尾段引出新异动。"),
+            ),
+            (
+                f"你们急着拼命，我靠{gf_name[:8]}静坐白嫖绝学",
+                f"承接上章危机，{hero_name}不与{antag_name}硬拼消耗，借「{gf_name}」无视岁月流逝的底蕴优势暗中消化绝学，实力悄然反超一代同辈！",
+                f"正当{antag_name}以为稳操胜券找上门来，{hero_name}抬手露出的招式竟是失传三十年的镇派秘传！",
+                f"{modes[1]}：零消耗沉淀变强 + 实力反超预期违背",
+                ("暗中沉淀消化底蕴", f"{hero_name}避开正面死磕，凭「{gf_name}」稳步将截胡资源化为实打实修为。"),
+                ("底牌初露震慑对手", f"{antag_name}上门试探反撞铁板，尾段留足下一章翻盘期待。"),
+            ),
+            (
+                f"十年后旧敌垂老，我的好戏才刚刚开场",
+                f"时间差彻底拉爆！{hero_name}借跨界先知设局引{antag_name}阵营内斗，自己坐收渔利拿稳{place0}核心筹码，彻底坐稳首轮胜局！",
+                f"战果刚清算完毕，一封来自{place1}的神秘邀约与新的时空裂隙波动同时落在{hero_name}眼前！",
+                f"{modes[2]}：时间差设局收利 + 加书架硬钩子",
+                ("信息差落子借势", f"{hero_name}精准踩中{antag_name}弱点设局，轻松撬动更大利益。"),
+                ("实利落袋与新界钩子", f"稳稳吃下首阶段全部战果，章末抛出{place1}跨界新悬念。"),
+            ),
+            (
+                f"熬走一代掌权人，这满库遗产我笑纳了",
+                f"紧承上章新线索，{hero_name}顺势接管旧势力留下的隐藏秘藏与人脉，用「{gf_name}」解锁二阶玩法，底蕴直接跨入新层次！",
+                f"秘藏最深处竟然刻着另一个熟悉影视/诸天世界的坐标与残缺禁术！",
+                f"{modes[3]}：熬走宿敌收割遗产 + 金手指进阶",
+                ("接收旧局隐藏遗产", f"{hero_name}以不变应万变收割旧时代沉淀下来的宝藏与绝学。"),
+                ("新世界坐标显露", f"「{gf_name}」与秘藏共鸣，指向更宏大的跨界新副本。"),
+            ),
+            (
+                f"旧界大幕落定，下一站{place1[:8]}！",
+                f"{antag_name}孤注一掷联合外援反扑，反被底蕴深不可测的{hero_name}降维化解，彻底改写首界名场面后从容迈向新世界！",
+                f"踏过时空界门的一瞬，{place1}最轰动的大事件恰好在{hero_name}面前拉开帷幕！",
+                f"{modes[4]}：首界收网大爽点 + 换地图强钩子",
+                ("降维化解终极反扑", f"{hero_name}亮出完整底蕴轻松镇压{antag_name}，改写核心名场面。"),
+                ("推开新界大门", f"满载战果跨入{place1}，无缝开启下一阶段高能剧情。"),
+            ),
         ]
-        if is_fast
-        else [
-            ("开局入局", f"开篇直入核心危机，{hero_name}在{antag_name}施压下首次动用「{gf_name}」稳住局面。", f"刚过第一关，门外却传来远超预料的变故。", "核心矛盾切入 + 底牌初现"),
-            ("信息差反制", f"{antag_name}继续施压试探，{hero_name}利用局势漏洞巧妙反将一军，拿回主动权。", f"逼退对手后，{hero_name}发现指向幕后真相的关键物证。", "智斗反制 + 悬念升级"),
-            ("首轮立威", f"危机升级，{hero_name}与搭档默契配合化解{antag_name}的杀招，彻底站稳脚跟。", "局势刚定，更高层势力的动向提前浮出水面。", "首轮爽点闭环 + 卷线大钩子"),
-            ("暗线合流", f"承接上一章悬念，{hero_name}顺藤摸瓜进入关键场所，与搭档拼合核心真相。", "正要撤离时，意想不到的故人挡在了退路上。", "悬念反转 + 阵营碰撞"),
-            ("借势破局", f"{antag_name}升级封锁，{hero_name}精准落子抢占关键筹码，扭转整局走势。", "筹码刚到手，更大的时代变局提前降临。", "高能博弈 + 强断章钩子"),
+    elif is_fast:
+        templates = [
+            (
+                f"开局堵死退路？我反手启动{gf_name[:8]}！",
+                f"前300字直切{place0}紧迫死局，面对{antag_name}步步紧逼，{hero_name}当场激活「{gf_name}」撕开缺口，零憋屈开启首轮反制！",
+                f"{hero_name}亮出「{gf_name}」第一手实效，原本稳操胜券的{antag_name}脸色瞬间大变！",
+                f"{modes[0]}：前300字冲突切口 + 专属金手指亮牌",
+                ("开局死局与切口", f"前300字在{place0}直接抛出{antag_name}的紧迫压迫。"),
+                ("激活金手指首破局", f"{hero_name}启动「{gf_name}」扭转局面，尾段卡在强反转瞬间。"),
+            ),
+            (
+                f"反击不隔夜！首笔硬核战果直接落袋",
+                f"承接上章惊变，{hero_name}趁势借「{gf_name}」打出{gc['label']}原生反常识破局，干脆利落压制{antag_name}，实打实战果立刻到手！",
+                f"刚收下战果，{antag_name}背后的更高层级势力突然发来最后通牒！",
+                f"{modes[1]}：实利落袋 + 局势骤然升级",
+                ("乘胜破局拿战果", f"{hero_name}绝不手软，把首轮优势直接兑现成实力与资源。"),
+                ("强敌靠山露头", f"更大威胁紧跟着浮出水面，把追读悬念拉满。"),
+            ),
+            (
+                f"想用规矩压我？正好借你的局收割一波",
+                f"{hero_name}摸清「{gf_name}」进阶窍门，反过来利用信息差给{antag_name}设套，兵不血刃夺走{place0}关键话语权！",
+                f"就在稳拿胜局之时，「{gf_name}」突然触发通往{place1}的隐藏高阶提示！",
+                f"{modes[2]}：信息差设局反制 + 加书架硬钩子",
+                ("暗中设局借势", f"{hero_name}靠脑子与外挂规则叠加，让对手自己撞进圈套。"),
+                ("收网与高阶异动", f"轻松收割阶段大胜，抛出下一阶段更炸裂的期待。"),
+            ),
+            (
+                f"底蕴暴涨！这波结算直接改写规则",
+                f"紧承上章提示，{hero_name}深入{place1}核心局完成高价值搜刮与实力跃迁，让原本轻视的各方势力彻底坐不住！",
+                f"一名真正掌控大局的重量级人物，竟然亲自点名要见{hero_name}！",
+                f"{modes[3]}：搜刮结算变强 + 格局升格",
+                ("新场景搜刮跃迁", f"{hero_name}在{place1}高效收割资源，战力或筹码实现阶跃。"),
+                ("大人物入局钩子", f"更高层圈子主动递出信号，冲突与收益同步翻倍。"),
+            ),
+            (
+                f"正主终于下场？全套底牌一起掀桌！",
+                f"{antag_name}联合外援设下终极围堵，反被早已攒足底蕴的{hero_name}正面破局掀桌，彻底坐稳{place0}头把交椅！",
+                f"风波刚歇，通往更大世界版图的大门在{hero_name}面前轰然洞开！",
+                f"{modes[4]}：阶段高潮收网 + 换图硬钩子",
+                ("围堵交锋正面掀桌", f"{hero_name}正面迎击强敌联手，凭全套底牌打出酣畅大胜。"),
+                ("新地图序幕拉开", f"战果全面落袋并无缝切入下一卷更大舞台。"),
+            ),
         ]
-    )
+    elif platform_id == "jinjiang":
+        templates = [
+            (
+                f"{place0[:6]}初遇与错位",
+                f"开篇在{place0}直入危机，清醒冷静的{hero_name}凭「{gf_name}」反制{antag_name}试探，与立场错位的关键人物撞出高张力初遇。",
+                f"看似解围的一句低语背后，对方指尖却悄然扣住了{hero_name}最不想示人的秘密物证。",
+                "双线初遇：清醒破局 + 立场错位名场面",
+                ("危局交锋立人设", f"在{place0}通过具体交手与机锋对话立住{hero_name}清醒独立的性格。"),
+                ("错位试探留余韵", f"两人在利益与防备间短暂交手，章末落于微妙情绪钩子。"),
+            ),
+            (
+                "借势入局与潜台词",
+                f"承接上章试探，{hero_name}主动亮出筹码反客为主，在推进事业/破局线的同时，与对手/盟友在克制对话中展开极限推拉。",
+                f"约定看似公事公办，门阖上前那人却反常地替{hero_name}挡下了暗处递来的冷箭。",
+                "事业与情感双线咬合：潜台词拉扯 + 暗中偏爱",
+                ("筹码博弈推事业", f"{hero_name}借「{gf_name}」稳步拆解{antag_name}布局，掌握主动权。"),
+                ("克制护短生心动", f"微动作与反差细节拉升关系张力，留下未说出口的悬念。"),
+            ),
+            (
+                "旧秘微露与反将一军",
+                f"{antag_name}借公开场合发难企图毁掉{hero_name}声誉，反被{hero_name}精准拿出铁证反将一军，却也意外暴露了隐藏马甲的一角！",
+                f"人群散去后，那人堵住回廊轻声唤出了{hero_name}尘封多年的真正名讳。",
+                "高光反杀 + 掉马前兆强钩子",
+                ("公开场合反杀立威", f"{hero_name}冷静优雅反制{antag_name}，赢得事业关键高光。"),
+                ("掉马危机悬念", f"核心秘密被关键人物察觉，情感与剧情张力同时飙升。"),
+            ),
+            (
+                "暗线合流与偏爱破防",
+                f"围绕隐藏身份与{place1}旧案的线索交汇，两人在危机中被迫并肩破局，克制许久的真情与护短第一次撕开裂缝。",
+                f"刚稳住局面，一纸直指两人最深旧怨的密信却送到了案前。",
+                "并肩破局 + 情感破防名场面",
+                ("危机同盟破暗局", f"双方放下部分戒心联手反击，配合默契推进主线。"),
+                ("旧怨密信新风暴", f"更深层的身世或立场矛盾浮现，直指入V大高潮。"),
+            ),
+            (
+                "风波初定与新棋局",
+                f"{hero_name}借势拿下首阶段事业大胜彻底击退{antag_name}，两人在坦诚交锋后确立默契，并肩迎向{place1}更大风浪。",
+                f"灯火明灭间，真正的幕后执局人已经把目光投向了他们。",
+                "事业感情双高光 + 下阶段强钩子",
+                ("首阶段漂亮翻盘", f"{hero_name}稳拿核心成果，人格独立与能力全面凸显。"),
+                ("携手迎向大棋盘", f"关系升温的同时引出{place1}更宏大的新挑战。"),
+            ),
+        ]
+    else:
+        templates = [
+            (
+                "危局初现",
+                f"开篇在{place0}直入核心危机，{hero_name}在{antag_name}施压下首次动用「{gf_name}」稳住局面，立住世界观质感。",
+                f"刚过第一关，{place0}外围却传来远超预料的势力异动。",
+                f"{modes[0]}：核心矛盾切入 + 底牌边界初现",
+                ("危机逼近与试探", f"把{hero_name}推到必须抉择的压力点，扎实铺开{place0}局势细节。"),
+                ("借挂稳局与异动", f"{hero_name}以「{gf_name}」完成首轮破局，尾段埋下势力悬念。"),
+            ),
+            (
+                "信息差反制",
+                f"{antag_name}继续施压试探，{hero_name}看穿局势漏洞巧妙反将一军，拿回主动权并顺手夯实自身底蕴。",
+                f"逼退对手后，{hero_name}发现一件指向{place1}幕后真相的关键物证。",
+                f"{modes[1]}：智斗反制 + 暗线物证",
+                ("对手加压与看破", f"展现智商在线的对手试探，突出{hero_name}冷静洞察。"),
+                ("反制落子获物证", f"巧妙夺回先手并挖出指向更大棋盘的伏笔。"),
+            ),
+            (
+                "首轮定局",
+                f"危机升级，{hero_name}统筹筹码化解{antag_name}的杀招，在{place0}彻底站稳脚跟并完成阶段实力进阶。",
+                f"局势刚定，更高层势力围绕「{gf_name}」的动向提前浮出水面。",
+                f"{modes[2]}：首轮扎实闭环 + 卷线大钩子",
+                ("化解杀招立根基", f"正面与智斗结合，扎实兑现前三章铺设的期待。"),
+                ("高层棋盘显露", f"自然把视角拉高到更广阔的阵营博弈。"),
+            ),
+            (
+                "暗线合流",
+                f"承接上一章悬念，{hero_name}顺藤摸瓜进入{place1}边缘，拼合旧案与体系规则的关键拼图。",
+                f"正要撤离时，意想不到的重量级人物挡在了必经之路上。",
+                f"{modes[3]}：伏笔拼合 + 阵营碰撞",
+                ("追查线索入新图", f"自然拓展地图与世界观层次，兼顾剧情推进。"),
+                ("强敌现身拦截", f"精准卡在更高层级冲突爆发的瞬间。"),
+            ),
+            (
+                "借势破局",
+                f"{antag_name}升级封锁，{hero_name}精准落子抢占关键筹码，扭转整局走势并赢下阶段主动权。",
+                f"筹码刚到手，牵动整个{place1}的大变局提前降临。",
+                f"{modes[4]}：高能博弈 + 强断章钩子",
+                ("破除封锁抢筹码", f"用前文铺垫的伏笔与「{gf_name}」规则打出漂亮翻盘。"),
+                ("大变局降临", f"收束本批章节同时拉满后续追读欲。"),
+            ),
+        ]
+
     chapters: list[dict[str, Any]] = []
     for i in range(count):
         num = start_ordinal + i
-        tpl_title, tpl_goal, tpl_hook, tpl_beat = templates[(num - 1) % len(templates)]
+        tpl_title, tpl_goal, tpl_hook, tpl_beat, sc1, sc2 = templates[(num - 1) % len(templates)]
         if i == 0 and recent_hook:
             tpl_goal = f"紧承上章尾段悬念（{recent_hook[:60]}），" + tpl_goal
         chapters.append({
@@ -9165,16 +9966,16 @@ def _build_offline_chapters(
             "scenes": [
                 {
                     "id": f"sc_v33_{num}_1_{uuid.uuid4().hex[:5]}",
-                    "title": "挑衅压迫与开场切口" if is_fast else "危机逼近与试探",
-                    "goal": f"前 300 字直接抛冲突，把{hero_name}与{antag_name}推上正面交锋。" if is_fast else f"把{hero_name}推到必须抉择的压力点，铺开局势细节。",
-                    "location": f"{volume_title}核心现场",
+                    "title": sc1[0],
+                    "goal": sc1[1],
+                    "location": place0,
                     "pov": f"{hero_name}（{pov_label}）",
                 },
                 {
                     "id": f"sc_v33_{num}_2_{uuid.uuid4().hex[:5]}",
-                    "title": "亮挂打脸与章末硬卡点" if is_fast else "反制落子与断章钩子",
-                    "goal": f"{hero_name}靠「{gf_name}」反手打脸引发全场震惊，收下收益并卡在硬悬念！" if is_fast else f"{hero_name}借「{gf_name}」完成破局，并在尾段抛出强悬念。",
-                    "location": "冲突交锋处",
+                    "title": sc2[0],
+                    "goal": sc2[1],
+                    "location": place1 if i >= 3 else place0,
                     "pov": f"{hero_name}（{pov_label}）",
                 },
             ],
@@ -9194,41 +9995,49 @@ def _build_conception_chapters_messages(
     preset: Mapping[str, Any],
     custom_prompts: Mapping[str, Any] | None = None,
     refinement_note: str = "",
+    foundation: Mapping[str, Any] | None = None,
+    outline: Mapping[str, Any] | None = None,
+    direction: Mapping[str, Any] | None = None,
+    seed_idea: str = "",
 ) -> tuple[str, str]:
-    cp = custom_prompts if isinstance(custom_prompts, Mapping) else {}
-    plat_id = _resolve_platform_id(spec, str(spec.get("hint") or ""), str(preset.get("id") or ""))
+    hint_seed = seed_idea or str(spec.get("hint") or "")
+    plat_id = _resolve_platform_id(spec, hint_seed, str(preset.get("id") or ""))
     plat = _platform_profile(plat_id)
-    channel_id = _resolve_channel_id(spec, str(spec.get("hint") or ""))
+    channel_id = _resolve_channel_id(spec, hint_seed)
     gc = _resolve_genre_charter(str(spec.get("genre") or ""), channel_id)
     effective_preset = _get_conception_preset(plat["default_preset"]) if (
         plat_id in {"fanqie", "qimao", "feilu"} and str(preset.get("id") or "") == "qidian-platinum-pitch"
     ) else preset
-    sys_prompt = (
-        str(cp.get("system_prompt") or effective_preset["system_prompt"]).strip()
-        + "\n\n"
-        + CHANNEL_GUARDRAILS[channel_id]["hard_rule"]
+    cp_clean = _resolve_effective_custom_prompts(custom_prompts, effective_preset)
+    sys_prompt = _compose_conception_system_prompt(cp_clean, effective_preset, plat, channel_id)
+    bible_extra = str(cp_clean.get("bible_prompt") or effective_preset.get("bible_prompt") or "").strip()
+    charter_section = _build_genre_charter_prompt_section(spec, plat_id, hint_seed, stage="chapters")
+    route_contract = _build_locked_route_contract_block(
+        spec=spec, plat=plat, channel_id=channel_id, gc=gc, seed_idea=hint_seed,
+        direction=direction, foundation=foundation, outline=outline,
+        stage="chapters", start_ordinal=start_ordinal, count=count,
     )
-    bible_extra = str(cp.get("bible_prompt") or effective_preset.get("bible_prompt") or "").strip()
     pov_label = str(spec.get("povLabel") or spec.get("pov") or "第三人称限知").strip()
     end_ordinal = start_ordinal + count - 1
     mode_hint = (
-        f"这是【{CHANNEL_GUARDRAILS[channel_id]['short_label']} · {gc['label']} × {plat['label']}黄金开局第 {start_ordinal}–{end_ordinal} 章可执行章纲】：请严格按目标平台节奏与本题材边界打磨每章冲突、爽点/拉扯节拍与断章钩子！"
+        f"这是【{CHANNEL_GUARDRAILS[channel_id]['short_label']} · {gc['label']} × {plat['label']}黄金开局第 {start_ordinal}–{end_ordinal} 章可执行章纲】：请严格按目标平台真实读者习惯、本卷节拍对齐表与本题材原生爽点打磨每章冲突、跨章钩子咬合与轮换节奏！"
         if mode == "opening"
         else f"这是【{CHANNEL_GUARDRAILS[channel_id]['short_label']} · {gc['label']} × {plat['label']}连载中滚动续出第 {start_ordinal}–{end_ordinal} 章章纲】：必须紧承最近已写正文末尾悬念、已确认设定与未回收伏笔无缝推进，严禁吃设定、严禁串频、严禁推翻已发生事实！"
     )
     refine_block = f"\n作者本轮特别指示：{refinement_note}\n" if refinement_note else ""
     bible_block = f"\n【大纲与章纲附加指令】\n{bible_extra[:500]}\n" if bible_extra else ""
-    ch_title_hint = (
-        f"第 {start_ordinal} 章 直白吸睛带冲突或笑点的番茄章名"
-        if plat["fast_dopamine"]
-        else f"第 {start_ordinal} 章 简短抓人章名"
-    )
+    ch_title_hint = str(plat.get("chapter_title_hint") or "第 {n} 章 简短抓人章名").format(n=start_ordinal)
     user_prompt = (
         f"{mode_hint}\n\n"
+        f"{route_contract}\n\n"
+        f"{charter_section}\n\n"
+        f"【目标发书平台章纲施工铁律：{plat['label']}】\n"
+        f"{plat['reader_scene_rule']}\n"
         f"{plat['chapters_rule']}\n"
+        f"{_ANTI_SLOP_CONCRETENESS_LAW}\n"
         f"{bible_block}\n"
         f"作品：《{title}》｜目标平台：{plat['label']}｜规格：{_format_conception_spec_summary(spec)}｜所属卷：{volume_title}｜目标视角：{pov_label}\n"
-        f"请精准输出连续 {count} 章（从第 {start_ordinal} 章到第 {end_ordinal} 章）的可执行章纲与每章 2 个分场施工点。\n\n"
+        f"请精准输出连续 {count} 章（从第 {start_ordinal} 章到第 {end_ordinal} 章）的可执行章纲与每章 2 个分场施工点（后一章必须直接承接前一章的 hook 推进，且各章节奏功能交替轮换绝不同质套娃！）。\n\n"
         f"已锁定上下文与依据：\n{context_summary[:6000]}\n"
         f"{refine_block}\n"
         "请只输出一个合法 JSON 对象（不要 Markdown 代码块、不要解释），格式如下：\n"
@@ -9236,14 +10045,14 @@ def _build_conception_chapters_messages(
         '  "chapters": [\n'
         "    {\n"
         f'      "title": "{ch_title_hint}",\n'
-        '      "goal": "本章核心冲突与剧情推进目标（大白话具体事件，不写空话）",\n'
+        '      "goal": "本章核心冲突与剧情推进目标（承接上章钩子，写清具体人物动作、金手指触发与实利落袋，绝不写空话）",\n'
         f'      "pov": "视角人物（{pov_label}）",\n'
-        '      "conflict_beat": "核心爽点 / 反转 / 围观震惊或情感拉扯节拍（一句话）",\n'
-        '      "hook": "章末具体断章钩子（悬念/危机/反转）",\n'
+        '      "conflict_beat": "本章模式（破局/沉淀结算/信息差设局/收网反转）与题材原生爽点节拍（一句话）",\n'
+        '      "hook": "章末具体断章钩子（反转刚炸开/强敌逼近/新机缘异变）",\n'
         '      "featured_characters": ["出场核心人物1", "出场核心人物2"],\n'
         '      "scenes": [\n'
-        '        {"title": "场景1短名", "goal": "开场冲突与推进目标", "location": "具体地点", "pov": "视角"},\n'
-        '        {"title": "场景2短名", "goal": "高潮反转与收束钩子", "location": "具体地点", "pov": "视角"}\n'
+        '        {"title": "场景1短名", "goal": "开场承接上章钩子的具体冲突与推进动作", "location": "具体地点", "pov": "视角"},\n'
+        '        {"title": "场景2短名", "goal": "核心反转/实利落袋与章末硬钩子", "location": "具体地点", "pov": "视角"}\n'
         "      ]\n"
         "    }\n"
         "  ]\n"
@@ -9258,10 +10067,15 @@ def _normalize_conception_chapters(
     fallback: list[dict[str, Any]],
     pov_label: str,
     start_ordinal: int,
+    spec: Mapping[str, Any] | None = None,
+    seed_idea: str = "",
+    platform_id: str | None = None,
 ) -> list[dict[str, Any]]:
     raw_list = parsed.get("chapters") if isinstance(parsed, Mapping) and isinstance(parsed.get("chapters"), list) else []
     if not raw_list:
         return fallback
+    all_bans, non_zhushen, is_fast_plat, slop_bans = _collect_scrub_context(spec, seed_idea, platform_id)
+    _sc = lambda val: _scrub_direction_text(val, all_bans, non_zhushen, fast_dopamine=is_fast_plat, extra_slop_bans=slop_bans)
     out: list[dict[str, Any]] = []
     for idx, fb in enumerate(fallback):
         rc = raw_list[idx] if idx < len(raw_list) and isinstance(raw_list[idx], Mapping) else {}
@@ -9273,9 +10087,9 @@ def _normalize_conception_chapters(
             fb_s = fb["scenes"][min(s_idx, len(fb["scenes"]) - 1)]
             scenes.append({
                 "id": f"sc_v33_{start_ordinal + idx}_{s_idx + 1}_{uuid.uuid4().hex[:5]}",
-                "title": str(rs.get("title") or fb_s["title"]).strip()[:120] or fb_s["title"],
-                "goal": str(rs.get("goal") or fb_s["goal"]).strip()[:1500] or fb_s["goal"],
-                "location": str(rs.get("location") or fb_s["location"]).strip()[:120] or fb_s["location"],
+                "title": _sc(str(rs.get("title") or fb_s["title"]).strip())[:120] or fb_s["title"],
+                "goal": _sc(str(rs.get("goal") or fb_s["goal"]).strip())[:1500] or fb_s["goal"],
+                "location": _sc(str(rs.get("location") or fb_s["location"]).strip())[:120] or fb_s["location"],
                 "pov": str(rs.get("pov") or ch_pov).strip()[:120] or ch_pov,
             })
         raw_chars = rc.get("featured_characters")
@@ -9285,11 +10099,11 @@ def _normalize_conception_chapters(
         )
         out.append({
             "id": f"ch_v33_{start_ordinal + idx}_{uuid.uuid4().hex[:6]}",
-            "title": str(rc.get("title") or fb["title"]).strip()[:160] or fb["title"],
-            "goal": str(rc.get("goal") or fb["goal"]).strip()[:2400] or fb["goal"],
+            "title": _sc(str(rc.get("title") or fb["title"]).strip())[:160] or fb["title"],
+            "goal": _sc(str(rc.get("goal") or fb["goal"]).strip())[:2400] or fb["goal"],
             "pov": ch_pov,
-            "hook": str(rc.get("hook") or fb["hook"]).strip()[:1200] or fb["hook"],
-            "conflict_beat": str(rc.get("conflict_beat") or fb["conflict_beat"]).strip()[:300] or fb["conflict_beat"],
+            "hook": _sc(str(rc.get("hook") or fb["hook"]).strip())[:1200] or fb["hook"],
+            "conflict_beat": _sc(str(rc.get("conflict_beat") or fb["conflict_beat"]).strip())[:300] or fb["conflict_beat"],
             "featured_characters": feat_chars,
             "scenes": scenes,
         })
@@ -9432,7 +10246,11 @@ def install(service: Any) -> None:
                     if pid_cur:
                         with _db_session(service) as conn:
                             charter = _read_project_charter(conn, pid_cur, bid_cur)
-                        directive = _build_charter_runtime_directive(charter)
+                        directive = _build_charter_runtime_directive(
+                            charter,
+                            task=task,
+                            moyu_prompt_templates=moyu_prompt_templates,
+                        )
                         if directive:
                             base_cfg = dict(config) if isinstance(config, Mapping) else dict(service.ai_settings())
                             styles = dict(base_cfg.get("styles") or {}) if isinstance(base_cfg.get("styles"), Mapping) else {}
@@ -11048,10 +11866,12 @@ def install(service: Any) -> None:
                     custom_prompts = data.get("custom_prompts") if isinstance(data.get("custom_prompts"), Mapping) else {}
                     force_offline = bool(data.get("force_offline", False))
                     force_ai = bool(data.get("force_ai", False))
+                    direction_in = data.get("direction") if isinstance(data.get("direction"), Mapping) else None
                     sys_prompt, user_prompt = _build_conception_outline_messages(
                         title=title, seed_idea=seed_idea, spec=spec, foundation=foundation,
                         preset=preset, custom_prompts=custom_prompts,
                         refinement_note=refinement_note, volume_offset=volume_offset,
+                        direction=direction_in,
                     )
                     settings_payload = moyu_model_connections._payload(conn, pid)
                     has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
@@ -11067,7 +11887,8 @@ def install(service: Any) -> None:
                     conn.commit()
                     if not use_ai:
                         outline = _normalize_outline(
-                            None, title=title, spec=spec, foundation=foundation, volume_offset=volume_offset,
+                            None, title=title, spec=spec, foundation=foundation,
+                            volume_offset=volume_offset, seed_idea=seed_idea,
                         )
                         return self.send_json(200, {
                             "ok": True, "source": "offline", "model_used": "", "outline": outline,
@@ -11080,7 +11901,8 @@ def install(service: Any) -> None:
                     if parsed_obj is None:
                         raise ValueError("模型未返回有效的总纲与首卷 JSON，请点重试")
                     outline = _normalize_outline(
-                        parsed_obj, title=title, spec=spec, foundation=foundation, volume_offset=volume_offset,
+                        parsed_obj, title=title, spec=spec, foundation=foundation,
+                        volume_offset=volume_offset, seed_idea=seed_idea,
                     )
                     return self.send_json(200, {
                         "ok": True, "source": "ai", "model_used": str(editor_cfg.get("model") or ""),
@@ -11255,17 +12077,24 @@ def install(service: Any) -> None:
                             f"【锁定总纲与首卷节奏】\n{json.dumps(outline, ensure_ascii=False)[:2200]}"
                         )
 
-                    resolved_plat = _resolve_platform_id(spec, str(spec.get("hint") or ""), str(preset.get("id") or ""))
+                    resolved_plat = _resolve_platform_id(spec, seed_idea_req or str(spec.get("hint") or ""), str(preset.get("id") or ""))
+                    ch_foundation = data.get("foundation") if isinstance(data.get("foundation"), Mapping) else None
+                    ch_outline = data.get("outline") if isinstance(data.get("outline"), Mapping) else None
+                    ch_direction = data.get("direction") if isinstance(data.get("direction"), Mapping) else None
                     fallback_chs = _build_offline_chapters(
                         start_ordinal=start_ordinal, count=count, pov_label=pov_label,
                         hero_name=hero_name, antag_name=antag_name, gf_name=gf_name,
                         volume_title=volume_title, recent_hook=recent_hook,
-                        platform_id=resolved_plat,
+                        platform_id=resolved_plat, spec=spec,
+                        seed_idea=seed_idea_req or str(spec.get("hint") or ""),
+                        outline=ch_outline,
                     )
                     sys_prompt, user_prompt = _build_conception_chapters_messages(
                         mode=mode, title=title, spec=spec, count=count, start_ordinal=start_ordinal,
                         volume_title=volume_title, context_summary=context_summary,
                         preset=preset, custom_prompts=custom_prompts, refinement_note=refinement_note,
+                        foundation=ch_foundation, outline=ch_outline, direction=ch_direction,
+                        seed_idea=seed_idea_req or str(spec.get("hint") or ""),
                     )
                     settings_payload = moyu_model_connections._payload(conn, pid)
                     has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
@@ -11298,6 +12127,8 @@ def install(service: Any) -> None:
                         raise ValueError("模型未返回有效的章纲 JSON，请点重试或减少本次生成章数")
                     chapters_out = _normalize_conception_chapters(
                         parsed_obj, fallback=fallback_chs, pov_label=pov_label, start_ordinal=start_ordinal,
+                        spec=spec, seed_idea=seed_idea_req or str(spec.get("hint") or ""),
+                        platform_id=resolved_plat,
                     )
                     return self.send_json(200, {
                         "ok": True, "source": "ai", "model_used": str(editor_cfg.get("model") or ""),
@@ -11629,7 +12460,11 @@ def install(service: Any) -> None:
                         "preset_id": prof_row["preset_id"] if prof_row else "",
                         "genre": meta_row["genre"] if meta_row else "",
                         "summary": meta_row["summary"] if meta_row else "",
-                        "_charter_directive": _build_charter_runtime_directive(charter_dict),
+                        "_charter_directive": _build_charter_runtime_directive(
+                            charter_dict,
+                            task="semantic_review",
+                            moyu_prompt_templates=moyu_prompt_templates,
+                        ),
                     }
                     chapter_dict, prev_chapter_dict, ch_ord, total_chs = (
                         _single_chapter_bundle(conn, service, pid, bid, chapter_id.strip())
@@ -11962,7 +12797,11 @@ def install(service: Any) -> None:
                         {"platform": prof_row["platform"] if prof_row else "", "channelLabel": prof_row["channel"] if prof_row else ""},
                         preset_id=str(prof_row["preset_id"] or "") if prof_row else "",
                     ))
-                    rw_charter_txt = _build_charter_runtime_directive(_read_project_charter(conn, pid, bid))
+                    rw_charter_txt = _build_charter_runtime_directive(
+                        _read_project_charter(conn, pid, bid),
+                        task=task_name,
+                        moyu_prompt_templates=moyu_prompt_templates,
+                    )
                     rw_ord_map = {
                         str(r["id"]): int(r["ordinal"] or 0)
                         for r in conn.execute(

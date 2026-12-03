@@ -1059,7 +1059,7 @@ function authorRefreshWorkbenchKnowledge(){
 }
 
 async function authorLoadWorkbenchContext(saveFirst=false){
- const host=document.querySelector('#workbenchContext'),c=chapter();if(!host||!c)return;
+ const host=document.querySelector('#workbenchContext'),c=chapter();if(!host||!c||!backendOnline||state.project?.id!==requestedProject)return;
  const scope={...authorAgentScope(),chapter:c.id},sequence=++authorWorkbenchContextSequence;
  const current=()=>sequence===authorWorkbenchContextSequence&&scope.owner===requestedProject&&
   scope.branch===(state.branch_id||'main')&&scope.chapter===activeChapter&&view==='editor'&&document.querySelector('#workbenchContext')===host;
@@ -7570,7 +7570,7 @@ async function authorFinalizeWizardBook({
   if(saveCharter!==false){
    profPayload.charter={
     channel:chId,
-    platform:cleanSpec.platform||'qidian',
+    platform:cleanSpec.platform||'fanqie',
     genre:cleanSpec.genre||state.project?.genre||'',
     tropes:Array.isArray(cleanSpec.tropes)?cleanSpec.tropes:[],
     golden_finger_name:String(gfDir.name||'').trim(),
@@ -7578,7 +7578,7 @@ async function authorFinalizeWizardBook({
     golden_finger_cost:String(gfDir.hard_cost||'').trim(),
     archetype:cleanSpec.archetype||'',
     pov:cleanSpec.povLabel||'',
-    words_per_chapter:Number(cleanSpec.wordsPerChapter||3000),
+    words_per_chapter:Number(cleanSpec.wordsPerChapter||2000),
     suite_id:applySuiteId||'',
     preset_id:presetId||cleanSpec.presetId||''
    };
@@ -7678,6 +7678,11 @@ async function authorFinalizeWizardBook({
    MoyuStudioBookWizard.isDefaultPlaceholderChapter(c)
    ||(String(c?.title||'').trim()==='第一章'&&!String(c?.body||'').trim()&&!c?.volume_id)
   );
+  const dummyIdSet=new Set(dummyChapters.map(c=>c.id));
+  if(dummyIdSet.has(activeChapter)){
+   const nextReal=state.chapters.find(c=>!dummyIdSet.has(c.id));
+   if(nextReal){activeChapter=nextReal.id;storage.set(cacheKey(':active'),activeChapter)}
+  }
   for(const dummyChapter of dummyChapters){
    if(state.chapters.length<=1)break;
    try{await durableOperation(`/api/chapters/${encodeURIComponent(dummyChapter.id)}`,'DELETE',{reason:'replaced by AI book wizard'})}catch{}
@@ -7712,9 +7717,9 @@ const AUTHOR_FALLBACK_CONCEPTION_PRESETS=[
   bible_prompt:'将选定方案扩写为完整六维商业立项企划圣经、6-10张立体设定卡（主角/反派/关键配角/金手指规则/开篇舞台/压迫势力）、3-5条长线伏笔与精确匹配卷章场数的开局施工图。'
  },
  {
-  id:'fanqie-golden3-hook',name:'番茄爆款 · 黄金三章强留存快爽立项套',badge:'番茄/七猫首推',
-  channel_fit:'都市高武 / 脑洞系统 / 规则怪谈 / 女频听心声 / 年代重生',linked_suite_id:'fanqie-fast-hook',
-  summary:'10-16字强冲击长书名、300字开篇见钩子、零憋屈趣味道具外挂、十万字验证期节奏与每章硬卡点。',
+  id:'fanqie-golden3-hook',name:'番茄爆款 · 10万字验证期高完读立项套',badge:'番茄/七猫首推',
+  channel_fit:'番茄男频/女频高完读节奏通用（自动按确诊频道与题材隔离）',linked_suite_id:'fanqie-fast-hook',
+  summary:'10-16字强冲击长书名、300字开篇见钩子、零憋屈趣味外挂、竖屏听书顺耳与四阶段验证节奏。',
   system_prompt:'你是深谙番茄/七猫/飞卢流量推荐算法与留存曲线的爆款主编。书名必须采用10-16字强冲击白话公式（严禁《XX录/簿/手札/档案》4-6字文青名）；金手指必须3秒看懂、上手就爽、零憋屈（严禁强加折寿/掉血/反噬虐主）；人名接地气绝不使用林尘/陆沉/陈默/林岚/苏清雪/青云宗/雾港。只输出合法JSON。',
   directions_prompt:'围绕作者一句话点子与目标平台，构思 3 套点击率拉满、书名一眼吸睛（10-16字反差/身份+外挂公式）、开篇300字立刻见爽点、绝无憋屈代价的番茄爆款立项方向，并给出留存率与首秀验证评估。',
   bible_prompt:'扩写为番茄爆款全书企划、高爽感金手指（趣味触发条件而非折寿虐主）、接地气立体角色卡与对标「黄金三章→4-10章首秀→3万字一测→10万字验证期」的强卡点分章细纲（单章约2000字短段快节奏）。'
@@ -7744,9 +7749,9 @@ const AUTHOR_FALLBACK_CONCEPTION_PRESETS=[
   bible_prompt:'扩写为高口碑人设与群像立项圣经、6-10张角色与势力设定卡、3-5条情感/身世回声伏笔与双线咬合开局细纲。'
  },
  {
-  id:'historical-grit-strategy',name:'冷峻权谋 · 制度断层线与群雄博弈套',badge:'历史权谋厚重',
-  channel_fit:'历史架空 / 朝堂权谋 / 现实硬核 / 战争争霸',linked_suite_id:'literary-historical-grit',
-  summary:'扎根真实钱粮、兵马、官制与利益断层线，敌我皆老辣，绝不儿戏化权谋。',
+  id:'historical-grit-strategy',name:'历史争霸 · 时代风云与智斗破局立项套',badge:'历史权谋厚重',
+  channel_fit:'历史架空 / 朝堂权谋 / 边疆基建 / 战争争霸',linked_suite_id:'literary-historical-grit',
+  summary:'扎根真实钱粮、兵马、官制与资源博弈，敌我皆老辣，绝不儿戏化权谋。',
   system_prompt:'你是擅长硬核历史权谋与现实主义长篇的资深出版与连载主编。冲突须扎根制度与资源断层线，敌我皆有老辣利益盘算，拒绝出戏现代梗与AI高频重名。只输出合法JSON。',
   directions_prompt:'构思 3 套棋局厚重、利益纠葛锋利的历史/权谋立项方案，写透制度死结、主角筹码、首局强敌派系、黄金三章入局钩子与毒舌主编质感打分。',
   bible_prompt:'扩写为硬核历史权谋立项圣经、6-10张派系人物与制度规则设定卡、3-5条草蛇灰线政局伏笔与开局分场细纲。'
@@ -7786,7 +7791,9 @@ function authorOpenBookWizard({mode='new'}={}){
  let proPanelOpen=false;
  let openingCount=3;
  let title=currentTitle;
- const initPlatform=savedSpec?.platform||savedProfile?.platform||'';
+ const rawSavedPlat=savedSpec?.platform||savedProfile?.platform||'';
+ const initChanHint=savedSpec?.channel||savedProfile?.channel||'';
+ const initPlatform=rawSavedPlat||(String(initChanHint).includes('晋江')?'jinjiang':'fanqie');
  const initPlatMeta=MoyuStudioBookWizard.getPlatformMeta(initPlatform);
  const initChanRaw=savedSpec?.channel||savedProfile?.channel||(initPlatform==='jinjiang'?'female':'male');
  const initChannel=MoyuStudioBookWizard.resolveChannelId({channel:initChanRaw,genre:savedSpec?.genre||(inheritExisting?state.project?.genre:'')});
@@ -7799,7 +7806,7 @@ function authorOpenBookWizard({mode='new'}={}){
   totalScaleId:savedSpec?.totalScaleId||'standard_long',
   totalChapters:savedSpec?.totalChapters||300,
   totalVolumes:savedSpec?.totalVolumes||6,
-  wordsPerChapter:savedSpec?.wordsPerChapter||(initPlatMeta?initPlatMeta.defaultWpc:3000),
+  wordsPerChapter:savedSpec?.wordsPerChapter||(initPlatMeta?initPlatMeta.defaultWpc:2000),
   scaleId:savedSpec?.scaleId||'standard',
   archetype:savedSpec?.archetype||'',
   romance:savedSpec?.romance||'',
@@ -7813,7 +7820,7 @@ function authorOpenBookWizard({mode='new'}={}){
   craft_chips:[],seed_ideas:[],saved_prompts:{},active_suite_id:null,
   planner_model:{configured:authorAIModelConfigured(),model:aiStatus?.model||'',name:aiStatus?.model||'',dedicated:false}
  };
- let platformManuallyPicked=Boolean(initPlatform);
+ let platformManuallyPicked=Boolean(rawSavedPlat);
  let wpcManuallyPicked=Boolean(savedSpec?.wordsPerChapter);
  let autoDetectedPlatformNote='';
  let selectedPresetId=(savedProfile?.preset_id&&AUTHOR_FALLBACK_CONCEPTION_PRESETS.some(p=>p.id===savedProfile.preset_id))
@@ -7827,9 +7834,9 @@ function authorOpenBookWizard({mode='new'}={}){
  const getPresetById=id=>(catalogData.presets||AUTHOR_FALLBACK_CONCEPTION_PRESETS).find(p=>p.id===id)||(catalogData.presets||AUTHOR_FALLBACK_CONCEPTION_PRESETS)[0];
  const initPreset=getPresetById(selectedPresetId);
  let promptDraft={
-  system_prompt:String((!initPlatform&&catalogData.saved_prompts?.system_prompt)||initPreset.system_prompt||''),
-  directions_prompt:String((!initPlatform&&catalogData.saved_prompts?.directions_prompt)||initPreset.directions_prompt||''),
-  bible_prompt:String((!initPlatform&&catalogData.saved_prompts?.bible_prompt)||initPreset.bible_prompt||'')
+  system_prompt:String((inheritExisting&&!rawSavedPlat&&catalogData.saved_prompts?.system_prompt)||initPreset.system_prompt||''),
+  directions_prompt:String((inheritExisting&&!rawSavedPlat&&catalogData.saved_prompts?.directions_prompt)||initPreset.directions_prompt||''),
+  bible_prompt:String((inheritExisting&&!rawSavedPlat&&catalogData.saved_prompts?.bible_prompt)||initPreset.bible_prompt||'')
  };
  let seedOffset=0;
  let directions=[];
@@ -8114,7 +8121,16 @@ function authorOpenBookWizard({mode='new'}={}){
     created=authorRememberProject(data.project||data.state?.project);
    });
    if(!created)throw new Error('新作品创建失败');
-   await authorSwitchProject(created.id);
+   // 切到新作品时暂挂向导关闭回调，避免 authorPerformProjectSwitch 提前卸载向导导致总纲/章纲/立项宪章未落盘！
+   const prevClose=authorBookWizardClose;
+   if(prevClose===closeWizard)authorBookWizardClose=null;
+   let switched=false;
+   try{
+    switched=await authorSwitchProject(created.id);
+   }finally{
+    if(alive()&&!authorBookWizardClose)authorBookWizardClose=prevClose;
+   }
+   if(!switched)throw new Error('新作品已创建，但切换加载失败，请从项目大厅打开后重试');
    targetMode='current';
   }else{
    state.project.title=finalTitle;state.project.genre=activeSpec.genre;state.project.summary=premise;
@@ -8126,6 +8142,30 @@ function authorOpenBookWizard({mode='new'}={}){
   MoyuStudioBookWizard.saveBookSpec(requestedProject,{...activeSpec,bookTitle:finalTitle});
   if(typeof MoyuStudioTypesetter!=='undefined')MoyuStudioTypesetter.savePrefs({chapterGoal:activeSpec.wordsPerChapter});
  }
+
+ const getCustomPromptsPayload=()=>promptsDirty
+  ?{system_prompt:promptDraft.system_prompt,directions_prompt:promptDraft.directions_prompt,bible_prompt:promptDraft.bible_prompt}
+  :{};
+ const buildSyncedSpec=()=>{
+  const base=currentSpec();
+  const picked=directions[selectedDirIdx]||directions[0]||null;
+  if(picked){
+   const dp=typeof picked.protagonist==='object'&&picked.protagonist?picked.protagonist:{};
+   if(!base.protagonistName&&dp.name)base.protagonistName=String(dp.name).trim();
+   const dgf=typeof picked.golden_finger==='object'&&picked.golden_finger?picked.golden_finger:{};
+   if(!base.goldenFinger&&(dgf.mechanism||dgf.name))base.goldenFinger=String(dgf.mechanism||dgf.name).trim().slice(0,220);
+  }
+  if(foundation){
+   const hero=foundation.characters?.[0];
+   if(hero?.name)base.protagonistName=String(hero.name).trim();
+   if(foundation.golden_finger?.mechanism||foundation.golden_finger?.name){
+    const gfn=String(foundation.golden_finger.name||'').trim();
+    const gfm=String(foundation.golden_finger.mechanism||'').trim();
+    base.goldenFinger=(gfn&&gfm&&!gfm.includes(gfn)?`${gfn}：${gfm}`:(gfm||gfn)).slice(0,220);
+   }
+  }
+  return base;
+ };
 
  async function runDirections({extraAngle=''}={}){
   if(busyText)return;
@@ -8145,7 +8185,7 @@ function authorOpenBookWizard({mode='new'}={}){
     :await authorJSON('/api/studio/conception/directions',{
      method:'POST',body:JSON.stringify({
       title:title.trim(),seed_idea:seedText,spec:activeSpec,preset_id:selectedPresetId,
-      custom_prompts:{system_prompt:promptDraft.system_prompt,directions_prompt:promptDraft.directions_prompt,bible_prompt:promptDraft.bible_prompt},
+      custom_prompts:getCustomPromptsPayload(),
       force_offline:!authorAIModelConfigured()
      })
     });
@@ -8160,11 +8200,11 @@ function authorOpenBookWizard({mode='new'}={}){
  async function runFoundation({focusPart='all',useDirection=true}={}){
   if(busyText)return;
   syncCurrentStepInputs();
-  const activeSpec=currentSpec();
+  const activeSpec=buildSyncedSpec();
   const pickedDir=useDirection?(directions[selectedDirIdx]||directions[0]||{}):{};
   const finalTitle=(title.trim()||String(foundation?.title||pickedDir.suggested_title||'')).trim();
   errorText='';
-  const partLabel={all:'核心地基（金手指 + 世界观 + 核心人物）',golden_finger:'金手指与硬代价',worldview:'世界观与底层铁律',characters:'核心人物组'}[focusPart]||'核心地基';
+  const partLabel={all:'核心地基（金手指 + 世界观 + 核心人物）',golden_finger:'金手指与触发规则',worldview:'世界观与底层铁律',characters:'核心人物组'}[focusPart]||'核心地基';
   startBusyTicker(`正在准备打磨${partLabel}…`);
   renderWizard();
   if(backendOnline&&!authorAIModelConfigured()&&typeof loadAIStatus==='function'){try{await loadAIStatus()}catch{}}
@@ -8175,13 +8215,15 @@ function authorOpenBookWizard({mode='new'}={}){
    const res=await authorJSON('/api/studio/conception/foundation',{
     method:'POST',body:JSON.stringify({
      title:finalTitle,seed_idea:activeSpec.hint||'',spec:activeSpec,direction:pickedDir,
-     preset_id:selectedPresetId,custom_prompts:{system_prompt:promptDraft.system_prompt,directions_prompt:promptDraft.directions_prompt,bible_prompt:promptDraft.bible_prompt},
+     preset_id:selectedPresetId,custom_prompts:getCustomPromptsPayload(),
      refinement_note:foundationRefine,focus_part:focusPart,
      current_foundation:foundation,force_offline:!authorAIModelConfigured()
     })
    });
    stopBusyTicker();if(!alive())return;
    foundation=res.foundation;if(foundation?.title)title=foundation.title;
+   if(foundation?.characters?.[0]?.name)spec.protagonistName=String(foundation.characters[0].name).trim();
+   if(foundation?.golden_finger?.mechanism)spec.goldenFinger=String(foundation.golden_finger.mechanism).trim().slice(0,220);
    foundationModelUsed=res.model_used||'';busyText='';
    step='foundation';reachedStepIdx=Math.max(reachedStepIdx,1);
    renderWizard();
@@ -8192,7 +8234,8 @@ function authorOpenBookWizard({mode='new'}={}){
   if(busyText)return;
   syncCurrentStepInputs();
   if(!foundation){errorText='请先完成第 2 站核心地基';renderWizard();return}
-  const activeSpec=currentSpec();
+  const activeSpec=buildSyncedSpec();
+  const pickedDir=directions[selectedDirIdx]||directions[0]||{};
   errorText='';
   startBusyTicker('正在准备搭建全书总纲与首卷大纲…');
   renderWizard();
@@ -8205,8 +8248,8 @@ function authorOpenBookWizard({mode='new'}={}){
    const volOffset=isExtend?(currentBp.blueprint?.volumes?.length||0):0;
    const res=await authorJSON('/api/studio/conception/outline',{
     method:'POST',body:JSON.stringify({
-     title:foundation.title||title,seed_idea:activeSpec.hint||'',spec:activeSpec,foundation,
-     preset_id:selectedPresetId,custom_prompts:{system_prompt:promptDraft.system_prompt,directions_prompt:promptDraft.directions_prompt,bible_prompt:promptDraft.bible_prompt},
+     title:foundation.title||title,seed_idea:activeSpec.hint||'',spec:activeSpec,foundation,direction:pickedDir,
+     preset_id:selectedPresetId,custom_prompts:getCustomPromptsPayload(),
      refinement_note:outlineRefine,volume_offset:volOffset,force_offline:!authorAIModelConfigured()
     })
    });
@@ -8223,7 +8266,8 @@ function authorOpenBookWizard({mode='new'}={}){
   syncCurrentStepInputs();
   if(!foundation||!outlineData){errorText='请先锁定总纲与首卷大纲';renderWizard();return}
   openingCount=Math.max(1,Math.min(8,Number(targetCount)||3));
-  const activeSpec=currentSpec();
+  const activeSpec=buildSyncedSpec();
+  const pickedDir=directions[selectedDirIdx]||directions[0]||{};
   errorText='';
   startBusyTicker(`正在准备生成黄金前 ${openingCount} 章章纲…`);
   renderWizard();
@@ -8235,9 +8279,10 @@ function authorOpenBookWizard({mode='new'}={}){
    const startOrd=isExtend?(state.chapters.length+1):1;
    const res=await authorJSON('/api/studio/conception/chapters',{
     method:'POST',body:JSON.stringify({
-     mode:'opening',title:foundation.title||title,spec:activeSpec,foundation,outline:outlineData,
+     mode:'opening',title:foundation.title||title,seed_idea:activeSpec.hint||'',spec:activeSpec,
+     direction:pickedDir,foundation,outline:outlineData,
      count:openingCount,start_ordinal:startOrd,refinement_note:chaptersRefine,
-     preset_id:selectedPresetId,custom_prompts:{system_prompt:promptDraft.system_prompt,directions_prompt:promptDraft.directions_prompt,bible_prompt:promptDraft.bible_prompt},
+     preset_id:selectedPresetId,custom_prompts:getCustomPromptsPayload(),
      force_offline:!authorAIModelConfigured()
     })
    });
@@ -8253,7 +8298,7 @@ function authorOpenBookWizard({mode='new'}={}){
   if(busyText)return;
   syncCurrentStepInputs();
   if(!foundation||!outlineData||!openingChapters.length){errorText='章纲数据不完整，请先生成开局章纲';renderWizard();return}
-  const activeSpec=currentSpec();
+  const activeSpec=buildSyncedSpec();
   const finalTitle=String(foundation.title||title||'未命名长篇').trim()||'未命名长篇';
   const heroObj=foundation.characters?.[0]||{};
   if(heroObj.name)activeSpec.protagonistName=heroObj.name;
@@ -8261,12 +8306,13 @@ function authorOpenBookWizard({mode='new'}={}){
   const volId=`vol_v33_${Date.now().toString(36)}`;
   const beatsTxt=(outlineData.volume?.beats||[]).map(b=>`${b.stage}：${b.goal}`).join('\n');
   const volSummary=[outlineData.volume?.summary||'',outlineData.volume?.climax_goal?`【卷末高潮】${outlineData.volume.climax_goal}`:'',beatsTxt?`【节奏节拍】\n${beatsTxt}`:''].filter(Boolean).join('\n');
+  const fastCostPlat=MoyuStudioBookWizard.isFastDopaminePlatform(activeSpec.platform)||selectedPresetId==='fanqie-golden3-hook';
   const blueprint={
    premise:String(outlineData.master_synopsis||foundation.one_line_hook||activeSpec.hint||'').trim(),
    genre:activeSpec.genre,audience:activeSpec.channelLabel||'长篇读者',tone:activeSpec.pacing||'强冲突快节奏',
    contract:[
     `【全书立项总览】《${finalTitle}》｜${MoyuStudioBookWizard.buildSpecSummaryLine(activeSpec)}`,
-    `【金手指与硬代价】${foundation.golden_finger.name}：${foundation.golden_finger.mechanism}｜硬代价：${foundation.golden_finger.hard_cost}`,
+    `【金手指与${fastCostPlat?'触发规则':'硬代价'}】${foundation.golden_finger.name}：${foundation.golden_finger.mechanism}｜${fastCostPlat?'触发阀门':'硬代价'}：${foundation.golden_finger.hard_cost}`,
     `【叙事铁律】${foundation.worldview.narrative_iron_rules}`
    ].join('\n'),
    outline:[
@@ -8276,7 +8322,7 @@ function authorOpenBookWizard({mode='new'}={}){
     `【分卷路线】${outlineData.volume_roadmap}`
    ].join('\n'),
    volumes:[{
-    id:volId,title:String(outlineData.volume?.title||'第 1 卷 破规立威').trim(),summary:volSummary,
+    id:volId,title:String(outlineData.volume?.title||'第 1 卷 破局起势').trim(),summary:volSummary,
     chapters:openingChapters.map((ch,idx)=>({
      id:ch.id||`ch_v33_${idx+1}_${Date.now().toString(36)}`,
      title:String(ch.title||`第 ${idx+1} 章`).trim(),
@@ -8294,17 +8340,16 @@ function authorOpenBookWizard({mode='new'}={}){
   const worldCards=[];
   worldCards.push(MoyuStudioBookWizard.buildSpecRecord(finalTitle,activeSpec,blueprint.premise));
   if(foundation.golden_finger?.name){
-   const fastCost=MoyuStudioBookWizard.isFastDopaminePlatform(activeSpec.platform)||selectedPresetId==='fanqie-golden3-hook';
    worldCards.push({
     type:'规则',name:foundation.golden_finger.name,aliases:['核心金手指','外挂'],
-    description:`【核心机制】${foundation.golden_finger.mechanism}\n【${fastCost?'趣味触发条件与爽点阀门':'硬代价与限制'}】${foundation.golden_finger.hard_cost}\n【升级路线】${foundation.golden_finger.growth_path}`
+    description:`【核心机制】${foundation.golden_finger.mechanism}\n【${fastCostPlat?'趣味触发条件与爽点阀门':'硬代价与限制'}】${foundation.golden_finger.hard_cost}\n【升级路线】${foundation.golden_finger.growth_path}`
    });
   }
   const activeGenreMeta=getActiveGenreMeta(activeSpec);
   const fp=foundation.foundation_pillars||activeGenreMeta.foundation_pillars||{};
   const pEra=fp.era_and_stage?.label||'核心舞台';
   const pRules=fp.core_rules?.label||'底层法则';
-  const pFac=fp.factions_and_conflict?.label||'势力与利益断层';
+  const pFac=fp.factions_and_conflict?.label||'势力与核心矛盾';
   const pIron=fp.narrative_iron_rules?.label||'叙事铁律';
   worldCards.push({
    type:'世界观',name:`《${finalTitle}》${activeGenreMeta.label}世界观地基`,aliases:['世界观总纲','开书立项',activeGenreMeta.label],
@@ -8321,7 +8366,6 @@ function authorOpenBookWizard({mode='new'}={}){
   errorText='';startBusyTicker('正在建书、写入核心设定卡、立项宪章与黄金开局章纲并为你打开第 1 章');renderWizard();
   try{
    await ensureTargetProjectReady(finalTitle,blueprint.premise,activeSpec);
-   if(!alive())return;
    const preset=getPresetById(selectedPresetId);
    await authorFinalizeWizardBook({
     blueprint,direction:{title:finalTitle,premise:blueprint.premise,protagonist:heroObj,golden_finger:foundation.golden_finger},
@@ -8342,10 +8386,9 @@ function authorOpenBookWizard({mode='new'}={}){
   errorText='';busyText='正在快速建书并进入工作台…';renderWizard();
   try{
    await ensureTargetProjectReady(finalTitle,finalPremise,activeSpec);
-   if(!alive())return;
    const preset=getPresetById(selectedPresetId);
    await authorSaveProjectProfile(requestedProject,{
-    platform:activeSpec.platform||'',
+    platform:activeSpec.platform||'fanqie',
     preset_id:selectedPresetId||'',
     channel:chId==='female'?'女频言情':'男频连载',
     pov:activeSpec.povLabel||'',
@@ -8353,13 +8396,13 @@ function authorOpenBookWizard({mode='new'}={}){
     tags:Array.isArray(activeSpec.tropes)?activeSpec.tropes:[],
     charter:autoApplyMasterSuite?{
      channel:chId,
-     platform:activeSpec.platform||'qidian',
+     platform:activeSpec.platform||'fanqie',
      genre:activeSpec.genre||'',
      tropes:Array.isArray(activeSpec.tropes)?activeSpec.tropes:[],
      golden_finger:activeSpec.goldenFinger||'',
      archetype:activeSpec.archetype||'',
      pov:activeSpec.povLabel||'',
-     words_per_chapter:Number(activeSpec.wordsPerChapter||3000),
+     words_per_chapter:Number(activeSpec.wordsPerChapter||2000),
      suite_id:preset?.linked_suite_id||'',
      preset_id:selectedPresetId||''
     }:undefined
@@ -9052,7 +9095,7 @@ function authorOpenBookWizard({mode='new'}={}){
   if(!alive())return;
   if(cat){
    catalogData=cat;catalogRev++;const p=getPresetById(selectedPresetId);
-   const useSaved=!spec.platform&&cat.saved_prompts;
+   const useSaved=inheritExisting&&!rawSavedPlat&&cat.saved_prompts;
    if(!promptsDirty&&p)promptDraft={
     system_prompt:String((useSaved&&cat.saved_prompts.system_prompt)||p.system_prompt||''),
     directions_prompt:String((useSaved&&cat.saved_prompts.directions_prompt)||p.directions_prompt||''),
