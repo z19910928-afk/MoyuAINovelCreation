@@ -3,7 +3,7 @@
 let authorProjects=[];
 const AUTHOR_HUB_SESSION_KEY='moyu.studio.enteredProject';
 const AUTHOR_HUB_RECENT_KEY='moyu.studio.lastOpenedMap';
-const AUTHOR_GENRE_PRESETS=['玄幻修仙','系统流','无限流','规则怪谈','都市异能','历史权谋','悬疑推理','古言宫斗','现言甜宠','科幻末世','轻小说吐槽','现实群像'];
+const AUTHOR_GENRE_PRESETS=['诸天无限','玄幻修仙','诡道克系','都市异能','都市神豪','系统脑洞','规则怪谈','历史权谋','科幻末世','游戏轻小说','古言宅斗','现言豪门','穿书自救','年代致富','读心团宠','快穿攻略','女强修仙','悬疑救赎'];
 const AUTHOR_CHANNEL_OPTIONS=['','男频连载','女频言情','悬疑脑洞','轻小说二次元','严肃/出版长篇'];
 const AUTHOR_POV_OPTIONS=['','第三人称限知','第一人称主视角','第三人称多视角群像','第三人称全知视角','第二人称实验视角'];
 const AUTHOR_COVER_THEMES=[['ink','青墨（默认）'],['amber','琥珀暖金'],['jade','青瓷松翠'],['crimson','朱砂暗红'],['violet','星夜玄紫'],['slate','冷灰纪实']];
@@ -2153,25 +2153,28 @@ actions.createProject=()=>{
      });
    }catch(error){if(!createdProject)throw error}
    if(createdProject?.id){
+    const rawChan=w.querySelector('#newBookChannel')?.value||'';
+    const rawGenre=w.querySelector('#newBookGenre')?.value||'';
+    const chanId=/女频/.test(rawChan)||MoyuStudioBookWizard.getGenreCharter(rawGenre,'').channel==='female'?'female':'male';
     const ext={
-     channel:w.querySelector('#newBookChannel')?.value||'',
+     channel:rawChan||(chanId==='female'?'女频言情':'男频连载'),
      pov:w.querySelector('#newBookPov')?.value||'',
      target_chapters:Math.max(0,Number(w.querySelector('#newBookChapters')?.value)||0),
      protagonist:w.querySelector('#newBookProtagonist')?.value.trim()||'',
-     cover_theme:w.querySelector('#newBookCoverTheme')?.value||'ink'
+     cover_theme:w.querySelector('#newBookCoverTheme')?.value||'ink',
+     charter:{
+      channel:chanId,
+      platform:pickedSuite==='fanqie-fast-hook'?'fanqie':pickedSuite==='jinjiang-tension-cast'?'jinjiang':'qidian',
+      genre:rawGenre,
+      pov:w.querySelector('#newBookPov')?.value||'',
+      suite_id:pickedSuite||''
+     }
     };
-    if(ext.channel||ext.pov||ext.target_chapters||ext.protagonist||ext.cover_theme!=='ink'){
-     await authorSaveProjectProfile(createdProject.id,ext).catch(()=>{});
-    }
+    await authorSaveProjectProfile(createdProject.id,ext).catch(()=>{});
    }
   }
   await authorOpenCommittedProject(createdProject,w,'新作品');
   if(backendOnline&&createdProject?.id){
-   if(pickedSuite){
-    await authorJSON('/api/studio/prompt-workshop/apply-suite',{
-     method:'POST',body:JSON.stringify({suite_id:pickedSuite})
-    }).catch(()=>{});
-   }
    if(customRule){
     await durableOperation('/api/records','POST',{
      type:'规则',name:`《${createdProject.title||'本作'}》专属立项写作铁律`,aliases:['开书立项','写作红线'],
@@ -2181,7 +2184,7 @@ actions.createProject=()=>{
     }).catch(()=>{});
    }
   }
-  toast('新作品已创建，已启用配套大师提示词并进入纯净三栏创作台');
+  toast('新作品已创建，已将单书专属立项宪章写入记忆中枢（不污染其他作品）');
  },'创建并进入项目');
  authorBindGenreChips(wrap,'#newBookGenre');
  wrap.querySelectorAll('[data-genre-pick]').forEach(btn=>btn.addEventListener('click',()=>{
@@ -6193,6 +6196,220 @@ const MoyuStudioBookWizard=(()=>{
  const ARCHETYPES=['杀伐果断','稳健苟道','高智商布局','清冷理智','毒舌腹黑','疯批乐子人','温柔坚韧','凡人求生'];
  const ROMANCES=['无CP搞事业','单女主纯爱','双强互宠','宿敌变知己','群像羁绊','多女主'];
  const PACINGS=['黄金三章快爽强钩子','诡谲悬疑层层反转','扎实铺垫慢热厚重','轻松诙谐反套路'];
+ const CHANNEL_TONES={
+  male:['杀伐横推','稳健老六','高智商布局','乐子整活'],
+  female:['清醒虐渣','双强拉扯','甜爽搞钱','宿命救赎']
+ };
+ const GENRE_ALIAS_MAP={
+  '无限流':'诸天无限','诸天万界':'诸天无限','克苏鲁诡异':'诡道克系','诡异修仙':'诡道克系',
+  '都市高武':'都市异能','系统流':'系统脑洞','悬疑推理':'规则怪谈','历史架空':'历史权谋',
+  '游戏异界':'游戏轻小说','轻小说吐槽':'游戏轻小说','古言宫斗':'古言宅斗','现言甜宠':'现言豪门',
+  '年代种田':'年代致富','穿书反派':'穿书自救','女强无限':'女强修仙'
+ };
+ const GENRE_MATRIX=[
+  {id:'诸天无限',label:'诸天无限',channel:'male',tagline:'主神轮回 · 万界穿梭 · 副本词条掠夺 · 跨界带回',
+   sub_genres:['主神轮回空间','影视武侠诸天','诡秘高危副本','两界穿梭掠夺'],
+   golden_fingers:['副本词条无限掠夺','主神结算评价篡改','隐藏支线与剧情先知','死亡回档推演模拟器','诸天能力具现主世界','幕后主神空间基建'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 穿梭/轮回锚点与主空间规则',placeholder:'主角如何进入诸天副本？主神/锚点规则、主世界与副本世界的时间流速比是什么？'},
+    core_rules:{label:'② 首穿副本世界与破局上限',placeholder:'第 1 个副本是什么世界观（如诡秘港综/武侠末世/异能杀场）？开局生死任务与隐藏支线是什么？'},
+    factions_and_conflict:{label:'③ 回归结算机制与阵营博弈',placeholder:'通关后如何结算词条/本源带回？有哪些敌对轮回小队、副本原住民强者或主神审计者在猎杀主角？'},
+    narrative_iron_rules:{label:'④ 跨界战力防崩锁与双线铁律',placeholder:'不同副本战力如何换算不崩盘？主世界与副本世界如何双线咬合、严守男频诸天边界？'}
+   },
+   seed_placeholder:'选填补充：想先穿什么类型的首副本（如九叔僵尸/武侠江湖/末日杀场/克系列车）？留空也能直接按上面确诊的诸天无限方向生成！'},
+  {id:'玄幻修仙',label:'玄幻修仙',channel:'male',tagline:'长生苟道 · 熟练度肝帝 · 家族仙朝 · 杀伐证道',
+   sub_genres:['凡人苟道长生','熟练度肝帝','家族宗门经营','杀伐横推证道'],
+   golden_fingers:['熟练度破限面板','长生寿元因果账本','摸尸提取神通词条','万物功法推演合成炉','宗门家族气运祭坛','满级悟性一念顿悟'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 修行境界阶梯与寿元大限',placeholder:'炼气→筑基→金丹…每一境的寿元上限与核心突破门槛是什么？'},
+    core_rules:{label:'② 核心修行资源与争夺矛盾',placeholder:'灵脉、丹药、寿元还是道统名额稀缺？底层修士为何必须拼命争抢？'},
+    factions_and_conflict:{label:'③ 开局宗门/坊市生态与强敌',placeholder:'主角开局身处哪个小宗门/散修坊市？初期压迫者与背后势力格局是什么？'},
+    narrative_iron_rules:{label:'④ 换地图飞升阶梯与叙事铁律',placeholder:'外门→宗门大比→州郡仙城→飞升上界的换图阶梯与视角纪律。'}
+   },
+   seed_placeholder:'选填补充：主角开局是杂役、散修还是落魄家族少主？想写稳健苟道还是杀伐横推？留空可直接按确诊方向生成！'},
+  {id:'诡道克系',label:'诡道克系',channel:'male',tagline:'中式民俗诡仙 · 克系序列晋升 · 代价借命 · 异常收容',
+   sub_genres:['中式民俗诡仙','克苏鲁序列晋升','异常收容调查','代价契约借命'],
+   golden_fingers:['旧日污染序列嫁接','诡异代价转嫁账册','理智豁免与邪神献祭','禁忌遗物合成图鉴','死亡视觉回溯眼','民俗禁忌敕令印'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 诡异污染源与代价铁律',placeholder:'世界的异常源头是什么？凡人接触诡异为何会失控或付出代价？'},
+    core_rules:{label:'② 序列/民俗超凡晋升体系',placeholder:'职业序列或诡道境界如何晋升？需要何种仪式、锚点或禁忌材料？'},
+    factions_and_conflict:{label:'③ 守夜官方与隐秘邪教博弈',placeholder:'镇魔司/守夜人与哪些隐秘教派、诡异宗门明争暗斗？'},
+    narrative_iron_rules:{label:'④ 诡谲氛围与智斗反杀铁律',placeholder:'如何在诡异压迫中保持主角悍勇智斗与爽感释放？'}
+   },
+   seed_placeholder:'选填补充：想写中式民俗诡异（纸扎/药奴/傩戏）还是蒸汽克系序列？留空可直接按确诊方向生成！'},
+  {id:'都市异能',label:'都市异能',channel:'male',tagline:'都市高武 · 全民转职 · 灵气复苏 · 超凡守夜',
+   sub_genres:['高武词条觉醒','全民转职副本','都市超凡守夜','灵气复苏横推'],
+   golden_fingers:['万物词条+99强化','神级凶兽无限融合','武道属性拾取面板','每日刷新神级情报','概念级被动技能树','神话英灵召唤席'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 高武/超凡现代都市舞台',placeholder:'异兽入侵、高考武道还是秘境降临时代？开局锁定哪座城市与武校/秘境？'},
+    core_rules:{label:'② 气血境界与天赋等级体系',placeholder:'F-SSS级天赋与一阶到武圣的战力阶梯、核心资源（晶核/气血丹）如何流通？'},
+    factions_and_conflict:{label:'③ 武校天才、财阀与异兽阵营',placeholder:'开局打压主角的权贵/校霸是谁？中后期面临哪些异兽禁区与境外超凡组织？'},
+    narrative_iron_rules:{label:'④ 高武爽感爆发与视角铁律',placeholder:'如何兼顾武道数值增长、高考/大比高光与硬核战斗画面？'}
+   },
+   seed_placeholder:'选填补充：主角开局觉醒了什么看似废柴实则离谱的天赋？留空可直接按确诊方向生成！'},
+  {id:'都市神豪',label:'都市神豪',channel:'male',tagline:'产业暴击 · 亏成首富 · 未来情报 · 黑科技文娱',
+   sub_genres:['神豪返利潇洒流','亏成首富反差流','未来情报商战','大国黑科技崛起'],
+   golden_fingers:['产业暴击返利系统','亏钱转化个人财富系统','未来七日商业情报日报','全职业宗师体验卡','跨时代黑科技图纸库','万物真实估值透视眼'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 现代都市商界/实业开局舞台',placeholder:'主角开局面临什么财务/创业困局？切入哪个具体行业（芯片/游戏/新能源/古玩）？'},
+    core_rules:{label:'② 赚钱/暴击机制与财富升级阶梯',placeholder:'从百万启动资金到千亿商业帝国，金手指如何按商业逻辑不断滚雪球？'},
+    factions_and_conflict:{label:'③ 资本对手、黑心竞品与合作盟友',placeholder:'初期卡脖子的恶霸资本、傲慢外企或背刺合伙人是谁？'},
+    narrative_iron_rules:{label:'④ 都市爽感落地与叙事铁律',placeholder:'如何做到爽感接地气、商战懂行不降智、不写油腻舔狗桥段？'}
+   },
+   seed_placeholder:'选填补充：想写亏钱反差喜剧、未来情报捡漏还是实业黑科技崛起？留空可直接按确诊方向生成！'},
+  {id:'系统脑洞',label:'系统脑洞',channel:'male',tagline:'叛逆选项 · 情绪值整活 · 概念神技 · 人生模拟',
+   sub_genres:['反套路叛逆选项','破防情绪值整活','概念神技碾压','人生模拟提前结算'],
+   golden_fingers:['神级叛逆三选一框','对手破防情绪值抽奖','概念级百分百空手接白刃','万物隐藏弱点说明书','人生模拟器保留天赋','直播震惊值兑换仓'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 反差感拉满的日常/超凡舞台',placeholder:'主角所处的常规环境是什么？为何极其适合制造离谱反差名场面？'},
+    core_rules:{label:'② 脑洞规则与预期违背机制',placeholder:'概念神技/系统选项如何一环扣一环产出意想不到的喜剧或碾压爽感？'},
+    factions_and_conflict:{label:'③ 严肃强敌与乐子破防对照组',placeholder:'哪些一本正经的高手、官方或反派最容易被主角的脑洞操作搞到心态爆炸？'},
+    narrative_iron_rules:{label:'④ 笑点密度与爽感递进铁律',placeholder:'如何在搞笑整活的同时保持战力/地位实质升级不烂尾？'}
+   },
+   seed_placeholder:'选填补充：想写什么离谱概念神技或反套路整活脑洞？留空可直接按确诊方向生成！'},
+  {id:'规则怪谈',label:'规则怪谈',channel:'male',tagline:'怪谈守则 · 红字漏洞 · 国运直播 · 高智商悬疑',
+   sub_genres:['国运怪谈直播','无限诡异公寓','校园医院守则','纯逻辑无外挂破局'],
+   golden_fingers:['红字污染规则勘误眼','叛逆作死免疫选项','诡异好感度强行刷满','死亡存档三次读档','诡异打工契约书','无外挂纯逻辑推理'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 封闭怪谈场域与首案纸条守则',placeholder:'首个怪谈发生在什么日常异变场所（如404公寓/夜班医院/末班地铁）？核心几条致命守则是什么？'},
+    core_rules:{label:'② 真伪规则逻辑与可利用漏洞',placeholder:'哪些规则是真的、哪些被诡异污染？主角凭什么细节/外挂识破并反利用？'},
+    factions_and_conflict:{label:'③ 诡异考官、外国对手与场外博弈',placeholder:'场内有哪些诡异实体，场外是否有国运直播智囊团或敌对竞争者？'},
+    narrative_iron_rules:{label:'④ 公平线索与窒息反转铁律',placeholder:'如何确保每次反转前文都有公平伏笔，同时保持高密度悬念与爽感？'}
+   },
+   seed_placeholder:'选填补充：想写国运怪谈直播还是纯封闭空间推理？留空可直接按确诊方向生成！'},
+  {id:'历史权谋',label:'历史权谋',channel:'male',tagline:'边关军工基建 · 寒门科举 · 夺嫡争霸 · 考据权谋',
+   sub_genres:['边关军工基建','寒门科举入阁','皇子夺嫡争霸','大明挽天倾硬核'],
+   golden_fingers:['现代军工农业图纸库','流民繁荣度兑换仓','青史名臣猛将效忠录','大一统沙盘推演图','双向时空物资贸易门','无系统现代战略财政降维'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 时代困局与开局立足之地',placeholder:'架空王朝还是明清唐宋？当前钱粮、外患与主角开局官职/封地处境是什么？'},
+    core_rules:{label:'② 钱粮兵马与技术/谋略破局法',placeholder:'主角第一桶钱粮与第一支精兵从哪里来？技术攀升或官场升迁路径是什么？'},
+    factions_and_conflict:{label:'③ 皇权、世家、权臣与外敌棋盘',placeholder:'朝堂各方派系的真实利益算盘是什么？谁是初期死敌、谁可借力联盟？'},
+    narrative_iron_rules:{label:'④ 历史质感与防降智博弈铁律',placeholder:'如何在保证权谋与战争逻辑可信的同时打出酣畅淋漓的破局爽感？'}
+   },
+   seed_placeholder:'选填补充：想写大明/大唐真实历史还是架空边关基建争霸？留空可直接按确诊方向生成！'},
+  {id:'科幻末世',label:'科幻末世',channel:'male',tagline:'天灾囤货堡垒 · 废土机械飞升 · 晶核进化 · 星际舰队',
+   sub_genres:['天灾提前囤货堡垒','废土机械飞升','丧尸晶核序列进化','星际舰队领主'],
+   golden_fingers:['末日移动堡垒无限升级','灾前七天百亿囤货空间','机械义体与蓝图解析眼','异兽晶核基因进化树','避难所幸存者词条面板','星际火种工业母机'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 末日灾变形态与生存倒计时',placeholder:'极寒冰封、丧尸辐射还是外星降临？开局处于灾前七天还是灾后废土？'},
+    core_rules:{label:'② 科技树/晶核进化与资源法则',placeholder:'能源、弹药、食物与进化晶核的获取与升级梯次是什么？'},
+    factions_and_conflict:{label:'③ 废土军阀、财团方舟与变异生态',placeholder:'开局抢夺资源的暴徒、高层避难所财团与变异兽王分布如何？'},
+    narrative_iron_rules:{label:'④ 硬核生存爽感与升级铁律',placeholder:'如何把囤货/造装备/火力压制的画面感写足，杜绝圣母送人头？'}
+   },
+   seed_placeholder:'选填补充：想写极寒移动堡垒、废土机甲还是丧尸进化？留空可直接按确诊方向生成！'},
+  {id:'游戏轻小说',label:'游戏轻小说',channel:'male',tagline:'第四天灾 · NPC面板 · 异界领主 · 反套路迪化',
+   sub_genres:['第四天灾召唤玩家','穿成NPC提前发任务','异界领主种田争霸','反套路迪化误解'],
+   golden_fingers:['NPC玩家双面板收割','召唤沙雕玩家基建主城','世界BOSS模板无限进化','全员脑补迪化光环','满级账号穿越游戏开服前','恋爱模拟器反向操作框'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 游戏/异界舞台与公测时间线',placeholder:'穿进哪类奇幻/星际网游？距离玩家公测或版本大灾变还有多久？'},
+    core_rules:{label:'② 职业面板、玩家机制与版本剧情',placeholder:'主角如何通过发任务/吃经验/改版本剧情收割成长红利？'},
+    factions_and_conflict:{label:'③ 异界本土帝国、玩家公会与版本BOSS',placeholder:'本土强权、沙雕玩家与幕后大版本BOSS如何三方碰撞？'},
+    narrative_iron_rules:{label:'④ 轻快网感与群像欢乐铁律',placeholder:'如何兼顾玩家论坛吐槽乐子与主角硬核升级主线？'}
+   },
+   seed_placeholder:'选填补充：想写割玩家韭菜的NPC、召唤第四天灾还是反套路迪化？留空可直接按确诊方向生成！'},
+  {id:'古言宅斗',label:'古言宅斗',channel:'female',tagline:'清醒主母 · 宫斗权谋 · 重生换亲 · 世家破局',
+   sub_genres:['清醒主母掌家','重生换亲虐渣','宫廷权谋步步高','流放经商杀回京'],
+   golden_fingers:['重生先知避坑记忆','掌家账目与人心透视','医毒双绝随身药庐','古今商脉情报阁','皇权秘辛推演笔','无外挂纯智商宅门博弈'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 朝代礼法与高门家族格局',placeholder:'架空王朝的世家爵位、婚嫁规矩与开局侯府/东宫困局是什么？'},
+    core_rules:{label:'② 女主破局底牌与事业财权线',placeholder:'女主凭什么手腕、医术、账本或先知记忆稳住财权与话语权？'},
+    factions_and_conflict:{label:'③ 宅门仇敌与核心CP绑定利益锁',placeholder:'极品夫家/政敌是谁？女主与男主为何不得不强强联手或互相试探？'},
+    narrative_iron_rules:{label:'④ 女频爽感与情感张力铁律',placeholder:'拒绝低智雌竞与恋爱脑，确保每章事业打脸与关系升温双向咬合。'}
+   },
+   seed_placeholder:'选填补充：想写重生换亲、和离独美还是与冷面权臣双强拉扯？留空可直接按确诊方向生成！'},
+  {id:'现言豪门',label:'现言豪门',channel:'female',tagline:'清醒独美 · 双强拉扯 · 顶级马甲 · 破镜重圆',
+   sub_genres:['清醒独美搞事业','京圈双强极限拉扯','顶级行业掉马甲','离婚追妻火葬场'],
+   golden_fingers:['顶级行业隐藏马甲库','预知梦避坑止损指南','事业高光打脸资产包','协议脱身反杀资本术','微表情谎言洞察力','无外挂清醒人间富贵花'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 现代都市圈层与行业舞台',placeholder:'投行、科研、法政还是顶豪圈？女主开局的事业坐标与情感处境是什么？'},
+    core_rules:{label:'② 女主独立底牌与事业爽点线',placeholder:'女主的核心专业能力、隐藏马甲或资本筹码如何撑起高光打脸？'},
+    factions_and_conflict:{label:'③ 偏心渣亲/竞品与核心CP张力',placeholder:'渣前任/绿茶对照组如何衬托女主清醒？男主与女主的宿命反差与唯一偏爱是什么？'},
+    narrative_iron_rules:{label:'④ 拒绝油腻霸总与工业糖精铁律',placeholder:'保证女主独立有尊严，感情推拉藏在微动作与潜台词里。'}
+   },
+   seed_placeholder:'选填补充：想写离婚掉马搞事业，还是双强宿敌极限拉扯？留空可直接按确诊方向生成！'},
+  {id:'穿书自救',label:'穿书自救',channel:'female',tagline:'穿成恶毒女配 · 炮灰摆烂独美 · 改写剧情 · 救赎反派',
+   sub_genres:['穿成早死原配独美','恶毒女配摆烂返利','炮灰手撕剧本逆袭','救赎黑化大反派'],
+   golden_fingers:['原书剧情批注改命笔','恶女摆烂反套路返利','关键节点弹幕剧透眼','协议脱身好感清零契','原著全本剧情先知','反派黑化值实时晴雨表'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 原著狗血剧本与炮灰死局',placeholder:'女主穿进了什么书？按原剧情自己还有几天就会被坑死或净身出户？'},
+    core_rules:{label:'② 脱身保命法则与反套路金手指',placeholder:'怎么打破原著剧情强修正力？摆烂/改字/剧透如何换来真金白银与生机？'},
+    factions_and_conflict:{label:'③ 原著主角团与反派大佬博弈',placeholder:'原男女主的算计是什么？原本冷血的大反派为何对女主彻底改观？'},
+    narrative_iron_rules:{label:'④ 清醒幽默与打脸反转铁律',placeholder:'女主拒绝恋爱脑，保持轻快吐槽网感与密集反转爽感。'}
+   },
+   seed_placeholder:'选填补充：穿成哪种炮灰女配或原配？想走摆烂独美还是手撕剧本？留空可直接生成！'},
+  {id:'年代致富',label:'年代致富',channel:'female',tagline:'七零八零重生 · 赶海囤货 · 随军大院 · 实业致富',
+   sub_genres:['八零赶海摆摊首富','七零随军大院逆袭','灵泉空间带全家吃肉','流放荒年基建致富'],
+   golden_fingers:['灵泉百货囤货空间','赶海山货寻宝探测眼','年代供销社跨时空交易','顶级厨艺裁缝致富手艺','四十年商业先知记忆','药膳医术悬壶致富'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 年代背景与生活烟火舞台',placeholder:'70/80年代的渔村、大院还是县城供销社？当时的物价票据与时代红利是什么？'},
+    core_rules:{label:'② 致富手艺/空间机制与搞钱路线',placeholder:'第一桶金怎么赚（赶海/卤味/服装厂/倒腾物资）？怎么一步步做到万元户、大老板？'},
+    factions_and_conflict:{label:'③ 极品吸血亲戚与硬汉忠犬靠山',placeholder:'开局逼婚占便宜的极品是谁？靠谱家人与护短硬汉男主如何并肩过日子？'},
+    narrative_iron_rules:{label:'④ 年代烟火气与踏实爽感铁律',placeholder:'多写食物香气、数钞票细节与真实时代变迁，爽感温暖治愈。'}
+   },
+   seed_placeholder:'选填补充：想写七零随军大院还是八零赶海摆摊创业？留空可直接按确诊方向生成！'},
+  {id:'读心团宠',label:'读心团宠',channel:'female',tagline:'全家偷听心声 · 吃瓜剧透 · 满朝读心 · 团宠翻盘',
+   sub_genres:['全家偷听豪门吃瓜','满朝文武听见心声','奶团福宝带全家改命','吃瓜系统团宠躺赢'],
+   golden_fingers:['全家偷听吃瓜吐槽心声','满朝文武听见心声剧透','实时吃瓜雷达系统','锦鲤气运团宠福星','反派全员觉醒光环','弹幕吐槽变现商城'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 读心触发舞台与原定炮灰危机',placeholder:'豪门认亲宴还是古代金銮殿？女主和家人原本面临什么悲惨坑局？'},
+    core_rules:{label:'② 心声泄露范围与吃瓜爆笑机制',placeholder:'谁能听见女主心声（全家/皇帝/反派）？女主为何迟迟没发现，从而制造顶级喜剧反差？'},
+    factions_and_conflict:{label:'③ 虚伪渣反派与全员护短团宠组',placeholder:'有哪些绿茶/奸臣等着被心声扒皮？原本冷漠的家人听完心声后如何大型真香护短？'},
+    narrative_iron_rules:{label:'④ 爆笑吃瓜与甜爽节奏铁律',placeholder:'每章必有高能吃瓜瓜田+家人憋笑听心声打脸名场面，全程零憋屈！'}
+   },
+   seed_placeholder:'选填补充：想写现代豪门全家读心，还是古代满朝文武听心声吃瓜？留空可直接生成！'},
+  {id:'快穿攻略',label:'快穿攻略',channel:'female',tagline:'万渣朝凰 · 虐渣逆袭 · 无CP大女主 · 小世界改命',
+   sub_genres:['万渣朝凰爽文虐渣','满级大佬退休快穿','无CP宿主专注事业','拯救小世界美强惨'],
+   golden_fingers:['快穿满级大佬技能库','虐渣爽感积分商城','小世界时间静止脱离卡','气运剥夺与功德金光','身份记忆一键读取','真话药剂与因果反噬符'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 快穿局/时空锚点与任务规则',placeholder:'女主为何绑定快穿任务？任务结算、功德值与脱离小世界的规则是什么？'},
+    core_rules:{label:'② 首个小世界原主执念与死局',placeholder:'第 1 个小世界是什么题材（如年代/豪门/古代）？原主最痛的遗憾与必须打脸的对象是谁？'},
+    factions_and_conflict:{label:'③ 渣男白莲对照组与高维主线',placeholder:'除了小世界虐渣，快穿局背后或灵魂碎片隐藏着什么贯穿全书的终极大悬念？'},
+    narrative_iron_rules:{label:'④ 快节奏换地图与爽点闭环铁律',placeholder:'每个小世界控制在精炼篇幅内完成彻底爽感收束，无缝切入下一世界。'}
+   },
+   seed_placeholder:'选填补充：第一个快穿小世界想打脸哪种剧本？留空可直接按确诊方向生成！'},
+  {id:'女强修仙',label:'女强修仙',channel:'female',tagline:'无CP大道独行 · 剑修女强 · 女频无限副本 · 丹阵双绝',
+   sub_genres:['无CP大道剑修女强','女频无限诡秘副本','小师妹卷哭全宗门','丹器阵全能灵植空间'],
+   golden_fingers:['混沌剑骨顿悟面板','无限副本诡秘卡牌库','上古灵植丹道空间','契约神兽进化图鉴','卷王修行百倍悟性','因果瞳术看破虚妄'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 仙界宗门/无限副本大舞台',placeholder:'修仙大界还是高危无限副本？女主开局被坑的处境与破局切口是什么？'},
+    core_rules:{label:'② 剑道境界/卡牌规则与成长线',placeholder:'女主的核心修为阶梯或副本通关资源如何稳步晋升？'},
+    factions_and_conflict:{label:'③ 偏心旧师门/强敌与可靠同门',placeholder:'昔日打压女主的偏心师门或副本猎手是谁？新同门/伙伴如何并肩高燃成长？'},
+    narrative_iron_rules:{label:'④ 纯粹女强格局与无降智铁律',placeholder:'女主心智坚韧、不靠男性施舍破局，格局与战力同步起飞！'}
+   },
+   seed_placeholder:'选填补充：想写退宗剑修女强无CP，还是女频无限流高智商副本？留空可直接生成！'},
+  {id:'悬疑救赎',label:'悬疑救赎',channel:'female',tagline:'双强探案 · 时间循环 · 微表情共感 · 双向救赎',
+   sub_genres:['都市刑侦双强探案','死亡时间循环破局','古代女法医查悬案','暗黑悬疑双向救赎'],
+   golden_fingers:['死亡时间循环回溯','现场微表情共感视界','凶案物证记忆拼图','古今法医验尸绝学','犯罪心理侧写推演','无外挂双强硬核探案'],
+   foundation_pillars:{
+    era_and_stage:{label:'① 悬疑案发舞台与首案核心死局',placeholder:'现代雨夜都市还是古代京兆府？第 1 起核心命案的诡异现场与时间压力是什么？'},
+    core_rules:{label:'② 推理线索链与特殊感知/循环机制',placeholder:'女主如何公平发现常人忽略的物证或循环规律，确保推理滴水不漏？'},
+    factions_and_conflict:{label:'③ 幕后连环凶手与双强搭档羁绊',placeholder:'贯穿全书的幕后黑手是谁？男女主如何从互相试探走向生死托付？'},
+    narrative_iron_rules:{label:'④ 悬疑张力与情感克制铁律',placeholder:'案情硬核、不降智、感情线在生死并肩中自然升温不喧宾夺主。'}
+   },
+   seed_placeholder:'选填补充：想写现代刑侦侧写、时间循环还是古代女仵作？留空可直接按确诊方向生成！'}
+ ];
+ function resolveChannelId(spec={}){
+  const raw=String(spec?.channel||spec?.channelLabel||'').trim().toLowerCase();
+  if(raw==='female'||raw.includes('女频'))return 'female';
+  if(raw==='male'||raw.includes('男频'))return 'male';
+  const g=GENRE_ALIAS_MAP[String(spec?.genre||'').trim()]||String(spec?.genre||'').trim();
+  const hit=GENRE_MATRIX.find(x=>x.id===g);
+  return hit?hit.channel:'male';
+ }
+ function getChannelGenres(channel='male',matrix=GENRE_MATRIX){
+  const ch=channel==='female'?'female':'male';
+  const list=Array.isArray(matrix)&&matrix.length?matrix:GENRE_MATRIX;
+  return list.filter(x=>x&&x.channel===ch);
+ }
+ function getGenreCharter(genre='',channel='',matrix=GENRE_MATRIX){
+  const list=Array.isArray(matrix)&&matrix.length?matrix:GENRE_MATRIX;
+  const clean=GENRE_ALIAS_MAP[String(genre||'').trim()]||String(genre||'').trim();
+  const exact=list.find(x=>x&&x.id===clean);
+  if(exact&&(!channel||exact.channel===channel))return exact;
+  if(exact&&!channel)return exact;
+  const ch=channel==='female'?'female':'male';
+  return list.find(x=>x&&x.channel===ch)||list[0];
+ }
  const GENERIC_NAMES=new Set(['','未知','主角','我','你','他','她','第一人称','第二人称','第三人称','第三人称限知','第三人称全知','第三人称群像','旁白','上帝视角','多视角','全知视角','无','暂无','新人物','新地点','默认']);
 
  function getPovMeta(povId){
@@ -6293,22 +6510,34 @@ const MoyuStudioBookWizard=(()=>{
   return `${hero}（第三人称限知）`;
  }
  function suggestTitles(genre='玄幻修仙',tropes=[],platform=''){
-  const g=String(genre||'').trim();
+  const rawG=String(genre||'').trim();
+  const g=GENRE_ALIAS_MAP[rawG]||rawG;
   const t=Array.isArray(tropes)?tropes:[];
   const fast=isFastDopaminePlatform(platform);
   const pool=[];
   if(fast){
-   if(g==='都市异能')pool.push('高武：让你觉醒废品，你反手掏出核武？','两界倒爷：一箱方便面换走女帝玉玺','退婚当天，我的强化面板直接点满级','全民转职：我把生活技能练成灭世神技');
+   if(g==='诸天无限')pool.push('诸天：从首穿副本无限掠夺词条开始','让你通关死亡副本，你把BOSS打包带走了？','无限轮回：只有我能看见全副本隐藏支线','诸天打捞人：开局截胡主神隐藏奖励');
+   if(g==='规则怪谈')pool.push('规则怪谈：我的选项有点叛逆','国运怪谈：我能看见被诡异涂改的真规则','让你遵守夜班守则，你反手给院长开病历？');
+   if(g==='都市异能')pool.push('高武：让你觉醒废品，你反手掏出核武？','全民转职：我把生活技能练成灭世神技','退婚当天，我的强化面板直接点满级','都市高武：每日三条神级情报，我截胡全城机缘');
+   if(g==='都市神豪')pool.push('亏成首富：让你败家，你做成世界五百强？','每天三条未来情报，我从摆摊干成商业巨鳄','神豪：让你去收购破厂，你造出光刻机了？');
+   if(g==='系统脑洞')pool.push('让你代管新兵连，全成特种兵王了？','概念神技：只要敢放狠话，必被我反手秒杀','反派破防就暴击，我靠嘴毒把全网气疯');
    if(g==='玄幻修仙')pool.push('让你去当杂役，你把老祖宗炼成了丹？','长生修仙：我把凡人功法肝到了大帝境','宗门签到百年，出山那天举世跪迎','退婚后，我觉醒了无限掠夺词条面板');
-   if(g==='现言豪门')pool.push('全家偷听我心声，炮灰真千金成了团宠','离婚后，前夫跪在雨里求我回头','闪婚冷面大佬后，我的马甲天天在掉','真千金断亲暴富，五个哥哥悔红了眼');
-   if(g==='年代种田')pool.push('重返1982：踹掉渣男后我靠赶海成首富','七零随军：娇软知青靠灵泉空间躺赢','八零糙汉宠妻：我摆摊成了全国连锁');
-   if(g==='古言宫斗')pool.push('抄家流放前，我搬空皇宫库房去种田','重生换亲嫁纨绔，我竟成了摄政王心尖宠','满门忠烈被流放，我带物资空间杀回京城');
-   if(g==='历史架空')pool.push('让你去流放边关，你把荒城建成帝国首都？','穿成败家皇子，我造出火炮横推天下','大明：开局剧透土木堡，老朱连夜换太子');
-   if(g==='诸天无限'||t.includes('规则怪谈'))pool.push('规则怪谈：我的选项有点叛逆','全球诡异：别人求生，我把副本刷成自助餐','十日终局：我能看见所有隐藏死规');
+   if(g==='诡道克系')pool.push('诡异修仙：我的功法副作用全转给敌人','民俗诡道：开局把纸人扎成阴间大帝','克系序列：别人掉理智我把邪神当电池');
+   if(g==='历史权谋')pool.push('让你去流放边关，你把荒城建成帝国首都？','穿成败家皇子，我造出火炮横推天下','大明：开局剧透土木堡，老朱连夜换太子');
+   if(g==='科幻末世')pool.push('极寒末世：我的钢铁移动堡垒能无限升级','灾变前七天：我打造百亿地下方舟横扫末日','废土机械飞升：我手搓机甲横推亿万尸潮');
+   if(g==='游戏轻小说')pool.push('穿成游戏隐藏NPC，我靠玩家打工干成神明','第四天灾：我召唤沙雕玩家把异界帝国肝崩了','开服前一年：我把全服最终BOSS收成小弟');
+   if(g==='读心团宠')pool.push('全家偷听我心声，炮灰真千金成了团宠','满朝文武听我心声吃瓜，皇帝连夜抄了奸臣家','我只想躺平吃瓜，全豪门听见心声全员觉醒了');
+   if(g==='现言豪门')pool.push('离婚分走百亿后，我的顶级大佬马甲全掉了','闪婚冷面大佬后，我的马甲天天在掉','真千金断亲暴富，五个哥哥悔红了眼');
+   if(g==='年代致富')pool.push('重返1982：踹掉渣男后我靠赶海成首富','七零随军：娇软知青靠灵泉空间带全家吃肉','八零大院：我摆摊卖卤味成全国连锁老板');
+   if(g==='古言宅斗')pool.push('抄家流放前，我搬空皇宫库房去种田','重生换亲嫁纨绔，我竟成了摄政王心尖宠','满门忠烈被流放，我带物资空间杀回京城');
+   if(g==='穿书自救')pool.push('穿成早死原配，我揣百亿赡养费独美气疯男女主','恶毒女配拒绝走剧情后，全家反派都来抱大腿');
+   if(g==='快穿攻略')pool.push('快穿：满级大佬专替炮灰手撕所有渣男剧本','快穿虐渣：她拒绝恋爱脑，每个世界都登顶巅峰');
+   if(g==='女强修仙')pool.push('退宗后，被夺灵根的我靠混沌剑骨杀成仙界第一','小师妹她拒当恋爱脑，一剑斩碎全宗门飞升路');
+   if(g==='悬疑救赎')pool.push('第七次时间循环，我亲手撕开完美凶手的伪装','侧写师：他撒谎眨眼那秒，我已经锁死凶案真相');
   }
-  if(t.includes('无限流'))pool.push('无限回廊：我能看见隐藏规则','第七号死亡副本：开局拆穿主神漏洞','灾厄列车：终站之前全员叛变','诸天终极试炼场');
+  if(t.includes('无限流')||g==='诸天无限')pool.push('诸天万界打捞人','从零号副本掠夺词条开始','维度裂隙远征队','诸天终极试炼场');
   if(t.includes('系统流')||t.includes('面板加点'))pool.push('从凡人面板开始加点长生','我的词条能无限合成','熟练度面板：一剑开天门','觉醒神级面板后我一路横推');
-  if(t.includes('规则怪谈'))pool.push('规则怪谈：我的选项有点叛逆','十三号公寓生存守则','今晚十二点别回头看镜子');
+  if(t.includes('规则怪谈')||g==='规则怪谈')pool.push('规则怪谈：我的选项有点叛逆','十三号公寓生存守则','今晚十二点别回头看镜子');
   if(t.includes('苟道长生'))pool.push('修仙：从外门药童苟到纪元终结','长生不死：我躲在藏经阁签到万年');
   if(t.includes('幕后黑手')||t.includes('迪化误解流'))pool.push('我真没想当幕后黑手','他们都以为我是隐世剑圣');
   if(t.includes('穿书/反派自救')||t.includes('重生/穿越'))pool.push('穿成反派师尊后我拒绝走剧情','重回灾变前七天：我屯满十亿物资');
@@ -6316,15 +6545,22 @@ const MoyuStudioBookWizard=(()=>{
   const byGenre={
    '玄幻修仙':['问鼎长生界','一剑斩天门','太虚炼道图','万劫长青'],
    '都市异能':['高武纪元：我靠词条一路横推','霓虹之下无凡人','序列零：城市守夜人','超凡复苏从今晚开始'],
+   '都市神豪':['实业大亨','风口狙击手','大国制造','从零开始亏成首富'],
+   '系统脑洞':['概念级破局者','叛逆模拟器','离谱词条大师','脑洞进化论'],
    '诸天无限':['诸天万界打捞人','维度裂隙远征队','无限副本：我靠逻辑通关','星海轮回契约'],
+   '规则怪谈':['十三号公寓守则','零点红字','夜班规则','十日终局'],
    '科幻末世':['深空九号幸存者','红月纪元：铁幕方舟','失控星轨','灾变后的第七座城'],
-   '悬疑推理':['长安十二谜案','第七码头失踪名单','无声证词','暴雨夜的第八名乘客'],
-   '历史架空':['大明海疆风云','山河借兵','寒门宰辅','江山入局'],
-   '克苏鲁诡异':['旧日灯塔守望者','诡秘序列：不可名状的回响','疯人院里的星象师','深海回响'],
-   '游戏异界':['我把全服BOSS练成了小弟','异界领主职业面板','第四天灾降临前夜'],
-   '古言宫斗':['朱雀坊谋','凤阙春深','锦衣藏锋','长乐未央计'],
-   '现言豪门':['玫瑰与暗涌','顶峰相见','京港旧梦','失控偏爱'],
-   '年代种田':['八零渔村致富记','山野食肆小掌柜','春风渡田园'],
+   '历史权谋':['大明海疆风云','山河借兵','寒门宰辅','江山入局'],
+   '诡道克系':['旧日灯塔守望者','诡秘序列：不可名状的回响','疯人院里的星象师','纸扎诡仙'],
+   '游戏轻小说':['我把全服BOSS练成了小弟','异界领主职业面板','第四天灾降临前夜','隐藏NPC日志'],
+   '古言宅斗':['朱雀坊谋','凤阙春深','锦衣藏锋','长乐未央计'],
+   '现言豪门':['玫瑰与暗涌','顶峰相见','京港旧梦','并购案里的前任'],
+   '穿书自救':['拒绝当炮灰','改命批注','反派自救指南','恶女独美'],
+   '年代致富':['八零渔村致富记','山野食肆小掌柜','春风渡大院','红星小食肆'],
+   '读心团宠':['满门听我心声','吃瓜剧透日记','今天也在心里剧透','心声改命'],
+   '快穿攻略':['万界逆袭局','炮灰改命录','星海快穿者','反派退散'],
+   '女强修仙':['一剑问大道','霜寒仙途','梦魇卡牌','太玄剑尊'],
+   '悬疑救赎':['第七次循环','无声侧写','长安女仵作','暴雨夜证词'],
    '奇幻西幻':['灰塔魔导书','霜龙与银冠','蒸汽与炼金纪元']
   }[g]||['风起江城','山河破局','星海旧约','破晓之城'];
   return [...new Set([...pool,...byGenre])].slice(0,6);
@@ -6787,29 +7023,33 @@ const MoyuStudioBookWizard=(()=>{
   if(explicitPlat==='qidian')return 'qidian-platinum-pitch';
   const g=String(s.genre||'');
   const tropes=Array.isArray(s.tropes)?s.tropes:[];
-  if(s.channel==='suspense'||['悬疑推理','克苏鲁诡异'].includes(g)||tropes.includes('规则怪谈')||tropes.includes('克系序列晋升'))return 'mystery-rule-closedloop';
-  if(s.channel==='female'||['古言宫斗','现言豪门','年代种田'].includes(g))return 'jinjiang-tension-cast';
-  if(s.channel==='literary'||g==='历史架空'||tropes.includes('硬核智斗权谋'))return 'historical-grit-strategy';
-  if(g==='都市异能'||tropes.includes('系统流')||tropes.includes('面板加点')||tropes.includes('退婚/废柴逆袭')||tropes.includes('迪化误解流'))return 'fanqie-golden3-hook';
-  if(['玄幻修仙','诸天无限','游戏异界','科幻末世','奇幻西幻'].includes(g))return 'qidian-platinum-pitch';
+  if(s.channel==='suspense'||['悬疑推理','克苏鲁诡异','诡道克系','规则怪谈','悬疑救赎'].includes(g)||tropes.includes('规则怪谈')||tropes.includes('克系序列晋升'))return 'mystery-rule-closedloop';
+  if(s.channel==='female'||['古言宫斗','古言宅斗','现言豪门','年代种田','年代致富','穿书自救','读心团宠','快穿攻略','女强修仙'].includes(g))return 'jinjiang-tension-cast';
+  if(s.channel==='literary'||['历史架空','历史权谋'].includes(g)||tropes.includes('硬核智斗权谋'))return 'historical-grit-strategy';
+  if(['都市异能','都市神豪','系统脑洞'].includes(g)||tropes.includes('系统流')||tropes.includes('面板加点')||tropes.includes('退婚/废柴逆袭')||tropes.includes('迪化误解流'))return 'fanqie-golden3-hook';
+  if(['玄幻修仙','诸天无限','游戏异界','游戏轻小说','科幻末世','奇幻西幻'].includes(g))return 'qidian-platinum-pitch';
   return 'snowflake-savethecat';
  }
  function composeConceptionPreview({title='',seedIdea='',spec={},systemPrompt='',stagePrompt='',stageLabel='三向商业内投构思'}={}){
   const s=normalizeSpec({...spec,hint:seedIdea||spec?.hint||''});
   const povMeta=getPovMeta(s.pov);
+  const chId=resolveChannelId(s);
+  const gc=getGenreCharter(s.genre,chId);
   const tropeText=s.tropes.length?s.tropes.join('、'):'结合题材自由发挥';
   const titleLine=String(title||'').trim()?`《${String(title).trim()}》`:'（暂未填书名，由 AI 拟定 3 个高点击商业书名）';
   const userPreview=[
    String(stagePrompt||'').trim(),
    '',
-   `【立项资料 · ${stageLabel}】`,
+   `【立项确诊单 · ${stageLabel}】`,
+   `- 锁定频道：${chId==='female'?'女频言情（已隔离男频套路）':'男频连载（已物理隔离偷听心声/团宠等女频套路）'}`,
    `- 目标发书平台：${s.platformLabel||'通用商业连载（自动适配）'}`,
+   `- 锁定题材：${gc.label}（${gc.tagline}）`,
    `- 书名：${titleLine}`,
    `- 规格：${buildSpecSummaryLine(s)}`,
    `- 叙事视角铁律：${povMeta.label}（${povMeta.rule}）`,
-   `- 流派玩法：${tropeText}${s.goldenFinger?`｜金手指构想：${s.goldenFinger}`:''}`,
-   `- 主角设定：${s.protagonistName?`暂定「${s.protagonistName}」，`:''}${[s.archetype,s.romance?`感情线：${s.romance}`:'',s.pacing?`节奏：${s.pacing}`:''].filter(Boolean).join('｜')||'随目标平台与题材自然定调'}`,
-   `- 核心脑洞种子：${String(seedIdea||s.hint||'').trim()||'（自由发挥高概念爆款创意）'}`
+   `- 细分流派：${tropeText}${s.goldenFinger?`｜锁定金手指：${s.goldenFinger}`:''}`,
+   `- 主角与底色：${s.protagonistName?`暂定「${s.protagonistName}」，`:''}${[s.archetype,s.romance?`感情线：${s.romance}`:'',s.pacing?`节奏：${s.pacing}`:''].filter(Boolean).join('｜')||'随目标平台与题材自然定调'}`,
+   `- 补充脑洞：${String(seedIdea||s.hint||'').trim()||'（已留空，AI 将严格围绕上述四维确诊方向发散）'}`
   ].join('\n');
   return {
    system:String(systemPrompt||'').trim(),
@@ -6819,8 +7059,9 @@ const MoyuStudioBookWizard=(()=>{
 
  return {
   PLATFORMS,CHANNELS,GENRES,TROPES,POVS,TOTAL_SCALES,WORDS_PER_CHAPTER_OPTIONS,SCALES,ARCHETYPES,ROMANCES,PACINGS,
+  CHANNEL_TONES,GENRE_ALIAS_MAP,GENRE_MATRIX,
   getPlatformMeta,detectPlatformFromText,isFastDopaminePlatform,
-  getPovMeta,getChannelMeta,normalizeSpec,loadBookSpec,saveBookSpec,formatBookScaleSummary,formatPovLabel,
+  getPovMeta,getChannelMeta,resolveChannelId,getChannelGenres,getGenreCharter,normalizeSpec,loadBookSpec,saveBookSpec,formatBookScaleSummary,formatPovLabel,
   suggestTitles,buildSpecSummaryLine,buildSpecDirective,resolveWizardMaxTokens,buildDirectionPrompt,buildPlanningInitial,buildSpecRecord,
   buildOfflineDirections,parseDirections,salvageTruncatedDirections,buildOfflineBlueprint,extractStarterRecords,
   isDefaultPlaceholderChapter,isDefaultPlaceholderRecord,computeChapterStep,
@@ -7022,7 +7263,7 @@ if(typeof loadAIStatus==='function'){
 
 async function authorFinalizeWizardBook({
  blueprint,direction,spec=null,workflowId=null,blueprintVersion=null,isExtend=false,
- worldCards=null,plotThreads=null,applySuiteId='',presetId=''
+ worldCards=null,plotThreads=null,applySuiteId='',presetId='',saveCharter=true
 }){
  const owner=requestedProject,branch=state.branch_id||'main';
  const headers={'X-Moyu-Project':owner,'X-Moyu-Branch':branch};
@@ -7031,16 +7272,37 @@ async function authorFinalizeWizardBook({
   MoyuStudioTypesetter.savePrefs({chapterGoal:cleanSpec.wordsPerChapter});
  }
  const heroFromDir=typeof direction?.protagonist==='object'?(direction.protagonist?.name||''):(direction?.protagonist_name||direction?.protagonist||'');
+ let charterSaved=false;
  if(cleanSpec){
-  await authorSaveProjectProfile(owner,{
+  const gfDir=typeof direction?.golden_finger==='object'&&direction.golden_finger?direction.golden_finger:{};
+  const chId=MoyuStudioBookWizard.resolveChannelId(cleanSpec);
+  const profPayload={
    platform:cleanSpec.platform||'',
    preset_id:presetId||cleanSpec.presetId||'',
-   channel:cleanSpec.channelLabel||'',
+   channel:chId==='female'?'女频言情':'男频连载',
    pov:cleanSpec.povLabel||'',
    target_chapters:Number(cleanSpec.totalChapters||0),
    protagonist:cleanSpec.protagonistName||heroFromDir||'',
    tags:Array.isArray(cleanSpec.tropes)?cleanSpec.tropes:[]
-  }).catch(()=>{});
+  };
+  if(saveCharter!==false){
+   profPayload.charter={
+    channel:chId,
+    platform:cleanSpec.platform||'qidian',
+    genre:cleanSpec.genre||state.project?.genre||'',
+    tropes:Array.isArray(cleanSpec.tropes)?cleanSpec.tropes:[],
+    golden_finger_name:String(gfDir.name||'').trim(),
+    golden_finger:String(gfDir.mechanism||cleanSpec.goldenFinger||'').trim(),
+    golden_finger_cost:String(gfDir.hard_cost||'').trim(),
+    archetype:cleanSpec.archetype||'',
+    pov:cleanSpec.povLabel||'',
+    words_per_chapter:Number(cleanSpec.wordsPerChapter||3000),
+    suite_id:applySuiteId||'',
+    preset_id:presetId||cleanSpec.presetId||''
+   };
+   charterSaved=true;
+  }
+  await authorSaveProjectProfile(owner,profPayload).catch(()=>{charterSaved=false});
  }
  let latestVersion=blueprintVersion;
  let appliedBlueprint=blueprint;
@@ -7128,15 +7390,7 @@ async function authorFinalizeWizardBook({
    await syncBackend().catch(()=>{});
   }
  }
- let appliedSuiteName='';
- if(applySuiteId){
-  try{
-   const sw=await authorJSON('/api/studio/prompt-workshop/apply-suite',{
-    method:'POST',headers,body:JSON.stringify({suite_id:applySuiteId})
-   });
-   appliedSuiteName=sw?.suite_name||applySuiteId;
-  }catch{}
- }
+ // v44：单书独立宪章已写入本书记忆中枢（不再全局改写 app_prompt_template 污染其他作品）
  if(!isExtend&&state.chapters.length>1){
   const dummyChapters=state.chapters.filter(c=>
    MoyuStudioBookWizard.isDefaultPlaceholderChapter(c)
@@ -7162,7 +7416,7 @@ async function authorFinalizeWizardBook({
  const parts=[`${state.chapters.length} 章`];
  if(createdRecords)parts.push(`${createdRecords} 张立体设定卡`);
  if(createdThreads)parts.push(`${createdThreads} 条长线伏笔`);
- if(appliedSuiteName)parts.push(`已启用「${appliedSuiteName.split('·')[0].trim()}」大师提示词`);
+ if(charterSaved)parts.push('已钉选「📌 开书确诊立项宪章」入记忆中枢（单书防串味）');
  toast(`《${state.project.title}》商业立项完成！已自动落地 ${parts.join(' · ')}`);
 }
 
@@ -7248,10 +7502,14 @@ function authorOpenBookWizard({mode='new'}={}){
  let title=currentTitle;
  const initPlatform=savedSpec?.platform||savedProfile?.platform||'';
  const initPlatMeta=MoyuStudioBookWizard.getPlatformMeta(initPlatform);
+ const initChanRaw=savedSpec?.channel||savedProfile?.channel||(initPlatform==='jinjiang'?'female':'male');
+ const initChannel=MoyuStudioBookWizard.resolveChannelId({channel:initChanRaw,genre:savedSpec?.genre||(inheritExisting?state.project?.genre:'')});
+ const initGenreObj=MoyuStudioBookWizard.getGenreCharter(savedSpec?.genre||(inheritExisting?state.project?.genre:'')||(initChannel==='female'?'古言宅斗':'诸天无限'),initChannel);
  let spec=MoyuStudioBookWizard.normalizeSpec({
   ...(savedSpec||{}),
   platform:initPlatform,
-  genre:savedSpec?.genre||(inheritExisting?state.project?.genre:'')||'都市异能',
+  channel:initChannel,
+  genre:initGenreObj.id,
   totalScaleId:savedSpec?.totalScaleId||'standard_long',
   totalChapters:savedSpec?.totalChapters||300,
   totalVolumes:savedSpec?.totalVolumes||6,
@@ -7264,6 +7522,7 @@ function authorOpenBookWizard({mode='new'}={}){
  });
  let catalogData=authorConceptionCatalogCache||{
   presets:AUTHOR_FALLBACK_CONCEPTION_PRESETS,
+  genre_matrix:MoyuStudioBookWizard.GENRE_MATRIX,
   craft_chips:[],seed_ideas:[],saved_prompts:{},active_suite_id:null,
   planner_model:{configured:authorAIModelConfigured(),model:aiStatus?.model||'',name:aiStatus?.model||'',dedicated:false}
  };
@@ -7311,14 +7570,20 @@ function authorOpenBookWizard({mode='new'}={}){
  let shellBodyEl=null;
  let shellActionsEl=null;
  const STEP_KEYS=['idea','foundation','outline','chapters'];
- const QUICK_GENRES=['都市异能','玄幻修仙','诸天无限','现言豪门','古言宫斗','年代种田','历史架空','科幻末世'];
+ const getActiveMatrix=()=>(Array.isArray(catalogData.genre_matrix)&&catalogData.genre_matrix.length)?catalogData.genre_matrix:MoyuStudioBookWizard.GENRE_MATRIX;
+ const getActiveChannel=(sp=spec)=>MoyuStudioBookWizard.resolveChannelId(sp);
+ const getActiveGenreMeta=(sp=spec)=>MoyuStudioBookWizard.getGenreCharter(sp.genre,getActiveChannel(sp),getActiveMatrix());
  const FALLBACK_SEEDS=[
-  {platform:'fanqie',genre:'都市异能',channel:'male',tropes:['面板加点','系统流'],title_hint:'高武：让你觉醒废品，你反手掏出核武？',golden_finger:'万物词条无限强化面板：每次被嘲讽或击败对手就能攒强化点，把F级废铁一路点成灭世神兵',seed:'去番茄发书的都市高武爽文：全校觉醒仪式上主角抽到最废的F级铁锈天赋被当众退学羞辱，转头激活万物无限强化面板，随手给生锈菜刀点出+99词条一刀劈开测力碑！'},
-  {platform:'fanqie',genre:'诸天无限',channel:'male',tropes:['规则怪谈','日常轻松吐槽'],title_hint:'规则怪谈：我的选项有点叛逆',golden_finger:'叛逆提示系统：每次怪谈危机都弹出离谱的作死叛逆选项，敢照做不仅免疫必杀还能反向收服诡异',seed:'去番茄发书的规则怪谈脑洞文：全球直播降临诡异副本，主角眼前跳出隐藏叛逆选项——规则叫别开门，系统叫他开门给诡异一个大逼兜还问对方买不买保险！'},
-  {platform:'fanqie',genre:'现言豪门',channel:'female',tropes:['读心/弹幕剧透','穿书/反派自救'],title_hint:'全家偷听我心声，炮灰真千金成了团宠',golden_finger:'吃瓜吐槽心声泄露：女主以为自己只在心里吐槽全书剧情，殊不知豪门全家全能听见她的心声剧透',seed:'去番茄发书的女频穿书甜爽文：女主穿成刚被认回豪门就会被假千金坑死的炮灰真千金，本想拿钱躺平摆烂，却不知全家都能听见她心里疯狂剧透渣男和绿茶真面目，结果全员觉醒把她宠上天！'},
-  {platform:'qidian',genre:'玄幻修仙',channel:'male',tropes:['苟道长生','面板加点'],title_hint:'长生修仙：我靠熟练度肝成道祖',golden_finger:'功法熟练度面板：任何凡人基础功法只要肯花时间肝到极致就能突破天地品阶限制，一步步从底层杂役修成万古长生',seed:'起点慢热扎实修仙文：底层杂役弟子身负凡人灵根却意外觉醒熟练度面板，把最基础的吐纳术与伐木刀法肝出神通真意，在宗门倾轧与寿元大限之间稳步登顶。'}
+  {platform:'fanqie',genre:'诸天无限',channel:'male',tropes:['影视武侠诸天','主神轮回空间'],title_hint:'诸天：从首穿副本掠夺词条开始',golden_finger:'副本词条无限掠夺',seed:'男频番茄诸天无限爽文：主角被拉入零号主神轮回空间，激活副本词条无限掠夺面板，首穿诡秘武侠副本抢先截胡BOSS核心词条并永久带回主空间，一路横推诸天！'},
+  {platform:'qidian',genre:'诸天无限',channel:'male',tropes:['诡秘高危副本','两界穿梭掠夺'],title_hint:'从零号诸天中转站开始的无限轮回',golden_finger:'隐藏支线与剧情先知',seed:'男频起点诸天无限流：手握诸天隐藏支线情报与死亡回档推演，在每个高危副本抢先布局截胡终极本源，与资深轮回小队斗智斗勇。'},
+  {platform:'fanqie',genre:'都市异能',channel:'male',tropes:['高武词条觉醒','全民转职副本'],title_hint:'高武：让你觉醒废品，你反手掏出核武？',golden_finger:'万物词条+99强化',seed:'去番茄发书的男频都市高武爽文：全校觉醒仪式上主角抽到最废的F级铁锈天赋被当众退学羞辱，转头激活万物词条+99强化，随手给生锈菜刀点满词条一刀劈开测力碑！'},
+  {platform:'fanqie',genre:'规则怪谈',channel:'male',tropes:['国运怪谈直播','无限诡异公寓'],title_hint:'规则怪谈：我的选项有点叛逆',golden_finger:'红字污染规则勘误眼',seed:'去番茄发书的男频规则怪谈文：全球直播降临诡异副本，主角眼前能直接看穿被污染篡改的红字假规则，专挑规则漏洞反向拿捏诡异考官！'},
+  {platform:'qidian',genre:'玄幻修仙',channel:'male',tropes:['凡人苟道长生','熟练度肝帝'],title_hint:'长生修仙：我靠熟练度肝成道祖',golden_finger:'熟练度破限面板',seed:'起点男频慢热扎实修仙文：底层杂役弟子觉醒熟练度破限面板，把最基础的吐纳术与伐木刀法肝出神通词条，在宗门倾轧与寿元大限之间稳步登顶。'},
+  {platform:'fanqie',genre:'读心团宠',channel:'female',tropes:['全家偷听豪门吃瓜','奶团福宝带全家改命'],title_hint:'全家偷听我心声，炮灰真千金成了团宠',golden_finger:'全家偷听吃瓜吐槽心声',seed:'去番茄发书的女频读心团宠爽文：女主穿成炮灰真千金本想拿钱躺平吃瓜，却不知全家全能听见她心里疯狂剧透假千金与渣男真面目，结果全员觉醒宠她上天！'},
+  {platform:'fanqie',genre:'古言宅斗',channel:'female',tropes:['重生换亲虐渣','清醒主母掌家'],title_hint:'重生换亲嫁纨绔，我把侯府掌成京城首富',golden_finger:'重生先知避坑记忆',seed:'女频古言重生爽文：开局识破白莲庶妹与伪善世子的换亲算计，女主干脆顺水推舟，靠前世十年记忆与铁腕账本稳住财权并和冷面权臣联手掀翻政敌。'},
+  {platform:'jinjiang',genre:'现言豪门',channel:'female',tropes:['清醒独美搞事业','京圈双强极限拉扯'],title_hint:'离婚分走百亿后，我的顶级马甲全掉了',golden_finger:'顶级行业隐藏马甲库',seed:'晋江女频清醒独美文：面对偏心豪门与白月光戏码，女主利落签字分走资产回归顶级行业首席身份，与京圈冷面掌权人在商战并购中势均力敌、极限推拉。'}
  ];
- const WIZ_ANCHOR_ATTRS=['data-wiz-platform','data-wiz-channel','data-wiz-preset','data-wiz-ptab','data-wiz-craft-chip','data-wiz-genre','data-wiz-trope','data-wiz-pov','data-wiz-wpc','data-wiz-seed-pick','data-wiz-pick','data-wiz-count'];
+ const WIZ_ANCHOR_ATTRS=['data-wiz-platform','data-wiz-channel','data-wiz-preset','data-wiz-ptab','data-wiz-craft-chip','data-wiz-genre','data-wiz-subgenre','data-wiz-tone','data-wiz-gf-chip','data-wiz-trope','data-wiz-pov','data-wiz-wpc','data-wiz-seed-pick','data-wiz-pick','data-wiz-count'];
  const WIZ_ANCHOR_SELECTOR=WIZ_ANCHOR_ATTRS.map(a=>`[${a}]`).join(',');
  function captureWizAnchor(target){
   if(!shellBodyEl||!target?.closest)return;
@@ -7373,7 +7638,13 @@ function authorOpenBookWizard({mode='new'}={}){
   }
   if(platMeta){
    if(!wpcManuallyPicked)spec.wordsPerChapter=platMeta.defaultWpc;
-   if(platMeta.id==='jinjiang'&&spec.channel==='male')spec.channel='female';
+   if(platMeta.id==='jinjiang'&&getActiveChannel(spec)!=='female'){
+    spec.channel='female';
+    const nextG=MoyuStudioBookWizard.getGenreCharter(spec.genre,'female',getActiveMatrix());
+    spec.genre=nextG.id;
+    spec.tropes=[];
+    seedOffset=0;
+   }
    if(refreshPreset){
     presetManuallyPicked=false;
     if(!promptsDirty){
@@ -7397,6 +7668,7 @@ function authorOpenBookWizard({mode='new'}={}){
  }
  function syncCurrentStepInputs(){
   const hintEl=wrap.querySelector('#wizHint');if(hintEl)spec.hint=hintEl.value;
+  const gfEl=wrap.querySelector('#wizGoldenFinger');if(gfEl)spec.goldenFinger=gfEl.value.trim().slice(0,220);
   const titleEl=wrap.querySelector('#wizBookTitle');if(titleEl)title=titleEl.value;
   const skipTitleEl=wrap.querySelector('#wizSkipTitle');if(skipTitleEl)title=skipTitleEl.value;
   const skipPremiseEl=wrap.querySelector('#wizSkipPremise');if(skipPremiseEl)spec.hint=skipPremiseEl.value;
@@ -7652,9 +7924,15 @@ function authorOpenBookWizard({mode='new'}={}){
     description:`【核心机制】${foundation.golden_finger.mechanism}\n【${fastCost?'趣味触发条件与爽点阀门':'硬代价与限制'}】${foundation.golden_finger.hard_cost}\n【升级路线】${foundation.golden_finger.growth_path}`
    });
   }
+  const activeGenreMeta=getActiveGenreMeta(activeSpec);
+  const fp=foundation.foundation_pillars||activeGenreMeta.foundation_pillars||{};
+  const pEra=fp.era_and_stage?.label||'核心舞台';
+  const pRules=fp.core_rules?.label||'底层法则';
+  const pFac=fp.factions_and_conflict?.label||'势力与利益断层';
+  const pIron=fp.narrative_iron_rules?.label||'叙事铁律';
   worldCards.push({
-   type:'世界观',name:`《${finalTitle}》世界观与势力铁律`,aliases:['世界观总纲','开书立项'],
-   description:`【核心舞台】${foundation.worldview.era_and_stage}\n【底层法则】${foundation.worldview.core_rules}\n【势力与利益断层】${foundation.worldview.factions_and_conflict}\n【叙事铁律】${foundation.worldview.narrative_iron_rules}`
+   type:'世界观',name:`《${finalTitle}》${activeGenreMeta.label}世界观地基`,aliases:['世界观总纲','开书立项',activeGenreMeta.label],
+   description:`【${pEra}】${foundation.worldview.era_and_stage}\n【${pRules}】${foundation.worldview.core_rules}\n【${pFac}】${foundation.worldview.factions_and_conflict}\n【${pIron}】${foundation.worldview.narrative_iron_rules}`
   });
   for(const ch of (foundation.characters||[])){
    if(!ch?.name?.trim())continue;
@@ -7664,7 +7942,7 @@ function authorOpenBookWizard({mode='new'}={}){
    });
   }
   const plotThreads=(outlineData.plot_threads||[]).filter((_,idx)=>checkedThreadIndices.has(idx));
-  errorText='';startBusyTicker('正在建书、写入核心设定卡与黄金开局章纲并为你打开第 1 章');renderWizard();
+  errorText='';startBusyTicker('正在建书、写入核心设定卡、立项宪章与黄金开局章纲并为你打开第 1 章');renderWizard();
   try{
    await ensureTargetProjectReady(finalTitle,blueprint.premise,activeSpec);
    if(!alive())return;
@@ -7673,7 +7951,8 @@ function authorOpenBookWizard({mode='new'}={}){
     blueprint,direction:{title:finalTitle,premise:blueprint.premise,protagonist:heroObj,golden_finger:foundation.golden_finger},
     spec:activeSpec,isExtend,worldCards,plotThreads,
     applySuiteId:autoApplyMasterSuite?(preset?.linked_suite_id||''):'',
-    presetId:selectedPresetId
+    presetId:selectedPresetId,
+    saveCharter:autoApplyMasterSuite
    });
    stopBusyTicker();closeWizard();
   }catch(err){stopBusyTicker();if(alive()){busyText='';errorText=err.message;renderWizard()}}
@@ -7683,30 +7962,35 @@ function authorOpenBookWizard({mode='new'}={}){
   const finalTitle=(wrap.querySelector('#wizSkipTitle')?.value||title||'').trim()||'未命名长篇';
   const finalPremise=(wrap.querySelector('#wizSkipPremise')?.value||spec.hint||'').trim();
   const activeSpec=currentSpec();
+  const chId=getActiveChannel(activeSpec);
   errorText='';busyText='正在快速建书并进入工作台…';renderWizard();
   try{
    await ensureTargetProjectReady(finalTitle,finalPremise,activeSpec);
    if(!alive())return;
+   const preset=getPresetById(selectedPresetId);
    await authorSaveProjectProfile(requestedProject,{
     platform:activeSpec.platform||'',
     preset_id:selectedPresetId||'',
-    channel:activeSpec.channelLabel||'',
+    channel:chId==='female'?'女频言情':'男频连载',
     pov:activeSpec.povLabel||'',
     target_chapters:Number(activeSpec.totalChapters||0),
-    tags:Array.isArray(activeSpec.tropes)?activeSpec.tropes:[]
+    tags:Array.isArray(activeSpec.tropes)?activeSpec.tropes:[],
+    charter:autoApplyMasterSuite?{
+     channel:chId,
+     platform:activeSpec.platform||'qidian',
+     genre:activeSpec.genre||'',
+     tropes:Array.isArray(activeSpec.tropes)?activeSpec.tropes:[],
+     golden_finger:activeSpec.goldenFinger||'',
+     archetype:activeSpec.archetype||'',
+     pov:activeSpec.povLabel||'',
+     words_per_chapter:Number(activeSpec.wordsPerChapter||3000),
+     suite_id:preset?.linked_suite_id||'',
+     preset_id:selectedPresetId||''
+    }:undefined
    }).catch(()=>{});
-   if(autoApplyMasterSuite){
-    const preset=getPresetById(selectedPresetId);
-    if(preset?.linked_suite_id){
-     await authorJSON('/api/studio/prompt-workshop/apply-suite',{
-      method:'POST',headers:{'X-Moyu-Project':requestedProject,'X-Moyu-Branch':state.branch_id||'main'},
-      body:JSON.stringify({suite_id:preset.linked_suite_id})
-     }).catch(()=>{});
-    }
-   }
    authorMarkProjectEntered(requestedProject);closeWizard();
    view='editor';render();
-   toast(`已快速建书《${finalTitle}》，随时可从左侧「大纲」补写章纲或直接开写！`);
+   toast(`已快速建书《${finalTitle}》，单书立项宪章已写入记忆中枢！`);
   }catch(err){if(alive()){busyText='';errorText=err.message;renderWizard()}}
  }
 
@@ -7716,7 +8000,7 @@ function authorOpenBookWizard({mode='new'}={}){
    <div class="studio-wiz-head">
     <div>
      <h3>${isExtend?'✨ AI 续规划下一卷':'🎯 AI 故事立项开书工坊'}</h3>
-     <p class="modal-help">一句话点子起步 → 拍板核心地基 → 锁定总纲首卷 → 黄金章纲直接开写</p>
+     <p class="modal-help">先确诊男/女频、平台、题材与金手指 → 拍板题材专属地基 → 锁定总纲首卷 → 黄金章纲直接开写</p>
     </div>
     <div class="studio-v33-head-tools">
      <button type="button" class="ghost-btn studio-wiz-head-btn" data-wiz-toggle-pro aria-expanded="false" title="展开 6 套商业提示词模板、技法积木与全书人称/体量参数">⚡ 商业提示词与规格</button>
@@ -7778,7 +8062,7 @@ function authorOpenBookWizard({mode='new'}={}){
    ${editorHtml}
    ${chips.length?`<div class="studio-conception-chips-bar"><span class="studio-conception-chips-label">🧩 技法积木：</span><div class="studio-wiz-pills">${chips.map(ch=>`<button type="button" class="studio-tpl-pill studio-conception-chip" data-wiz-craft-chip="${esc(ch.id)}" title="${esc(ch.snippet)}">＋ ${esc(ch.label)}</button>`).join('')}</div></div>`:''}
    <div class="studio-conception-dock-foot">
-    <label class="studio-conception-suite-check"><input type="checkbox" id="wizAutoApplySuite" ${autoApplyMasterSuite?'checked':''}><span>开书同时激活配套正文提示词（${esc(activePreset?.name?.split('·')[0]?.trim()||'默认')}）</span></label>
+    <label class="studio-conception-suite-check"><input type="checkbox" id="wizAutoApplySuite" ${autoApplyMasterSuite?'checked':''}><span>开书将「📌 开书确诊立项宪章」钉选写入本书记忆中枢（单书独立防串味，绝不污染其他作品）</span></label>
     <div class="studio-conception-dock-btns">
      <button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-reset-prompt>恢复默认</button>
      <button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-save-prompt>💾 存为我的默认</button>
@@ -7805,7 +8089,11 @@ function authorOpenBookWizard({mode='new'}={}){
   const configured=authorAIModelConfigured();
   const s=currentSpec();
   const activeStepIdx=Math.max(0,STEP_KEYS.indexOf(step));
-  const stepLabels=[['idea','1. 一句话点子'],['foundation','2. 核心地基'],['outline','3. 总纲与首卷'],['chapters','4. 黄金章纲 · 开写']];
+  const stepLabels=[['idea','1. 四维确诊开书'],['foundation','2. 题材专属地基'],['outline','3. 总纲与首卷'],['chapters','4. 黄金章纲 · 开写']];
+  const activeChannel=getActiveChannel(s);
+  const channelGenres=MoyuStudioBookWizard.getChannelGenres(activeChannel,getActiveMatrix());
+  const activeGenreMeta=getActiveGenreMeta(s);
+  const channelTones=MoyuStudioBookWizard.CHANNEL_TONES[activeChannel]||MoyuStudioBookWizard.CHANNEL_TONES.male;
   const stepperItemsHtml=skipMode
    ?'<li class="is-active">⏭ 极速跳过引导：直接建书进工作台</li>'
    :stepLabels.map(([k,label],idx)=>{
@@ -7819,10 +8107,16 @@ function authorOpenBookWizard({mode='new'}={}){
   if(skipMode){
    bodyHtml=`<section class="studio-v33-hero-card">
     <h4>⏭ 老手极速建书（跳过 AI 引导流程）</h4>
-    <p class="modal-help">已有现成大纲？填个书名立刻进入纯净三栏创作台，后续随时可在左侧「大纲」或「世界观」补录设定。</p>
+    <p class="modal-help">已有现成大纲？选好频道与题材、填个书名立刻进入纯净三栏创作台，单书立项宪章也会同步钉选入记忆中枢。</p>
     <div class="studio-wiz-two-col">
      <label class="studio-wiz-field"><span>作品书名</span><input id="wizSkipTitle" maxlength="100" value="${esc(title)}" placeholder="输入你的书名"></label>
-     <div class="studio-wiz-group"><span class="studio-wiz-label">题材</span><div class="studio-wiz-pills">${QUICK_GENRES.slice(0,5).map(g=>`<button type="button" class="studio-tpl-pill" data-wiz-genre="${esc(g)}" aria-pressed="${s.genre===g}">${esc(g)}</button>`).join('')}</div></div>
+     <div class="studio-wiz-group"><span class="studio-wiz-label">频道与题材</span>
+      <div class="studio-wiz-pills">
+       <button type="button" class="studio-tpl-pill" data-wiz-channel="male" aria-pressed="${activeChannel==='male'}">🔥 男频</button>
+       <button type="button" class="studio-tpl-pill" data-wiz-channel="female" aria-pressed="${activeChannel==='female'}">🌸 女频</button>
+       ${channelGenres.slice(0,5).map(g=>`<button type="button" class="studio-tpl-pill" data-wiz-genre="${esc(g.id)}" aria-pressed="${activeGenreMeta.id===g.id}">${esc(g.label)}</button>`).join('')}
+      </div>
+     </div>
     </div>
     <label class="studio-wiz-field"><span>一句话梗概（可选）</span><textarea id="wizSkipPremise" rows="3" maxlength="1500" placeholder="可留空，稍后再写…">${esc(s.hint)}</textarea></label>
     ${!authorHubActive&&!isExtend&&!isFreshProject()?`<div class="studio-wiz-target"><label><input type="radio" name="wizTarget" value="new" ${targetMode==='new'?'checked':''}> 新建一本独立新书</label><label><input type="radio" name="wizTarget" value="current" ${targetMode==='current'?'checked':''}> 应用到当前作品《${esc(state.project.title)}》</label></div>`:''}
@@ -7832,16 +8126,21 @@ function authorOpenBookWizard({mode='new'}={}){
     <button type="button" class="primary-btn" data-wiz-skip-go ${busyText?'disabled':''}>🚀 直接建书进入工作台</button>`;
   }else if(step==='idea'){
    const rawSeedPool=(Array.isArray(catalogData.seed_ideas)&&catalogData.seed_ideas.length)?catalogData.seed_ideas:FALLBACK_SEEDS;
-   const seedPool=s.platform
-    ?[...rawSeedPool.filter(sd=>sd?.platform===s.platform),...rawSeedPool.filter(sd=>sd?.platform!==s.platform)]
-    :rawSeedPool;
+   const channelSeeds=rawSeedPool.filter(sd=>(sd?.channel==='female'?'female':'male')===activeChannel);
+   const effectiveSeedPool=channelSeeds.length?channelSeeds:FALLBACK_SEEDS.filter(sd=>sd.channel===activeChannel);
+   const seedPool=[
+    ...effectiveSeedPool.filter(sd=>sd.genre===activeGenreMeta.id&&(!s.platform||sd.platform===s.platform)),
+    ...effectiveSeedPool.filter(sd=>sd.genre===activeGenreMeta.id&&s.platform&&sd.platform!==s.platform),
+    ...effectiveSeedPool.filter(sd=>sd.genre!==activeGenreMeta.id&&(!s.platform||sd.platform===s.platform)),
+    ...effectiveSeedPool.filter(sd=>sd.genre!==activeGenreMeta.id&&s.platform&&sd.platform!==s.platform)
+   ];
    const visibleSeeds=[];
    for(let i=0;i<Math.min(3,seedPool.length);i++)visibleSeeds.push(seedPool[(seedOffset+i)%seedPool.length]);
    const activePlatMeta=MoyuStudioBookWizard.getPlatformMeta(s.platform);
    const platHintText=autoDetectedPlatformNote
-    ||(activePlatMeta?`${activePlatMeta.icon} ${activePlatMeta.label}：${activePlatMeta.desc}`:'不选也可以——如果在下方一句话里提到「番茄 / 起点 / 晋江 / 七猫 / 飞卢」，系统会自动识别并切换对应爆款写法。');
+    ||(activePlatMeta?`${activePlatMeta.icon} ${activePlatMeta.label}（只控制节奏与书名网感，绝不跨频乱塞套路）：${activePlatMeta.desc}`:'选定目标平台后，AI 会自动匹配对应书名长度、章节节奏与单章字数（留空默认起点长篇标准）。');
    const dirCardsHtml=directions.length?`<section class="studio-v33-dir-section">
-    <div class="studio-wiz-sec-head"><h4>🧭 挑一个最带感的切入方向${directionModelUsed?` <small>（${esc(directionModelUsed)}）</small>`:''}</h4><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen ${busyText?'disabled':''}>↻ 换 3 个新方向</button></div>
+    <div class="studio-wiz-sec-head"><h4>🧭 已严格按「${activeChannel==='female'?'女频':'男频'} · ${esc(activeGenreMeta.label)}${s.goldenFinger?` · ${esc(s.goldenFinger.slice(0,18))}`:''}」发散 3 套方向${directionModelUsed?` <small>（${esc(directionModelUsed)}）</small>`:''}</h4><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen ${busyText?'disabled':''}>↻ 换 3 个新方向</button></div>
     ${directionNotice?`<p class="studio-wiz-status">${esc(directionNotice)}</p>`:''}
     <div class="studio-v33-dir-grid">${directions.map((d,i)=>{
      const gfObj=typeof d.golden_finger==='object'&&d.golden_finger?d.golden_finger:{name:'金手指',mechanism:String(d.golden_finger||''),hard_cost:''};
@@ -7855,69 +8154,105 @@ function authorOpenBookWizard({mode='new'}={}){
      </article>`;
     }).join('')}</div>
    </section>`:'';
+   const gfChips=[...(activeGenreMeta.golden_fingers||[]),'无外挂纯智斗'];
    bodyHtml=`${proHtml}
    ${!configured?`<div class="studio-wiz-notice"><div><strong>当前未连接 AI 模型（可先完整走通离线演示，连上模型后自动切换真 AI 引导）</strong></div><button type="button" class="ghost-btn" data-wiz-open-settings>去连接模型</button></div>`:''}
-   <section class="studio-v33-hero-card">
-    <div class="studio-v34-platform-bar">
-     <div class="studio-v34-platform-row">
-      <span class="studio-v33-mini-label">🎯 发书平台</span>
-      <div class="studio-v34-platform-pills" role="group" aria-label="选择目标发书平台">${MoyuStudioBookWizard.PLATFORMS.map(pl=>`<button type="button" class="studio-v34-plat-pill${s.platform===pl.id?' is-active':''}" data-wiz-platform="${esc(pl.id)}" aria-pressed="${s.platform===pl.id}" title="${esc(pl.desc)}">${pl.icon} ${esc(pl.label)}</button>`).join('')}</div>
-      <div class="studio-v34-channel-seg" role="group" aria-label="男频女频切换">
-       <button type="button" class="studio-v34-chan-btn${s.channel!=='female'?' is-active':''}" data-wiz-channel="male" aria-pressed="${s.channel!=='female'}">男频</button>
-       <button type="button" class="studio-v34-chan-btn${s.channel==='female'?' is-active':''}" data-wiz-channel="female" aria-pressed="${s.channel==='female'}">女频</button>
+   <section class="studio-v33-hero-card studio-v44-charter-desk">
+    <div class="studio-v44-step-block studio-v44-step-top">
+     <div class="studio-v44-chan-switch" role="group" aria-label="男频女频物理隔离切换">
+      <button type="button" class="studio-v44-chan-card${activeChannel==='male'?' is-active is-male':''}" data-wiz-channel="male" aria-pressed="${activeChannel==='male'}">
+       <strong>🔥 男频连载</strong><small>诸天·修仙·诡道·高武·怪谈（物理禁用心声/团宠/宅斗）</small>
+      </button>
+      <button type="button" class="studio-v44-chan-card${activeChannel==='female'?' is-active is-female':''}" data-wiz-channel="female" aria-pressed="${activeChannel==='female'}">
+       <strong>🌸 女频言情</strong><small>古言·现言·穿书·年代·读心团宠·快穿（物理禁用种马/套话）</small>
+      </button>
+     </div>
+     <div class="studio-v34-platform-bar">
+      <div class="studio-v34-platform-row">
+       <span class="studio-v33-mini-label">① 目标发书平台</span>
+       <div class="studio-v34-platform-pills" role="group" aria-label="选择目标发书平台">${MoyuStudioBookWizard.PLATFORMS.map(pl=>`<button type="button" class="studio-v34-plat-pill${s.platform===pl.id?' is-active':''}" data-wiz-platform="${esc(pl.id)}" aria-pressed="${s.platform===pl.id}" title="${esc(pl.desc)}">${pl.icon} ${esc(pl.label)}</button>`).join('')}</div>
+       <span id="wizPresetBadge" class="studio-v33-preset-pill" data-wiz-toggle-pro role="button" tabindex="0" title="点击展开商业提示词与人称规格">${esc(s.wordsPerChapter)}字/章 · ${esc(s.povLabel)} ▾</span>
+      </div>
+      <p id="wizPlatformAutoNote" class="studio-v34-plat-hint${autoDetectedPlatformNote?' is-detected':''}">${esc(platHintText)}</p>
+     </div>
+    </div>
+
+    <div class="studio-v44-step-block">
+     <div class="studio-v44-block-head">
+      <strong>② 锁定${activeChannel==='female'?'女频':'男频'}题材与细分切口</strong>
+      <span class="studio-v44-tagline">${esc(activeGenreMeta.label)}：${esc(activeGenreMeta.tagline)}</span>
+     </div>
+     <div class="studio-wiz-pills studio-v44-genre-pills" role="group" aria-label="选择当前频道专属题材">${channelGenres.map(g=>`<button type="button" class="studio-tpl-pill studio-v44-genre-pill${activeGenreMeta.id===g.id?' is-active':''}" data-wiz-genre="${esc(g.id)}" aria-pressed="${activeGenreMeta.id===g.id}">${esc(g.label)}</button>`).join('')}</div>
+     <div class="studio-v44-sub-grid">
+      <div class="studio-v44-sub-row">
+       <span class="studio-v33-mini-label">细分流派</span>
+       <div class="studio-wiz-pills">${(activeGenreMeta.sub_genres||[]).map(sg=>`<button type="button" class="studio-tpl-pill" data-wiz-subgenre="${esc(sg)}" aria-pressed="${s.tropes.includes(sg)}">${esc(sg)}</button>`).join('')}</div>
+      </div>
+      <div class="studio-v44-sub-row">
+       <span class="studio-v33-mini-label">爽点底色</span>
+       <div class="studio-wiz-pills">${channelTones.map(tn=>`<button type="button" class="studio-tpl-pill" data-wiz-tone="${esc(tn)}" aria-pressed="${s.archetype===tn}">${esc(tn)}</button>`).join('')}</div>
       </div>
      </div>
-     <p id="wizPlatformAutoNote" class="studio-v34-plat-hint${autoDetectedPlatformNote?' is-detected':''}">${esc(platHintText)}</p>
     </div>
-    <div class="studio-wiz-sec-head">
-     <h4>💡 你脑子里现在闪过一个什么点子？</h4>
-     <span id="wizPresetBadge" class="studio-v33-preset-pill" data-wiz-toggle-pro role="button" tabindex="0" title="点击展开商业提示词与人称规格">${esc(getPresetById(selectedPresetId)?.name?.split('·')[0]?.trim()||'商业预设')} · ${esc(s.wordsPerChapter)}字/章 · ${esc(s.povLabel)} ▾</span>
+
+    <div class="studio-v44-step-block">
+     <div class="studio-v44-block-head">
+      <strong>③ 选定「${esc(activeGenreMeta.label)}」核心金手指 / 外挂机制</strong>
+      <span class="studio-v44-tagline">AI 将 100% 围绕你确诊的金手指发散，绝不乱塞别家套路</span>
+     </div>
+     <div class="studio-wiz-pills studio-v44-gf-pills" role="group" aria-label="选择本题材专属金手指">${gfChips.map(gf=>`<button type="button" class="studio-tpl-pill studio-v44-gf-chip${s.goldenFinger===gf?' is-active':''}" data-wiz-gf-chip="${esc(gf)}" aria-pressed="${s.goldenFinger===gf}">⚡ ${esc(gf)}</button>`).join('')}</div>
+     <input id="wizGoldenFinger" class="studio-v44-gf-input" maxlength="220" value="${esc(s.goldenFinger)}" placeholder="点上方金手指快选，或直接写下你的专属外挂玩法（留空则由 AI 按「${esc(activeGenreMeta.label)}」为你设计 3 种正宗金手指）">
     </div>
-    <textarea id="wizHint" class="studio-v33-idea-input" rows="3" maxlength="3000" placeholder="写一句话就行——想去哪个网站发书、想写什么金手指/反差设定直接说。例如：去番茄发书的都市高武爽文，主角觉醒F级废铁天赋被退学，激活万物强化面板把生锈菜刀点到+99一刀劈碎测力碑……">${esc(s.hint)}</textarea>
-    <div class="studio-v33-seeds-bar">
-     <span class="studio-v33-seeds-label">没灵感？点一条爆款点子：</span>
-     ${visibleSeeds.map((sd,idx)=>{
-      const rawIdx=rawSeedPool.indexOf(sd);
-      return `<button type="button" class="studio-v33-seed-chip" data-wiz-seed-pick="${rawIdx>=0?rawIdx:idx}" title="${esc(sd.seed||'')}">✨ ${esc(sd.title_hint||String(sd.seed||'').slice(0,18))}</button>`;
-     }).join('')}
-     <button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-seed-shuffle>🎲 换一批</button>
-    </div>
-    <div class="studio-v33-quick-bar">
-     <div class="studio-v33-genre-row"><span class="studio-v33-mini-label">题材</span><div class="studio-wiz-pills">${QUICK_GENRES.map(g=>`<button type="button" class="studio-tpl-pill" data-wiz-genre="${esc(g)}" aria-pressed="${s.genre===g}">${esc(g)}</button>`).join('')}</div></div>
-     <label class="studio-v33-title-inline"><span>暂定书名</span><input id="wizBookTitle" maxlength="100" value="${esc(title)}" placeholder="${MoyuStudioBookWizard.isFastDopaminePlatform(s.platform)?'留空，AI按番茄公式起10-16字爆款名':'可留空，由 AI 帮你起爆款名'}"></label>
+
+    <div class="studio-v44-step-block studio-v44-step-seed">
+     <div class="studio-v44-block-head">
+      <strong>④ 补充一句脑洞或特殊要求 <small>（选填，留空也能直接按上面确诊方向生成 3 套方案）</small></strong>
+      <label class="studio-v33-title-inline studio-v44-title-inline"><span>暂定书名</span><input id="wizBookTitle" maxlength="100" value="${esc(title)}" placeholder="${MoyuStudioBookWizard.isFastDopaminePlatform(s.platform)?'留空，AI按番茄公式起10-16字爆款名':'留空，由 AI 按本题材起高点击书名'}"></label>
+     </div>
+     <textarea id="wizHint" class="studio-v33-idea-input" rows="2" maxlength="3000" placeholder="${esc(activeGenreMeta.seed_placeholder||'补充任何特别想写的开局冲突、首副本或人物设定；留空可直接按上方确诊单发散！')}">${esc(s.hint)}</textarea>
+     <div class="studio-v33-seeds-bar">
+      <span class="studio-v33-seeds-label">本频道灵感参考：</span>
+      ${visibleSeeds.map((sd,idx)=>`<button type="button" class="studio-v33-seed-chip" data-wiz-seed-pick="${idx}" title="${esc(sd.seed||'')}">✨ ${esc(sd.title_hint||String(sd.seed||'').slice(0,18))}</button>`).join('')}
+      ${seedPool.length>3?'<button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-seed-shuffle>🎲 换一批</button>':''}
+     </div>
     </div>
     ${!authorHubActive&&!isExtend&&!isFreshProject()?`<div class="studio-wiz-target"><label><input type="radio" name="wizTarget" value="new" ${targetMode==='new'?'checked':''}> 新建一本独立新书（不影响当前作品）</label><label><input type="radio" name="wizTarget" value="current" ${targetMode==='current'?'checked':''}> 在当前作品《${esc(state.project.title)}》上重新立项</label></div>`:''}
    </section>
    ${dirCardsHtml}
    ${busyText?`<p class="studio-wiz-status" role="status">${esc(busyText)}</p>`:''}${errorText?`<p class="form-error" role="alert">${esc(errorText)}</p>`:''}`;
    actionsHtml=directions.length
-    ?`<button type="button" class="ghost-btn" data-wiz-close>取消</button><button type="button" class="ghost-btn" data-wiz-regen ${busyText?'disabled':''}>↻ 换 3 个方向</button><button type="button" class="primary-btn" data-wiz-to-foundation ${busyText?'disabled':''}>选定方向，拍板核心地基 →</button>`
-    :`<button type="button" class="ghost-btn" data-wiz-close>取消</button><button type="button" class="ghost-btn" data-wiz-direct-foundation ${busyText?'disabled':''}>已有明确思路，直接生成核心地基 →</button><button type="button" class="primary-btn" data-wiz-gen-directions ${busyText?'disabled':''}>✨ 帮我发散 3 个切入方向 →</button>`;
+    ?`<button type="button" class="ghost-btn" data-wiz-close>取消</button><button type="button" class="ghost-btn" data-wiz-regen ${busyText?'disabled':''}>↻ 换 3 个方向</button><button type="button" class="primary-btn" data-wiz-to-foundation ${busyText?'disabled':''}>选定方向，拍板「${esc(activeGenreMeta.label)}」专属地基 →</button>`
+    :`<button type="button" class="ghost-btn" data-wiz-close>取消</button><button type="button" class="ghost-btn" data-wiz-direct-foundation ${busyText?'disabled':''}>已有明确思路，直接生成专属地基 →</button><button type="button" class="primary-btn" data-wiz-gen-directions ${busyText?'disabled':''}>✨ 按确诊方向发散 3 套方案 →</button>`;
   }else if(step==='foundation'&&foundation){
    const gf=foundation.golden_finger||{name:'',mechanism:'',hard_cost:'',growth_path:''};
    const wv=foundation.worldview||{era_and_stage:'',core_rules:'',factions_and_conflict:'',narrative_iron_rules:''};
    const chars=Array.isArray(foundation.characters)?foundation.characters:[];
    const isFastPlat=MoyuStudioBookWizard.isFastDopaminePlatform(s.platform)||selectedPresetId==='fanqie-golden3-hook';
+   const pillars=foundation.foundation_pillars||activeGenreMeta.foundation_pillars||{};
+   const pEra=pillars.era_and_stage||{label:'① 核心舞台与开局小地图',placeholder:''};
+   const pRules=pillars.core_rules||{label:'② 底层运转法则 / 力量边界',placeholder:''};
+   const pFac=pillars.factions_and_conflict||{label:'③ 核心势力与利益断层',placeholder:''};
+   const pIron=pillars.narrative_iron_rules||{label:'④ 本书叙事铁律',placeholder:''};
    bodyHtml=`${proHtml}
-   <div class="studio-v33-step-banner"><strong>🧱 第 2 站：核心地基一屏定生死${s.platformLabel?` · ${esc(s.platformLabel)}标准`:''}${foundationModelUsed?` · ${esc(foundationModelUsed)}`:''}</strong><span>金手指、世界观、核心人物天生强绑定，在这里直接改顺手（或点卡片右上角单独重生某一项），锁死后再长出总纲绝不跑偏。</span></div>
+   <div class="studio-v33-step-banner"><strong>🧱 第 2 站：${activeChannel==='female'?'女频':'男频'} · ${esc(activeGenreMeta.label)} 专属地基四柱${s.platformLabel?` × ${esc(s.platformLabel)}`:''}${foundationModelUsed?` · ${esc(foundationModelUsed)}`:''}</strong><span>地基栏目已按「${esc(activeGenreMeta.label)}」动态定制；金手指、四柱世界观与人物天生强绑定，锁死后再长总纲绝不跑偏、绝不串频。</span></div>
    <div class="studio-v33-top-meta">
     <label class="studio-wiz-field"><span>确定书名</span><input id="wizFoundTitle" maxlength="100" value="${esc(foundation.title||title)}"></label>
     <label class="studio-wiz-field"><span>一句话高概念钩子</span><input id="wizFoundHook" maxlength="300" value="${esc(foundation.one_line_hook||'')}"></label>
    </div>
    <div class="studio-v33-found-grid">
     <section class="studio-v33-card">
-     <div class="studio-v33-card-head"><strong>${isFastPlat?'⚡ 核心金手指（趣味机制 · 零憋屈）':'⚡ 核心金手指（含硬代价）'}</strong><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen-part="golden_finger" ${busyText?'disabled':''}>↻ 重生金手指</button></div>
+     <div class="studio-v33-card-head"><strong>${isFastPlat?'⚡ 核心金手指（趣味机制 · 零憋屈）':'⚡ 核心金手指（机制与限制）'}</strong><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen-part="golden_finger" ${busyText?'disabled':''}>↻ 重生金手指</button></div>
      <label class="studio-wiz-field"><span>金手指名称</span><input id="wizGfName" maxlength="60" value="${esc(gf.name||'')}"></label>
      <label class="studio-wiz-field"><span>核心机制与爽点</span><textarea id="wizGfMech" rows="2">${esc(gf.mechanism||'')}</textarea></label>
      <label class="studio-wiz-field"><span>${isFastPlat?'趣味触发条件 / 爽点阀门（零憋屈，禁折寿虐主）':'硬代价与限制（防崩盘锁）'}</span><textarea id="wizGfCost" rows="2">${esc(gf.hard_cost||'')}</textarea></label>
      <label class="studio-wiz-field"><span>成长升级路线</span><input id="wizGfGrowth" maxlength="300" value="${esc(gf.growth_path||'')}"></label>
     </section>
     <section class="studio-v33-card">
-     <div class="studio-v33-card-head"><strong>🌍 世界观与底层铁律</strong><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen-part="worldview" ${busyText?'disabled':''}>↻ 重生世界观</button></div>
-     <label class="studio-wiz-field"><span>核心舞台与开局小地图</span><textarea id="wizWvEra" rows="2">${esc(wv.era_and_stage||'')}</textarea></label>
-     <label class="studio-wiz-field"><span>底层运转法则 / 力量边界</span><textarea id="wizWvRules" rows="2">${esc(wv.core_rules||'')}</textarea></label>
-     <label class="studio-wiz-field"><span>核心势力与利益断层</span><textarea id="wizWvFactions" rows="2">${esc(wv.factions_and_conflict||'')}</textarea></label>
-     <label class="studio-wiz-field"><span>本书叙事铁律</span><input id="wizWvIron" maxlength="300" value="${esc(wv.narrative_iron_rules||'')}"></label>
+     <div class="studio-v33-card-head"><strong>🌍 ${esc(activeGenreMeta.label)} · 专属世界观四柱地基</strong><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen-part="worldview" ${busyText?'disabled':''}>↻ 重生世界观</button></div>
+     <label class="studio-wiz-field"><span>${esc(pEra.label)}</span><textarea id="wizWvEra" rows="2" placeholder="${esc(pEra.placeholder||'')}">${esc(wv.era_and_stage||'')}</textarea></label>
+     <label class="studio-wiz-field"><span>${esc(pRules.label)}</span><textarea id="wizWvRules" rows="2" placeholder="${esc(pRules.placeholder||'')}">${esc(wv.core_rules||'')}</textarea></label>
+     <label class="studio-wiz-field"><span>${esc(pFac.label)}</span><textarea id="wizWvFactions" rows="2" placeholder="${esc(pFac.placeholder||'')}">${esc(wv.factions_and_conflict||'')}</textarea></label>
+     <label class="studio-wiz-field"><span>${esc(pIron.label)}</span><input id="wizWvIron" maxlength="300" placeholder="${esc(pIron.placeholder||'')}" value="${esc(wv.narrative_iron_rules||'')}"></label>
     </section>
    </div>
    <section class="studio-v33-card studio-v33-chars-card">
@@ -8033,11 +8368,31 @@ function authorOpenBookWizard({mode='new'}={}){
   });
   wrap.querySelectorAll('[data-wiz-channel]').forEach(btn=>btn.onclick=()=>{
    syncCurrentStepInputs();
-   spec.channel=btn.dataset.wizChannel==='female'?'female':'male';
-   if(spec.channel==='female'&&['都市异能','玄幻修仙'].includes(spec.genre))spec.genre='现言豪门';
-   if(spec.channel==='male'&&['现言豪门','古言宫斗'].includes(spec.genre))spec.genre='都市异能';
+   const prevGenreMeta=getActiveGenreMeta(spec);
+   const nextChan=btn.dataset.wizChannel==='female'?'female':'male';
+   if(nextChan!==getActiveChannel(spec)){
+    spec.channel=nextChan;
+    const nextGenreMeta=MoyuStudioBookWizard.getGenreCharter(spec.genre,nextChan,getActiveMatrix());
+    spec.genre=nextGenreMeta.id;
+    spec.tropes=[];
+    if(!spec.goldenFinger||(prevGenreMeta.golden_fingers||[]).includes(spec.goldenFinger)||spec.goldenFinger==='无外挂纯智斗'){
+     spec.goldenFinger='';
+    }
+    const nextTones=MoyuStudioBookWizard.CHANNEL_TONES[nextChan]||[];
+    if(spec.archetype&&!nextTones.includes(spec.archetype))spec.archetype='';
+    directions=[];
+    seedOffset=0;
+   }
    syncPresetToSpecIfAuto();
    renderWizard();
+  });
+  wrap.querySelector('#wizGoldenFinger')?.addEventListener('input',e=>{
+   spec.goldenFinger=e.target.value.trim().slice(0,220);
+   wrap.querySelectorAll('[data-wiz-gf-chip]').forEach(b=>{
+    const on=b.dataset.wizGfChip===spec.goldenFinger;
+    b.classList.toggle('is-active',on);
+    b.setAttribute('aria-pressed',String(on));
+   });
   });
   wrap.querySelector('#wizHint')?.addEventListener('input',e=>{
    spec.hint=e.target.value;
@@ -8055,7 +8410,7 @@ function authorOpenBookWizard({mode='new'}={}){
     const badgeEl=wrap.querySelector('#wizPresetBadge');
     if(badgeEl){
      const curS=currentSpec();
-     badgeEl.textContent=`${getPresetById(selectedPresetId)?.name?.split('·')[0]?.trim()||'商业预设'} · ${curS.wordsPerChapter}字/章 · ${curS.povLabel} ▾`;
+     badgeEl.textContent=`${curS.wordsPerChapter}字/章 · ${curS.povLabel} ▾`;
     }
     const titleInput=wrap.querySelector('#wizBookTitle');
     if(titleInput&&MoyuStudioBookWizard.isFastDopaminePlatform(spec.platform)){
@@ -8063,19 +8418,67 @@ function authorOpenBookWizard({mode='new'}={}){
     }
    }
   });
-  wrap.querySelectorAll('[data-wiz-genre]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();spec.genre=btn.dataset.wizGenre;syncPresetToSpecIfAuto();renderWizard()});
+  wrap.querySelectorAll('[data-wiz-genre]').forEach(btn=>btn.onclick=()=>{
+   syncCurrentStepInputs();
+   const prevMeta=getActiveGenreMeta(spec);
+   const nextG=btn.dataset.wizGenre||'';
+   if(nextG&&nextG!==spec.genre){
+    spec.genre=nextG;
+    spec.tropes=spec.tropes.filter(t=>!(prevMeta.sub_genres||[]).includes(t));
+    if((prevMeta.golden_fingers||[]).includes(spec.goldenFinger))spec.goldenFinger='';
+    directions=[];
+    seedOffset=0;
+   }
+   syncPresetToSpecIfAuto();
+   renderWizard();
+  });
+  wrap.querySelectorAll('[data-wiz-subgenre]').forEach(btn=>btn.onclick=()=>{
+   syncCurrentStepInputs();
+   const v=btn.dataset.wizSubgenre;
+   if(!v)return;
+   spec.tropes=spec.tropes.includes(v)?spec.tropes.filter(x=>x!==v):(spec.tropes.length<4?[...spec.tropes,v]:[...spec.tropes.slice(1),v]);
+   renderWizard();
+  });
+  wrap.querySelectorAll('[data-wiz-tone]').forEach(btn=>btn.onclick=()=>{
+   syncCurrentStepInputs();
+   const v=btn.dataset.wizTone||'';
+   spec.archetype=spec.archetype===v?'':v;
+   renderWizard();
+  });
+  wrap.querySelectorAll('[data-wiz-gf-chip]').forEach(btn=>btn.onclick=()=>{
+   syncCurrentStepInputs();
+   const v=btn.dataset.wizGfChip||'';
+   spec.goldenFinger=spec.goldenFinger===v?'':v;
+   renderWizard();
+  });
   wrap.querySelectorAll('[data-wiz-pov]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();spec.pov=btn.dataset.wizPov;renderWizard()});
   wrap.querySelectorAll('[data-wiz-wpc]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();wpcManuallyPicked=true;spec.wordsPerChapter=Number(btn.dataset.wizWpc)||3000;renderWizard()});
   wrap.querySelectorAll('[data-wiz-trope]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();const v=btn.dataset.wizTrope;spec.tropes=spec.tropes.includes(v)?spec.tropes.filter(x=>x!==v):(spec.tropes.length<4?[...spec.tropes,v]:spec.tropes);syncPresetToSpecIfAuto();renderWizard()});
   wrap.querySelectorAll('[name="wizTarget"]').forEach(r=>r.onchange=()=>{if(r.checked)targetMode=r.value});
   wrap.querySelector('[data-wiz-seed-shuffle]')?.addEventListener('click',()=>{syncCurrentStepInputs();seedOffset+=3;renderWizard()});
   wrap.querySelectorAll('[data-wiz-seed-pick]').forEach(btn=>btn.onclick=()=>{
-   syncCurrentStepInputs();const pool=(Array.isArray(catalogData.seed_ideas)&&catalogData.seed_ideas.length)?catalogData.seed_ideas:FALLBACK_SEEDS;
-   const sd=pool[Number(btn.dataset.wizSeedPick)%pool.length];if(!sd)return;
-   spec.hint=sd.seed||'';if(sd.genre)spec.genre=sd.genre;if(sd.channel)spec.channel=sd.channel;
+   syncCurrentStepInputs();
+   const curChan=getActiveChannel(spec);
+   const rawPool=(Array.isArray(catalogData.seed_ideas)&&catalogData.seed_ideas.length)?catalogData.seed_ideas:FALLBACK_SEEDS;
+   const chSeeds=rawPool.filter(sd=>(sd?.channel==='female'?'female':'male')===curChan);
+   const effPool=chSeeds.length?chSeeds:FALLBACK_SEEDS.filter(sd=>sd.channel===curChan);
+   const curMeta=getActiveGenreMeta(spec);
+   const ordered=[
+    ...effPool.filter(sd=>sd.genre===curMeta.id&&(!spec.platform||sd.platform===spec.platform)),
+    ...effPool.filter(sd=>sd.genre===curMeta.id&&spec.platform&&sd.platform!==spec.platform),
+    ...effPool.filter(sd=>sd.genre!==curMeta.id&&(!spec.platform||sd.platform===spec.platform)),
+    ...effPool.filter(sd=>sd.genre!==curMeta.id&&spec.platform&&sd.platform!==spec.platform)
+   ];
+   const sd=ordered[(seedOffset+Number(btn.dataset.wizSeedPick||0))%ordered.length];
+   if(!sd)return;
+   spec.hint=sd.seed||'';
+   if(sd.genre){
+    const matchedG=MoyuStudioBookWizard.getGenreCharter(sd.genre,curChan,getActiveMatrix());
+    spec.genre=matchedG.id;
+   }
    if(Array.isArray(sd.tropes)&&sd.tropes.length)spec.tropes=sd.tropes.slice(0,4);
    if(sd.golden_finger)spec.goldenFinger=sd.golden_finger;
-   if(sd.platform)applyPlatformSelection(sd.platform,{manual:true,refreshPreset:true});
+   if(sd.platform&&!(curChan==='male'&&sd.platform==='jinjiang'))applyPlatformSelection(sd.platform,{manual:true,refreshPreset:true});
    else syncPresetToSpecIfAuto();
    renderWizard();
   });
@@ -8173,7 +8576,12 @@ function authorOpenRollingOutlineModal(){
     method:'POST',
     body:JSON.stringify({
      mode:'rolling',count,volume_id:selectedVolId,refinement_note:hint,
-     spec:savedSpec||{platform:rollPlatformId,genre:state.project?.genre||''},
+     spec:savedSpec||{
+      platform:rollPlatformId,
+      channel:savedProf?.channel||'',
+      genre:state.project?.genre||'',
+      tropes:Array.isArray(savedProf?.tags)?savedProf.tags:[]
+     },
      preset_id:rollPresetId,
      force_offline:!authorAIModelConfigured()
     })

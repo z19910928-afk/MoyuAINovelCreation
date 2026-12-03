@@ -1053,7 +1053,7 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertEqual(status, 200, f"catalog 失败: {cat!r}")
         self.assertEqual(len(cat["presets"]), 6)
         self.assertEqual(len(cat["craft_chips"]), 8)
-        self.assertEqual(len(cat["seed_ideas"]), 12)
+        self.assertEqual(len(cat["seed_ideas"]), 15)
         for p in cat["presets"]:
             self.assertTrue(p["system_prompt"] and p["directions_prompt"] and p["bible_prompt"])
 
@@ -2538,6 +2538,183 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertIs(body.get("supported"), True)
         self.assertRegex(str(body.get("current_version") or ""), r"^\d+\.\d+\.\d+$")
         self.assertEqual(body.get("release_url"), "https://github.com/z19910928-afk/MoyuAINovelCreation/releases")
+
+    def test_v44_channel_genre_goldfinger_isolation_and_charter(self):
+        """v44 回归：男女频物理隔离 + 18题材金手指四维确诊 + 诸天无限/规则怪谈分离 + 单书记忆中枢常驻宪章零串味。"""
+        from backend import moyu_prompt_templates
+
+        # 1. 目录接口必须暴露 18 大题材矩阵（男频10+女频8）与物理排他护栏，且番茄预设/套装彻底剥离偷听心声污染
+        st_cat, cat = self.api("GET", "/api/studio/conception/catalog")
+        self.assertEqual(st_cat, 200)
+        matrix = cat.get("genre_matrix") or []
+        male_ids = [g["id"] for g in matrix if g.get("channel") == "male"]
+        female_ids = [g["id"] for g in matrix if g.get("channel") == "female"]
+        self.assertEqual(len(male_ids), 10, f"男频应有10个一等题材: {male_ids}")
+        self.assertEqual(len(female_ids), 8, f"女频应有8个一等题材: {female_ids}")
+        self.assertIn("诸天无限", male_ids)
+        self.assertIn("规则怪谈", male_ids)
+        self.assertIn("读心团宠", female_ids)
+        self.assertNotIn("读心团宠", male_ids)
+        guardrails = cat.get("channel_guardrails") or {}
+        self.assertIn("male", guardrails)
+        self.assertIn("female", guardrails)
+
+        fanqie_preset = next((p for p in (cat.get("presets") or []) if p.get("id") == "fanqie-golden3-hook"), None)
+        self.assertIsNotNone(fanqie_preset)
+        preset_blob = f"{fanqie_preset.get('system_prompt', '')}\n{fanqie_preset.get('directions_prompt', '')}\n{fanqie_preset.get('bible_prompt', '')}"
+        self.assertNotIn("偷听心声", preset_blob, "番茄开书预设本身严禁写死推荐偷听心声")
+        self.assertNotIn("全家偷听", preset_blob)
+
+        fanqie_suite = next((s for s in moyu_prompt_templates.CURATED_PROMPT_SUITES if s.get("id") == "fanqie-fast-hook"), None)
+        self.assertIsNotNone(fanqie_suite)
+        suite_blob = json.dumps(fanqie_suite, ensure_ascii=False)
+        self.assertNotIn("偷听心声", suite_blob, "番茄快爽套装严禁包含女频偷听心声词条")
+        self.assertNotIn("年代空间", suite_blob)
+
+        # 2. 男频 + 番茄 + 诸天无限 + 副本词条无限掠夺（留空脑洞也能精准发散，绝对不串心声、不混规则怪谈）
+        zhutian_spec = {
+            "platform": "fanqie",
+            "channel": "male",
+            "genre": "诸天无限",
+            "tropes": ["影视武侠诸天", "主神轮回空间"],
+            "goldenFinger": "副本词条无限掠夺",
+            "archetype": "杀伐横推",
+            "pov": "third_limited",
+            "wordsPerChapter": 2200,
+        }
+        dir_sys, dir_user = moyu_studio_ext._build_conception_directions_messages(
+            title="", seed_idea="", spec=zhutian_spec, preset=fanqie_preset,
+        )
+        dir_prompt_text = f"{dir_sys}\n{dir_user}"
+        self.assertIn("男频物理排他死令", dir_prompt_text)
+        self.assertIn("诸天无限", dir_prompt_text)
+        self.assertIn("副本词条无限掠夺", dir_prompt_text)
+        self.assertNotIn("全家偷听我心声", dir_prompt_text)
+
+        st_d, d_res = self.api("POST", "/api/studio/conception/directions", {
+            "title": "",
+            "seed_idea": "",
+            "spec": zhutian_spec,
+            "preset_id": "fanqie-golden3-hook",
+            "force_offline": True,
+        })
+        self.assertEqual(st_d, 200)
+        dirs = d_res.get("directions") or []
+        self.assertEqual(len(dirs), 3)
+        dirs_blob = json.dumps(dirs, ensure_ascii=False)
+        for banned in ("心声", "团宠", "真假千金", "规则怪谈", "婆媳"):
+            self.assertNotIn(banned, dirs_blob, f"男频诸天无限发散结果绝不可出现「{banned}」: {dirs_blob}")
+        self.assertIn("副本词条无限掠夺", dirs_blob)
+
+        st_f, f_res = self.api("POST", "/api/studio/conception/foundation", {
+            "title": "",
+            "seed_idea": "",
+            "spec": zhutian_spec,
+            "direction": dirs[0],
+            "preset_id": "fanqie-golden3-hook",
+            "force_offline": True,
+        })
+        self.assertEqual(st_f, 200)
+        found = f_res.get("foundation") or {}
+        pillars = found.get("foundation_pillars") or {}
+        self.assertIn("穿梭/轮回锚点", str((pillars.get("era_and_stage") or {}).get("label") or ""))
+        self.assertIn("首穿副本世界", str((pillars.get("core_rules") or {}).get("label") or ""))
+        found_blob = json.dumps(found, ensure_ascii=False)
+        for banned in ("心声", "团宠", "真假千金"):
+            self.assertNotIn(banned, found_blob)
+
+        # 3. 女频 + 番茄 + 读心团宠：心声专属关进女频读心团宠题材，正常发散并输出专属四柱地基
+        duxin_spec = {
+            "platform": "fanqie",
+            "channel": "female",
+            "genre": "读心团宠",
+            "tropes": ["全家偷听豪门吃瓜"],
+            "goldenFinger": "全家偷听吃瓜吐槽心声",
+            "archetype": "甜爽搞钱",
+        }
+        st_fd, fd_res = self.api("POST", "/api/studio/conception/directions", {
+            "title": "",
+            "seed_idea": "",
+            "spec": duxin_spec,
+            "preset_id": "fanqie-golden3-hook",
+            "force_offline": True,
+        })
+        self.assertEqual(st_fd, 200)
+        st_ff, ff_res = self.api("POST", "/api/studio/conception/foundation", {
+            "title": "",
+            "seed_idea": "",
+            "spec": duxin_spec,
+            "direction": (fd_res.get("directions") or [{}])[0],
+            "preset_id": "fanqie-golden3-hook",
+            "force_offline": True,
+        })
+        self.assertEqual(st_ff, 200)
+        ff_pillars = (ff_res.get("foundation") or {}).get("foundation_pillars") or {}
+        self.assertIn("心声泄露范围", str((ff_pillars.get("core_rules") or {}).get("label") or ""))
+
+        # 4. 单书独立宪章：写入项目 A 后钉选在记忆中枢且仅对项目 A 生效，项目 B 零污染
+        st_prof, prof_res = self.api("POST", "/api/studio/projects/default-project/profile", {
+            "platform": "fanqie",
+            "channel": "男频连载",
+            "pov": "第三人称限知",
+            "tags": ["主神轮回空间", "影视武侠诸天"],
+            "charter": {
+                "channel": "male",
+                "platform": "fanqie",
+                "genre": "诸天无限",
+                "tropes": ["主神轮回空间", "影视武侠诸天"],
+                "golden_finger_name": "副本词条无限掠夺面板",
+                "golden_finger": "击杀副本BOSS或触发隐藏结局即可永久掠夺核心词条带回主空间",
+                "golden_finger_cost": "同一词条需通关高阶副本才可进阶融合",
+                "archetype": "杀伐横推",
+                "pov": "第三人称限知",
+                "words_per_chapter": 2200,
+                "suite_id": "fanqie-fast-hook",
+            },
+        })
+        self.assertEqual(st_prof, 200, f"写入立项宪章失败: {prof_res!r}")
+        self.assertTrue((prof_res.get("charter") or {}).get("is_conception_charter"))
+
+        st_g, graph = self.api("GET", "/api/studio/wiki/graph")
+        self.assertEqual(st_g, 200)
+        charter_nodes = [
+            n for n in (graph.get("nodes") or [])
+            if (n.get("properties") or {}).get("is_conception_charter")
+        ]
+        self.assertEqual(len(charter_nodes), 1, f"记忆中枢应存在唯一钉选宪章笔记: {graph.get('nodes')}")
+        self.assertTrue(charter_nodes[0].get("pinned"))
+        self.assertIn("开书确诊立项宪章", str(charter_nodes[0].get("title") or ""))
+
+        st_s0, state0 = self.api("GET", "/api/state")
+        self.assertEqual(st_s0, 200)
+        ch_a_id = state0["chapters"][0]["id"]
+        st_pa, preview_a = self.api("POST", "/api/ai/prompt-preview", {
+            "task": "continue", "chapter_id": ch_a_id, "instruction": "继续推进第一副本",
+        })
+        self.assertEqual(st_pa, 200, f"项目 A prompt-preview 失败: {preview_a!r}")
+        preview_a_dump = json.dumps(preview_a, ensure_ascii=False)
+        self.assertIn("开书确诊红线宪章", preview_a_dump)
+        self.assertIn("诸天无限", preview_a_dump)
+        self.assertIn("副本词条无限掠夺", preview_a_dump)
+
+        # 新建项目 B，确认绝不被项目 A 的宪章串味污染
+        st_pb, pb_res = self.api("POST", "/api/projects", {
+            "title": "独立女频测试书",
+            "genre": "古言宅斗",
+            "summary": "清醒主母步步掌家",
+        })
+        self.assertEqual(st_pb, 201, f"创建项目B失败: {pb_res!r}")
+        pid_b = pb_res["project"]["id"]
+        st_sb, state_b = self.api("GET", "/api/state", headers={"X-Moyu-Project": pid_b})
+        self.assertEqual(st_sb, 200)
+        ch_b_id = state_b["chapters"][0]["id"]
+        st_pvb, preview_b = self.api("POST", "/api/ai/prompt-preview", {
+            "task": "continue", "chapter_id": ch_b_id, "instruction": "推进宅斗剧情",
+        }, headers={"X-Moyu-Project": pid_b})
+        self.assertEqual(st_pvb, 200, f"项目 B prompt-preview 失败: {preview_b!r}")
+        preview_b_dump = json.dumps(preview_b, ensure_ascii=False)
+        self.assertNotIn("副本词条无限掠夺", preview_b_dump, "项目 A 的立项宪章绝对不能串味污染到项目 B")
+        self.assertNotIn("主神轮回空间", preview_b_dump)
 
 
 if __name__ == "__main__":
