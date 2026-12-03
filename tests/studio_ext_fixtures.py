@@ -1053,7 +1053,7 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertEqual(status, 200, f"catalog 失败: {cat!r}")
         self.assertEqual(len(cat["presets"]), 6)
         self.assertEqual(len(cat["craft_chips"]), 8)
-        self.assertEqual(len(cat["seed_ideas"]), 15)
+        self.assertEqual(len(cat["seed_ideas"]), 18)
         for p in cat["presets"]:
             self.assertTrue(p["system_prompt"] and p["directions_prompt"] and p["bible_prompt"])
 
@@ -2549,8 +2549,8 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         matrix = cat.get("genre_matrix") or []
         male_ids = [g["id"] for g in matrix if g.get("channel") == "male"]
         female_ids = [g["id"] for g in matrix if g.get("channel") == "female"]
-        self.assertEqual(len(male_ids), 10, f"男频应有10个一等题材: {male_ids}")
-        self.assertEqual(len(female_ids), 8, f"女频应有8个一等题材: {female_ids}")
+        self.assertEqual(len(male_ids), 16, f"男频应有16个一等题材: {male_ids}")
+        self.assertEqual(len(female_ids), 12, f"女频应有12个一等题材: {female_ids}")
         self.assertIn("诸天无限", male_ids)
         self.assertIn("规则怪谈", male_ids)
         self.assertIn("读心团宠", female_ids)
@@ -2617,8 +2617,8 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertEqual(st_f, 200)
         found = f_res.get("foundation") or {}
         pillars = found.get("foundation_pillars") or {}
-        self.assertIn("穿梭/轮回锚点", str((pillars.get("era_and_stage") or {}).get("label") or ""))
-        self.assertIn("首穿副本世界", str((pillars.get("core_rules") or {}).get("label") or ""))
+        self.assertIn("跨界穿梭机制", str((pillars.get("era_and_stage") or {}).get("label") or ""))
+        self.assertIn("首发穿越世界", str((pillars.get("core_rules") or {}).get("label") or ""))
         found_blob = json.dumps(found, ensure_ascii=False)
         for banned in ("心声", "团宠", "真假千金"):
             self.assertNotIn(banned, found_blob)
@@ -2715,6 +2715,87 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         preview_b_dump = json.dumps(preview_b, ensure_ascii=False)
         self.assertNotIn("副本词条无限掠夺", preview_b_dump, "项目 A 的立项宪章绝对不能串味污染到项目 B")
         self.assertNotIn("主神轮回空间", preview_b_dump)
+
+    def test_v45_zhutian_immortal_cinema_and_full_genre_treasury(self):
+        """v45 回归：28大全品类题材(男16+女12) × 10+流派与金手指 × 诸天长生慢穿去主神绑架 × 跨题材金手指分类百宝箱。"""
+        st_cat, cat = self.api("GET", "/api/studio/conception/catalog")
+        self.assertEqual(st_cat, 200)
+        matrix = cat.get("genre_matrix") or []
+        self.assertEqual(len(matrix), 28)
+        for item in matrix:
+            self.assertGreaterEqual(len(item.get("sub_genres") or []), 10, f"{item['id']} 细分流派不得少于 10 个")
+            self.assertGreaterEqual(len(item.get("golden_fingers") or []), 10, f"{item['id']} 专属金手指不得少于 10 个")
+            self.assertTrue(item.get("group"), f"{item['id']} 必须包含题材分组")
+
+        gf_lib = cat.get("golden_finger_library") or {}
+        self.assertEqual(len(gf_lib.get("male") or []), 4)
+        self.assertEqual(len(gf_lib.get("female") or []), 4)
+        guardrails = cat.get("channel_guardrails") or {}
+        self.assertGreaterEqual(len((guardrails.get("male") or {}).get("tones") or []), 10)
+        self.assertGreaterEqual(len((guardrails.get("female") or {}).get("tones") or []), 10)
+
+        # 1. 男频 + 番茄 + 诸天无限 + 影视诸天长生慢穿 + 组合双外挂（无主神空间！）
+        fanqie_preset = next(p for p in cat["presets"] if p["id"] == "fanqie-golden3-hook")
+        immortal_spec = {
+            "platform": "fanqie",
+            "channel": "male",
+            "genre": "诸天无限",
+            "tropes": ["影视诸天长生慢穿", "武侠仙侠万界证道"],
+            "goldenFinger": "万界不老不死长生体 + 无主神自由穿梭时空珠",
+            "archetype": "长生稳健老六",
+            "pov": "third_limited",
+            "wordsPerChapter": 2200,
+        }
+        dir_sys, dir_user = moyu_studio_ext._build_conception_directions_messages(
+            title="", seed_idea="", spec=immortal_spec, preset=fanqie_preset,
+        )
+        prompt_blob = f"{dir_sys}\n{dir_user}"
+        self.assertIn("非主神空间诸天格局铁律", prompt_blob)
+        self.assertIn("影视诸天长生慢穿", prompt_blob)
+        self.assertIn("万界不老不死长生体", prompt_blob)
+
+        st_d, d_res = self.api("POST", "/api/studio/conception/directions", {
+            "title": "",
+            "seed_idea": "",
+            "spec": immortal_spec,
+            "preset_id": "fanqie-golden3-hook",
+            "force_offline": True,
+        })
+        self.assertEqual(st_d, 200)
+        dirs_blob = json.dumps(d_res.get("directions") or [], ensure_ascii=False)
+        self.assertIn("万界不老不死长生体", dirs_blob)
+        for forbidden in ("主神结算", "红牌资深轮回者", "偷听心声", "团宠", "规则怪谈"):
+            self.assertNotIn(forbidden, dirs_blob, f"影视诸天长生慢穿严禁被强塞「{forbidden}」: {dirs_blob}")
+
+        # 2. 校验全部 10 个新增一等题材均可无报错生成专属方向与四柱地基
+        new_genres = [
+            ("male", "影视同人", "原作世界时间线"),
+            ("male", "年代重生", "重生年份坐标"),
+            ("male", "仙侠洪荒", "神话纪元"),
+            ("male", "奇幻领主", "异界大陆版图"),
+            ("male", "都市日常", "现代行业一线"),
+            ("male", "军事谍战", "战场年代坐标"),
+            ("female", "古言种田", "古代乡野"),
+            ("female", "青春职场", "校园/娱乐圈/职场"),
+            ("female", "无限规则", "无限副本/怪谈/末日"),
+            ("female", "星际幻想", "星际联邦/西幻/兽世"),
+        ]
+        for chan, gid, expected_pillar_kw in new_genres:
+            st_g_d, g_d = self.api("POST", "/api/studio/conception/directions", {
+                "title": "", "seed_idea": "",
+                "spec": {"platform": "fanqie", "channel": chan, "genre": gid},
+                "force_offline": True,
+            })
+            self.assertEqual(st_g_d, 200, f"新增题材 {gid} 方向生成失败: {g_d!r}")
+            st_g_f, g_f = self.api("POST", "/api/studio/conception/foundation", {
+                "title": "", "seed_idea": "",
+                "spec": {"platform": "fanqie", "channel": chan, "genre": gid},
+                "direction": (g_d.get("directions") or [{}])[0],
+                "force_offline": True,
+            })
+            self.assertEqual(st_g_f, 200, f"新增题材 {gid} 地基生成失败: {g_f!r}")
+            era_label = str(((g_f.get("foundation") or {}).get("foundation_pillars") or {}).get("era_and_stage", {}).get("label") or "")
+            self.assertIn(expected_pillar_kw, era_label, f"{gid} 第一柱地基应匹配专属标签: {era_label}")
 
 
 if __name__ == "__main__":

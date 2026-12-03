@@ -7632,6 +7632,85 @@ html[data-theme="dark"] .studio-selection-menu.is-floating{
 .studio-v44-step-seed{
   background:color-mix(in srgb,var(--studio-subtle) 65%,var(--studio-surface));
 }
+.studio-v44-sub-stack{
+  display:grid;
+  gap:8px;
+  padding-top:7px;
+  border-top:1px dashed var(--studio-border);
+}
+.studio-v45-custom-sub-bar{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  width:100%;
+  margin-top:2px;
+}
+.studio-v45-custom-sub-bar input{
+  flex:1;
+  min-width:180px;
+  height:30px;
+  padding:0 10px;
+  border-radius:8px;
+  border:1px dashed var(--studio-border);
+  background:var(--studio-subtle);
+  color:var(--ink);
+  font-size:12px;
+}
+.studio-v45-custom-sub-bar input:focus{
+  outline:none;
+  border-style:solid;
+  border-color:var(--studio-accent);
+  background:var(--studio-surface);
+}
+.studio-v45-custom-tag{
+  border-color:var(--studio-accent);
+  background:color-mix(in srgb,var(--studio-accent) 14%,var(--studio-surface));
+  color:var(--studio-accent);
+  font-weight:600;
+}
+.studio-v45-gf-tabs{
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:5px;
+  padding-bottom:4px;
+  border-bottom:1px dashed var(--studio-border);
+}
+.studio-v45-gf-tab{
+  height:27px;
+  min-height:27px;
+  padding:0 10px;
+  border-radius:8px;
+  border:1px solid var(--studio-border);
+  background:var(--studio-subtle);
+  color:var(--muted);
+  font-size:12px;
+  font-weight:550;
+  cursor:pointer;
+  transition:border-color .14s,background-color .14s,color .14s;
+}
+.studio-v45-gf-tab:hover{
+  border-color:var(--studio-accent);
+  color:var(--ink);
+}
+.studio-v45-gf-tab.is-active,
+.studio-v45-gf-tab[aria-selected="true"]{
+  border-color:var(--studio-accent);
+  background:var(--studio-accent);
+  color:var(--studio-accent-ink,#fff);
+  font-weight:650;
+}
+.studio-v45-combo-btn{
+  font-size:12px;
+  height:26px;
+  min-height:26px;
+}
+.studio-v45-combo-btn.is-active{
+  border-color:var(--studio-accent);
+  background:color-mix(in srgb,var(--studio-accent) 18%,var(--studio-surface));
+  color:var(--studio-accent);
+  font-weight:650;
+}
 @media (max-width: 960px){
   .studio-v44-chan-switch,
   .studio-v44-sub-grid{

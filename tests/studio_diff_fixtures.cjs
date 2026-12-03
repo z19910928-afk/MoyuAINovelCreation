@@ -1393,4 +1393,17 @@ const offFanqieDirs = wizard.buildOfflineDirections('', '都市异能', '去番�
 const offFanqieBlob = JSON.stringify(offFanqieDirs);
 assert.ok(!/林尘|陆沉|陈默|林岚|雾港|青云/.test(offFanqieBlob), 'Offline directions must not use banned AI cliche names');
 
-console.log('studio full fixtures: ok (56 cases)');
+// 57. v45 28大题材矩阵(男16+女12)、每类10+流派与金手指、诸天长生慢穿首位与跨题材金手指百宝箱
+assert.equal(wizard.GENRE_MATRIX.length, 28);
+assert.equal(wizard.getChannelGenres('male').length, 16);
+assert.equal(wizard.getChannelGenres('female').length, 12);
+assert.equal(wizard.GOLDEN_FINGER_LIBRARY.male.length, 4);
+assert.equal(wizard.GOLDEN_FINGER_LIBRARY.female.length, 4);
+const zhutianMeta = wizard.getGenreCharter('诸天无限', 'male');
+assert.equal(zhutianMeta.sub_genres[0], '影视诸天长生慢穿');
+assert.ok(zhutianMeta.golden_fingers.includes('万界不老不死长生体') && zhutianMeta.golden_fingers.includes('无主神自由穿梭时空珠'));
+assert.ok(wizard.GENRE_MATRIX.every(g => g.sub_genres.length >= 10 && g.golden_fingers.length >= 10));
+assert.equal(wizard.getGenreCharter('历史穿越', 'male').id, '历史权谋');
+assert.equal(wizard.getGenreCharter('无限穿越', 'male').id, '诸天无限');
+
+console.log('studio full fixtures: ok (57 cases)');
