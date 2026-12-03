@@ -8379,6 +8379,7 @@ function authorOpenBookWizard({mode='new'}={}){
      <p class="modal-help">先确诊男/女频、平台、题材与金手指 → 拍板题材专属地基 → 锁定总纲首卷 → 黄金章纲直接开写</p>
     </div>
     <div class="studio-v33-head-tools">
+     <button type="button" id="wizHeadModelPill" class="studio-wiz-head-model-pill" data-wiz-open-settings></button>
      <button type="button" class="ghost-btn studio-wiz-head-btn" data-wiz-toggle-pro aria-expanded="false" title="展开 6 套商业提示词模板、技法积木与全书人称/体量参数">⚡ 商业提示词与规格</button>
      ${!isExtend?'<button type="button" class="ghost-btn studio-wiz-head-btn" data-wiz-skip-toggle title="老手快捷通道：跳过四站引导，直接建书进工作台">⏭ 跳过引导</button>':''}
      <button type="button" class="icon-btn" data-wiz-close aria-label="关闭向导">×</button>
@@ -8479,9 +8480,32 @@ function authorOpenBookWizard({mode='new'}={}){
    }).join('');
   let bodyHtml='',actionsHtml='';
   const proHtml=renderProDrawerHtml(s);
+  const plannerConfigured=Boolean(configured||catalogData?.planner_model?.configured);
+  const isLocalModelUrl=plannerConfigured&&/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(String(aiStatus?.base_url||'').trim());
+  const offlineNoticeHtml=!plannerConfigured
+   ?`<div id="wizModelOfflineNotice" class="studio-wiz-notice is-offline-warn" role="alert">
+    <div class="studio-wiz-notice-copy">
+     <strong>⚠️ 当前未连接 AI 模型，可能导致生成效果有差异，推荐使用在线模型</strong>
+     <p>未连接模型时仅使用本地内置样板拼装方向、地基与章纲，无法深度定制你的独特脑洞或自动续写长章正文。强烈推荐先连接在线大模型（如 DeepSeek、通义千问、Claude、GPT 等）以获得最佳创作效果！</p>
+    </div>
+    <div class="studio-wiz-notice-actions">
+     <button type="button" class="primary-btn studio-wiz-connect-btn" data-wiz-open-settings>🔌 去连接在线模型</button>
+    </div>
+   </div>`
+   :(isLocalModelUrl
+    ?`<div id="wizModelOfflineNotice" class="studio-wiz-notice is-local-tip" role="status">
+     <div class="studio-wiz-notice-copy">
+      <strong>💡 当前连接的是本地模型，复杂长篇立项可能存在效果差异，推荐使用在线模型</strong>
+      <p>如发现生成的方向、地基或章纲细节不够丰富，可随时切换在线大模型获得更稳定的长篇构思质量。</p>
+     </div>
+     <div class="studio-wiz-notice-actions">
+      <button type="button" class="ghost-btn studio-wiz-connect-btn" data-wiz-open-settings>切换在线模型</button>
+     </div>
+    </div>`
+    :'');
 
   if(skipMode){
-   bodyHtml=`<section class="studio-v33-hero-card">
+   bodyHtml=`${offlineNoticeHtml}<section class="studio-v33-hero-card">
     <h4>⏭ 老手极速建书（跳过 AI 引导流程）</h4>
     <p class="modal-help">已有现成大纲？选好频道与题材、填个书名立刻进入纯净三栏创作台，单书立项宪章也会同步钉选入记忆中枢。</p>
     <div class="studio-wiz-two-col">
@@ -8572,7 +8596,7 @@ function authorOpenBookWizard({mode='new'}={}){
     s.archetype?`<span class="studio-v46-lock-chip is-locked">🔒 主角底色：${esc(s.archetype)}</span>`:''
    ].filter(Boolean).join('');
    bodyHtml=`${proHtml}
-   ${!configured?`<div class="studio-wiz-notice"><div><strong>当前未连接 AI 模型（可先完整走通离线演示，连上模型后自动切换真 AI 引导）</strong></div><button type="button" class="ghost-btn" data-wiz-open-settings>去连接模型</button></div>`:''}
+   ${offlineNoticeHtml}
    <section class="studio-v33-hero-card studio-v44-charter-desk">
     <div class="studio-v44-step-block studio-v44-step-top">
      <div class="studio-v44-chan-switch" role="group" aria-label="男频女频物理隔离切换">
@@ -8675,6 +8699,7 @@ function authorOpenBookWizard({mode='new'}={}){
    const pFac=pillars.factions_and_conflict||{label:'③ 核心势力与利益断层',placeholder:''};
    const pIron=pillars.narrative_iron_rules||{label:'④ 本书叙事铁律',placeholder:''};
    bodyHtml=`${proHtml}
+   ${offlineNoticeHtml}
    <div class="studio-v33-step-banner"><strong>🧱 第 2 站：${activeChannel==='female'?'女频':'男频'} · ${esc(activeGenreMeta.label)} 专属地基四柱${s.platformLabel?` × ${esc(s.platformLabel)}`:''}${foundationModelUsed?` · ${esc(foundationModelUsed)}`:''}</strong><span>地基栏目已按「${esc(activeGenreMeta.label)}」动态定制；金手指、四柱世界观与人物天生强绑定，锁死后再长总纲绝不跑偏、绝不串频。</span></div>
    <div class="studio-v33-top-meta">
     <label class="studio-wiz-field"><span>确定书名</span><input id="wizFoundTitle" maxlength="100" value="${esc(foundation.title||title)}"></label>
@@ -8711,6 +8736,7 @@ function authorOpenBookWizard({mode='new'}={}){
    const beats=Array.isArray(vol.beats)?vol.beats:[];
    const threads=Array.isArray(outlineData.plot_threads)?outlineData.plot_threads:[];
    bodyHtml=`${proHtml}
+   ${offlineNoticeHtml}
    <div class="studio-v33-step-banner"><strong>🗺️ 第 3 站：总纲与首卷节奏骨架${outlineModelUsed?` · ${esc(outlineModelUsed)}`:''}</strong><span>先看清全书大方向和第 1 卷怎么收尾，不必一口气铺几百章假大空大纲。</span></div>
    <div class="studio-v33-found-grid">
     <section class="studio-v33-card">
@@ -8741,6 +8767,7 @@ function authorOpenBookWizard({mode='new'}={}){
     <button type="button" class="primary-btn" data-wiz-to-chapters ${busyText?'disabled':''}>🔒 锁定总纲，生成黄金前 ${openingCount} 章章纲 →</button>`;
   }else if(step==='chapters'){
    bodyHtml=`${proHtml}
+   ${offlineNoticeHtml}
    <div class="studio-v33-step-banner is-ready"><strong>📖 第 4 站：黄金前 ${openingChapters.length} 章可执行章纲${chaptersModelUsed?` · ${esc(chaptersModelUsed)}`:''}</strong><span>远粗近细：先打磨好黄金开局立刻开写，后续在工作台左侧「大纲」点一下即可顺着最新正文续出下几章！</span></div>
    <div class="studio-v33-ch-list">${openingChapters.map((ch,idx)=>`<article class="studio-v33-ch-card" data-wiz-ch-idx="${idx}">
     <div class="studio-v33-ch-head"><input class="studio-v33-ch-title" data-ch-f="title" value="${esc(ch.title||`第 ${idx+1} 章`)}"><input class="studio-v33-ch-pov" data-ch-f="pov" value="${esc(ch.pov||'')}" placeholder="视角"></div>
@@ -8759,6 +8786,19 @@ function authorOpenBookWizard({mode='new'}={}){
   const anchor=sameStep?pendingAnchor:null;pendingAnchor=null;
   const proBtn=wrap.querySelector('[data-wiz-toggle-pro]');if(proBtn)proBtn.setAttribute('aria-expanded',String(proPanelOpen));
   const skipBtn=wrap.querySelector('[data-wiz-skip-toggle]');if(skipBtn)skipBtn.textContent=skipMode?'← 返回四站引导':'⏭ 跳过引导';
+  const headModelPill=wrap.querySelector('#wizHeadModelPill');
+  if(headModelPill){
+   headModelPill.classList.toggle('is-unconnected',!plannerConfigured);
+   headModelPill.classList.toggle('is-connected',plannerConfigured);
+   if(plannerConfigured){
+    const mName=String(catalogData.planner_model?.name||catalogData.planner_model?.model||aiStatus?.model||'在线模型').trim().slice(0,22);
+    headModelPill.textContent=`🟢 已连模型：${mName}`;
+    headModelPill.title='点击查看或切换当前 AI 模型连接';
+   }else{
+    headModelPill.textContent='⚠️ 未连接模型 · 推荐在线模型';
+    headModelPill.title='当前未连接 AI 模型，可能导致生成效果有差异，点击立即去连接在线模型';
+   }
+  }
   if(shellStepperEl)shellStepperEl.innerHTML=stepperItemsHtml;
   if(shellBodyEl)shellBodyEl.innerHTML=bodyHtml;
   if(shellActionsEl)shellActionsEl.innerHTML=actionsHtml;
@@ -8777,7 +8817,7 @@ function authorOpenBookWizard({mode='new'}={}){
   wrap.querySelectorAll('[data-wiz-toggle-pro]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();proPanelOpen=!proPanelOpen;renderWizard()});
   wrap.querySelectorAll('[data-wiz-skip-toggle]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();skipMode=!skipMode;errorText='';renderWizard()});
   wrap.querySelector('[data-wiz-skip-go]')?.addEventListener('click',quickSkipAndCreate);
-  wrap.querySelector('[data-wiz-open-settings]')?.addEventListener('click',()=>{const fromHub=authorHubActive;closeWizard();if(fromHub)authorOpenHubConnections();else authorOpenWorkspaceSettings()});
+  wrap.querySelectorAll('[data-wiz-open-settings]').forEach(btn=>btn.onclick=()=>{const fromHub=authorHubActive;closeWizard();if(fromHub)authorOpenHubConnections();else authorOpenWorkspaceSettings()});
   wrap.querySelectorAll('[data-wiz-jump]').forEach(el=>{const go=()=>{syncCurrentStepInputs();errorText='';step=el.dataset.wizJump;renderWizard()};el.onclick=go;el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go()}}});
   wrap.querySelectorAll('[data-wiz-preset]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();applyPresetSelection(btn.dataset.wizPreset,{forceOverwrite:true});promptSaveNotice='';renderWizard()});
   wrap.querySelectorAll('[data-wiz-ptab]').forEach(btn=>btn.onclick=()=>{syncCurrentStepInputs();promptTab=btn.dataset.wizPtab;renderWizard()});
@@ -8992,7 +9032,19 @@ function authorOpenBookWizard({mode='new'}={}){
   wrap.querySelector('[data-wiz-finalize]')?.addEventListener('click',finalizeFourStationBook);
  }
 
+ let offlineToastShown=false;
+ const maybeNotifyOfflineModel=(catObj)=>{
+  if(offlineToastShown||!alive())return;
+  const connected=Boolean(authorAIModelConfigured()||catObj?.planner_model?.configured);
+  if(!connected){
+   offlineToastShown=true;
+   toast('⚠️ 当前未连接 AI 模型，可能导致生成效果有差异，推荐使用在线模型！');
+  }
+ };
  document.body.append(wrap);renderWizard();
+ if(aiStatus&&!authorAIModelConfigured()&&!catalogData?.planner_model?.configured){
+  maybeNotifyOfflineModel(catalogData);
+ }
  Promise.all([
   typeof loadAIStatus==='function'?loadAIStatus().catch(()=>null):Promise.resolve(null),
   authorFetchConceptionCatalog(true,spec.platform||'fanqie')
@@ -9007,6 +9059,7 @@ function authorOpenBookWizard({mode='new'}={}){
     bible_prompt:String((useSaved&&cat.saved_prompts.bible_prompt)||p.bible_prompt||'')
    };
   }
+  maybeNotifyOfflineModel(cat||catalogData);
   if(step==='idea'&&!busyText&&!directions.length)renderWizard();
  }).catch(()=>{});
 }
@@ -9142,6 +9195,15 @@ function authorOpenRollingOutlineModal(){
     <button type="button" class="icon-btn" data-roll-close aria-label="关闭">×</button>
    </div>
    <div class="studio-wiz-body">
+    ${!authorAIModelConfigured()?`<div id="rollModelOfflineNotice" class="studio-wiz-notice is-offline-warn" role="alert">
+     <div class="studio-wiz-notice-copy">
+      <strong>⚠️ 当前未连接 AI 模型，可能导致章纲生成效果有差异，推荐使用在线模型</strong>
+      <p>未连接模型时将按内置样板顺延生成章纲，无法深度承接正文细节与伏笔。推荐先连接在线大模型以获得最佳效果！</p>
+     </div>
+     <div class="studio-wiz-notice-actions">
+      <button type="button" class="primary-btn studio-wiz-connect-btn" data-roll-open-settings>🔌 去连接在线模型</button>
+     </div>
+    </div>`:''}
     <div class="studio-roll-controls">
      <div class="studio-v33-count-pick"><span>顺延章数：</span>${[3,5].map(n=>`<button type="button" class="studio-tpl-pill" data-roll-count="${n}" aria-pressed="${count===n}">续出 ${n} 章</button>`).join('')}</div>
      ${vols.length?`<label class="studio-roll-vol-select"><span>归入分卷</span><select id="studioRollVol">${vols.map(v=>`<option value="${esc(v.id)}" ${v.id===selectedVolId?'selected':''}>${esc(v.title)}</option>`).join('')}</select></label>`:''}
@@ -9165,11 +9227,15 @@ function authorOpenRollingOutlineModal(){
    </div>
   </div>`;
   wrap.querySelectorAll('[data-roll-close]').forEach(b=>b.onclick=close);
+  wrap.querySelectorAll('[data-roll-open-settings]').forEach(b=>b.onclick=()=>{close();authorOpenWorkspaceSettings()});
   wrap.querySelectorAll('[data-roll-count]').forEach(b=>b.onclick=()=>{syncDom();count=Number(b.dataset.rollCount)||3;renderModal()});
   wrap.querySelector('[data-roll-gen]')?.addEventListener('click',runGenerate);
   wrap.querySelector('[data-roll-apply]')?.addEventListener('click',applyGenerated);
  }
  document.body.append(wrap);renderModal();
+ if(!authorAIModelConfigured()){
+  toast('⚠️ 当前未连接 AI 模型，可能导致章纲生成效果有差异，推荐使用在线模型！');
+ }
 }
 
 /* ========== Studio 多智能体写作编辑部（4 角色协同接力） ========== */
