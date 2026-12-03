@@ -3170,6 +3170,154 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertIn("听书", preview_blob)
         self.assertIn("跨界时间差与不死底蕴碾压", preview_blob)
 
+    def test_v49_universal_field_refinement_and_regenerate_from_manual_edits(self):
+        """v49 回归：全可写处单字段/复合条目靶向意见微调接口 + 四站按手动改动重新生成与前序章节锁定联动。"""
+        base_spec = {
+            "platform": "fanqie",
+            "channel": "male",
+            "genre": "诸天无限",
+            "tropes": ["影视诸天长生慢穿"],
+            "goldenFinger": "万界不老不死长生体 + 青铜时空珠",
+            "archetype": "长生稳健老六",
+            "pov": "third_limited",
+            "povLabel": "第三人称限知",
+            "wordsPerChapter": 2000,
+            "hint": "主角身怀长生体，从民国义庄九叔世界开始熬走强敌",
+        }
+        # 1. 第 1 站：手动修改当前选中方向后「按改动重新生成」（from_edits + base_direction + refinement_note）
+        edited_dir = {
+            "suggested_title": "长生诸天：从民国义庄熬死九叔同门开始",
+            "title": "义庄守尸熬岁流",
+            "tag": "影视诸天长生慢穿",
+            "high_concept": "我在民国义庄摸尸十年点亮青铜珠，熬走一代代茅山枭雄！",
+            "premise": "主角陈九安在任家镇义庄看守十年，不争一朝胜负，只凭长生体与青铜珠截胡机缘。",
+            "protagonist": {"name": "陈九安", "identity": "任家镇义庄守夜学徒"},
+            "golden_finger": {"name": "长明青铜珠", "mechanism": "在每个世界安稳活满十年点亮一颗珠眼即可自由穿梭"},
+        }
+        fq_preset = moyu_studio_ext._get_conception_preset("fanqie-golden3-hook")
+        d_sys, d_user = moyu_studio_ext._build_conception_directions_messages(
+            title=edited_dir["suggested_title"], seed_idea=base_spec["hint"], spec=base_spec,
+            preset=fq_preset, refinement_note="开局冲突聚焦任老太爷起棺夜",
+            base_direction=edited_dir, regenerate_mode="from_edits",
+        )
+        self.assertIn("按作者手动改动重新生成", d_user)
+        self.assertIn("陈九安", d_user)
+        self.assertIn("长明青铜珠", d_user)
+        self.assertIn("任老太爷起棺夜", d_user)
+
+        st_d, res_d = self.api("POST", "/api/studio/conception/directions", {
+            "title": edited_dir["suggested_title"], "seed_idea": base_spec["hint"],
+            "spec": base_spec, "preset_id": "fanqie-golden3-hook",
+            "regenerate_mode": "from_edits", "base_direction": edited_dir,
+            "refinement_note": "开局冲突聚焦任老太爷起棺夜", "force_offline": True,
+        })
+        self.assertEqual(st_d, 200)
+        d0 = res_d["directions"][0]
+        self.assertEqual(d0["suggested_title"], "长生诸天：从民国义庄熬死九叔同门开始")
+        self.assertEqual(d0["protagonist"]["name"], "陈九安")
+        self.assertIn("任老太爷起棺夜", d0["high_concept"])
+
+        # 2. 第 2 站：regenerate_from_edits=True 锚定手改核心地基
+        st_f0, res_f0 = self.api("POST", "/api/studio/conception/foundation", {
+            "title": d0["suggested_title"], "seed_idea": base_spec["hint"],
+            "spec": base_spec, "direction": d0, "preset_id": "fanqie-golden3-hook",
+            "force_offline": True,
+        })
+        self.assertEqual(st_f0, 200)
+        edited_found = dict(res_f0["foundation"])
+        edited_found["golden_finger"] = {
+            **edited_found["golden_finger"],
+            "name": "长明青铜珠",
+            "mechanism": "触摸遗物即可读出旧主生平与死期，活满十年点亮一颗珠眼自由穿界",
+        }
+        f_sys, f_user = moyu_studio_ext._build_conception_foundation_messages(
+            title=edited_found["title"], seed_idea=base_spec["hint"], spec=base_spec,
+            direction=d0, preset=fq_preset, current_foundation=edited_found,
+            regenerate_from_edits=True,
+        )
+        self.assertIn("按作者手动改动联动重算", f_user)
+        self.assertIn("长明青铜珠", f_user)
+
+        # 3. 第 3 站：传入 current_outline + 局部 focus_part="beats"，必须 100% 保留作者手改的 master_synopsis
+        st_o0, res_o0 = self.api("POST", "/api/studio/conception/outline", {
+            "title": edited_found["title"], "seed_idea": base_spec["hint"],
+            "spec": base_spec, "foundation": edited_found, "direction": d0,
+            "preset_id": "fanqie-golden3-hook", "force_offline": True,
+        })
+        self.assertEqual(st_o0, 200)
+        custom_outline = dict(res_o0["outline"])
+        custom_outline["master_synopsis"] = "【作者亲手修改版总纲】陈九安在任家镇义庄靠长明青铜珠看透众生死期，步步截胡绝学！"
+        o_sys, o_user = moyu_studio_ext._build_conception_outline_messages(
+            title=edited_found["title"], seed_idea=base_spec["hint"], spec=base_spec,
+            foundation=edited_found, preset=fq_preset, current_outline=custom_outline,
+            focus_part="beats", refinement_note="把首秀PK改成镇压石坚",
+        )
+        self.assertIn("作者当前手改/确认的总纲与首卷基准稿", o_user)
+        self.assertIn("【作者亲手修改版总纲】", o_user)
+        self.assertNotIn('"chapters": [', o_user)
+
+        st_o1, res_o1 = self.api("POST", "/api/studio/conception/outline", {
+            "title": edited_found["title"], "seed_idea": base_spec["hint"],
+            "spec": base_spec, "foundation": edited_found, "direction": d0,
+            "current_outline": custom_outline, "focus_part": "beats",
+            "refinement_note": "把首秀PK改成镇压石坚",
+            "preset_id": "fanqie-golden3-hook", "force_offline": True,
+        })
+        self.assertEqual(st_o1, 200)
+        self.assertEqual(res_o1["outline"]["master_synopsis"], custom_outline["master_synopsis"], "局部重算节拍时不得覆盖作者手改总纲")
+        self.assertIn("镇压石坚", res_o1["outline"]["volume"]["beats"][0]["goal"])
+
+        # 4. 第 4 站：手改第 1 章钩子后，from_chapter_index=1 重算第 2-3 章，第 1 章必须 100% 保留、第 2 章必须承接新钩子
+        st_c0, res_c0 = self.api("POST", "/api/studio/conception/chapters", {
+            "mode": "opening", "title": edited_found["title"], "seed_idea": base_spec["hint"],
+            "spec": base_spec, "foundation": edited_found, "outline": res_o1["outline"],
+            "count": 3, "start_ordinal": 1, "preset_id": "fanqie-golden3-hook", "force_offline": True,
+        })
+        self.assertEqual(st_c0, 200)
+        edited_chs = [dict(c) for c in res_c0["chapters"]]
+        edited_chs[0]["title"] = "第 1 章 作者手改：任老太爷棺盖半夜开了缝！"
+        edited_chs[0]["hook"] = "石坚带着闪电奔雷拳弟子突然连夜扣响了义庄大门！"
+        st_c1, res_c1 = self.api("POST", "/api/studio/conception/chapters", {
+            "mode": "opening", "title": edited_found["title"], "seed_idea": base_spec["hint"],
+            "spec": base_spec, "foundation": edited_found, "outline": res_o1["outline"],
+            "current_chapters": edited_chs, "from_chapter_index": 1,
+            "count": 3, "start_ordinal": 1, "preset_id": "fanqie-golden3-hook", "force_offline": True,
+        })
+        self.assertEqual(st_c1, 200)
+        chs_after = res_c1["chapters"]
+        self.assertEqual(len(chs_after), 3)
+        self.assertEqual(chs_after[0]["title"], edited_chs[0]["title"], "from_chapter_index=1 必须原封不动保留第 1 章手改内容")
+        self.assertEqual(chs_after[0]["hook"], edited_chs[0]["hook"])
+        self.assertIn("石坚带着闪电奔雷拳弟子", chs_after[1]["goal"], "第 2 章必须无缝承接作者刚手改的第 1 章钩子")
+
+        # 5. 全粒度单字段/复合条目靶向意见微调接口 POST /api/studio/conception/refine-field（覆盖 7 种 target_kind + 脏词清洗）
+        cases = [
+            ("text", "found.gf.mechanism", "核心机制与爽点", "摸尸读生平", None, "加上灯芯倒计时且绝不出现极品亲戚"),
+            ("character", "found.char.0", "人物陈九安", "", {"role": "主角", "name": "陈九安", "identity": "守夜人", "desire": "长生", "flaw": "怕麻烦"}, "改成表面怂暗里狠的老六"),
+            ("beat", "outline.beat.0", "第 1 幕节拍", "", {"stage": "1. 黄金三章", "goal": "开局入义庄"}, "突出青铜珠首亮"),
+            ("thread", "outline.thread.0", "伏笔", "", {"title": "石坚旧案", "text": "茅山内斗"}, "挂钩十年后大劫"),
+            ("scene", "ch.0.sc.0", "场景 1", "", {"title": "义庄夜巡", "location": "任家镇义庄", "goal": "发现异样"}, "增加停尸房寒意细节"),
+            ("chapter", "ch.0.whole", "第 1 章整章", "", edited_chs[0], "强化前300字起棺危机"),
+            ("direction", "dir.whole", "方向 1 整套", "", edited_dir, "书名更抓番茄点击率"),
+        ]
+        for tk, fk, fl, cv, co, inst in cases:
+            st_r, res_r = self.api("POST", "/api/studio/conception/refine-field", {
+                "stage": "foundation", "target_kind": tk, "field_key": fk, "field_label": fl,
+                "current_value": cv, "current_object": co, "instruction": inst,
+                "title": edited_found["title"], "seed_idea": base_spec["hint"],
+                "spec": base_spec, "preset_id": "fanqie-golden3-hook",
+                "direction": d0, "foundation": edited_found, "outline": res_o1["outline"], "chapters": edited_chs,
+                "force_offline": True,
+            })
+            self.assertEqual(st_r, 200, f"refine-field ({tk}) 失败: {res_r!r}")
+            self.assertTrue(res_r.get("ok"))
+            blob_r = json.dumps(res_r, ensure_ascii=False)
+            self.assertNotIn("极品亲戚", blob_r, f"refine-field ({tk}) 必须清洗跨界脏词")
+            if tk == "text":
+                self.assertIn("灯芯倒计时", res_r.get("refined_text") or "")
+            else:
+                self.assertIsInstance(res_r.get("refined_object"), dict)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
