@@ -14,6 +14,7 @@ import threading
 import uuid
 import zipfile
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 from xml.sax.saxutils import escape as xml_escape
@@ -5726,6 +5727,911 @@ GENRE_CHARTER_MATRIX: list[dict[str, Any]] = [
 
 _GENRE_CHARTER_BY_ID: dict[str, dict[str, Any]] = {item["id"]: item for item in GENRE_CHARTER_MATRIX}
 
+# ==================== v46 全品类热度分×推荐分双榜排优 × 实时风口雷达 × 同核防跑偏死锁 ====================
+_TREND_RADAR_LOCK = threading.Lock()
+
+# 28 大一等题材基准分（热度分 heat, 推荐分 rec），叠加各平台实时亲和度偏置后严格降序排榜
+_GENRE_BASE_SCORES: dict[str, tuple[int, int]] = {
+    # 男频 16 大类
+    "诸天无限": (94, 94),
+    "玄幻修仙": (94, 93),
+    "都市异能": (93, 93),
+    "系统脑洞": (92, 93),
+    "历史权谋": (92, 93),
+    "年代重生": (92, 92),
+    "影视同人": (91, 92),
+    "诡道克系": (91, 92),
+    "都市神豪": (91, 90),
+    "科幻末世": (90, 91),
+    "规则怪谈": (90, 90),
+    "仙侠洪荒": (90, 90),
+    "奇幻领主": (89, 90),
+    "都市日常": (89, 90),
+    "游戏轻小说": (89, 89),
+    "军事谍战": (88, 89),
+    # 女频 12 大类
+    "穿书自救": (94, 94),
+    "年代致富": (93, 93),
+    "古言宅斗": (93, 93),
+    "女强修仙": (92, 93),
+    "读心团宠": (92, 91),
+    "无限规则": (91, 92),
+    "古言种田": (91, 91),
+    "现言豪门": (91, 90),
+    "快穿攻略": (90, 91),
+    "悬疑救赎": (90, 91),
+    "星际幻想": (90, 91),
+    "青春职场": (89, 90),
+}
+
+_PLATFORM_GENRE_BOOSTS: dict[str, dict[str, tuple[int, int]]] = {
+    "fanqie": {
+        # 男频：番茄重强脑洞、高武异能、诸天无限、年代、神豪、怪谈
+        "系统脑洞": (6, 5), "都市异能": (5, 5), "诸天无限": (4, 4), "年代重生": (4, 4),
+        "都市神豪": (5, 4), "规则怪谈": (4, 4), "科幻末世": (3, 3), "影视同人": (3, 3),
+        "历史权谋": (2, 2), "玄幻修仙": (2, 2), "都市日常": (2, 1), "诡道克系": (1, 1),
+        # 女频：番茄重年代致富、读心团宠、穿书、现言豪门、种田宅斗
+        "年代致富": (5, 5), "读心团宠": (6, 5), "穿书自救": (4, 4), "现言豪门": (4, 4),
+        "古言种田": (4, 3), "古言宅斗": (3, 3), "快穿攻略": (3, 2), "女强修仙": (2, 2),
+        "无限规则": (2, 2),
+    },
+    "qidian": {
+        # 男频：起点重玄幻修仙、诸天无限、历史权谋、诡道克系、仙侠洪荒、奇幻领主
+        "玄幻修仙": (4, 5), "诸天无限": (4, 4), "历史权谋": (5, 5), "诡道克系": (5, 6),
+        "仙侠洪荒": (4, 4), "奇幻领主": (4, 4), "科幻末世": (3, 4), "都市日常": (3, 3),
+        "影视同人": (3, 3), "游戏轻小说": (3, 3), "年代重生": (2, 2), "军事谍战": (2, 2),
+        # 女频：起点女频重女强修仙、古言宅斗、无限规则、悬疑救赎、星际幻想
+        "女强修仙": (6, 5), "古言宅斗": (4, 4), "无限规则": (5, 4), "悬疑救赎": (4, 4),
+        "穿书自救": (3, 3), "古言种田": (3, 3), "星际幻想": (3, 4),
+    },
+    "jinjiang": {
+        # 女频：晋江重穿书自救、无限规则、星际幻想、悬疑救赎、女强修仙、青春职场
+        "穿书自救": (4, 4), "无限规则": (6, 6), "星际幻想": (6, 5), "悬疑救赎": (5, 5),
+        "女强修仙": (5, 5), "青春职场": (5, 5), "古言宅斗": (3, 3), "快穿攻略": (3, 3),
+        "古言种田": (2, 3), "年代致富": (2, 2),
+        # 男频兼容
+        "诡道克系": (4, 4), "诸天无限": (3, 3), "历史权谋": (3, 3), "游戏轻小说": (3, 3),
+    },
+    "qimao": {
+        # 男频：七猫重都市神豪、年代重生、历史权谋、都市异能、系统脑洞、玄幻修仙
+        "都市神豪": (7, 7), "年代重生": (6, 6), "历史权谋": (5, 5), "都市异能": (4, 4),
+        "系统脑洞": (4, 3), "玄幻修仙": (3, 3), "诸天无限": (3, 2), "军事谍战": (3, 2),
+        # 女频：七猫重古言宅斗、年代致富、古言种田、现言豪门、读心团宠
+        "古言宅斗": (5, 5), "年代致富": (5, 5), "古言种田": (5, 5), "现言豪门": (5, 5),
+        "读心团宠": (4, 3), "穿书自救": (3, 3),
+    },
+    "feilu": {
+        # 男频：飞卢重影视同人、诸天无限、系统脑洞、游戏轻小说、奇幻领主、仙侠洪荒
+        "影视同人": (7, 6), "诸天无限": (4, 4), "系统脑洞": (6, 5), "游戏轻小说": (6, 5),
+        "奇幻领主": (5, 5), "仙侠洪荒": (5, 5), "都市异能": (4, 3), "科幻末世": (3, 3),
+        # 女频兼容
+        "快穿攻略": (6, 6), "读心团宠": (5, 4), "穿书自救": (4, 4), "星际幻想": (4, 4),
+    },
+}
+
+_PLATFORM_KEYWORD_BOOSTS: dict[str, tuple[tuple[str, int, int], ...]] = {
+    "fanqie": (
+        ("长生", 2, 2), ("情报", 3, 3), ("词条", 3, 3), ("脑洞", 3, 2), ("神豪", 3, 2),
+        ("囤货", 3, 3), ("赶山", 3, 2), ("规则", 2, 2), ("面板", 2, 2), ("倒爷", 3, 2),
+        ("两界门", 2, 2), ("同时穿越", 3, 3), ("返现", 2, 2), ("心声", 3, 3), ("摆烂", 2, 2),
+        ("挂机", 2, 2), ("直播", 2, 2), ("弹幕", 2, 2),
+    ),
+    "qidian": (
+        ("长生", 3, 3), ("影视", 2, 2), ("诸天", 2, 2), ("熟练度", 3, 3), ("诡", 3, 3),
+        ("权谋", 3, 3), ("工业", 2, 3), ("两界", 2, 3), ("巫师", 2, 3), ("领主", 2, 2),
+        ("幕后", 3, 3), ("百世", 3, 3), ("模拟器", 2, 3), ("凡人", 2, 3), ("科举", 2, 2),
+        ("因果", 2, 3),
+    ),
+    "jinjiang": (
+        ("无限", 3, 3), ("穿书", 3, 3), ("星际", 3, 3), ("救赎", 3, 3), ("宿敌", 3, 3),
+        ("清醒", 2, 3), ("摆烂", 3, 3), ("悬疑", 3, 3), ("无CP", 2, 3), ("机甲", 2, 3),
+        ("非遗", 2, 3), ("弹幕", 3, 2), ("恶女", 2, 3), ("马甲", 2, 2),
+    ),
+    "qimao": (
+        ("年代", 3, 3), ("神豪", 3, 3), ("宅斗", 3, 3), ("种田", 3, 3), ("赶海", 3, 2),
+        ("鉴宝", 3, 3), ("医毒", 3, 3), ("发家", 3, 3), ("空间", 2, 3), ("离婚", 2, 2),
+        ("退婚", 2, 2), ("军工", 2, 2), ("实业", 2, 3),
+    ),
+    "feilu": (
+        ("影视", 3, 3), ("动漫", 3, 3), ("满级", 3, 3), ("悟性", 3, 3), ("聊天群", 3, 3),
+        ("百倍", 3, 3), ("洪荒", 3, 3), ("全民", 3, 3), ("同人", 3, 3), ("同时穿越", 3, 3),
+        ("暴击", 3, 2), ("无敌", 2, 2), ("领主", 2, 2),
+    ),
+}
+
+# 28 大题材 2026 当季热门实时风口波次（未配 AI 模型或离线刷新时立即可用；已配模型时优先由规划大模型实时研判）
+_CURATED_2026_TREND_WAVES: dict[str, dict[str, Any]] = {
+    "诸天无限": {
+        "summary": "2026 诸天赛道正从旧主神任务转向「自由慢穿长生 + 跨界时空锚点 + 影视武侠仙侠连穿收割底蕴」。",
+        "sub_genres": [
+            {"name": "影视诸天不老长生慢穿", "heat_score": 99, "rec_score": 99, "reason": "自由遍历经典影视与武侠年代、熬死敌手沉淀万年底蕴，2026 跨平台最稳爆款"},
+            {"name": "无主神诸天时空旅人", "heat_score": 99, "rec_score": 98, "reason": "零抹杀束缚、按兴趣自选世界线切入，爽点丝滑且长线格局极高"},
+            {"name": "百世分身诸天共修", "heat_score": 98, "rec_score": 98, "reason": "多个世界线同步开挂、修为词条实时汇总，高频节奏零水字"},
+        ],
+        "golden_fingers": [
+            {"name": "诸天长生锚点时空灯", "heat_score": 99, "rec_score": 99, "reason": "可自由定标影视/仙侠世界往返，长生不老并永久固化各世修为底蕴"},
+            {"name": "万界时空因果拓印碑", "heat_score": 99, "rec_score": 98, "reason": "游历一个世界即可拓印绝学、法则或工业技术带入下个世界降维打击"},
+            {"name": "百世分身实时共享道果", "heat_score": 98, "rec_score": 98, "reason": "同时在多个诸天世界发育，悟性、功法与资源一键互通叠加"},
+        ],
+    },
+    "影视同人": {
+        "summary": "2026 影视动漫同人最吃香「改写原著意难平 + 多剧融合大世界 + 满级悟性提前截胡机缘」。",
+        "sub_genres": [
+            {"name": "多剧融合影视大世界", "heat_score": 99, "rec_score": 98, "reason": "把多部高人气影视角色放进同一张大地图互动，脑洞密度和讨论度拉满"},
+            {"name": "经典港综武侠截胡改命", "heat_score": 99, "rec_score": 98, "reason": "开局精准弥补观众意难平、提前收割名场面机缘，评论区天然高互动"},
+            {"name": "动漫诸天满级悟性破局", "heat_score": 98, "rec_score": 97, "reason": "自带极速推演能力重塑原作力量天花板，前十章爆发力极强"},
+        ],
+        "golden_fingers": [
+            {"name": "影视剧情线偏离收益榜", "heat_score": 99, "rec_score": 99, "reason": "每改写一处原著遗憾或截胡名场面，立刻爆出对应词条与修为奖励"},
+            {"name": "全剧人物隐藏属性透视", "heat_score": 99, "rec_score": 98, "reason": "一眼看穿角色好感、隐藏底牌与即将触发的剧情死劫，降维掌控全场"},
+            {"name": "跨剧场技能无损融合炉", "heat_score": 98, "rec_score": 97, "reason": "把武侠内功、港片枪术、科幻装备跨作品融合成全新神技"},
+        ],
+    },
+    "历史权谋": {
+        "summary": "2026 历史穿越爆发点集中在「边军小卒造反争霸 + 现代工业军工降维 + 高智商幕后执棋」。",
+        "sub_genres": [
+            {"name": "乱世边军手搓火器争霸", "heat_score": 99, "rec_score": 99, "reason": "绝境开局 + 军工科技碾压 + 热血建功，男频全平台通吃的硬核爽文"},
+            {"name": "大明/大唐现代实业改命", "heat_score": 99, "rec_score": 98, "reason": "精准切入王朝转折节点，从盐铁玻璃到蒸汽铁甲一路掀翻旧门阀"},
+            {"name": "布衣寒门幕后掌权朝堂", "heat_score": 98, "rec_score": 98, "reason": "以情报网与阳谋撬动帝王心术，爽感扎实耐读"},
+        ],
+        "golden_fingers": [
+            {"name": "跨时空军工工艺蓝图库", "heat_score": 99, "rec_score": 99, "reason": "按时代资源自动拆解土法炼钢、燧发枪与高产农作步骤，落地即碾压"},
+            {"name": "乱世每日三条密谍情报", "heat_score": 99, "rec_score": 98, "reason": "提前洞悉敌军埋伏、朝堂政变与灾荒粮价，步步抢占先手"},
+            {"name": "民心声望爆兵招贤录", "heat_score": 98, "rec_score": 97, "reason": "治下百姓安居乐业即反哺粮草与精兵词条，种田争霸双线起飞"},
+        ],
+    },
+    "年代重生": {
+        "summary": "2026 男频年代赛道领跑「70/80东北赶山渔猎致富 + 重生90实业军工腾飞 + 每日年代情报」。",
+        "sub_genres": [
+            {"name": "重回78深山赶山打猎发家", "heat_score": 99, "rec_score": 99, "reason": "野味烟火气、寻宝拾珍与宠妻护家结合，番茄七猫转化率断层领跑"},
+            {"name": "重生90制造业芯片逆袭", "heat_score": 99, "rec_score": 98, "reason": "踩准改开风口从倒腾小作坊做到民族重工巨头，情怀与爽点双满"},
+            {"name": "海岛渔村赶海寻宝暴富", "heat_score": 98, "rec_score": 98, "reason": "大海寻珍、台风抢货与造船远洋，画面感强节奏舒爽"},
+        ],
+        "golden_fingers": [
+            {"name": "年代每日三条致富情报", "heat_score": 99, "rec_score": 99, "reason": "每天刷新深山老参方位、黑市差价与未来风口，绝不空军"},
+            {"name": "山林海货寻珍透视雷达", "heat_score": 99, "rec_score": 98, "reason": "百米内珍稀药材、大货鱼群与沉船老物件清晰标注品质价值"},
+            {"name": "随身保鲜百亩空间仓", "heat_score": 98, "rec_score": 97, "reason": "打猎赶海物资无限保鲜倒卖，轻松跨季错峰暴赚第一桶金"},
+        ],
+    },
+    "玄幻修仙": {
+        "summary": "2026 玄幻修仙风口锁定「长生苟道熟练度肝帝 + 词条掠夺合成 + 百世轮回模拟器」。",
+        "sub_genres": [
+            {"name": "长生苟道熟练度肝成仙帝", "heat_score": 99, "rec_score": 99, "reason": "不装逼不送头、每门基础功法肝到破限质变，起点番茄双榜长青王"},
+            {"name": "词条掠夺合成万法修仙", "heat_score": 99, "rec_score": 98, "reason": "击杀妖兽或收徒即可提取红色神级词条，成长反馈极度直观"},
+            {"name": "百世重开修仙模拟器", "heat_score": 98, "rec_score": 98, "reason": "每世尝试不同宗门与道途、保留最高道果重开，脑洞与爽感兼具"},
+        ],
+        "golden_fingers": [
+            {"name": "万物功法破限熟练度面板", "heat_score": 99, "rec_score": 99, "reason": "哪怕最烂的吐纳术刷满熟练度都能进化为太古仙经，稳扎稳打极爽"},
+            {"name": "红金词条掠夺融合炉", "heat_score": 99, "rec_score": 98, "reason": "剥离强敌天赋与灵脉词条自由拼装升级，战力滚雪球停不下来"},
+            {"name": "长生不死岁月道果碑", "heat_score": 98, "rec_score": 98, "reason": "寿元无限且每度过一甲子随机觉醒一项无上神通，熬死所有天骄"},
+        ],
+    },
+    "仙侠洪荒": {
+        "summary": "2026 仙侠洪荒最热「洪荒悟性逆天开局证道 + 封神西游截胡机缘 + 打造幕后神话天庭」。",
+        "sub_genres": [
+            {"name": "洪荒悟性逆天一念创仙法", "heat_score": 99, "rec_score": 99, "reason": "开局观摩开天余韵或道祖讲道直接自创无上大道，节奏极燃"},
+            {"name": "截教小师弟暗中改写封神", "heat_score": 99, "rec_score": 98, "reason": "熟知封神量劫时间线、布局翻盘圣人算计，读者代入感拉满"},
+            {"name": "凡间炼气士幕后缔造天庭", "heat_score": 98, "rec_score": 97, "reason": "低魔世界一步步升格神道香火、敕封诸神，格局宏大"},
+        ],
+        "golden_fingers": [
+            {"name": "洪荒满级悟性推演道台", "heat_score": 99, "rec_score": 99, "reason": "观星辰雷霆即可顿悟先天神通，所有残缺秘典一眼补全"},
+            {"name": "先天灵宝词条点化图录", "heat_score": 99, "rec_score": 98, "reason": "普通法宝经手即可洗练升级为先天至宝，量产镇教神器"},
+            {"name": "封神量劫因果避祸金册", "heat_score": 98, "rec_score": 97, "reason": "实时预警圣人算计与劫气走向，专挑天大机缘截胡"},
+        ],
+    },
+    "奇幻领主": {
+        "summary": "2026 奇幻西幻领主强推「全民领主无限暴兵进化 + 硬核巫师芯片解析 + 第四天灾玩家种田」。",
+        "sub_genres": [
+            {"name": "全民领主兵种无限进化", "heat_score": 99, "rec_score": 99, "reason": "开局垃圾领地靠唯一隐藏天赋把普通兵种进化成神明军团，爽点密集"},
+            {"name": "硬核巫师芯片推演真理", "heat_score": 99, "rec_score": 98, "reason": "科学方法解析魔药、血脉与位面战争，起点长线高订王牌"},
+            {"name": "异界领主召唤第四天灾", "heat_score": 98, "rec_score": 98, "reason": "把地球沙雕玩家当免费苦力搞基建打国战，笑点与爽点双开花"},
+        ],
+        "golden_fingers": [
+            {"name": "兵种词条百倍暴击进化巢", "heat_score": 99, "rec_score": 99, "reason": "每天产出并无限合成高阶神话兵种，一人成军横扫诸国"},
+            {"name": "真理巫师全息算力芯片", "heat_score": 99, "rec_score": 98, "reason": "零失误推演魔药配方、解析敌方禁咒弱点，稳健碾压"},
+            {"name": "跨位面玩家召唤基建终端", "heat_score": 98, "rec_score": 97, "reason": "发布任务驱动不死玩家昼夜爆肝盖城开荒，躺着收割帝国红利"},
+        ],
+    },
+    "都市异能": {
+        "summary": "2026 都市高武异能核心风口「高武校考觉醒唯一神级异能 + 序列超凡隐藏大佬 + 每日异能情报」。",
+        "sub_genres": [
+            {"name": "高武觉醒垃圾天赋无限进化", "heat_score": 99, "rec_score": 99, "reason": "开局测出 F 级遭嘲讽，实则隐藏唯一 SSS 进化规则，前五章爽感拉满"},
+            {"name": "都市灵气复苏序列成神", "heat_score": 99, "rec_score": 98, "reason": "现代都市与超凡序列碰撞，夜巡斩诡、守护人境，燃点极高"},
+            {"name": "全球高武加点肝穿万族", "heat_score": 98, "rec_score": 98, "reason": "击杀凶兽无限掉落属性点，武道一力破万法直爽不憋屈"},
+        ],
+        "golden_fingers": [
+            {"name": "异能词条无限融合升级树", "heat_score": 99, "rec_score": 99, "reason": "把看似鸡肋的低阶异能无限拼装进化为概念级神明权柄"},
+            {"name": "全城高武隐藏机缘情报眼", "heat_score": 99, "rec_score": 98, "reason": "每日刷新秘境裂缝坐标、凶兽弱点与黑市捡漏异宝"},
+            {"name": "气血武技24小时自动挂机", "heat_score": 98, "rec_score": 97, "reason": "睡觉吃饭也在疯狂涨气血、破武技极限，轻松领跑同代天骄"},
+        ],
+    },
+    "都市神豪": {
+        "summary": "2026 都市神豪告别无脑撒钱，全面升级为「每日财经情报捡漏 + 消费反哺实业黑科技 + 低调鉴宝神豪」。",
+        "sub_genres": [
+            {"name": "每日三条财经神级情报", "heat_score": 99, "rec_score": 99, "reason": "从精准抄底、古玩捡漏到截胡商业并购，逻辑顺滑且爽感爆棚"},
+            {"name": "消费返现打造科技帝国", "heat_score": 99, "rec_score": 98, "reason": "花钱解锁黑科技与实体产业链，格局大、不低俗、长线极其耐写"},
+            {"name": "神级鉴宝寻宝低调神豪", "heat_score": 98, "rec_score": 97, "reason": "古玩市场、海外拍卖行一路捡漏国宝，自带知识装逼爽感"},
+        ],
+        "golden_fingers": [
+            {"name": "每日三条商业精准情报", "heat_score": 99, "rec_score": 99, "reason": "覆盖股市异动、古玩漏网之鱼与竞品底牌，稳稳把钱装进口袋"},
+            {"name": "万物真实估值与年份透视", "heat_score": 99, "rec_score": 98, "reason": "一眼看破赝品骗局与隐藏亿元珍宝，鉴宝赌石百发百中"},
+            {"name": "十倍实业研发返利面板", "heat_score": 98, "rec_score": 97, "reason": "砸钱做硬核科研立刻返现十倍并加速技术突破，爽感高级"},
+        ],
+    },
+    "都市日常": {
+        "summary": "2026 都市文娱/职业日常最热「硬核行业神级手感 + 烟火美食/手作治愈破圈 + 乐子文娱降维」。",
+        "sub_genres": [
+            {"name": "神级职业日常卷哭全行业", "heat_score": 99, "rec_score": 98, "reason": "医生/法医/大厨/非遗匠人凭逆天专业实力碾压同行，真实有质感"},
+            {"name": "全网爆火神级文娱制作人", "heat_score": 99, "rec_score": 98, "reason": "搬运重构经典影视音乐与爆款游戏，弹幕与全网热搜爽感足"},
+            {"name": "山野小院烟火美食治愈流", "heat_score": 98, "rec_score": 97, "reason": "轻松解压、各路大佬排队打卡，读者黏性极高"},
+        ],
+        "golden_fingers": [
+            {"name": "全行业宗师熟练度面板", "heat_score": 99, "rec_score": 99, "reason": "厨艺、医术、剪辑、演奏练一次涨一次经验，直抵人类天花板"},
+            {"name": "全网爆款口碑雷达眼", "heat_score": 99, "rec_score": 98, "reason": "实时预判观众嗨点与舆论风口，每一部作品上线即屠榜"},
+            {"name": "神级手感与完美配方图鉴", "heat_score": 98, "rec_score": 97, "reason": "食材火候或工艺微差一目了然，出手即是满级艺术品"},
+        ],
+    },
+    "系统脑洞": {
+        "summary": "2026 系统脑洞赛道大热「反套路系统卡BUG + 概念级抽象法则 + 反向亏钱反而成首富」。",
+        "sub_genres": [
+            {"name": "反套路狂卡系统BUG成神", "heat_score": 99, "rec_score": 99, "reason": "主角智商碾压系统规则、疯狂套娃白嫖奖励，笑点与爽点炸裂"},
+            {"name": "抽象概念级神豪/无敌规则", "heat_score": 99, "rec_score": 98, "reason": "设定一句话就能让读者秒懂上头，番茄前十章完读神技"},
+            {"name": "反向亏钱结果成了世界巨头", "heat_score": 98, "rec_score": 98, "reason": "越想摆烂亏光越被迪化下属带飞，喜剧反差永不过时"},
+        ],
+        "golden_fingers": [
+            {"name": "万物规则词条改写弹窗", "heat_score": 99, "rec_score": 99, "reason": "每日可微调一个现实物品或事件的概念词条，脑洞空间无限大"},
+            {"name": "反套路卡BUG无限套娃系统", "heat_score": 99, "rec_score": 98, "reason": "专门钻系统漏洞触发百倍补偿礼包，越玩越离谱越爽"},
+            {"name": "全员迪化脑补信仰增幅器", "heat_score": 98, "rec_score": 97, "reason": "路人和对手脑补主角越深不可测，主角实力就真的成真兑现"},
+        ],
+    },
+    "诡道克系": {
+        "summary": "2026 诡道克系最火「中式民俗诡道修仙 + 理性收容基金会 + 幕后编造旧日神话」。",
+        "sub_genres": [
+            {"name": "中式民俗诡道吞诡成仙", "heat_score": 99, "rec_score": 99, "reason": "纸人、傩戏、走阴与硬核反杀结合，氛围诡谲但主角绝不憋屈"},
+            {"name": "异常收容所理性猎诡官", "heat_score": 99, "rec_score": 98, "reason": "把不可名状的克系怪物装进档案室量化利用，硬核酷感十足"},
+            {"name": "以疯治疯民俗禁忌破局", "heat_score": 98, "rec_score": 98, "reason": "比诡异更冷静狠辣的主角反手把邪神当燃料炼化，爽感炸裂"},
+        ],
+        "golden_fingers": [
+            {"name": "诡异法则剖析与炼化炉", "heat_score": 99, "rec_score": 99, "reason": "直接看穿诡物杀人规律并将其炼化成无副作用本命诡器"},
+            {"name": "绝对理智免疫污染锚点", "heat_score": 99, "rec_score": 98, "reason": "免疫一切精神掉 SAN 侵蚀，别人疯魔我把邪神当经验包刷"},
+            {"name": "民俗百诡图鉴收容册", "heat_score": 98, "rec_score": 97, "reason": "每收容一只诡异即可调动其专属规则领域，越打手牌越恐怖"},
+        ],
+    },
+    "规则怪谈": {
+        "summary": "2026 规则怪谈升级方向「国运怪谈直播反套路通关 + 弹幕提示看破伪规则 + 反客为主当怪谈BOSS」。",
+        "sub_genres": [
+            {"name": "国运怪谈反套路卡死规则", "heat_score": 99, "rec_score": 99, "reason": "别人战战兢兢找生路，主角利用逻辑漏洞把诡异BOSS逼到自闭"},
+            {"name": "全网直播微恐推理怪谈", "heat_score": 99, "rec_score": 98, "reason": "现实弹幕互动 + 步步惊心规则破译，节奏紧绷爽点密集"},
+            {"name": "怪谈副本幕后规则改写者", "heat_score": 98, "rec_score": 97, "reason": "不仅能找出红蓝真假规则，还能亲手涂改纸条反杀污染体"},
+        ],
+        "golden_fingers": [
+            {"name": "规则真伪红蓝批注视界", "heat_score": 99, "rec_score": 99, "reason": "纸条上哪句是生路、哪句是致命陷阱与隐藏漏洞一眼高亮标出"},
+            {"name": "规则漏洞一次改写橡皮擦", "heat_score": 99, "rec_score": 98, "reason": "每个副本可精准删改关键一字，瞬间把必死杀局变成反杀神局"},
+            {"name": "死亡回档三次复盘沙盘", "heat_score": 98, "rec_score": 97, "reason": "关键选择前可推演死局线索，用绝对信息差零伤通关"},
+        ],
+    },
+    "科幻末世": {
+        "summary": "2026 科幻末世爆款集中「极寒/暴雨末世囤货建避难所 + 移动房车/列车废土进化 + 机甲星海争霸」。",
+        "sub_genres": [
+            {"name": "废土移动列车无限升级", "heat_score": 99, "rec_score": 99, "reason": "全人类公路/列车求生，主角不断魔改升级钢铁巨兽，爽感极强"},
+            {"name": "天灾末世百亿囤货堡垒", "heat_score": 99, "rec_score": 98, "reason": "重生提前一个月囤满物资打造顶级地下堡垒，末日降临降维碾压"},
+            {"name": "星海舰队机械飞升争霸", "heat_score": 98, "rec_score": 98, "reason": "从一颗垃圾废星手搓纳米机械军团打穿银河帝国，科幻硬核燃"},
+        ],
+        "golden_fingers": [
+            {"name": "避难所/载具无限模块化升级", "heat_score": 99, "rec_score": 99, "reason": "吞噬废铁丧尸晶核即可把房车/堡垒一步步升级成歼星移动要塞"},
+            {"name": "末世每日空投资源坐标仪", "heat_score": 99, "rec_score": 98, "reason": "精准锁定高阶变异体弱点与未被搜刮的秘密军工地堡"},
+            {"name": "无限保鲜空间与黑科技蓝图", "heat_score": 98, "rec_score": 97, "reason": "囤货不腐并随灾难升级解锁核聚变温室与外骨骼装甲"},
+        ],
+    },
+    "游戏轻小说": {
+        "summary": "2026 游戏轻小说爆火「第四天灾当游戏策划 + 带着全服NPC数据穿进游戏开服前 + 休闲日常无敌吐槽」。",
+        "sub_genres": [
+            {"name": "穿成开服前隐藏BOSS收割玩家", "heat_score": 99, "rec_score": 99, "reason": "利用十年前世版本攻略抢占神级任务线，把亿万玩家当工具人"},
+            {"name": "全民转职隐藏概念神职", "heat_score": 99, "rec_score": 98, "reason": "看似生活副职实则叠加神级词条，越级单刷神话秘境震撼全服"},
+            {"name": "异界轻喜剧全员迪化冒险", "heat_score": 98, "rec_score": 97, "reason": "人设鲜活、吐槽丝滑、反差感强，二次元年轻读者最买单"},
+        ],
+        "golden_fingers": [
+            {"name": "全版本隐藏彩蛋与攻略图鉴", "heat_score": 99, "rec_score": 99, "reason": "全地图隐藏宝箱、未公开职业进阶与 BOSS 机制全掌握"},
+            {"name": "副职词条百倍暴击强化台", "heat_score": 99, "rec_score": 98, "reason": "随手锻造或附魔必出神话级稀有词条，全服大佬排队跪求"},
+            {"name": "玩家任务面板自由发布权限", "heat_score": 98, "rec_score": 97, "reason": "向第四天灾发布悬赏换取经验抽成与稀有材料，躺赢全服"},
+        ],
+    },
+    "军事谍战": {
+        "summary": "2026 军事谍战最受欢迎「民国潜伏情报反杀 + 现代军工研发强国 + 抗战兵王特种破袭」。",
+        "sub_genres": [
+            {"name": "民国谍战每日密电截获", "heat_score": 99, "rec_score": 99, "reason": "步步惊心的潜伏智斗 + 提前洞悉敌特暗杀名单，高燃反转不断"},
+            {"name": "现代军工院士手搓六代黑科技", "heat_score": 99, "rec_score": 98, "reason": "从卡脖子难题突破到震撼全球阅兵场，大国重器爽感拉满"},
+            {"name": "烽火抗战特种兵王逆转战局", "heat_score": 98, "rec_score": 97, "reason": "以小股精锐奇袭敌后军火库、精准斩首，铁血痛快"},
+        ],
+        "golden_fingers": [
+            {"name": "每日一条绝密电报截获雷达", "heat_score": 99, "rec_score": 99, "reason": "精准锁定内鬼身份、敌军调动与伏击坐标，步步抢先布局"},
+            {"name": "大国重工全套工程图纸库", "heat_score": 99, "rec_score": 98, "reason": "按现有工业条件给出最优材料替代与量产工艺，加速科技跃迁"},
+            {"name": "战场态势鹰眼微操视野", "heat_score": 98, "rec_score": 97, "reason": "百米级地形火力点与狙击风偏实时推演，绝境次次零伤翻盘"},
+        ],
+    },
+    # 女频 12 大类
+    "古言宅斗": {
+        "summary": "2026 古言宅斗最吃香「清醒主母和离搞事业 + 换亲对照组成员逆袭 + 双强权臣先婚后爱」。",
+        "sub_genres": [
+            {"name": "重生换亲嫁权臣打脸对照组", "heat_score": 99, "rec_score": 99, "reason": "开局撕碎白眼狼婚约反嫁冷面权臣，前十章爽感爆发极快"},
+            {"name": "清醒主母拿回嫁妆和离掌家", "heat_score": 99, "rec_score": 98, "reason": "不恋爱脑不内耗，账本算盘打得响亮、当场掀翻吸血婆家"},
+            {"name": "假千金回京权谋掌凤印", "heat_score": 98, "rec_score": 98, "reason": "宅斗升维朝堂大局观，双强智斗拉扯极有质感"},
+        ],
+        "golden_fingers": [
+            {"name": "前世十年朝堂后宅先知账册", "heat_score": 99, "rec_score": 99, "reason": "提前洞悉政变节点、家产暗账与仇人死穴，次次精准截胡"},
+            {"name": "古今商铺账目与人心微表情洞察", "heat_score": 99, "rec_score": 98, "reason": "谁在阳奉阴违、哪笔私产藏匿暗处一眼识破，宅斗百战百胜"},
+            {"name": "医毒双绝随身秘药锦囊", "heat_score": 98, "rec_score": 97, "reason": "既能一眼拆穿下毒阴谋，又能救治关键权贵结下过命靠山"},
+        ],
+    },
+    "古言种田": {
+        "summary": "2026 古言种田领跑「荒年逃荒百货空间带全家吃肉 + 古代非遗美食小馆爆火 + 科举发家致富」。",
+        "sub_genres": [
+            {"name": "灾荒逃荒空间囤货带全家逆袭", "heat_score": 99, "rec_score": 99, "reason": "开局绝境逃荒凭空间物资稳住人心、建起世外桃源，爽感极其稳健"},
+            {"name": "汴京烟火美食小馆治愈发家", "heat_score": 99, "rec_score": 98, "reason": "市井烟火气 + 美食香气 + 细水长流甜爽，读者追读率极高"},
+            {"name": "农门长姐分家致富养状元", "heat_score": 98, "rec_score": 97, "reason": "果断分家断绝极品亲戚、靠制茶织布发家，踏实解压"},
+        ],
+        "golden_fingers": [
+            {"name": "可升级灵泉与现代百货空间", "heat_score": 99, "rec_score": 99, "reason": "改良高产良种、提供应急粮药，灾年别人啃树皮我家顿顿飘香"},
+            {"name": "山野珍药寻宝与食谱图鉴", "heat_score": 99, "rec_score": 98, "reason": "上山必采百年灵药、下厨复刻惊艳全城的古今名菜"},
+            {"name": "古今供销社跨时空交易窗", "heat_score": 98, "rec_score": 97, "reason": "用古代手工艺换取现代细盐良种与基建工具，快速发家致富"},
+        ],
+    },
+    "现言豪门": {
+        "summary": "2026 现言豪门风口转向「清醒千金离婚分家产独美 + 豪门联姻双强试探 + 掉马行业大佬打脸」。",
+        "sub_genres": [
+            {"name": "清醒千金甩渣男拿百亿独美", "heat_score": 99, "rec_score": 99, "reason": "零委屈零纠缠，开局直接止损搞事业，全网女性读者拍手称快"},
+            {"name": "顶级财阀先婚后爱双强拉扯", "heat_score": 99, "rec_score": 98, "reason": "势均力敌的成年人试探、商业联手与偏爱护短，张力拉满"},
+            {"name": "真千金满级马甲回归掀翻假名媛", "heat_score": 98, "rec_score": 97, "reason": "不争宠只拿实力打脸，层层掉马带来持续高能爽感"},
+        ],
+        "golden_fingers": [
+            {"name": "顶级行业神隐大佬马甲库", "heat_score": 99, "rec_score": 99, "reason": "首席架构师/神手外科/神秘投资人多重身份逐层揭晓，打脸不重样"},
+            {"name": "商业风口与渣男谎言雷达", "heat_score": 99, "rec_score": 98, "reason": "精准识破情感PUA与商业陷阱，反手截胡核心项目身价倍增"},
+            {"name": "离婚止损百亿启动资产包", "heat_score": 98, "rec_score": 97, "reason": "彻底斩断内耗关系即可解锁顶级人脉与投行资金，一路起飞"},
+        ],
+    },
+    "青春职场": {
+        "summary": "2026 青春职场高口碑风口「整顿职场发疯打工人逆袭 + 恋综/娱乐圈反套路爆红 + 双向暗恋久别重逢」。",
+        "sub_genres": [
+            {"name": "反内耗打工人整顿职场登顶", "heat_score": 99, "rec_score": 99, "reason": "凭硬核业务能力和高情商反杀画饼上司，当代共鸣极强"},
+            {"name": "娱乐圈/恋综清醒人设意外爆红", "heat_score": 99, "rec_score": 98, "reason": "别人演剧本我认真搞钱干饭，反差萌和弹幕热搜笑料百出"},
+            {"name": "高岭之花久别重逢极限拉扯", "heat_score": 98, "rec_score": 98, "reason": "细腻克制的情感张力与双向奔赴，晋江高收藏常青树"},
+        ],
+        "golden_fingers": [
+            {"name": "全网舆论弹幕实时剧透眼", "heat_score": 99, "rec_score": 99, "reason": "提前看见黑料陷害与观众嗨点，次次借势反杀冲上热搜第一"},
+            {"name": "行业专业技能满级直觉", "heat_score": 99, "rec_score": 98, "reason": "方案、代码、演技或谈判瞬间抓住核心破局点，凭硬实力封神"},
+            {"name": "微表情真心话测谎共感", "heat_score": 98, "rec_score": 97, "reason": "职场甩锅画饼还是心动克制一眼看透，进退自如游刃有余"},
+        ],
+    },
+    "穿书自救": {
+        "summary": "2026 穿书自救大爆「穿成恶毒女配摆烂吃瓜改命 + 弹幕剧透避坑 + 反派/男主集体反转倒戈」。",
+        "sub_genres": [
+            {"name": "穿成恶毒炮灰摆烂搞钱改命", "heat_score": 99, "rec_score": 99, "reason": "绝不走原书降智作死剧情，当场掀桌保命搞钱，爽感极强"},
+            {"name": "弹幕剧透联手反派掀翻原剧本", "heat_score": 99, "rec_score": 98, "reason": "手握全书剧透和实时弹幕，步步拆穿伪善主角团的阴谋"},
+            {"name": "穿书替嫁后全员命运大反转", "heat_score": 98, "rec_score": 98, "reason": "蝴蝶效应救下本该惨死的家族与偏执大佬，感情事业双丰收"},
+        ],
+        "golden_fingers": [
+            {"name": "原书全本剧情批注与弹幕眼", "heat_score": 99, "rec_score": 99, "reason": "关键剧情节点弹出剧透预警与隐藏支线提示，精准避死劫捡大漏"},
+            {"name": "恶女摆烂反套路返利系统", "heat_score": 99, "rec_score": 98, "reason": "越拒绝给男女主当垫脚石、越专注独美搞钱，奖励翻倍暴涨"},
+            {"name": "反派黑化值实时晴雨表", "heat_score": 98, "rec_score": 97, "reason": "一眼看穿冷面反派情绪阈值，精准顺毛把未来大魔头养成忠犬靠山"},
+        ],
+    },
+    "年代致富": {
+        "summary": "2026 女频年代致富霸榜「70/80海岛随军赶海致富 + 撕碎换亲剧本考大学搞厂 + 灵泉空间养崽发家」。",
+        "sub_genres": [
+            {"name": "七零海岛随军赶海暴富养家", "heat_score": 99, "rec_score": 99, "reason": "海岛赶海、搞水产厂与硬汉宠妻结合，番茄七猫常年霸榜"},
+            {"name": "重生八零撕极品考名校建厂", "heat_score": 99, "rec_score": 98, "reason": "踢开凤凰男、踩准改开风口从服装摊做到出口大厂，励志又爽"},
+            {"name": "年代知青空间囤货改写全家命运", "heat_score": 98, "rec_score": 98, "reason": "带着百亿物资穿回缺衣少食年代，护住家人一路红火"},
+        ],
+        "golden_fingers": [
+            {"name": "海岛赶海寻宝与灵泉空间仓", "heat_score": 99, "rec_score": 99, "reason": "海货珍珠一找一个准、物资保鲜囤积，轻松赚出年代第一桶金"},
+            {"name": "八九十年代财富风口备忘录", "heat_score": 99, "rec_score": 98, "reason": "精准踩中高考、国库券、外贸服装与家电潮，步步踩在时代红利上"},
+            {"name": "顶级非遗裁缝/厨艺巧手天赋", "heat_score": 98, "rec_score": 97, "reason": "哪怕白手起家靠一双手艺也能惊艳全城、订单接到手软"},
+        ],
+    },
+    "读心团宠": {
+        "summary": "2026 女频读心团宠持续高热「全家/满朝文武偷听吃瓜心声 + 弹幕吃瓜改写炮灰全家死局」。",
+        "sub_genres": [
+            {"name": "满朝文武偷听小官女吃瓜心声", "heat_score": 99, "rec_score": 99, "reason": "表面乖巧上朝实则心里疯狂剧透贪官大瓜，喜剧反差极度上头"},
+            {"name": "全家听见我心声后全员逆袭", "heat_score": 99, "rec_score": 98, "reason": "本该被吸血团灭的炮灰豪门听见女主吐槽瞬间清醒，反杀白眼狼"},
+            {"name": "炮灰萌宝带吃瓜系统爆火综艺", "heat_score": 98, "rec_score": 97, "reason": "轻松搞笑无虐点，反派表面装深情心里被扒得底朝天"},
+        ],
+        "golden_fingers": [
+            {"name": "实时全员吃瓜秘辛爆料系统", "heat_score": 99, "rec_score": 99, "reason": "只要靠近人物立刻刷出隐藏大瓜与未来死局，心声泄露直接救全家"},
+            {"name": "全家定向可控心声广播", "heat_score": 99, "rec_score": 98, "reason": "精准把关键剧透传给家人和皇帝，合谋演戏把阴谋家坑到怀疑人生"},
+            {"name": "锦鲤气运团宠反噬光环", "heat_score": 98, "rec_score": 97, "reason": "谁欺负女主谁当场倒霉现世报，护着女主的人步步升官发财"},
+        ],
+    },
+    "快穿攻略": {
+        "summary": "2026 快穿赛道热门「满级大佬无情虐渣打脸 + 拯救各个小世界意难平 + 无CP快穿搞事业登顶」。",
+        "sub_genres": [
+            {"name": "快穿满级大佬专治各种恋爱脑", "heat_score": 99, "rec_score": 99, "reason": "每个小世界三到十章快刀斩乱麻替原主爽快复仇，节奏极其解压"},
+            {"name": "无CP快穿炮灰跨界登顶巅峰", "heat_score": 99, "rec_score": 98, "reason": "古代权臣、末世基地长、星际元帅连环通关，格局越来越大"},
+            {"name": "快穿攻略清冷切片宿命重逢", "heat_score": 98, "rec_score": 98, "reason": "每个世界不同身份却藏着同一份深情偏爱，甜虐交织粘性极高"},
+        ],
+        "golden_fingers": [
+            {"name": "快穿百世满级技能继承库", "heat_score": 99, "rec_score": 99, "reason": "上个世界学会的医术、黑客、剑道全部带入下个世界降维虐渣"},
+            {"name": "小世界气运剥夺与功德商城", "heat_score": 99, "rec_score": 98, "reason": "打脸伪善主角团即剥夺其违规气运兑换神级道具"},
+            {"name": "原主记忆回溯与剧本漏洞镜", "heat_score": 98, "rec_score": 97, "reason": "降临即看清全员阴谋底牌，开局三分钟反手布局翻盘"},
+        ],
+    },
+    "女强修仙": {
+        "summary": "2026 女强修仙顶流「无CP卷王小师妹掀翻偏心宗门 + 剑道满级悟性镇压修真界 + 炼丹驭兽双绝」。",
+        "sub_genres": [
+            {"name": "叛出偏心宗门后小师妹卷成剑尊", "heat_score": 99, "rec_score": 99, "reason": "果断斩断吸血师门、靠硬核天赋与卷王心性杀穿全修真界大比"},
+            {"name": "无CP大女主凡人灵根问道长生", "heat_score": 99, "rec_score": 98, "reason": "清醒自立不靠男人、步步踏碎天道规则，起点晋江双口碑神作方向"},
+            {"name": "满级丹符阵三绝契约上古神兽", "heat_score": 98, "rec_score": 98, "reason": "手握神兽萌宠与天价神丹，各大宗门排队求合作"},
+        ],
+        "golden_fingers": [
+            {"name": "混沌剑骨百倍悟性演道台", "heat_score": 99, "rec_score": 99, "reason": "看一遍剑意即可悟出更高阶绝杀剑招，同阶无敌越级斩大能"},
+            {"name": "上古丹道秘境与神兽进化图录", "heat_score": 99, "rec_score": 98, "reason": "废丹点化成极品神丹、契约灵兽无限返祖觉醒太古血脉"},
+            {"name": "宗门大比天道酬勤破限碑", "heat_score": 98, "rec_score": 97, "reason": "每一次挥剑闭关必有十倍反馈，绝无瓶颈卡死"},
+        ],
+    },
+    "无限规则": {
+        "summary": "2026 女频无限流领跑「清醒高智商女主戏耍S级副本 + 无限卡牌/道具收藏 + 双强榜一大佬暗中交锋」。",
+        "sub_genres": [
+            {"name": "高智商女主在无限副本封神", "heat_score": 99, "rec_score": 99, "reason": "冷静拆解死亡规则、反手收编副本NPC，帅气飒爽圈粉无数"},
+            {"name": "无限怪谈直播榜一双强博弈", "heat_score": 99, "rec_score": 98, "reason": "副本智斗烧脑 + 榜一榜二势均力敌拉扯，晋江高收藏王牌"},
+            {"name": "末日公路求生女强独狼建城", "heat_score": 98, "rec_score": 98, "reason": "物资收集、载具升级与团队博弈紧密咬合，极度耐读"},
+        ],
+        "golden_fingers": [
+            {"name": "无限副本SSR规则卡牌库", "heat_score": 99, "rec_score": 99, "reason": "每通关一次隐藏结局即可抽取概念级道具卡，组合打出神级操作"},
+            {"name": "副本隐藏支线与NPC好感透视", "heat_score": 99, "rec_score": 98, "reason": "一眼看穿诡异NPC的执念软肋，用最小代价撬动最高S级通关评价"},
+            {"name": "无限空间随身安全屋钥匙", "heat_score": 98, "rec_score": 97, "reason": "副本间休整、藏匿核心战利品并在危急关头反制猎杀者"},
+        ],
+    },
+    "悬疑救赎": {
+        "summary": "2026 女频悬疑救赎最火「法医/刑侦女主硬核破奇案 + 古代女仵作查案掌大理寺 + 宿命双强暗黑救赎」。",
+        "sub_genres": [
+            {"name": "天才女法医硬核连破陈年奇案", "heat_score": 99, "rec_score": 99, "reason": "单元密室案件环环相扣、专业细节扎实，悬疑迷和言情粉通吃"},
+            {"name": "大唐/大宋女仵作智破诡案录", "heat_score": 99, "rec_score": 98, "reason": "古风诡案氛围 + 女主清醒断案 + 权臣并肩护航，口碑极稳"},
+            {"name": "时间循环倒查真相双向救赎", "heat_score": 98, "rec_score": 98, "reason": "每一次回溯揭开一层惊天反转，情感浓度与悬疑张力双爆表"},
+        ],
+        "golden_fingers": [
+            {"name": "物证微痕重现与验尸拼图眼", "heat_score": 99, "rec_score": 99, "reason": "从一粒尘埃、一道刀痕还原案发真相，绝不冤枉好人也不放过真凶"},
+            {"name": "犯罪侧写微表情谎言洞察", "heat_score": 99, "rec_score": 98, "reason": "审讯室三句话撕破高智商罪犯的完美不在场证明"},
+            {"name": "关键案发前24小时线索回溯", "heat_score": 98, "rec_score": 97, "reason": "触碰核心遗物触发碎片闪回，抽丝剥茧锁定幕后真凶"},
+        ],
+    },
+    "星际幻想": {
+        "summary": "2026 星际幻想大爆发「帝国军校机甲单兵女强 + 星际自然美食治愈全联邦 + 西幻恶女法圣逆袭」。",
+        "sub_genres": [
+            {"name": "垃圾星少女手搓神级机甲杀穿军校", "heat_score": 99, "rec_score": 99, "reason": "开局穷困天才考入顶级军校，联赛魔改机甲燃爆全场，晋江顶流"},
+            {"name": "星际古地球真美食治愈全宇宙", "heat_score": 99, "rec_score": 98, "reason": "用一锅火锅和自然绿植安抚精神暴动元帅与全联邦观众，解压又爽"},
+            {"name": "西幻恶女拒当炮灰卷成大魔导师", "heat_score": 98, "rec_score": 98, "reason": "华丽魔法学院舞台 + 清醒搞魔法事业 + 骑士团长偏爱守护"},
+        ],
+        "golden_fingers": [
+            {"name": "SSS级精神力与神级机甲解析手", "heat_score": 99, "rec_score": 99, "reason": "垃圾废料随手魔改成超S机甲，战场单兵指挥与精神安抚双满级"},
+            {"name": "古地球自然植物与美食治愈空间", "heat_score": 99, "rec_score": 98, "reason": "种出失传万年的自然食材，直播间一开全星际大佬抢着打赏"},
+            {"name": "全元素亲和与远古魔导典籍", "heat_score": 98, "rec_score": 97, "reason": "瞬发禁咒、改写魔纹架构，把轻视她的魔法世家碾压到服气"},
+        ],
+    },
+}
+
+
+def _trend_radar_cache_path(service: Any) -> Path:
+    db_raw = str(getattr(service, "DB_PATH", "") or "moyu.sqlite3")
+    db_path = Path(db_raw)
+    return db_path.with_name(f"{db_path.stem}.trend_radar.json")
+
+
+def _read_trend_radar_cache(service: Any) -> dict[str, Any]:
+    path = _trend_radar_cache_path(service)
+    if not path.exists():
+        return {"version": 1, "updated_at": "", "entries": {}}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("entries"), dict):
+            return raw
+    except Exception:
+        pass
+    return {"version": 1, "updated_at": "", "entries": {}}
+
+
+def _write_trend_radar_cache(service: Any, cache_obj: Mapping[str, Any]) -> None:
+    path = _trend_radar_cache_path(service)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    payload = json.dumps(cache_obj, ensure_ascii=False, indent=2)
+    tmp_path.write_text(payload, encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+def _is_trend_item_forbidden(text: str, channel_id: str, gc: Mapping[str, Any] | None = None) -> bool:
+    clean = str(text or "").strip()
+    if not clean or len(clean) < 2:
+        return True
+    ch_rule = CHANNEL_GUARDRAILS["female" if channel_id == "female" else "male"]
+    bans = list(ch_rule.get("forbidden_tropes") or [])
+    if isinstance(gc, Mapping):
+        bans.extend(gc.get("forbidden_tropes") or [])
+    if channel_id == "male":
+        bans.extend(["心声", "团宠", "真假千金", "婆媳", "雌竞", "带球跑", "追妻火葬场"])
+    else:
+        bans.extend(["种马", "收后宫", "莫欺少年穷", "虎躯一震"])
+    return any(b and b in clean for b in bans)
+
+
+def _compute_trend_badge(heat_score: int, rec_score: int, is_live: bool = False) -> str:
+    if is_live:
+        return "新风口"
+    if heat_score >= 97 and rec_score >= 96:
+        return "爆款王"
+    if heat_score >= 95:
+        return "飙升"
+    if rec_score >= 95:
+        return "高推"
+    return "长青"
+
+
+def _score_trend_item(
+    name: str,
+    orig_idx: int,
+    *,
+    platform_id: str = "",
+    is_live: bool = False,
+    explicit_heat: int | None = None,
+    explicit_rec: int | None = None,
+    reason: str = "",
+    updated_at: str = "",
+) -> dict[str, Any]:
+    plat_key = str(platform_id or "").strip().lower()
+    if plat_key not in PLATFORM_PROFILES:
+        plat_key = "fanqie"
+    if explicit_heat is not None and explicit_rec is not None:
+        heat = max(84, min(99, int(round(explicit_heat))))
+        rec = max(85, min(99, int(round(explicit_rec))))
+    else:
+        base_heat = max(84, 96 - orig_idx)
+        base_rec = max(85, 96 - (orig_idx * 9) // 10)
+        h_boost = 0
+        r_boost = 0
+        for kw, hb, rb in _PLATFORM_KEYWORD_BOOSTS.get(plat_key, ()):
+            if kw in name:
+                h_boost = min(3, h_boost + hb)
+                r_boost = min(3, r_boost + rb)
+        # 静态内建标签最高封顶 98/98，留出 99 档位给实时刷新捕获的「新风口」自动浮顶且严格满足综合分降序
+        cap = 99 if is_live else 98
+        heat = max(84, min(cap, base_heat + h_boost))
+        rec = max(85, min(cap, base_rec + r_boost))
+        if is_live:
+            heat = max(97, heat)
+            rec = max(96, rec)
+    comp = round(heat * 0.55 + rec * 0.45, 2)
+    plat_label = PLATFORM_PROFILES[plat_key]["label"]
+    default_reason = (
+        f"实时雷达捕获的 {plat_label} 当季高热飙升风口"
+        if is_live
+        else f"{plat_label} 近期高点击与高完读验证方向"
+    )
+    return {
+        "name": name,
+        "heat_score": heat,
+        "rec_score": rec,
+        "composite_score": comp,
+        "badge": _compute_trend_badge(heat, rec, is_live=is_live),
+        "is_live": bool(is_live),
+        "reason": str(reason or default_reason).strip()[:120],
+        "updated_at": str(updated_at or ""),
+        "_orig_idx": orig_idx,
+    }
+
+
+def _rank_scored_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    ranked = sorted(
+        items,
+        key=lambda x: (
+            -float(x["composite_score"]),
+            -int(x["heat_score"]),
+            -int(x["rec_score"]),
+            0 if x.get("is_live") else 1,
+            int(x.get("_orig_idx", 0)),
+        ),
+    )
+    return [{k: v for k, v in it.items() if k != "_orig_idx"} for it in ranked]
+
+
+def _build_curated_live_trend_wave(
+    channel_id: str,
+    plat_id: str,
+    gc: Mapping[str, Any],
+) -> dict[str, Any]:
+    wave = _CURATED_2026_TREND_WAVES.get(str(gc.get("id") or ""))
+    plat_label = _platform_profile(plat_id)["label"]
+    if not wave:
+        label = str(gc.get("label") or gc.get("id") or "本题材")
+        subs = [
+            {"name": f"{label}反套路高燃新流派", "heat_score": 99, "rec_score": 98, "reason": f"{plat_label}当季高频新变体，开局辨识度极高"},
+            {"name": f"{label}信息差降维破局", "heat_score": 98, "rec_score": 98, "reason": f"{plat_label}高留存节奏新热点，前十章转化稳健"},
+        ]
+        gfs = [
+            {"name": f"{label}每日三条精准情报", "heat_score": 99, "rec_score": 98, "reason": "每日提供关键局势情报与隐藏机缘，低毒点强代入"},
+            {"name": f"{label}万物词条融合升级台", "heat_score": 98, "rec_score": 98, "reason": "持续收集并升级核心词条，爽点滚雪球停不下来"},
+        ]
+        summary = f"已按 {plat_label} 2026 当季风口雷达更新【{label}】最新高热流派与金手指。"
+    else:
+        subs = list(wave.get("sub_genres") or [])
+        gfs = list(wave.get("golden_fingers") or [])
+        summary = str(wave.get("summary") or f"已更新【{gc['label']}】最新风口。")
+    clean_subs = [
+        {
+            "name": str(it["name"]).strip()[:24],
+            "heat_score": max(95, min(99, int(it.get("heat_score") or 98))),
+            "rec_score": max(95, min(99, int(it.get("rec_score") or 98))),
+            "reason": str(it.get("reason") or "").strip()[:120],
+        }
+        for it in subs
+        if isinstance(it, Mapping) and not _is_trend_item_forbidden(str(it.get("name") or ""), channel_id, gc)
+    ][:4]
+    clean_gfs = [
+        {
+            "name": str(it["name"]).strip()[:28],
+            "heat_score": max(95, min(99, int(it.get("heat_score") or 98))),
+            "rec_score": max(95, min(99, int(it.get("rec_score") or 98))),
+            "reason": str(it.get("reason") or "").strip()[:120],
+        }
+        for it in gfs
+        if isinstance(it, Mapping) and not _is_trend_item_forbidden(str(it.get("name") or ""), channel_id, gc)
+    ][:4]
+    return {
+        "sub_genres": clean_subs,
+        "golden_fingers": clean_gfs,
+        "trend_summary": summary,
+    }
+
+
+def _build_trend_refresh_messages(
+    channel_id: str,
+    plat_id: str,
+    gc: Mapping[str, Any],
+) -> tuple[str, str]:
+    ch_rule = CHANNEL_GUARDRAILS["female" if channel_id == "female" else "male"]
+    plat = _platform_profile(plat_id)
+    all_bans = list(dict.fromkeys([*ch_rule["forbidden_tropes"], *(gc.get("forbidden_tropes") or [])]))
+    sys_prompt = (
+        "你是拥有十年网文大数据监测经验的中国网文市场总编与热榜趋势雷达专家。\n"
+        "你的任务是针对指定的【频道 × 发书平台 × 细分题材】，输出当下最新、最热、完读率与商业变现最强的 3 个新锐/飙升子流派和 3 个最新高热金手指，并给出客观的「热度分 heat_score（95-99）」和「推荐分 rec_score（95-99）」。\n"
+        "只返回严格合法 JSON，不要 Markdown 围栏，不要前后解释。\n\n"
+        + ch_rule["hard_rule"]
+    )
+    user_prompt = "\n".join([
+        f"【监测目标】{ch_rule['label']} · {plat['label']} · {gc['label']}",
+        f"- 题材基因：{gc['tagline']}",
+        f"- 已有常见子流派（尽量给出更具当季新鲜感或高热细化变体，每个 4-14 字）：{'、'.join(gc['sub_genres'][:8])}",
+        f"- 已有常见金手指（尽量给出高爽感新变体，每个 5-16 字）：{'、'.join(gc['golden_fingers'][:8])}",
+        f"- ⛔ 绝对禁词黑名单（严禁出现任何一项）：{'、'.join(all_bans)}",
+        "",
+        "请严格返回如下 JSON：",
+        '{"trend_summary":"一句话概括当前该平台本题材最热风口（<=60字）",'
+        '"sub_genres":[{"name":"4-14字最新高热子流派","heat_score":99,"rec_score":98,"reason":"一句话说明为何火与卖点（<=45字）"}],'
+        '"golden_fingers":[{"name":"5-16字最新高热金手指","heat_score":99,"rec_score":98,"reason":"一句话说明核心爽点（<=45字）"}]}',
+    ])
+    return sys_prompt, user_prompt
+
+
+def _normalize_live_trend_payload(
+    raw_obj: Any,
+    channel_id: str,
+    plat_id: str,
+    gc: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    if not isinstance(raw_obj, Mapping):
+        return None
+
+    def _clean_list(raw_list: Any, max_len: int) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        if not isinstance(raw_list, list):
+            return out
+        for it in raw_list:
+            if isinstance(it, str):
+                name = it.strip()[:max_len]
+                h_raw, r_raw, reason = 98, 97, ""
+            elif isinstance(it, Mapping):
+                name = str(it.get("name") or it.get("label") or "").strip()[:max_len]
+                h_raw = it.get("heat_score") or it.get("heat") or 98
+                r_raw = it.get("rec_score") or it.get("rec") or 97
+                reason = str(it.get("reason") or it.get("desc") or "").strip()[:120]
+            else:
+                continue
+            if not name or name in seen or _is_trend_item_forbidden(name, channel_id, gc):
+                continue
+            seen.add(name)
+            try:
+                h_val = max(95, min(99, int(round(float(h_raw)))))
+            except Exception:
+                h_val = 98
+            try:
+                r_val = max(95, min(99, int(round(float(r_raw)))))
+            except Exception:
+                r_val = 97
+            out.append({
+                "name": name,
+                "heat_score": h_val,
+                "rec_score": r_val,
+                "reason": reason or f"{_platform_profile(plat_id)['label']}实时风口监测高热标签",
+            })
+            if len(out) >= 4:
+                break
+        return out
+
+    subs = _clean_list(raw_obj.get("sub_genres"), 24)
+    gfs = _clean_list(raw_obj.get("golden_fingers"), 28)
+    if not subs and not gfs:
+        return None
+    summary = str(raw_obj.get("trend_summary") or "").strip()[:160]
+    if _is_trend_item_forbidden(summary, channel_id, gc):
+        summary = f"已完成【{gc['label']}】实时风口监测更新。"
+    return {
+        "sub_genres": subs,
+        "golden_fingers": gfs,
+        "trend_summary": summary or f"已完成【{gc['label']}】实时风口监测更新。",
+    }
+
+
+def _build_ranked_genre_catalog(
+    service: Any,
+    platform_id: str = "",
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, Any]]:
+    plat_key = str(platform_id or "").strip().lower()
+    if plat_key not in PLATFORM_PROFILES:
+        plat_key = "fanqie"
+    with _TREND_RADAR_LOCK:
+        cache = _read_trend_radar_cache(service)
+    entries = cache.get("entries") if isinstance(cache.get("entries"), Mapping) else {}
+    boosts = _PLATFORM_GENRE_BOOSTS.get(plat_key, {})
+
+    ranked_genres: list[dict[str, Any]] = []
+    live_entry_count = 0
+    for g_idx, g in enumerate(GENRE_CHARTER_MATRIX):
+        gid = g["id"]
+        ch = g["channel"]
+        cache_key = f"{ch}::{plat_key}::{gid}"
+        cached_entry = entries.get(cache_key) if isinstance(entries.get(cache_key), Mapping) else None
+        if not cached_entry:
+            # 若该题材在其他平台刚刷新过，也允许不跨频道地保留无冲突热点（仅查同频道同题材最新记录）
+            for k, v in entries.items():
+                if isinstance(v, Mapping) and v.get("channel") == ch and v.get("genre") == gid and v.get("platform") == plat_key:
+                    cached_entry = v
+                    break
+
+        live_subs_raw = list((cached_entry or {}).get("sub_genres") or [])
+        live_gfs_raw = list((cached_entry or {}).get("golden_fingers") or [])
+        entry_updated_at = str((cached_entry or {}).get("updated_at") or "")
+        entry_summary = str((cached_entry or {}).get("trend_summary") or "")
+        entry_source = str((cached_entry or {}).get("source") or "")
+
+        # 合并子流派（实时风口优先覆盖同名项，严格过滤黑名单后按综合分降序）
+        sub_scored: list[dict[str, Any]] = []
+        seen_sub: set[str] = set()
+        for l_idx, it in enumerate(live_subs_raw):
+            if not isinstance(it, Mapping):
+                continue
+            name = str(it.get("name") or "").strip()
+            if not name or name in seen_sub or _is_trend_item_forbidden(name, ch, g):
+                continue
+            seen_sub.add(name)
+            sub_scored.append(_score_trend_item(
+                name, l_idx, platform_id=plat_key, is_live=True,
+                explicit_heat=it.get("heat_score"), explicit_rec=it.get("rec_score"),
+                reason=str(it.get("reason") or ""), updated_at=entry_updated_at,
+            ))
+        for b_idx, name in enumerate(g["sub_genres"]):
+            if name in seen_sub:
+                continue
+            seen_sub.add(name)
+            sub_scored.append(_score_trend_item(name, b_idx, platform_id=plat_key, is_live=False))
+        ranked_sub_items = _rank_scored_items(sub_scored)
+
+        # 合并专属金手指
+        gf_scored: list[dict[str, Any]] = []
+        seen_gf: set[str] = set()
+        for l_idx, it in enumerate(live_gfs_raw):
+            if not isinstance(it, Mapping):
+                continue
+            name = str(it.get("name") or "").strip()
+            if not name or name in seen_gf or _is_trend_item_forbidden(name, ch, g):
+                continue
+            seen_gf.add(name)
+            gf_scored.append(_score_trend_item(
+                name, l_idx, platform_id=plat_key, is_live=True,
+                explicit_heat=it.get("heat_score"), explicit_rec=it.get("rec_score"),
+                reason=str(it.get("reason") or ""), updated_at=entry_updated_at,
+            ))
+        for b_idx, name in enumerate(g["golden_fingers"]):
+            if name in seen_gf:
+                continue
+            seen_gf.add(name)
+            gf_scored.append(_score_trend_item(name, b_idx, platform_id=plat_key, is_live=False))
+        ranked_gf_items = _rank_scored_items(gf_scored)
+
+        live_cnt = sum(1 for x in ranked_sub_items if x["is_live"]) + sum(1 for x in ranked_gf_items if x["is_live"])
+        if live_cnt > 0:
+            live_entry_count += 1
+
+        base_h, base_r = _GENRE_BASE_SCORES.get(gid, (89, 89))
+        bh, br = boosts.get(gid, (0, 0))
+        g_cap = 99 if live_cnt > 0 else 98
+        g_heat = max(84, min(g_cap, base_h + bh + (1 if live_cnt > 0 else 0)))
+        g_rec = max(85, min(g_cap, base_r + br + (1 if live_cnt > 0 else 0)))
+        g_comp = round(g_heat * 0.55 + g_rec * 0.45, 2)
+
+        ranked_genres.append({
+            "id": gid,
+            "label": g["label"],
+            "group": g.get("group") or "",
+            "channel": ch,
+            "tagline": g["tagline"],
+            "heat_score": g_heat,
+            "rec_score": g_rec,
+            "composite_score": g_comp,
+            "badge": _compute_trend_badge(g_heat, g_rec, is_live=(live_cnt > 0)),
+            "live_count": live_cnt,
+            "trend_updated_at": entry_updated_at,
+            "trend_summary": entry_summary,
+            "trend_source": entry_source,
+            "sub_genres": [x["name"] for x in ranked_sub_items],
+            "sub_genre_items": ranked_sub_items,
+            "golden_fingers": [x["name"] for x in ranked_gf_items],
+            "golden_finger_items": ranked_gf_items,
+            "fanqie_title_examples": g["fanqie_title_examples"],
+            "classic_title_examples": g["classic_title_examples"],
+            "foundation_pillars": g["foundation_pillars"],
+            "forbidden_tropes": g["forbidden_tropes"],
+            "seed_placeholder": g["seed_placeholder"],
+            "_orig_idx": g_idx,
+        })
+
+    # 男频 16 类与女频 12 类分别严格按综合分→热度分→推荐分降序排榜
+    male_ranked = _rank_scored_items([x for x in ranked_genres if x["channel"] == "male"])
+    female_ranked = _rank_scored_items([x for x in ranked_genres if x["channel"] == "female"])
+    final_matrix = [*male_ranked, *female_ranked]
+
+    # 跨题材金手指百宝箱同步附带热度分×推荐分并按高分降序
+    ranked_gf_lib: dict[str, list[dict[str, Any]]] = {}
+    for ch_key, cats in GOLDEN_FINGER_TREASURY.items():
+        cat_list: list[dict[str, Any]] = []
+        for cat in cats:
+            scored = [
+                _score_trend_item(name, idx, platform_id=plat_key, is_live=False)
+                for idx, name in enumerate(cat.get("items") or [])
+            ]
+            ranked_items = _rank_scored_items(scored)
+            cat_list.append({
+                "id": cat["id"],
+                "label": cat["label"],
+                "items": [x["name"] for x in ranked_items],
+                "scored_items": ranked_items,
+            })
+        ranked_gf_lib[ch_key] = cat_list
+
+    meta = {
+        "platform": plat_key,
+        "platform_label": PLATFORM_PROFILES[plat_key]["label"],
+        "updated_at": str(cache.get("updated_at") or ""),
+        "live_genres_count": live_entry_count,
+        "scoring_formula": "综合分 = 热度分 × 55% + 推荐分 × 45%（同分按热度→推荐降序）",
+    }
+    return final_matrix, ranked_gf_lib, meta
+
+
+def _extract_author_locks(spec: Mapping[str, Any] | None) -> dict[str, Any]:
+    sp = spec if isinstance(spec, Mapping) else {}
+    tropes_raw = sp.get("tropes")
+    tropes = [str(x).strip()[:28] for x in tropes_raw if str(x).strip()][:6] if isinstance(tropes_raw, list) else []
+    gf_hint = str(sp.get("goldenFinger") or sp.get("goldenFingerType") or "").strip()[:360]
+    raw_arch = str(sp.get("archetype") or "").strip()[:32]
+    archetype = "" if raw_arch in {"", "auto", "不限"} else raw_arch
+    return {
+        "tropes": tropes,
+        "golden_finger": gf_hint,
+        "archetype": archetype,
+        "has_trope_lock": bool(tropes),
+        "has_gf_lock": bool(gf_hint),
+        "has_archetype_lock": bool(archetype),
+        "is_locked": bool(tropes or gf_hint or archetype),
+    }
+
 
 def _resolve_channel_id(
     spec: Mapping[str, Any] | None = None,
@@ -5784,10 +6690,10 @@ def _build_genre_charter_prompt_section(
     plat = _platform_profile(plat_id)
     is_fast = bool(plat.get("fast_dopamine"))
     title_examples = gc["fanqie_title_examples"] if is_fast else gc["classic_title_examples"]
-    gf_custom = str(sp.get("goldenFinger") or sp.get("goldenFingerType") or "").strip()
-    tropes_raw = sp.get("tropes")
-    tropes = [str(x).strip() for x in tropes_raw if str(x).strip()] if isinstance(tropes_raw, list) else []
-    archetype = str(sp.get("archetype") or "").strip()
+    locks = _extract_author_locks(sp)
+    gf_custom = locks["golden_finger"]
+    tropes = locks["tropes"]
+    archetype = locks["archetype"]
     all_bans = list(dict.fromkeys([*ch_rule["forbidden_tropes"], *gc.get("forbidden_tropes", [])]))
     pillars = gc.get("foundation_pillars") or {}
     pillar_lines = [
@@ -5799,22 +6705,48 @@ def _build_genre_charter_prompt_section(
         ch_rule["hard_rule"],
         "",
         f"【本次已确诊细分题材铁律：{ch_rule['short_label']} · {gc['label']}】",
-        f"- 题材核心基因：{gc['tagline']}",
+        f"- 题材核心基因：{('聚焦【' + gc['label'] + ' × ' + ' + '.join(tropes) + '】专属跑道') if locks['has_trope_lock'] else gc['tagline']}",
         f"- 对味书名参考范式（仅学气口结构，严禁照抄）：{'、'.join(title_examples)}",
         f"- 已锁定子流派：{' + '.join(tropes) if tropes else '紧贴本题材核心玩法（' + ' / '.join(gc['sub_genres'][:4]) + '）'}",
         f"- 已锁定核心金手指：{gf_custom or ('请严格从本题材对味金手指中取材深化：' + '、'.join(gc['golden_fingers'][:6]))}",
     ]
-    if archetype and archetype not in {"auto", "不限"}:
-        parts.append(f"- 爽点/主角底色：{archetype}")
+    if archetype:
+        parts.append(f"- 已锁定主角/爽点底色：{archetype}")
     if _is_non_zhushen_zhutian(gc["id"], tropes, gf_custom, seed_idea):
         parts.append(
             "- ⚠️【非主神空间诸天格局铁律】本书属于自由跨界诸天穿越（如影视诸天不死长生慢穿、自由肉身穿、两界门往返、同时穿越分身共享或聊天群），"
             "**严禁强行套用「主神空间发布抹杀任务、轮回广场结算点数、资深轮回小队猎杀」等陈旧无限流模板！**"
             "请充分打开格局，突出主角自由穿梭影视/武侠/民国/仙侠诸天、长生久视沉淀底蕴或跨界改写时代风云的宏大魅力！"
         )
-    parts.append("- 同题材 3 套差异化发散轴（3 套方案必须 100% 全部属于【" + gc["label"] + "】内部的不同流派，绝不准跳出本题材！）：")
-    for ax in gc["direction_axes"]:
-        parts.append(f"  * {ax}")
+    if locks["has_trope_lock"]:
+        lock_combo_parts = [f"子流派「{' + '.join(tropes)}」"]
+        if gf_custom:
+            lock_combo_parts.append(f"金手指「{gf_custom}」")
+        if archetype:
+            lock_combo_parts.append(f"主角底色「{archetype}」")
+        lock_summary = " × ".join(lock_combo_parts)
+        parts.append("- 🔒【作者已锁死核心散发锚点（同核三切口死锁模式）— 绝对禁止跑偏换题！】")
+        parts.append(
+            f"  * 作者已明确选定：{lock_summary}。"
+            "全部 3 套立项方案必须 100% 全部围绕上述锁定组合展开，**严禁在方案 2 或方案 3 擅自更换成其他流派、其他金手指或违背主角底色！**"
+        )
+        parts.append("  * 3 套方案只允许在「开局身份切口 / 首章破局钩子 / 中后期滚雪球纵深」上拉开差异：")
+        parts.append(f"    1. 方向 1【王道高燃直球切口】：100% 立足「{lock_summary}」，采用最直观炸裂的开局身份与首章高燃亮挂直击核心爽点。")
+        parts.append(f"    2. 方向 2【身份反差奇招切口】：100% 立足「{lock_summary}」，换一种更具反差感的开局处境与信息差奇招破局，绝不更换作者已选流派与金手指。")
+        parts.append(f"    3. 方向 3【长线底蕴大格局切口】：100% 立足「{lock_summary}」，从纵深最大的初始舞台切入，放大长线滚雪球成长与高上限大地图。")
+    else:
+        if gf_custom or archetype:
+            extra_locks = []
+            if gf_custom:
+                extra_locks.append(f"金手指「{gf_custom}」")
+            if archetype:
+                extra_locks.append(f"主角底色「{archetype}」")
+            parts.append(
+                f"- 🔒【作者锁定要求】：全部 3 套方案必须 100% 保留{'与'.join(extra_locks)}，严禁私自替换成其他金手指或冲突人设！"
+            )
+        parts.append("- 同题材 3 套差异化发散轴（3 套方案必须 100% 全部属于【" + gc["label"] + "】内部的不同流派，绝不准跳出本题材！）：")
+        for ax in gc["direction_axes"]:
+            parts.append(f"  * {ax}")
     if pillar_lines:
         parts.append("- 本题材专属小说地基四柱要求：")
         parts.extend(pillar_lines)
@@ -6728,6 +7660,17 @@ def _build_conception_directions_messages(
         "]}"
     )
 
+    lock_contract_clause = ""
+    if tropes or gf:
+        lock_items = []
+        if tropes:
+            lock_items.append(f"子流派「{' + '.join(tropes)}」")
+        if gf:
+            lock_items.append(f"金手指「{gf}」")
+        if raw_arch and raw_arch not in {"auto", "不限"}:
+            lock_items.append(f"主角底色「{raw_arch}」")
+        lock_contract_clause = f"且 3 套方案必须 100% 全部死锁{' × '.join(lock_items)}（严禁任何一套方案跑偏换流派或换金手指），"
+
     user_prompt = "\n".join([
         dir_prompt,
         "",
@@ -6751,7 +7694,7 @@ def _build_conception_directions_messages(
         f"- {seed_line}",
         "",
         "【输出契约】",
-        f"请严格只返回一个包含 3 套截然不同、但 100% 全部属于【{CHANNEL_GUARDRAILS[channel_id]['short_label']} · {gc['label']}】的合法 JSON 对象（不要 Markdown 围栏，不要前后解释），字段结构如下：\n{schema_hint}",
+        f"请严格只返回一个包含 3 套截然不同、但 100% 全部属于【{CHANNEL_GUARDRAILS[channel_id]['short_label']} · {gc['label']}】{lock_contract_clause}的合法 JSON 对象（不要 Markdown 围栏，不要前后解释），字段结构如下：\n{schema_hint}",
     ])
     return sys_prompt, user_prompt
 
@@ -6765,19 +7708,21 @@ def _build_offline_conception_directions(
     channel_id = _resolve_channel_id(spec, seed_idea)
     raw_genre = str(spec.get("genre") or "").strip()
     gc = _resolve_genre_charter(raw_genre, channel_id)
-    tropes_raw = spec.get("tropes")
-    tropes = [str(x).strip() for x in tropes_raw if str(x).strip()] if isinstance(tropes_raw, list) else []
+    locks = _extract_author_locks(spec)
+    tropes = locks["tropes"]
     trope_tag = "·".join(tropes[:2]) if tropes else gc["label"]
+    trope_plus = " + ".join(tropes[:2]) if tropes else gc["label"]
+    archetype = locks["archetype"]
     pov_label = str(spec.get("povLabel") or spec.get("pov") or "第三人称限知").strip()
-    gf_hint = str(spec.get("goldenFinger") or spec.get("goldenFingerType") or "").strip()
+    gf_hint = locks["golden_finger"]
     hero_custom = str(spec.get("protagonistName") or "").strip()
     plat_id = _resolve_platform_id(spec, seed_idea)
     plat = _platform_profile(plat_id)
     pool = gc["offline_pool"]
     heroes = pool["heroes"]
-    places = pool["places"]
-    foes = pool["foes"]
-    auto_titles = pool["fast_titles"] if plat["fast_dopamine"] else pool["classic_titles"]
+    places = list(pool["places"])
+    foes = list(pool["foes"])
+    auto_titles = list(pool["fast_titles"] if plat["fast_dopamine"] else pool["classic_titles"])
     if gc["id"] == "诸天无限" and not _is_non_zhushen_zhutian(gc["id"], tropes, gf_hint, seed_idea):
         places = ["零号主神中转空间", "高危副本·诡秘义庄", "轮回试炼结算大厅"]
         foes = ["红牌资深轮回者血鸦", "高危副本终极BOSS", "抢夺评价的雇佣兵小队"]
@@ -6791,33 +7736,148 @@ def _build_offline_conception_directions(
             else ["诸天打捞人", "从零号副本开始", "轮回锚点"]
         )
     gf_base = gf_hint or pool["default_gf"]
-    gf_short_name = gf_hint.split("：")[0][:28] if gf_hint else gc["golden_fingers"][0]
+    gf_short_name = gf_hint.split("：")[0][:36] if gf_hint else gc["golden_fingers"][0]
     axes = gc["direction_axes"]
+    arch_clause = f"主角全程贯彻「{archetype}」行事底色，" if archetype else ""
+    personality_base_fast = f"{archetype}、果断清醒、绝不圣母" if archetype else "果断清醒、目标狠辣、绝不圣母"
+    personality_base_classic = f"{archetype}、冷静敏锐、目标笃定" if archetype else "冷静敏锐、目标笃定"
+    anchor_meta = {
+        "channel": channel_id,
+        "platform": plat_id,
+        "genre": gc["id"],
+        "tropes": tropes,
+        "golden_finger": gf_hint or gf_short_name,
+        "archetype": archetype,
+        "strict_locked": bool(locks["is_locked"]),
+    }
+
+    # 若作者已选定具体子流派（如「影视诸天长生慢穿」），启动「同核三切口死锁模式」，绝不跳到不相关的其他轴！
+    if locks["has_trope_lock"]:
+        short_trope = tropes[0][:14]
+        axis_triples_fast = [
+            (
+                f"{short_trope}·王道直球开局",
+                f"{plat['label']}主推",
+                90,
+                f"100% 死锁「{trope_plus}」×「{gf_short_name}」，开局 300 字亮挂直入爽点，极易跑通{plat['label']}前 10 章留存！",
+                f"完全立足「{trope_plus}」核心体验，以最直观高燃的开局切口立刻兑现「{gf_short_name}」爽感！",
+            ),
+            (
+                f"{short_trope}·身份反差破局",
+                "反差奇招切口",
+                87,
+                f"同样死锁「{trope_plus}」×「{gf_short_name}」，但改用极强身份反差与信息差奇招破局，记忆点拉满！",
+                f"不换流派不换挂，死守「{trope_plus}」跑道，靠身份反差与「{gf_short_name}」打出一记出其不意的反杀！",
+            ),
+            (
+                f"{short_trope}·长线底蕴格局",
+                "长线滚雪球",
+                85,
+                f"紧扣「{trope_plus}」×「{gf_short_name}」做大长线地图与底蕴积累，十万字验证期后劲极足！",
+                f"深耕「{trope_plus}」高上限长线纵深，靠「{gf_short_name}」持续滚雪球沉淀，越写格局越宏大！",
+            ),
+        ]
+        axis_triples_classic = [
+            (
+                f"{short_trope}·王道主线切口",
+                "主线直入",
+                88,
+                f"严格紧扣「{trope_plus}」与「{gf_short_name}」，体系成长线扎实，前 3 万字节奏紧凑。",
+                f"100% 紧扣「{trope_plus}」核心韵味，以「{gf_short_name}」推动层层递进的扎实主线。",
+            ),
+            (
+                f"{short_trope}·身份反差智斗",
+                "反差智斗",
+                86,
+                f"坚守「{trope_plus}」与「{gf_short_name}」，以反差身份与信息差撬动大局，反转耐人寻味。",
+                f"同核「{trope_plus}」跑道下的智斗变奏，借「{gf_short_name}」以弱撬强、步步为营。",
+            ),
+            (
+                f"{short_trope}·长线大格局",
+                "长线纵深",
+                84,
+                f"沿「{trope_plus}」与「{gf_short_name}」铺开长线宏大纵深，前期立稳首轮冲突避免慢热。",
+                f"立足「{trope_plus}」长线大舞台，凭「{gf_short_name}」跨越阶段壁垒、沉淀史诗级底蕴。",
+            ),
+        ]
+        if plat["fast_dopamine"]:
+            auto_titles = [
+                title or f"{gc['label']}：{short_trope}，开局觉醒{gf_short_name[:12]}",
+                title or f"{short_trope}：我靠{gf_short_name[:10]}横推全场",
+                title or f"开局{gf_short_name[:10]}，我在{short_trope[:10]}成终极大佬",
+            ]
+        else:
+            auto_titles = [
+                title or f"{short_trope[:10]}纪元",
+                title or f"从{short_trope[:8]}开始",
+                title or f"{gf_short_name[:10]}录",
+            ]
+    else:
+        axis_triples_fast = [
+            (
+                axes[0].split("】：")[0].replace("方向 1【", ""),
+                f"{gc['label']} · {plat['label']}主推",
+                89,
+                f"书名 0.5 秒直击{gc['label']}核心爽点，开局 300 字亮挂零憋屈，极易跑通{plat['label']}前 10 章留存！",
+                axes[0].split("】：", 1)[-1],
+            ),
+            (
+                axes[1].split("】：")[0].replace("方向 2【", ""),
+                f"{gc['label']} · 差异化破局",
+                86,
+                f"紧扣「{gf_short_name}」与信息差反杀，节奏密、记忆点足，极易拉高追读完读率！",
+                axes[1].split("】：", 1)[-1],
+            ),
+            (
+                axes[2].split("】：")[0].replace("方向 3【", ""),
+                f"{gc['label']} · 长线滚雪球",
+                84,
+                f"同题材高上限长线切入，每一章都有实质战果与升级反馈，十万字验证期后劲极足！",
+                axes[2].split("】：", 1)[-1],
+            ),
+        ]
+        axis_triples_classic = [
+            (
+                axes[0].split("】：")[0].replace("方向 1【", ""),
+                f"{gc['label']}主线流",
+                87,
+                f"开局切口紧扣{gc['label']}核心卖点，体系成长线扎实，前 3 万字节奏紧凑。",
+                axes[0].split("】：", 1)[-1],
+            ),
+            (
+                axes[1].split("】：")[0].replace("方向 2【", ""),
+                f"{gc['label']}智斗流",
+                85,
+                "以弱撬强的信息差爽感突出，注意反转线索在前文公平铺陈。",
+                axes[1].split("】：", 1)[-1],
+            ),
+            (
+                axes[2].split("】：")[0].replace("方向 3【", ""),
+                f"{gc['label']}大格局",
+                83,
+                "长线地图与世界观纵深最足，开局前三章抓紧核心矛盾避免慢热。",
+                axes[2].split("】：", 1)[-1],
+            ),
+        ]
 
     if plat["fast_dopamine"]:
-        seed_brief = seed_idea[:120] if seed_idea else f"一本瞄准{plat['label']}高完读率的{CHANNEL_GUARDRAILS[channel_id]['short_label']}{gc['label']}爆款"
-        angles = [
-            (axes[0].split("】：")[0].replace("方向 1【", ""), f"{gc['label']} · {plat['label']}主推", 89, f"书名 0.5 秒直击{gc['label']}核心爽点，开局 300 字亮挂零憋屈，极易跑通{plat['label']}前 10 章留存！"),
-            (axes[1].split("】：")[0].replace("方向 2【", ""), f"{gc['label']} · 差异化破局", 86, f"紧扣「{gf_short_name}」与信息差反杀，节奏密、记忆点足，极易拉高追读完读率！"),
-            (axes[2].split("】：")[0].replace("方向 3【", ""), f"{gc['label']} · 长线滚雪球", 84, f"同题材高上限长线切入，每一章都有实质战果与升级反馈，十万字验证期后劲极足！"),
-        ]
+        seed_brief = seed_idea[:120] if seed_idea else f"一本瞄准{plat['label']}高完读率的{CHANNEL_GUARDRAILS[channel_id]['short_label']}·{gc['label']}（{trope_plus}）爆款"
         out_fast: list[dict[str, Any]] = []
-        for idx, (route_name, style_tag, score, verdict) in enumerate(angles):
+        for idx, (route_name, style_tag, score, verdict, axis_desc) in enumerate(axis_triples_fast):
             hero = hero_custom or heroes[idx % len(heroes)]
             place = places[idx % len(places)]
             foe = foes[idx % len(foes)]
             sug_title = title or auto_titles[idx % len(auto_titles)]
-            axis_desc = axes[idx % len(axes)].split("】：", 1)[-1]
             out_fast.append({
                 "id": f"dir-offline-{idx + 1}",
                 "suggested_title": sug_title,
                 "title": route_name,
                 "tag": f"{trope_tag} · {style_tag}",
-                "high_concept": f"【{gc['label']}】{hero}在{place}直面{foe}致命压迫，反手亮出「{gf_short_name}」，直接扭转全场战局！",
+                "high_concept": f"【{trope_plus}】{hero}在{place}直面{foe}压迫，反手亮出「{gf_short_name}」，直接扭转全场战局！",
                 "core_selling_point": f"纯正{CHANNEL_GUARDRAILS[channel_id]['short_label']}·{gc['label']}×{plat['label']}爆款基因：{axis_desc}",
-                "premise": f"{seed_brief}。开局锁定{place}，{hero}遭遇{foe}正面施压与生死困局，当场激活「{gf_base}」。不拖泥带水、不憋屈受气，{hero}严格沿着「{route_name}」一路破局收割实质战果，持续掀起更高层级舞台的震撼波澜！",
+                "premise": f"{seed_brief}。开局锁定{place}，{hero}遭遇{foe}正面施压与生死困局，当场激活「{gf_base}」。{arch_clause}{hero}严格沿着「{trope_plus}」主跑道不跑偏，凭「{route_name}」一路破局收割实质战果，持续掀起更高层级舞台的震撼波澜！",
                 "protagonist": {
-                    "name": hero, "identity": f"{place}开局破局主角", "personality": "果断清醒、目标狠辣、绝不圣母",
+                    "name": hero, "identity": f"{place}开局破局主角", "personality": personality_base_fast,
                     "desire": f"凭「{gf_short_name}」打破生死/资源困局，把主动权彻底攥在自己手里",
                     "flaw": "行事极有原则与执念，从不轻易信任外人",
                 },
@@ -6832,44 +7892,43 @@ def _build_offline_conception_directions(
                     "upgrade_path": f"初阶在{place}完成首轮破局收割 → 中阶越级反杀强敌解锁进阶形态 → 高阶横推更高维大舞台",
                     "hard_cost": "趣味触发条件：需要主动破局、攻克高价值目标或触发隐藏机制才能大幅提升收益（绝无折寿虐主反噬）",
                 },
-                "world_rule": f"{gc['tagline']}——在{place}一切以实力、规则洞察与实质筹码说话。",
+                "world_rule": (
+                    f"聚焦「{trope_plus}」专属世界格局——在{place}一切以实力、规则洞察与实质筹码说话。"
+                    if locks["has_trope_lock"]
+                    else f"{gc['tagline']}——聚焦「{trope_plus}」，在{place}一切以实力、规则洞察与实质筹码说话。"
+                ),
                 "location": place,
                 "conflict": f"{foe}及背后强权接连施压，成为{hero}验证「{gf_short_name}」上限与一路破局的最佳试金石。",
                 "hook": f"第 1 章结尾，{hero}刚用「{gf_short_name}」完成首轮反杀，更高层级的危机警告与重磅隐藏奖励同时弹出！",
                 "golden_three_chapters": [
                     f"第1章：前 300 字直入{place}危局，{hero}面对{foe}压迫激活「{gf_short_name}」，章尾卡在反击前一秒。",
                     f"第2章：当场动用「{gf_short_name}」打破常规反杀/反制{foe}，全场震撼，首波核心爽点彻底兑现！",
-                    f"第3章：首笔关键战果/能力落袋，同时揭开{gc['label']}更大舞台的隐藏线索，甩出强加书架钩子。",
+                    f"第3章：首笔关键战果/能力落袋，同时揭开{trope_plus}更大舞台的隐藏线索，甩出强加书架钩子。",
                 ],
-                "foreshadowing": f"「{gf_short_name}」在 10 万字验证期前夕解锁深层秘密，牵出{gc['label']}背后真正的终极棋局！",
+                "foreshadowing": f"「{gf_short_name}」在 10 万字验证期前夕解锁深层秘密，牵出{trope_plus}背后真正的终极棋局！",
                 "chief_editor_score": score,
                 "chief_editor_verdict": f"{plat['label']}主编评估（本地预演）：{verdict}",
+                "locked_anchors": anchor_meta,
             })
         return out_fast
 
-    seed_brief = seed_idea[:110] if seed_idea else f"围绕「{CHANNEL_GUARDRAILS[channel_id]['short_label']} · {gc['label']} / {trope_tag}」构建扎实冲突与立体人设"
-    angles = [
-        (axes[0].split("】：")[0].replace("方向 1【", ""), f"{gc['label']}主线流", 87, f"开局切口紧扣{gc['label']}核心卖点，体系成长线扎实，前 3 万字节奏紧凑。"),
-        (axes[1].split("】：")[0].replace("方向 2【", ""), f"{gc['label']}智斗流", 85, "以弱撬强的信息差爽感突出，注意反转线索在前文公平铺陈。"),
-        (axes[2].split("】：")[0].replace("方向 3【", ""), f"{gc['label']}大格局", 83, "长线地图与世界观纵深最足，开局前三章抓紧核心矛盾避免慢热。"),
-    ]
+    seed_brief = seed_idea[:110] if seed_idea else f"围绕「{CHANNEL_GUARDRAILS[channel_id]['short_label']} · {gc['label']} / {trope_plus}」构建扎实冲突与立体人设"
     out: list[dict[str, Any]] = []
-    for idx, (route_name, style_tag, score, verdict) in enumerate(angles):
+    for idx, (route_name, style_tag, score, verdict, axis_desc) in enumerate(axis_triples_classic):
         hero = hero_custom or heroes[idx % len(heroes)]
         place = places[idx % len(places)]
         foe = foes[idx % len(foes)]
         sug_title = title or auto_titles[idx % len(auto_titles)]
-        axis_desc = axes[idx % len(axes)].split("】：", 1)[-1]
         out.append({
             "id": f"dir-offline-{idx + 1}",
             "suggested_title": sug_title,
             "title": route_name,
             "tag": f"{trope_tag} · {style_tag}",
-            "high_concept": f"以{pov_label}切入【{gc['label']}】：{hero}在{place}身陷危局，凭借「{gf_short_name}」反将{foe}一军。",
+            "high_concept": f"以{pov_label}切入【{trope_plus}】：{hero}在{place}身陷危局，凭借「{gf_short_name}」反将{foe}一军。",
             "core_selling_point": f"贴合{plat['label']}高粘性读者审美：{axis_desc}",
-            "premise": f"采用{pov_label}叙事。{seed_brief}。在{place}，{hero}被{foe}逼到退无可退，凭借「{gf_base}」一步步在{gc['label']}的世界规则里站稳脚跟并掀翻旧局。",
+            "premise": f"采用{pov_label}叙事。{seed_brief}。{arch_clause}在{place}，{hero}被{foe}逼到退无可退，凭借「{gf_base}」沿着「{trope_plus}」一步步站稳脚跟并掀翻旧局。",
             "protagonist": {
-                "name": hero, "identity": f"{place}破局者", "personality": "冷静敏锐、目标笃定",
+                "name": hero, "identity": f"{place}破局者", "personality": personality_base_classic,
                 "desire": "打破眼前的死局与束缚，查明真相并掌握主动权",
                 "flaw": "习惯独自兜底、不轻易向人交付后背",
             },
@@ -6884,20 +7943,48 @@ def _build_offline_conception_directions(
                 "upgrade_path": "初期破局保命 → 中期借势成长 → 后期撬动更大格局",
                 "hard_cost": "受资源、时机与规则边界约束，需结合智商与局势精准动用",
             },
-            "world_rule": f"{gc['tagline']}——在{place}暗地里各方势力围绕资源与规则展开真实较量。",
+            "world_rule": (
+                f"聚焦「{trope_plus}」专属世界格局——在{place}暗地里各方势力围绕资源与规则展开真实较量。"
+                if locks["has_trope_lock"]
+                else f"{gc['tagline']}——聚焦「{trope_plus}」，在{place}暗地里各方势力围绕资源与规则展开真实较量。"
+            ),
             "location": place,
             "conflict": f"{foe}步步紧逼，{hero}必须在强压下迅速成长并反客为主。",
             "hook": f"第 1 章结尾，{hero}刚迈出破局第一步，门外却传来了远超预料的变故。",
             "golden_three_chapters": [
                 f"第1章：开篇直入{place}危机现场，{foe}施压逼出矛盾，{hero}首次显露「{gf_short_name}」。",
                 f"第2章：{hero}摸清局势弱点，巧妙利用信息差完成首次反制。",
-                f"第3章：首轮冲突漂亮收尾，同时揭开牵动{gc['label']}主线的深层悬念。",
+                f"第3章：首轮冲突漂亮收尾，同时揭开牵动{trope_plus}主线的深层悬念。",
             ],
-            "foreshadowing": f"{hero}开局握住的关键线索，在卷末反转指向{gc['label']}更大的隐藏势力与秘密。",
+            "foreshadowing": f"{hero}开局握住的关键线索，在卷末反转指向{trope_plus}更大的隐藏势力与秘密。",
             "chief_editor_score": score,
             "chief_editor_verdict": f"{plat['label']}主编评估（本地预演）：{verdict}",
+            "locked_anchors": anchor_meta,
         })
     return out
+
+
+def _scrub_direction_text(
+    text: str,
+    banned_terms: Sequence[str],
+    non_zhushen: bool = False,
+) -> str:
+    res = str(text or "")
+    for term in banned_terms:
+        if term and term in res:
+            res = res.replace(term, "")
+    if non_zhushen:
+        for old, repl in (
+            ("主神空间", "自由诸天界域"),
+            ("主神结算", "跨界历练收获"),
+            ("抹杀任务", "跨界危机考验"),
+            ("轮回试炼", "跨界历练"),
+            ("红牌资深轮回者", "跨界宿敌强者"),
+            ("轮回广场", "时空交汇之地"),
+        ):
+            if old in res:
+                res = res.replace(old, repl)
+    return re.sub(r"\s{2,}", " ", res).strip()
 
 
 def _normalize_conception_directions(
@@ -6910,31 +7997,68 @@ def _normalize_conception_directions(
     fallback = _build_offline_conception_directions(title=title, seed_idea=seed_idea, spec=spec)
     normalized: list[dict[str, Any]] = []
     hero_custom = str(spec.get("protagonistName") or "").strip()
+    channel_id = _resolve_channel_id(spec, seed_idea)
+    gc = _resolve_genre_charter(str(spec.get("genre") or "").strip(), channel_id)
+    plat_id = _resolve_platform_id(spec, seed_idea)
+    locks = _extract_author_locks(spec)
+    tropes = locks["tropes"]
+    gf_hint = locks["golden_finger"]
+    gf_short_name = gf_hint.split("：")[0][:36] if gf_hint else ""
+    archetype = locks["archetype"]
+    ch_rule = CHANNEL_GUARDRAILS["female" if channel_id == "female" else "male"]
+    all_bans = list(dict.fromkeys([*ch_rule["forbidden_tropes"], *(gc.get("forbidden_tropes") or [])]))
+    non_zhushen = _is_non_zhushen_zhutian(gc["id"], tropes, gf_hint, seed_idea)
+    anchor_meta = {
+        "channel": channel_id,
+        "platform": plat_id,
+        "genre": gc["id"],
+        "tropes": tropes,
+        "golden_finger": gf_hint or gc["golden_fingers"][0],
+        "archetype": archetype,
+        "strict_locked": bool(locks["is_locked"]),
+    }
+    gf_keywords = [
+        seg.strip()[:6]
+        for seg in re.split(r"[+＋、,，：:]+", gf_hint)
+        if len(seg.strip()) >= 2
+    ] if gf_hint else []
 
     for idx, entry in enumerate(list(raw_items)[:3]):
         base = fallback[idx] if idx < len(fallback) else fallback[0]
         if not isinstance(entry, Mapping):
             continue
-        sug_title = str(entry.get("suggested_title") or title or base["suggested_title"]).strip().strip("《》")[:60]
-        raw_title = str(entry.get("title") or entry.get("name") or base["title"]).strip()[:48]
-        tag = str(entry.get("tag") or entry.get("style") or base["tag"]).strip()[:36]
-        high_concept = str(entry.get("high_concept") or "").strip()[:260]
-        selling_point = str(entry.get("core_selling_point") or "").strip()[:360]
-        premise = str(entry.get("premise") or entry.get("summary") or "").strip()[:900]
+        sug_title = _scrub_direction_text(str(entry.get("suggested_title") or title or base["suggested_title"]).strip().strip("《》"), all_bans, non_zhushen)[:60]
+        raw_title = _scrub_direction_text(str(entry.get("title") or entry.get("name") or base["title"]).strip(), all_bans, non_zhushen)[:48]
+        tag = _scrub_direction_text(str(entry.get("tag") or entry.get("style") or base["tag"]).strip(), all_bans, non_zhushen)[:36]
+        high_concept = _scrub_direction_text(str(entry.get("high_concept") or "").strip(), all_bans, non_zhushen)[:260]
+        selling_point = _scrub_direction_text(str(entry.get("core_selling_point") or "").strip(), all_bans, non_zhushen)[:360]
+        premise = _scrub_direction_text(str(entry.get("premise") or entry.get("summary") or "").strip(), all_bans, non_zhushen)[:900]
         if not premise and not high_concept:
             continue
         if not premise:
             premise = high_concept
 
+        # 后置防跑偏锁死：确保作者已选子流派、金手指、主角底色在每套 AI 方案中都被硬性守住
+        if tropes:
+            trope_prefix = "·".join(tropes[:2])
+            if not any(t[:4] in tag for t in tropes):
+                tag = f"{trope_prefix} · {tag}"[:36]
+            combined_text = f"{raw_title} {tag} {high_concept} {selling_point} {premise}"
+            if not any(t[:4] in combined_text for t in tropes):
+                selling_point = f"【锁定流派：{' + '.join(tropes[:2])}】{selling_point or base['core_selling_point']}"[:360]
+
         p_raw = entry.get("protagonist")
         if isinstance(p_raw, Mapping):
             p_name = hero_custom or _clean_conception_name(p_raw.get("name")) or base["protagonist"]["name"]
+            p_pers = _scrub_direction_text(str(p_raw.get("personality") or base["protagonist"]["personality"]).strip(), all_bans, non_zhushen)
+            if archetype and archetype[:3] not in p_pers:
+                p_pers = f"{archetype}｜{p_pers}" if p_pers else archetype
             protagonist = {
                 "name": p_name,
-                "identity": str(p_raw.get("identity") or base["protagonist"]["identity"]).strip()[:120],
-                "personality": str(p_raw.get("personality") or base["protagonist"]["personality"]).strip()[:120],
-                "desire": str(p_raw.get("desire") or base["protagonist"]["desire"]).strip()[:180],
-                "flaw": str(p_raw.get("flaw") or base["protagonist"]["flaw"]).strip()[:180],
+                "identity": _scrub_direction_text(str(p_raw.get("identity") or base["protagonist"]["identity"]).strip(), all_bans, non_zhushen)[:120],
+                "personality": p_pers[:120],
+                "desire": _scrub_direction_text(str(p_raw.get("desire") or base["protagonist"]["desire"]).strip(), all_bans, non_zhushen)[:180],
+                "flaw": _scrub_direction_text(str(p_raw.get("flaw") or base["protagonist"]["flaw"]).strip(), all_bans, non_zhushen)[:180],
             }
         else:
             p_name = hero_custom or _clean_conception_name(p_raw) or base["protagonist"]["name"]
@@ -6943,35 +8067,42 @@ def _normalize_conception_directions(
         a_raw = entry.get("antagonist")
         if isinstance(a_raw, Mapping):
             antagonist = {
-                "name": str(a_raw.get("name") or base["antagonist"]["name"]).strip()[:60],
-                "identity": str(a_raw.get("identity") or base["antagonist"]["identity"]).strip()[:120],
-                "conflict_drive": str(a_raw.get("conflict_drive") or base["antagonist"]["conflict_drive"]).strip()[:240],
+                "name": _scrub_direction_text(str(a_raw.get("name") or base["antagonist"]["name"]).strip(), all_bans, non_zhushen)[:60],
+                "identity": _scrub_direction_text(str(a_raw.get("identity") or base["antagonist"]["identity"]).strip(), all_bans, non_zhushen)[:120],
+                "conflict_drive": _scrub_direction_text(str(a_raw.get("conflict_drive") or base["antagonist"]["conflict_drive"]).strip(), all_bans, non_zhushen)[:240],
             }
         else:
-            a_str = str(a_raw or "").strip()
+            a_str = _scrub_direction_text(str(a_raw or "").strip(), all_bans, non_zhushen)
             antagonist = {**base["antagonist"], "name": a_str[:60] or base["antagonist"]["name"]}
 
         gf_raw = entry.get("golden_finger")
         if isinstance(gf_raw, Mapping):
+            gf_name_val = _scrub_direction_text(str(gf_raw.get("name") or base["golden_finger"]["name"]).strip(), all_bans, non_zhushen)[:80]
+            gf_mech_val = _scrub_direction_text(str(gf_raw.get("mechanism") or base["golden_finger"]["mechanism"]).strip(), all_bans, non_zhushen)[:300]
             golden_finger = {
-                "name": str(gf_raw.get("name") or base["golden_finger"]["name"]).strip()[:80],
-                "mechanism": str(gf_raw.get("mechanism") or base["golden_finger"]["mechanism"]).strip()[:300],
-                "upgrade_path": str(gf_raw.get("upgrade_path") or base["golden_finger"]["upgrade_path"]).strip()[:240],
-                "hard_cost": str(gf_raw.get("hard_cost") or base["golden_finger"]["hard_cost"]).strip()[:240],
+                "name": gf_name_val,
+                "mechanism": gf_mech_val,
+                "upgrade_path": _scrub_direction_text(str(gf_raw.get("upgrade_path") or base["golden_finger"]["upgrade_path"]).strip(), all_bans, non_zhushen)[:240],
+                "hard_cost": _scrub_direction_text(str(gf_raw.get("hard_cost") or base["golden_finger"]["hard_cost"]).strip(), all_bans, non_zhushen)[:240],
             }
         else:
-            gf_str = str(gf_raw or "").strip()
+            gf_str = _scrub_direction_text(str(gf_raw or "").strip(), all_bans, non_zhushen)
             golden_finger = {
                 **base["golden_finger"],
                 "mechanism": gf_str[:300] or base["golden_finger"]["mechanism"],
             }
+        if gf_hint and gf_keywords:
+            gf_blob = f"{golden_finger['name']} {golden_finger['mechanism']}"
+            if not any(kw in gf_blob for kw in gf_keywords):
+                golden_finger["name"] = gf_short_name or golden_finger["name"]
+                golden_finger["mechanism"] = f"严格围绕「{gf_hint}」展开：{golden_finger['mechanism']}"[:300]
 
         g3_raw = entry.get("golden_three_chapters")
         g3: list[str] = []
         if isinstance(g3_raw, list):
-            g3 = [str(x).strip()[:260] for x in g3_raw if str(x).strip()][:3]
+            g3 = [_scrub_direction_text(str(x).strip(), all_bans, non_zhushen)[:260] for x in g3_raw if str(x).strip()][:3]
         elif isinstance(g3_raw, str) and g3_raw.strip():
-            g3 = [line.strip()[:260] for line in g3_raw.split("\n") if line.strip()][:3]
+            g3 = [_scrub_direction_text(line.strip(), all_bans, non_zhushen)[:260] for line in g3_raw.split("\n") if line.strip()][:3]
         while len(g3) < 3:
             g3.append(base["golden_three_chapters"][len(g3)])
 
@@ -6984,8 +8115,8 @@ def _normalize_conception_directions(
         normalized.append({
             "id": f"dir-ai-{idx + 1}",
             "suggested_title": sug_title or base["suggested_title"],
-            "title": raw_title,
-            "tag": tag,
+            "title": raw_title or base["title"],
+            "tag": tag or base["tag"],
             "high_concept": high_concept or premise[:140],
             "core_selling_point": selling_point or base["core_selling_point"],
             "premise": premise,
@@ -6993,19 +8124,20 @@ def _normalize_conception_directions(
             "protagonist_name": protagonist["name"],
             "antagonist": antagonist,
             "golden_finger": golden_finger,
-            "world_rule": str(entry.get("world_rule") or base["world_rule"]).strip()[:360],
-            "location": str(entry.get("location") or base["location"]).strip()[:60],
-            "conflict": str(entry.get("conflict") or entry.get("cost") or base["conflict"]).strip()[:320],
-            "hook": str(entry.get("hook") or entry.get("surprise") or base["hook"]).strip()[:320],
+            "world_rule": _scrub_direction_text(str(entry.get("world_rule") or base["world_rule"]).strip(), all_bans, non_zhushen)[:360],
+            "location": _scrub_direction_text(str(entry.get("location") or base["location"]).strip(), all_bans, non_zhushen)[:60],
+            "conflict": _scrub_direction_text(str(entry.get("conflict") or entry.get("cost") or base["conflict"]).strip(), all_bans, non_zhushen)[:320],
+            "hook": _scrub_direction_text(str(entry.get("hook") or entry.get("surprise") or base["hook"]).strip(), all_bans, non_zhushen)[:320],
             "golden_three_chapters": g3,
-            "foreshadowing": str(entry.get("foreshadowing") or base["foreshadowing"]).strip()[:320],
+            "foreshadowing": _scrub_direction_text(str(entry.get("foreshadowing") or base["foreshadowing"]).strip(), all_bans, non_zhushen)[:320],
             "chief_editor_score": ce_score,
-            "chief_editor_verdict": str(entry.get("chief_editor_verdict") or base["chief_editor_verdict"]).strip()[:360],
+            "chief_editor_verdict": _scrub_direction_text(str(entry.get("chief_editor_verdict") or base["chief_editor_verdict"]).strip(), all_bans, non_zhushen)[:360],
+            "locked_anchors": anchor_meta,
         })
 
     while len(normalized) < 3:
         pad = dict(fallback[len(normalized)])
-        pad["tag"] = "备选补充方案"
+        pad["tag"] = f"{'·'.join(tropes[:2])} · 备选切口"[:36] if tropes else "备选补充方案"
         normalized.append(pad)
     return normalized[:3]
 
@@ -8541,6 +9673,9 @@ def install(service: Any) -> None:
                 return self.send_json(500, {"error": str(exc)})
         if parsed.path == "/api/studio/conception/catalog":
             try:
+                qs = parse_qs(parsed.query)
+                req_plat = str((qs.get("platform") or [""])[0] or "").strip().lower()
+                ranked_matrix, ranked_gf_lib, trend_meta = _build_ranked_genre_catalog(service, platform_id=req_plat)
                 with _db_session(service) as conn:
                     self._transaction_conn = conn
                     _ensure_studio_db_ready(service, conn)
@@ -8559,24 +9694,9 @@ def install(service: Any) -> None:
                         "presets": CONCEPTION_PROMPT_PRESETS,
                         "craft_chips": CONCEPTION_CRAFT_CHIPS,
                         "seed_ideas": CONCEPTION_SEED_IDEAS,
-                        "genre_matrix": [
-                            {
-                                "id": g["id"],
-                                "label": g["label"],
-                                "group": g.get("group") or "",
-                                "channel": g["channel"],
-                                "tagline": g["tagline"],
-                                "sub_genres": g["sub_genres"],
-                                "golden_fingers": g["golden_fingers"],
-                                "fanqie_title_examples": g["fanqie_title_examples"],
-                                "classic_title_examples": g["classic_title_examples"],
-                                "foundation_pillars": g["foundation_pillars"],
-                                "forbidden_tropes": g["forbidden_tropes"],
-                                "seed_placeholder": g["seed_placeholder"],
-                            }
-                            for g in GENRE_CHARTER_MATRIX
-                        ],
-                        "golden_finger_library": GOLDEN_FINGER_TREASURY,
+                        "genre_matrix": ranked_matrix,
+                        "golden_finger_library": ranked_gf_lib,
+                        "trend_radar_meta": trend_meta,
                         "channel_guardrails": {
                             k: {
                                 "id": v["id"],
@@ -9636,6 +10756,7 @@ def install(service: Any) -> None:
                             "source": "offline",
                             "model_used": "",
                             "notice": "",
+                            "locked_anchors": dirs[0].get("locked_anchors") if dirs else {},
                             "compiled_prompt": {"system": sys_prompt, "user": user_prompt},
                             "directions": dirs,
                         })
@@ -9659,8 +10780,128 @@ def install(service: Any) -> None:
                         "source": "ai",
                         "model_used": str(editor_cfg.get("model") or ""),
                         "notice": notice,
+                        "locked_anchors": dirs[0].get("locked_anchors") if dirs else {},
                         "compiled_prompt": {"system": sys_prompt, "user": user_prompt},
                         "directions": dirs,
+                    })
+
+                if parsed.path == "/api/studio/conception/refresh-trends":
+                    if not isinstance(data, dict):
+                        raise ValueError("请求参数必须为 JSON 对象")
+                    channel_id = _resolve_channel_id(data)
+                    plat_id = _resolve_platform_id(data)
+                    raw_genre = str(data.get("genre") or "").strip()
+                    gc = _resolve_genre_charter(raw_genre, channel_id)
+                    # 确保频道与题材严格匹配，不串频
+                    channel_id = str(gc["channel"])
+                    force_offline = bool(data.get("force_offline", False))
+                    force_ai = bool(data.get("force_ai", False))
+                    do_reset = bool(data.get("reset", False))
+                    now_iso = datetime.now(timezone(timedelta(hours=8))).replace(microsecond=0).isoformat()
+                    cache_key = f"{channel_id}::{plat_id}::{gc['id']}"
+
+                    if do_reset:
+                        conn.commit()
+                        with _TREND_RADAR_LOCK:
+                            cache = _read_trend_radar_cache(service)
+                            entries = dict(cache.get("entries") or {})
+                            if raw_genre == "*":
+                                entries = {}
+                            else:
+                                entries.pop(cache_key, None)
+                            cache["entries"] = entries
+                            cache["updated_at"] = now_iso
+                            _write_trend_radar_cache(service, cache)
+                        ranked_matrix, ranked_gf_lib, trend_meta = _build_ranked_genre_catalog(service, platform_id=plat_id)
+                        target_entry = next((x for x in ranked_matrix if x["id"] == gc["id"]), None)
+                        return self.send_json(200, {
+                            "ok": True,
+                            "source": "reset",
+                            "channel": channel_id,
+                            "platform": plat_id,
+                            "genre": gc["id"],
+                            "updated_at": now_iso,
+                            "notice": f"已重置【{gc['label']}】实时风口缓存并恢复默认热榜排序。",
+                            "added_sub_genres": [],
+                            "added_golden_fingers": [],
+                            "genre_entry": target_entry,
+                            "genre_matrix": ranked_matrix,
+                            "golden_finger_library": ranked_gf_lib,
+                            "trend_radar_meta": trend_meta,
+                        })
+
+                    settings_payload = moyu_model_connections._payload(conn, pid)
+                    role_routing = _read_role_routing(conn, pid, settings_payload)
+                    editor_cfg = _resolve_role_runtime_config(
+                        conn, pid, settings_payload,
+                        role_routing.get("editor_connection_id", ""),
+                        "brainstorm", moyu_model_connections,
+                    )
+                    use_ai = (not force_offline) and bool(editor_cfg) and (force_ai or not _is_synthetic_test_config(editor_cfg))
+                    conn.commit()
+
+                    source = "curated_radar"
+                    model_used = ""
+                    notice = ""
+                    wave_payload: dict[str, Any] | None = None
+                    if use_ai and editor_cfg is not None:
+                        try:
+                            t_sys, t_user = _build_trend_refresh_messages(channel_id, plat_id, gc)
+                            parsed_trend, _raw_t = _call_conception_llm(
+                                moyu_provider, editor_cfg, t_sys, t_user,
+                                preferred_max_tokens=2048, temperature=0.72, idle_timeout=60, total_timeout=90,
+                            )
+                            wave_payload = _normalize_live_trend_payload(parsed_trend, channel_id, plat_id, gc)
+                            if wave_payload:
+                                source = "ai"
+                                model_used = str(editor_cfg.get("model") or "")
+                                notice = f"已由模型「{model_used or '当前规划模型'}」实时更新【{PLATFORM_PROFILES[plat_id]['label']} · {gc['label']}】最新风口并按热度×推荐重排！"
+                        except Exception:
+                            wave_payload = None
+                            notice = f"模型实时雷达暂未响应，已自动切换本地 2026 实时风口库更新【{gc['label']}】并重排热榜。"
+
+                    if not wave_payload:
+                        wave_payload = _build_curated_live_trend_wave(channel_id, plat_id, gc)
+                        source = "curated_radar"
+                        if not notice:
+                            notice = f"已按 2026 当季风口雷达更新【{PLATFORM_PROFILES[plat_id]['label']} · {gc['label']}】最新高热流派与金手指，并按综合分自动置顶！"
+
+                    with _TREND_RADAR_LOCK:
+                        cache = _read_trend_radar_cache(service)
+                        entries = dict(cache.get("entries") or {})
+                        entries[cache_key] = {
+                            "channel": channel_id,
+                            "platform": plat_id,
+                            "genre": gc["id"],
+                            "source": source,
+                            "model_used": model_used,
+                            "updated_at": now_iso,
+                            "trend_summary": wave_payload["trend_summary"],
+                            "sub_genres": wave_payload["sub_genres"],
+                            "golden_fingers": wave_payload["golden_fingers"],
+                        }
+                        cache["entries"] = entries
+                        cache["updated_at"] = now_iso
+                        _write_trend_radar_cache(service, cache)
+
+                    ranked_matrix, ranked_gf_lib, trend_meta = _build_ranked_genre_catalog(service, platform_id=plat_id)
+                    target_entry = next((x for x in ranked_matrix if x["id"] == gc["id"]), None)
+                    return self.send_json(200, {
+                        "ok": True,
+                        "source": source,
+                        "model_used": model_used,
+                        "channel": channel_id,
+                        "platform": plat_id,
+                        "genre": gc["id"],
+                        "updated_at": now_iso,
+                        "trend_summary": wave_payload["trend_summary"],
+                        "notice": notice,
+                        "added_sub_genres": wave_payload["sub_genres"],
+                        "added_golden_fingers": wave_payload["golden_fingers"],
+                        "genre_entry": target_entry,
+                        "genre_matrix": ranked_matrix,
+                        "golden_finger_library": ranked_gf_lib,
+                        "trend_radar_meta": trend_meta,
                     })
 
                 if parsed.path == "/api/studio/conception/bible":

@@ -1406,4 +1406,29 @@ assert.ok(wizard.GENRE_MATRIX.every(g => g.sub_genres.length >= 10 && g.golden_f
 assert.equal(wizard.getGenreCharter('历史穿越', 'male').id, '历史权谋');
 assert.equal(wizard.getGenreCharter('无限穿越', 'male').id, '诸天无限');
 
-console.log('studio full fixtures: ok (57 cases)');
+// 58. v46 平台自适应双评分排序引擎（越热越靠前，越推荐越靠前，保留实时风口置顶）
+assert.equal(typeof wizard.rankCatalogForPlatform, 'function');
+const fqRanked = wizard.rankCatalogForPlatform(wizard.GENRE_MATRIX, wizard.GOLDEN_FINGER_LIBRARY, 'fanqie');
+const qdRanked = wizard.rankCatalogForPlatform(wizard.GENRE_MATRIX, wizard.GOLDEN_FINGER_LIBRARY, 'qidian');
+const flRanked = wizard.rankCatalogForPlatform(wizard.GENRE_MATRIX, wizard.GOLDEN_FINGER_LIBRARY, 'feilu');
+const assertDesc = (arr, name) => {
+  for (let i = 1; i < arr.length; i++) {
+    assert.ok(arr[i - 1].composite_score >= arr[i].composite_score, `${name} 必须严格按综合分降序 (${arr[i - 1].composite_score} < ${arr[i].composite_score})`);
+  }
+};
+const fqMale = fqRanked.genre_matrix.filter(g => g.channel === 'male');
+const fqFemale = fqRanked.genre_matrix.filter(g => g.channel === 'female');
+const qdMale = qdRanked.genre_matrix.filter(g => g.channel === 'male');
+const flMale = flRanked.genre_matrix.filter(g => g.channel === 'male');
+assertDesc(fqMale, '番茄男频题材');
+assertDesc(fqFemale, '番茄女频题材');
+assertDesc(qdMale, '起点男频题材');
+assertDesc(flMale, '飞卢男频题材');
+assert.notDeepEqual(fqMale.slice(0, 3).map(g => g.id), qdMale.slice(0, 3).map(g => g.id), '切换番茄与起点必须实时重排热门题材榜');
+assert.ok(flMale.slice(0, 3).some(g => g.id === '影视同人'), '飞卢男频榜前三应含影视同人');
+const fqZt = fqMale.find(g => g.id === '诸天无限');
+assertDesc(fqZt.sub_genre_items, '诸天无限子流派');
+assertDesc(fqZt.golden_finger_items, '诸天无限金手指');
+assertDesc(fqRanked.golden_finger_library.male[0].scored_items, '男频百宝箱');
+
+console.log('studio full fixtures: ok (58 cases)');

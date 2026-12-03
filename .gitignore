@@ -29,3 +29,4 @@ benchmarks/longform/.work/
 
 # Local agent ontology/verification scratch
 /clear/
+*.trend_radar.json

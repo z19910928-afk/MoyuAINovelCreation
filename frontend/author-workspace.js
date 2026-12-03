@@ -6530,6 +6530,148 @@ const MoyuStudioBookWizard=(()=>{
   const ch=channel==='female'?'female':'male';
   return list.find(x=>x&&x.channel===ch)||list[0];
  }
+ const GENRE_BASE_SCORES={
+  '诸天无限':[94,94],'玄幻修仙':[94,93],'都市异能':[93,93],'系统脑洞':[92,93],
+  '历史权谋':[92,93],'年代重生':[92,92],'影视同人':[91,92],'诡道克系':[91,92],
+  '都市神豪':[91,90],'科幻末世':[90,91],'规则怪谈':[90,90],'仙侠洪荒':[90,90],
+  '奇幻领主':[89,90],'都市日常':[89,90],'游戏轻小说':[89,89],'军事谍战':[88,89],
+  '穿书自救':[94,94],'年代致富':[93,93],'古言宅斗':[93,93],'女强修仙':[92,93],
+  '读心团宠':[92,91],'无限规则':[91,92],'古言种田':[91,91],'现言豪门':[91,90],
+  '快穿攻略':[90,91],'悬疑救赎':[90,91],'星际幻想':[90,91],'青春职场':[89,90]
+ };
+ const PLATFORM_GENRE_BOOSTS={
+  fanqie:{
+   '系统脑洞':[6,5],'都市异能':[5,5],'诸天无限':[4,4],'年代重生':[4,4],'都市神豪':[5,4],
+   '规则怪谈':[4,4],'科幻末世':[3,3],'影视同人':[3,3],'历史权谋':[2,2],'玄幻修仙':[2,2],
+   '都市日常':[2,1],'诡道克系':[1,1],
+   '年代致富':[5,5],'读心团宠':[6,5],'穿书自救':[4,4],'现言豪门':[4,4],'古言种田':[4,3],
+   '古言宅斗':[3,3],'快穿攻略':[3,2],'女强修仙':[2,2],'无限规则':[2,2]
+  },
+  qidian:{
+   '玄幻修仙':[4,5],'诸天无限':[4,4],'历史权谋':[5,5],'诡道克系':[5,6],'仙侠洪荒':[4,4],
+   '奇幻领主':[4,4],'科幻末世':[3,4],'都市日常':[3,3],'影视同人':[3,3],'游戏轻小说':[3,3],
+   '年代重生':[2,2],'军事谍战':[2,2],
+   '女强修仙':[6,5],'古言宅斗':[4,4],'无限规则':[5,4],'悬疑救赎':[4,4],'穿书自救':[3,3],
+   '古言种田':[3,3],'星际幻想':[3,4]
+  },
+  jinjiang:{
+   '穿书自救':[4,4],'无限规则':[6,6],'星际幻想':[6,5],'悬疑救赎':[5,5],'女强修仙':[5,5],
+   '青春职场':[5,5],'古言宅斗':[3,3],'快穿攻略':[3,3],'古言种田':[2,3],'年代致富':[2,2],
+   '诡道克系':[4,4],'诸天无限':[3,3],'历史权谋':[3,3],'游戏轻小说':[3,3]
+  },
+  qimao:{
+   '都市神豪':[7,7],'年代重生':[6,6],'历史权谋':[5,5],'都市异能':[4,4],'系统脑洞':[4,3],
+   '玄幻修仙':[3,3],'诸天无限':[3,2],'军事谍战':[3,2],
+   '古言宅斗':[5,5],'年代致富':[5,5],'古言种田':[5,5],'现言豪门':[5,5],'读心团宠':[4,3],
+   '穿书自救':[3,3]
+  },
+  feilu:{
+   '影视同人':[7,6],'诸天无限':[4,4],'系统脑洞':[6,5],'游戏轻小说':[6,5],'奇幻领主':[5,5],
+   '仙侠洪荒':[5,5],'都市异能':[4,3],'科幻末世':[3,3],
+   '快穿攻略':[6,6],'读心团宠':[5,4],'穿书自救':[4,4],'星际幻想':[4,4]
+  }
+ };
+ const PLATFORM_KEYWORD_BOOSTS={
+  fanqie:[['长生',2,2],['情报',3,3],['词条',3,3],['脑洞',3,2],['神豪',3,2],['囤货',3,3],['赶山',3,2],['规则',2,2],['面板',2,2],['倒爷',3,2],['两界门',2,2],['同时穿越',3,3],['返现',2,2],['心声',3,3],['摆烂',2,2],['挂机',2,2],['直播',2,2],['弹幕',2,2]],
+  qidian:[['长生',3,3],['影视',2,2],['诸天',2,2],['熟练度',3,3],['诡',3,3],['权谋',3,3],['工业',2,3],['两界',2,3],['巫师',2,3],['领主',2,2],['幕后',3,3],['百世',3,3],['模拟器',2,3],['凡人',2,3],['科举',2,2],['因果',2,3]],
+  jinjiang:[['无限',3,3],['穿书',3,3],['星际',3,3],['救赎',3,3],['宿敌',3,3],['清醒',2,3],['摆烂',3,3],['悬疑',3,3],['无CP',2,3],['机甲',2,3],['非遗',2,3],['弹幕',3,2],['恶女',2,3],['马甲',2,2]],
+  qimao:[['年代',3,3],['神豪',3,3],['宅斗',3,3],['种田',3,3],['赶海',3,2],['鉴宝',3,3],['医毒',3,3],['发家',3,3],['空间',2,3],['离婚',2,2],['退婚',2,2],['军工',2,2],['实业',2,3]],
+  feilu:[['影视',3,3],['动漫',3,3],['满级',3,3],['悟性',3,3],['聊天群',3,3],['百倍',3,3],['洪荒',3,3],['全民',3,3],['同人',3,3],['同时穿越',3,3],['暴击',3,2],['无敌',2,2],['领主',2,2]]
+ };
+ function computeTrendBadge(heat,rec,isLive=false){
+  if(isLive)return '新风口';
+  if(heat>=97&&rec>=96)return '爆款王';
+  if(heat>=95)return '飙升';
+  if(rec>=95)return '高推';
+  return '长青';
+ }
+ function scoreTrendItem(item,origIdx,platformId='fanqie'){
+  const platKey=PLATFORM_GENRE_BOOSTS[platformId]?platformId:'fanqie';
+  const isObj=item&&typeof item==='object';
+  const name=String(isObj?(item.name||''):(item||'')).trim();
+  const isLive=Boolean(isObj&&item.is_live);
+  let heat,rec;
+  if(isLive&&Number.isFinite(Number(item.heat_score))&&Number.isFinite(Number(item.rec_score))){
+   heat=Math.max(84,Math.min(99,Math.round(Number(item.heat_score))));
+   rec=Math.max(85,Math.min(99,Math.round(Number(item.rec_score))));
+  }else{
+   const baseH=Math.max(84,96-origIdx);
+   const baseR=Math.max(85,96-Math.floor((origIdx*9)/10));
+   let hb=0,rb=0;
+   for(const [kw,dh,dr] of (PLATFORM_KEYWORD_BOOSTS[platKey]||[])){
+    if(name.includes(kw)){hb=Math.min(3,hb+dh);rb=Math.min(3,rb+dr)}
+   }
+   const cap=isLive?99:98;
+   heat=Math.max(84,Math.min(cap,baseH+hb));
+   rec=Math.max(85,Math.min(cap,baseR+rb));
+   if(isLive){heat=Math.max(97,heat);rec=Math.max(96,rec)}
+  }
+  const comp=Math.round((heat*0.55+rec*0.45)*100)/100;
+  return {
+   name,
+   heat_score:heat,
+   rec_score:rec,
+   composite_score:comp,
+   badge:computeTrendBadge(heat,rec,isLive),
+   is_live:isLive,
+   reason:String((isObj&&item.reason)||'').trim()||(isLive?'实时风口雷达捕获的最新高热方向':'当前平台近期高点击高完读验证方向'),
+   updated_at:String((isObj&&item.updated_at)||''),
+   _origIdx:origIdx
+  };
+ }
+ function sortScoredEntries(list){
+  return [...list].sort((a,b)=>{
+   if(b.composite_score!==a.composite_score)return b.composite_score-a.composite_score;
+   if(b.heat_score!==a.heat_score)return b.heat_score-a.heat_score;
+   if(b.rec_score!==a.rec_score)return b.rec_score-a.rec_score;
+   if(Boolean(b.is_live)!==Boolean(a.is_live))return a.is_live?-1:1;
+   return (a._origIdx||0)-(b._origIdx||0);
+  }).map(({_origIdx,...rest})=>rest);
+ }
+ function rankCatalogForPlatform(matrix=GENRE_MATRIX,gfLibrary=GOLDEN_FINGER_LIBRARY,platformId='fanqie'){
+  const platKey=PLATFORM_GENRE_BOOSTS[String(platformId||'').trim().toLowerCase()]?String(platformId||'').trim().toLowerCase():'fanqie';
+  const boosts=PLATFORM_GENRE_BOOSTS[platKey]||{};
+  const srcMatrix=Array.isArray(matrix)&&matrix.length?matrix:GENRE_MATRIX;
+  const scoredGenres=srcMatrix.map((g,gIdx)=>{
+   const rawSubs=(Array.isArray(g.sub_genre_items)&&g.sub_genre_items.length)?g.sub_genre_items:(Array.isArray(g.sub_genres)?g.sub_genres:[]);
+   const rawGfs=(Array.isArray(g.golden_finger_items)&&g.golden_finger_items.length)?g.golden_finger_items:(Array.isArray(g.golden_fingers)?g.golden_fingers:[]);
+   const subItems=sortScoredEntries(rawSubs.map((it,idx)=>scoreTrendItem(it,idx,platKey)));
+   const gfItems=sortScoredEntries(rawGfs.map((it,idx)=>scoreTrendItem(it,idx,platKey)));
+   const liveCount=subItems.filter(x=>x.is_live).length+gfItems.filter(x=>x.is_live).length;
+   const [bh0,br0]=GENRE_BASE_SCORES[g.id]||[89,89];
+   const [dh,dr]=boosts[g.id]||[0,0];
+   const cap=liveCount>0?99:98;
+   const gHeat=Math.max(84,Math.min(cap,bh0+dh+(liveCount>0?1:0)));
+   const gRec=Math.max(85,Math.min(cap,br0+dr+(liveCount>0?1:0)));
+   const gComp=Math.round((gHeat*0.55+gRec*0.45)*100)/100;
+   return {
+    ...g,
+    heat_score:gHeat,
+    rec_score:gRec,
+    composite_score:gComp,
+    badge:computeTrendBadge(gHeat,gRec,liveCount>0),
+    live_count:liveCount,
+    sub_genres:subItems.map(x=>x.name),
+    sub_genre_items:subItems,
+    golden_fingers:gfItems.map(x=>x.name),
+    golden_finger_items:gfItems,
+    _origIdx:gIdx
+   };
+  });
+  const maleGenres=sortScoredEntries(scoredGenres.filter(x=>x.channel==='male'));
+  const femaleGenres=sortScoredEntries(scoredGenres.filter(x=>x.channel==='female'));
+  const srcLib=gfLibrary&&typeof gfLibrary==='object'?gfLibrary:GOLDEN_FINGER_LIBRARY;
+  const rankedLib={};
+  for(const ch of ['male','female']){
+   const cats=Array.isArray(srcLib[ch])&&srcLib[ch].length?srcLib[ch]:(GOLDEN_FINGER_LIBRARY[ch]||[]);
+   rankedLib[ch]=cats.map(cat=>{
+    const rawItems=(Array.isArray(cat.scored_items)&&cat.scored_items.length)?cat.scored_items:(Array.isArray(cat.items)?cat.items:[]);
+    const scored=sortScoredEntries(rawItems.map((it,idx)=>scoreTrendItem(it,idx,platKey)));
+    return {...cat,items:scored.map(x=>x.name),scored_items:scored};
+   });
+  }
+  return {platform:platKey,genre_matrix:[...maleGenres,...femaleGenres],golden_finger_library:rankedLib};
+ }
  const GENERIC_NAMES=new Set(['','未知','主角','我','你','他','她','第一人称','第二人称','第三人称','第三人称限知','第三人称全知','第三人称群像','旁白','上帝视角','多视角','全知视角','无','暂无','新人物','新地点','默认']);
 
  function getPovMeta(povId){
@@ -7200,7 +7342,7 @@ const MoyuStudioBookWizard=(()=>{
  return {
   PLATFORMS,CHANNELS,GENRES,TROPES,POVS,TOTAL_SCALES,WORDS_PER_CHAPTER_OPTIONS,SCALES,ARCHETYPES,ROMANCES,PACINGS,
   CHANNEL_TONES,GOLDEN_FINGER_LIBRARY,GENRE_ALIAS_MAP,GENRE_MATRIX,
-  getPlatformMeta,detectPlatformFromText,isFastDopaminePlatform,
+  getPlatformMeta,detectPlatformFromText,isFastDopaminePlatform,rankCatalogForPlatform,
   getPovMeta,getChannelMeta,resolveChannelId,getChannelGenres,getGenreCharter,normalizeSpec,loadBookSpec,saveBookSpec,formatBookScaleSummary,formatPovLabel,
   suggestTitles,buildSpecSummaryLine,buildSpecDirective,resolveWizardMaxTokens,buildDirectionPrompt,buildPlanningInitial,buildSpecRecord,
   buildOfflineDirections,parseDirections,salvageTruncatedDirections,buildOfflineBlueprint,extractStarterRecords,
@@ -7612,13 +7754,17 @@ const AUTHOR_FALLBACK_CONCEPTION_PRESETS=[
 ];
 
 let authorConceptionCatalogCache=null;
-async function authorFetchConceptionCatalog(force=false){
- if(authorConceptionCatalogCache&&!force)return authorConceptionCatalogCache;
+let authorConceptionCatalogPlatform='';
+async function authorFetchConceptionCatalog(force=false,platformId=''){
+ const platKey=String(platformId||'').trim().toLowerCase();
+ if(authorConceptionCatalogCache&&!force&&(!platKey||authorConceptionCatalogPlatform===platKey))return authorConceptionCatalogCache;
  if(!backendOnline||location.protocol==='file:')return null;
  try{
-  const data=await authorJSON('/api/studio/conception/catalog');
+  const qs=platKey?`?platform=${encodeURIComponent(platKey)}`:'';
+  const data=await authorJSON(`/api/studio/conception/catalog${qs}`);
   if(data&&Array.isArray(data.presets)&&data.presets.length){
    authorConceptionCatalogCache=data;
+   authorConceptionCatalogPlatform=platKey||String(data.trend_radar_meta?.platform||'');
    return data;
   }
  }catch{}
@@ -7714,11 +7860,27 @@ function authorOpenBookWizard({mode='new'}={}){
  let activeGfCat='genre';
  let gfComboMode=false;
  let customSubgenreDraft='';
- const getActiveMatrix=()=>(Array.isArray(catalogData.genre_matrix)&&catalogData.genre_matrix.length)?catalogData.genre_matrix:MoyuStudioBookWizard.GENRE_MATRIX;
+ let trendRefreshing=false;
+ let trendRefreshNotice='';
+ let catalogRev=0;
+ let rankedCacheKey='';
+ let rankedCacheVal=null;
+ const getRankedCatalog=(platOverride)=>{
+  const platKey=String(platOverride||spec.platform||'fanqie').trim().toLowerCase()||'fanqie';
+  const key=`${catalogRev}::${platKey}`;
+  if(rankedCacheKey!==key||!rankedCacheVal){
+   const rawMatrix=(Array.isArray(catalogData.genre_matrix)&&catalogData.genre_matrix.length)?catalogData.genre_matrix:MoyuStudioBookWizard.GENRE_MATRIX;
+   const rawLib=(catalogData.golden_finger_library&&typeof catalogData.golden_finger_library==='object')?catalogData.golden_finger_library:MoyuStudioBookWizard.GOLDEN_FINGER_LIBRARY;
+   rankedCacheVal=MoyuStudioBookWizard.rankCatalogForPlatform(rawMatrix,rawLib,platKey);
+   rankedCacheKey=key;
+  }
+  return rankedCacheVal;
+ };
+ const getActiveMatrix=()=>getRankedCatalog().genre_matrix;
  const getActiveGfLibrary=(ch)=>{
   const c=ch==='female'?'female':'male';
-  const remote=catalogData.golden_finger_library&&Array.isArray(catalogData.golden_finger_library[c])&&catalogData.golden_finger_library[c].length?catalogData.golden_finger_library[c]:null;
-  return remote||MoyuStudioBookWizard.GOLDEN_FINGER_LIBRARY[c]||[];
+  const lib=getRankedCatalog().golden_finger_library;
+  return (lib&&Array.isArray(lib[c])&&lib[c].length)?lib[c]:(MoyuStudioBookWizard.GOLDEN_FINGER_LIBRARY[c]||[]);
  };
  const getActiveChannel=(sp=spec)=>MoyuStudioBookWizard.resolveChannelId(sp);
  const getActiveGenreMeta=(sp=spec)=>MoyuStudioBookWizard.getGenreCharter(sp.genre,getActiveChannel(sp),getActiveMatrix());
@@ -7733,7 +7895,7 @@ function authorOpenBookWizard({mode='new'}={}){
   {platform:'fanqie',genre:'古言宅斗',channel:'female',tropes:['重生换亲虐渣逆袭','清醒主母掌家算账'],title_hint:'重生换亲嫁纨绔，我把侯府掌成京城首富',golden_finger:'前世十年先知避坑记忆',seed:'女频古言重生爽文：开局识破白莲庶妹与伪善世子的换亲算计，女主干脆顺水推舟，靠前世十年记忆与铁腕账本稳住财权并和冷面权臣联手掀翻政敌。'},
   {platform:'jinjiang',genre:'现言豪门',channel:'female',tropes:['清醒独美搞事业','京圈双强极限拉扯'],title_hint:'离婚分走百亿后，我的顶级马甲全掉了',golden_finger:'顶级行业神隐大佬马甲库',seed:'晋江女频清醒独美文：面对偏心豪门与白月光戏码，女主利落签字分走资产回归顶级行业首席身份，与京圈冷面掌权人在商战并购中势均力敌、极限推拉。'}
  ];
- const WIZ_ANCHOR_ATTRS=['data-wiz-platform','data-wiz-channel','data-wiz-preset','data-wiz-ptab','data-wiz-craft-chip','data-wiz-genre','data-wiz-subgenre','data-wiz-add-subgenre','data-wiz-tone','data-wiz-gf-cat','data-wiz-gf-combo','data-wiz-gf-chip','data-wiz-trope','data-wiz-pov','data-wiz-wpc','data-wiz-seed-pick','data-wiz-pick','data-wiz-count'];
+ const WIZ_ANCHOR_ATTRS=['data-wiz-platform','data-wiz-channel','data-wiz-preset','data-wiz-ptab','data-wiz-craft-chip','data-wiz-genre','data-wiz-refresh-trends','data-wiz-subgenre','data-wiz-add-subgenre','data-wiz-tone','data-wiz-gf-cat','data-wiz-gf-combo','data-wiz-gf-chip','data-wiz-trope','data-wiz-pov','data-wiz-wpc','data-wiz-seed-pick','data-wiz-pick','data-wiz-count'];
  const WIZ_ANCHOR_SELECTOR=WIZ_ANCHOR_ATTRS.map(a=>`[${a}]`).join(',');
  function captureWizAnchor(target){
   if(!shellBodyEl||!target?.closest)return;
@@ -7806,6 +7968,69 @@ function authorOpenBookWizard({mode='new'}={}){
   }else if(refreshPreset){
    presetManuallyPicked=false;
    syncPresetToSpecIfAuto({forcePreset:true});
+  }
+  const syncPlat=nextId||'fanqie';
+  if(backendOnline&&location.protocol!=='file:'){
+   authorFetchConceptionCatalog(true,syncPlat).then(cat=>{
+    if(!alive()||!cat)return;
+    if((spec.platform||'fanqie')!==syncPlat)return;
+    catalogData=cat;catalogRev++;
+    if(step==='idea'&&!busyText&&!trendRefreshing)renderWizard();
+   }).catch(()=>{});
+  }
+ }
+ async function runRefreshTrends(){
+  if(trendRefreshing||busyText)return;
+  syncCurrentStepInputs();
+  const chId=getActiveChannel(spec);
+  const gMeta=getActiveGenreMeta(spec);
+  const platKey=spec.platform||'fanqie';
+  trendRefreshing=true;
+  errorText='';
+  trendRefreshNotice=`正在雷达扫描【${(MoyuStudioBookWizard.getPlatformMeta(platKey)?.label)||'全网'} · ${gMeta.label}】最新最热流派与金手指…`;
+  renderWizard();
+  try{
+   if(!backendOnline||location.protocol==='file:'){
+    trendRefreshing=false;
+    trendRefreshNotice=`离线状态下已按「${(MoyuStudioBookWizard.getPlatformMeta(platKey)?.label)||'番茄小说'}」热度×推荐分完成本地重排。`;
+    renderWizard();
+    return;
+   }
+   if(!authorAIModelConfigured()&&typeof loadAIStatus==='function'){try{await loadAIStatus()}catch{}}
+   if(!alive())return;
+   const res=await authorJSON('/api/studio/conception/refresh-trends',{
+    method:'POST',
+    body:JSON.stringify({
+     channel:chId,
+     platform:platKey,
+     genre:gMeta.id,
+     force_offline:!authorAIModelConfigured()
+    })
+   });
+   if(!alive())return;
+   if(Array.isArray(res.genre_matrix)&&res.genre_matrix.length){
+    catalogData={
+     ...catalogData,
+     genre_matrix:res.genre_matrix,
+     golden_finger_library:res.golden_finger_library||catalogData.golden_finger_library,
+     trend_radar_meta:res.trend_radar_meta||catalogData.trend_radar_meta
+    };
+    authorConceptionCatalogCache=catalogData;
+    authorConceptionCatalogPlatform=platKey;
+    catalogRev++;
+   }
+   trendRefreshing=false;
+   const addedSubs=(res.added_sub_genres||[]).length;
+   const addedGfs=(res.added_golden_fingers||[]).length;
+   trendRefreshNotice=res.notice||`已更新【${gMeta.label}】${addedSubs} 个新风口流派 + ${addedGfs} 个新金手指并按高分自动置顶！`;
+   toast(`🔥 已实时更新「${gMeta.label}」最新风口（+${addedSubs} 流派 / +${addedGfs} 金手指）`);
+   renderWizard();
+  }catch(err){
+   if(!alive())return;
+   trendRefreshing=false;
+   trendRefreshNotice='';
+   errorText=`更新最新风口失败：${err.message||'请稍后重试'}`;
+   renderWizard();
   }
  }
  function applyPresetSelection(presetId,{forceOverwrite=true}={}){
@@ -8307,14 +8532,45 @@ function authorOpenBookWizard({mode='new'}={}){
    </section>`:'';
    const gfLibrary=getActiveGfLibrary(activeChannel);
    const validGfCat=(activeGfCat==='genre'||gfLibrary.some(c=>c.id===activeGfCat))?activeGfCat:'genre';
-   const activeGfList=validGfCat==='genre'
-    ?[...(activeGenreMeta.golden_fingers||[])]
-    :(gfLibrary.find(c=>c.id===validGfCat)?.items||[]);
-   if(validGfCat==='genre'&&!activeGfList.some(x=>x.includes('无外挂')||x.includes('无系统'))){
-    activeGfList.push('无外挂纯智斗');
+   const activeSubItems=(Array.isArray(activeGenreMeta.sub_genre_items)&&activeGenreMeta.sub_genre_items.length)
+    ?activeGenreMeta.sub_genre_items
+    :(activeGenreMeta.sub_genres||[]).map((name,idx)=>({name,heat_score:Math.max(86,96-idx),rec_score:Math.max(86,96-idx),composite_score:Math.max(86,96-idx),badge:'长青',is_live:false,reason:''}));
+   const activeGfScoredList=validGfCat==='genre'
+    ?((Array.isArray(activeGenreMeta.golden_finger_items)&&activeGenreMeta.golden_finger_items.length)
+      ?[...activeGenreMeta.golden_finger_items]
+      :(activeGenreMeta.golden_fingers||[]).map((name,idx)=>({name,heat_score:Math.max(86,96-idx),rec_score:Math.max(86,96-idx),composite_score:Math.max(86,96-idx),badge:'长青',is_live:false,reason:''})))
+    :((gfLibrary.find(c=>c.id===validGfCat)?.scored_items)||(gfLibrary.find(c=>c.id===validGfCat)?.items||[]).map((name,idx)=>({name,heat_score:Math.max(86,96-idx),rec_score:Math.max(86,96-idx),composite_score:Math.max(86,96-idx),badge:'长青',is_live:false,reason:''})));
+   if(validGfCat==='genre'&&!activeGfScoredList.some(x=>String(x.name||'').includes('无外挂')||String(x.name||'').includes('无系统'))){
+    const tail=activeGfScoredList[activeGfScoredList.length-1];
+    const h=Math.min(84,Number(tail?.heat_score||84));
+    const r=Math.min(85,Number(tail?.rec_score||85));
+    activeGfScoredList.push({name:'无外挂纯智斗',heat_score:h,rec_score:r,composite_score:Math.round((h*0.55+r*0.45)*100)/100,badge:'长青',is_live:false,reason:'零系统纯靠智商与博弈硬核破局'});
    }
+   const renderScorePill=it=>{
+    const h=Number(it?.heat_score||90),r=Number(it?.rec_score||90),live=Boolean(it?.is_live);
+    return `<span class="studio-v46-score-pill${live?' is-live':(h>=97?' is-hot':'')}">${live?'🆕 ':''}🔥${h}·荐${r}</span>`;
+   };
+   const buildScoreTitle=it=>{
+    const h=Number(it?.heat_score||90),r=Number(it?.rec_score||90),c=Number(it?.composite_score||Math.round((h*0.55+r*0.45)*100)/100);
+    const parts=[`热度分 ${h}`,`推荐分 ${r}`,`综合 ${c}`,it?.badge?`评级：${it.badge}`:''].filter(Boolean).join(' · ');
+    return it?.reason?`${parts}｜${it.reason}`:parts;
+   };
    const gfSelectedParts=String(s.goldenFinger||'').split(/\s*\+\s*/).map(x=>x.trim()).filter(Boolean);
    const customSelectedTropes=s.tropes.filter(t=>!(activeGenreMeta.sub_genres||[]).includes(t));
+   const activeRankPlatLabel=activePlatMeta?activePlatMeta.label:'番茄小说（默认热榜）';
+   const liveRadarBannerText=trendRefreshNotice||(activeGenreMeta.trend_summary?`📡 最新风口研判${activeGenreMeta.trend_updated_at?`（${String(activeGenreMeta.trend_updated_at).slice(0,16).replace('T',' ')}）`:''}：${activeGenreMeta.trend_summary}`:'');
+   const lockBarChips=[
+    `<span class="studio-v46-lock-chip is-core">频道：${activeChannel==='female'?'女频言情':'男频连载'}</span>`,
+    `<span class="studio-v46-lock-chip is-core">平台：${esc(activePlatMeta?activePlatMeta.label:'自动适配')}</span>`,
+    `<span class="studio-v46-lock-chip is-core">题材：${esc(activeGenreMeta.label)}（🔥${activeGenreMeta.heat_score||95}·荐${activeGenreMeta.rec_score||95}）</span>`,
+    s.tropes.length
+     ?`<span class="studio-v46-lock-chip is-locked">🔒 流派死锁：${esc(s.tropes.join(' + '))}</span>`
+     :`<span class="studio-v46-lock-chip is-open">流派：未单选（题材内 3 路发散）</span>`,
+    s.goldenFinger
+     ?`<span class="studio-v46-lock-chip is-locked">🔒 金手指死锁：${esc(s.goldenFinger)}</span>`
+     :`<span class="studio-v46-lock-chip is-open">金手指：未单选（AI 按本题材深化）</span>`,
+    s.archetype?`<span class="studio-v46-lock-chip is-locked">🔒 主角底色：${esc(s.archetype)}</span>`:''
+   ].filter(Boolean).join('');
    bodyHtml=`${proHtml}
    ${!configured?`<div class="studio-wiz-notice"><div><strong>当前未连接 AI 模型（可先完整走通离线演示，连上模型后自动切换真 AI 引导）</strong></div><button type="button" class="ghost-btn" data-wiz-open-settings>去连接模型</button></div>`:''}
    <section class="studio-v33-hero-card studio-v44-charter-desk">
@@ -8339,15 +8595,21 @@ function authorOpenBookWizard({mode='new'}={}){
 
     <div class="studio-v44-step-block">
      <div class="studio-v44-block-head">
-      <strong>② 锁定${activeChannel==='female'?'女频':'男频'}全品类题材与细分切口（共 ${channelGenres.length} 大类）</strong>
-      <span class="studio-v44-tagline">${esc(activeGenreMeta.label)}：${esc(activeGenreMeta.tagline)}</span>
+      <div>
+       <strong>② 锁定${activeChannel==='female'?'女频':'男频'}全品类题材与细分切口（共 ${channelGenres.length} 大类 · 已按「${esc(activeRankPlatLabel)}」🔥热度×⭐推荐降序）</strong>
+       <span class="studio-v44-tagline">${esc(activeGenreMeta.label)}：${esc(activeGenreMeta.tagline)}</span>
+      </div>
+      <div class="studio-v46-block-tools">
+       <button type="button" class="studio-tpl-pill studio-v46-refresh-btn${trendRefreshing?' is-loading':''}" data-wiz-refresh-trends ${trendRefreshing||busyText?'disabled':''} title="为当前「${esc(activeGenreMeta.label)}」实时拉取最新最热子流派与金手指，并按热度分与推荐分重新置顶排榜">${trendRefreshing?'⏳ 正在更新本类风口…':'🔄 实时更新本类最新风口'}</button>
+      </div>
      </div>
-     <div class="studio-wiz-pills studio-v44-genre-pills" role="group" aria-label="选择当前频道专属题材">${channelGenres.map(g=>`<button type="button" class="studio-tpl-pill studio-v44-genre-pill${activeGenreMeta.id===g.id?' is-active':''}" data-wiz-genre="${esc(g.id)}" aria-pressed="${activeGenreMeta.id===g.id}" title="${esc(g.tagline||'')}">${esc(g.label)}</button>`).join('')}</div>
+     ${liveRadarBannerText?`<div class="studio-v46-trend-bar" id="wizTrendRadarBar" role="status">${esc(liveRadarBannerText)}</div>`:''}
+     <div class="studio-wiz-pills studio-v44-genre-pills" role="group" aria-label="选择当前频道专属题材">${channelGenres.map(g=>`<button type="button" class="studio-tpl-pill studio-v44-genre-pill${activeGenreMeta.id===g.id?' is-active':''}" data-wiz-genre="${esc(g.id)}" data-heat-score="${g.heat_score||90}" data-rec-score="${g.rec_score||90}" data-composite-score="${g.composite_score||90}" aria-pressed="${activeGenreMeta.id===g.id}" title="${esc(`${g.tagline||''}｜${buildScoreTitle(g)}`)}"><span>${esc(g.label)}</span>${renderScorePill(g)}</button>`).join('')}</div>
      <div class="studio-v44-sub-stack">
       <div class="studio-v44-sub-row">
-       <span class="studio-v33-mini-label">细分流派（最多4项 · 已选 ${s.tropes.length}/4）</span>
+       <span class="studio-v33-mini-label">细分流派（越热越靠前 · 最多4项 · 已选 ${s.tropes.length}/4）</span>
        <div class="studio-wiz-pills">
-        ${(activeGenreMeta.sub_genres||[]).map(sg=>`<button type="button" class="studio-tpl-pill" data-wiz-subgenre="${esc(sg)}" aria-pressed="${s.tropes.includes(sg)}">${esc(sg)}</button>`).join('')}
+        ${activeSubItems.map(it=>`<button type="button" class="studio-tpl-pill studio-v46-scored-pill${it.is_live?' is-live-item':''}" data-wiz-subgenre="${esc(it.name)}" data-heat-score="${it.heat_score}" data-rec-score="${it.rec_score}" data-composite-score="${it.composite_score}" aria-pressed="${s.tropes.includes(it.name)}" title="${esc(buildScoreTitle(it))}"><span>${esc(it.name)}</span>${renderScorePill(it)}</button>`).join('')}
         ${customSelectedTropes.map(ct=>`<button type="button" class="studio-tpl-pill studio-v45-custom-tag" data-wiz-subgenre="${esc(ct)}" aria-pressed="true" title="点击取消该自定义流派">✦ ${esc(ct)} ×</button>`).join('')}
        </div>
        <div class="studio-v45-custom-sub-bar">
@@ -8364,16 +8626,17 @@ function authorOpenBookWizard({mode='new'}={}){
 
     <div class="studio-v44-step-block">
      <div class="studio-v44-block-head">
-      <strong>③ 选定「${esc(activeGenreMeta.label)}」核心金手指 / 跨题材外挂百宝箱</strong>
+      <strong>③ 选定「${esc(activeGenreMeta.label)}」核心金手指 / 跨题材外挂百宝箱（越热越靠前）</strong>
       <button type="button" class="studio-tpl-pill studio-v45-combo-btn${gfComboMode?' is-active':''}" data-wiz-gf-combo aria-pressed="${gfComboMode}" title="开启后可点选叠加 2 个外挂，例如：万界不老不死长生体 + 无主神自由穿梭时空珠">🔗 叠加双外挂${gfComboMode?'（已开启 · 可选2个）':''}</button>
      </div>
      <div class="studio-v45-gf-tabs" role="tablist" aria-label="金手指分类百宝箱">
       <button type="button" role="tab" class="studio-v45-gf-tab${validGfCat==='genre'?' is-active':''}" data-wiz-gf-cat="genre" aria-selected="${validGfCat==='genre'}">🔥 本题材精选（${(activeGenreMeta.golden_fingers||[]).length}）</button>
       ${gfLibrary.map(cat=>`<button type="button" role="tab" class="studio-v45-gf-tab${validGfCat===cat.id?' is-active':''}" data-wiz-gf-cat="${esc(cat.id)}" aria-selected="${validGfCat===cat.id}">${esc(cat.label)}</button>`).join('')}
      </div>
-     <div class="studio-wiz-pills studio-v44-gf-pills" role="group" aria-label="选择核心金手指">${activeGfList.map(gf=>{
+     <div class="studio-wiz-pills studio-v44-gf-pills" role="group" aria-label="选择核心金手指">${activeGfScoredList.map(it=>{
+      const gf=it.name;
       const on=gfSelectedParts.includes(gf)||s.goldenFinger===gf;
-      return `<button type="button" class="studio-tpl-pill studio-v44-gf-chip${on?' is-active':''}" data-wiz-gf-chip="${esc(gf)}" aria-pressed="${on}">⚡ ${esc(gf)}</button>`;
+      return `<button type="button" class="studio-tpl-pill studio-v44-gf-chip studio-v46-scored-pill${on?' is-active':''}${it.is_live?' is-live-item':''}" data-wiz-gf-chip="${esc(gf)}" data-heat-score="${it.heat_score}" data-rec-score="${it.rec_score}" data-composite-score="${it.composite_score}" aria-pressed="${on}" title="${esc(buildScoreTitle(it))}"><span>⚡ ${esc(gf)}</span>${renderScorePill(it)}</button>`;
      }).join('')}</div>
      <input id="wizGoldenFinger" class="studio-v44-gf-input" maxlength="220" value="${esc(s.goldenFinger)}" placeholder="点上方金手指快选（可切百宝箱任意跨界组合），或手写你的专属外挂（留空则由 AI 按「${esc(activeGenreMeta.label)}」为你设计 3 种正宗金手指）">
     </div>
@@ -8389,6 +8652,10 @@ function authorOpenBookWizard({mode='new'}={}){
       ${visibleSeeds.map((sd,idx)=>`<button type="button" class="studio-v33-seed-chip" data-wiz-seed-pick="${idx}" title="${esc(sd.seed||'')}">✨ ${esc(sd.title_hint||String(sd.seed||'').slice(0,18))}</button>`).join('')}
       ${seedPool.length>3?'<button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-seed-shuffle>🎲 换一批</button>':''}
      </div>
+    </div>
+    <div id="wizConfirmLockBar" class="studio-v46-lock-bar" role="region" aria-label="发散锁定确认单">
+     <div class="studio-v46-lock-head"><strong>🔒 散发防跑偏锁定单</strong><span>${(s.tropes.length||s.goldenFinger||s.archetype)?'已启用同核三切口死锁：全部 3 套方案严格沿你已选项展开，绝不私自换流派或换金手指！':'你选中流派或金手指后，将自动锁死全部 3 套发散方向不跑偏。'}</span></div>
+     <div class="studio-v46-lock-chips">${lockBarChips}</div>
     </div>
     ${!authorHubActive&&!isExtend&&!isFreshProject()?`<div class="studio-wiz-target"><label><input type="radio" name="wizTarget" value="new" ${targetMode==='new'?'checked':''}> 新建一本独立新书（不影响当前作品）</label><label><input type="radio" name="wizTarget" value="current" ${targetMode==='current'?'checked':''}> 在当前作品《${esc(state.project.title)}》上重新立项</label></div>`:''}
    </section>
@@ -8572,7 +8839,16 @@ function authorOpenBookWizard({mode='new'}={}){
     b.classList.toggle('is-active',on);
     b.setAttribute('aria-pressed',String(on));
    });
+   const lockChipsEl=wrap.querySelector('#wizConfirmLockBar .studio-v46-lock-chips');
+   if(lockChipsEl){
+    const gfChip=Array.from(lockChipsEl.children).find(el=>el.textContent.includes('金手指'));
+    if(gfChip){
+     gfChip.className=`studio-v46-lock-chip ${spec.goldenFinger?'is-locked':'is-open'}`;
+     gfChip.textContent=spec.goldenFinger?`🔒 金手指死锁：${spec.goldenFinger}`:'金手指：未单选（AI 按本题材深化）';
+    }
+   }
   });
+  wrap.querySelector('[data-wiz-refresh-trends]')?.addEventListener('click',runRefreshTrends);
   const addCustomSubgenre=()=>{
    syncCurrentStepInputs();
    const v=String(customSubgenreDraft||'').trim().slice(0,24);
@@ -8630,6 +8906,7 @@ function authorOpenBookWizard({mode='new'}={}){
     spec.tropes=spec.tropes.filter(t=>!(prevMeta.sub_genres||[]).includes(t));
     if((prevMeta.golden_fingers||[]).includes(spec.goldenFinger))spec.goldenFinger='';
     activeGfCat='genre';
+    trendRefreshNotice='';
     directions=[];
     seedOffset=0;
    }
@@ -8718,11 +8995,11 @@ function authorOpenBookWizard({mode='new'}={}){
  document.body.append(wrap);renderWizard();
  Promise.all([
   typeof loadAIStatus==='function'?loadAIStatus().catch(()=>null):Promise.resolve(null),
-  authorFetchConceptionCatalog(true)
+  authorFetchConceptionCatalog(true,spec.platform||'fanqie')
  ]).then(([,cat])=>{
   if(!alive())return;
   if(cat){
-   catalogData=cat;const p=getPresetById(selectedPresetId);
+   catalogData=cat;catalogRev++;const p=getPresetById(selectedPresetId);
    const useSaved=!spec.platform&&cat.saved_prompts;
    if(!promptsDirty&&p)promptDraft={
     system_prompt:String((useSaved&&cat.saved_prompts.system_prompt)||p.system_prompt||''),

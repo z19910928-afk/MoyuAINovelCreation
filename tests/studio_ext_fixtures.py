@@ -2797,6 +2797,153 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             era_label = str(((g_f.get("foundation") or {}).get("foundation_pillars") or {}).get("era_and_stage", {}).get("label") or "")
             self.assertIn(expected_pillar_kw, era_label, f"{gid} 第一柱地基应匹配专属标签: {era_label}")
 
+    def test_v46_live_trend_scores_sorting_and_strict_anchor_lock(self):
+        """v46 回归：热度分×推荐分双榜降序 + 各分类实时风口雷达持久化与跨频过滤 + 作者选择同核三切口零跑偏死锁。"""
+        # 1. 校验 catalog 在不同平台下均返回双评分并严格降序，且切平台会动态重排榜首
+        st_fq, cat_fq = self.api("GET", "/api/studio/conception/catalog?platform=fanqie")
+        st_qd, cat_qd = self.api("GET", "/api/studio/conception/catalog?platform=qidian")
+        st_fl, cat_fl = self.api("GET", "/api/studio/conception/catalog?platform=feilu")
+        self.assertEqual((st_fq, st_qd, st_fl), (200, 200, 200))
+
+        def assert_strict_descending(items, label):
+            self.assertGreater(len(items), 0, f"{label} 不得为空")
+            scores = [float(x["composite_score"]) for x in items]
+            for it in items:
+                self.assertGreaterEqual(int(it["heat_score"]), 84)
+                self.assertLessEqual(int(it["heat_score"]), 99)
+                self.assertGreaterEqual(int(it["rec_score"]), 85)
+                self.assertLessEqual(int(it["rec_score"]), 99)
+                self.assertTrue(it.get("badge"))
+            self.assertEqual(scores, sorted(scores, reverse=True), f"{label} 必须严格按综合分降序: {scores}")
+
+        fq_male = [g for g in cat_fq["genre_matrix"] if g["channel"] == "male"]
+        fq_female = [g for g in cat_fq["genre_matrix"] if g["channel"] == "female"]
+        qd_male = [g for g in cat_qd["genre_matrix"] if g["channel"] == "male"]
+        fl_male = [g for g in cat_fl["genre_matrix"] if g["channel"] == "male"]
+        assert_strict_descending(fq_male, "番茄男频题材榜")
+        assert_strict_descending(fq_female, "番茄女频题材榜")
+        assert_strict_descending(qd_male, "起点男频题材榜")
+        assert_strict_descending(fl_male, "飞卢男频题材榜")
+        self.assertNotEqual([g["id"] for g in fq_male[:3]], [g["id"] for g in qd_male[:3]], "切换发书平台后男频热门题材前三排序应随平台动态变化")
+        self.assertIn("影视同人", [g["id"] for g in fl_male[:3]], "飞卢男频前三应包含高亲和度的影视同人")
+
+        fq_zt = next(g for g in fq_male if g["id"] == "诸天无限")
+        assert_strict_descending(fq_zt["sub_genre_items"], "诸天无限子流派榜")
+        assert_strict_descending(fq_zt["golden_finger_items"], "诸天无限金手指榜")
+        for cat_grp in (cat_fq["golden_finger_library"]["male"] + cat_fq["golden_finger_library"]["female"]):
+            assert_strict_descending(cat_grp["scored_items"], f"百宝箱-{cat_grp['id']}")
+
+        # 2. 校验实时风口刷新接口：写入边车缓存、新增 is_live 高分置顶且严格保持降序
+        st_ref, ref_res = self.api("POST", "/api/studio/conception/refresh-trends", {
+            "channel": "male",
+            "platform": "fanqie",
+            "genre": "诸天无限",
+            "force_offline": True,
+        })
+        self.assertEqual(st_ref, 200, f"实时风口刷新失败: {ref_res!r}")
+        self.assertTrue(ref_res.get("ok"))
+        self.assertGreaterEqual(len(ref_res.get("added_sub_genres") or []), 2)
+        self.assertGreaterEqual(len(ref_res.get("added_golden_fingers") or []), 2)
+        zt_after = ref_res.get("genre_entry") or {}
+        self.assertTrue(zt_after["sub_genre_items"][0]["is_live"], "实时刷新出的最高分风口流派必须置顶")
+        self.assertTrue(zt_after["golden_finger_items"][0]["is_live"], "实时刷新出的最高分风口金手指必须置顶")
+        assert_strict_descending(zt_after["sub_genre_items"], "刷新后诸天无限子流派榜")
+        assert_strict_descending(zt_after["golden_finger_items"], "刷新后诸天无限金手指榜")
+
+        # 持久化复读校验：再次拉取 catalog 仍能读到已落盘的实时风口（且不改 SQLite Schema）
+        radar_path = moyu_studio_ext._trend_radar_cache_path(server)
+        self.assertTrue(radar_path.exists(), f"应生成边车风口缓存文件: {radar_path}")
+        st_fq2, cat_fq2 = self.api("GET", "/api/studio/conception/catalog?platform=fanqie")
+        self.assertEqual(st_fq2, 200)
+        zt_reloaded = next(g for g in cat_fq2["genre_matrix"] if g["id"] == "诸天无限")
+        self.assertTrue(zt_reloaded["sub_genre_items"][0]["is_live"])
+        self.assertEqual(zt_reloaded["sub_genre_items"][0]["name"], zt_after["sub_genre_items"][0]["name"])
+
+        # 3. 校验跨频道脏数据防护：模拟恶意 AI 返回女频心声词条，必须 100% 过滤
+        gc_zt = moyu_studio_ext._resolve_genre_charter("诸天无限", "male")
+        filtered = moyu_studio_ext._normalize_live_trend_payload({
+            "trend_summary": "测试过滤",
+            "sub_genres": [
+                {"name": "全家偷听我心声吃瓜", "heat_score": 99, "rec_score": 99},
+                {"name": "真假千金认亲诸天", "heat_score": 99, "rec_score": 99},
+                {"name": "港综民国长生慢穿", "heat_score": 99, "rec_score": 98, "reason": "合规男频风口"},
+            ],
+            "golden_fingers": [
+                {"name": "团宠福宝光环", "heat_score": 99, "rec_score": 99},
+                {"name": "诸天时光琥珀长生印", "heat_score": 99, "rec_score": 98, "reason": "合规男频外挂"},
+            ],
+        }, "male", "fanqie", gc_zt)
+        self.assertIsNotNone(filtered)
+        self.assertEqual([x["name"] for x in filtered["sub_genres"]], ["港综民国长生慢穿"])
+        self.assertEqual([x["name"] for x in filtered["golden_fingers"]], ["诸天时光琥珀长生印"])
+
+        # 4. 重置风口缓存校验
+        st_rst, rst_res = self.api("POST", "/api/studio/conception/refresh-trends", {
+            "channel": "male", "platform": "fanqie", "genre": "诸天无限", "reset": True,
+        })
+        self.assertEqual(st_rst, 200)
+        self.assertEqual((rst_res.get("genre_entry") or {}).get("live_count"), 0)
+
+        # 5. 校验「同核三切口零跑偏死锁」：提示词层 + 离线生成层 + 后置AI规范化防跑偏层
+        locked_spec = {
+            "platform": "fanqie",
+            "channel": "male",
+            "genre": "诸天无限",
+            "tropes": ["影视诸天长生慢穿"],
+            "goldenFinger": "万界不老不死长生体",
+            "archetype": "长生稳健老六",
+            "pov": "third_limited",
+            "wordsPerChapter": 2200,
+        }
+        fanqie_preset = next(p for p in cat_fq["presets"] if p["id"] == "fanqie-golden3-hook")
+        p_sys, p_user = moyu_studio_ext._build_conception_directions_messages(
+            title="", seed_idea="", spec=locked_spec, preset=fanqie_preset,
+        )
+        p_blob = f"{p_sys}\n{p_user}"
+        self.assertIn("同核三切口死锁模式", p_blob)
+        self.assertIn("影视诸天长生慢穿", p_blob)
+        self.assertIn("万界不老不死长生体", p_blob)
+        self.assertIn("长生稳健老六", p_blob)
+        self.assertNotIn("方向 2【双穿门", p_blob, "作者已锁死单一流派时，提示词绝不能再塞冲突的其他流派轴")
+        self.assertNotIn("方向 3【", p_blob.split("同核三切口")[0])
+
+        st_dir, dir_res = self.api("POST", "/api/studio/conception/directions", {
+            "title": "", "seed_idea": "", "spec": locked_spec,
+            "preset_id": "fanqie-golden3-hook", "force_offline": True,
+        })
+        self.assertEqual(st_dir, 200)
+        dirs = dir_res.get("directions") or []
+        self.assertEqual(len(dirs), 3)
+        for idx, d in enumerate(dirs):
+            d_blob = json.dumps(d, ensure_ascii=False)
+            self.assertIn("影视诸天长生慢穿", d_blob, f"第 {idx+1} 套方案跑偏，丢失作者锁定流派: {d_blob}")
+            self.assertIn("万界不老不死长生体", d_blob, f"第 {idx+1} 套方案跑偏，丢失作者锁定金手指: {d_blob}")
+            self.assertIn("长生稳健老六", d_blob, f"第 {idx+1} 套方案跑偏，丢失作者锁定主角底色: {d_blob}")
+            for drift_word in ("两界门倒爷", "轮回试炼", "主神结算", "红牌资深轮回者", "偷听心声", "团宠"):
+                self.assertNotIn(drift_word, d_blob, f"第 {idx+1} 套方案出现跑偏/串频词「{drift_word}」: {d_blob}")
+
+        # 后置 AI 规范化纠偏：即使模型输出跑偏词与错误外挂，也能强制纠偏锁回作者选择
+        drifted_ai_raw = [
+            {
+                "suggested_title": "在主神空间偷听心声的怪谈",
+                "title": "跑偏方案一",
+                "tag": "随机大杂烩",
+                "high_concept": "主角被迫进入主神空间执行抹杀任务",
+                "premise": "主角绑定了毫无关系的盲盒外挂在轮回广场挣扎",
+                "protagonist": {"name": "陈长生", "identity": "普通人", "personality": "冲动鲁莽", "desire": "活下去", "flaw": "莽撞"},
+                "golden_finger": {"name": "随机盲盒系统", "mechanism": "每天抽一个随机玩具", "upgrade_path": "升级盲盒", "hard_cost": "冷却一天"},
+            }
+        ]
+        scrubbed = moyu_studio_ext._normalize_conception_directions(
+            drifted_ai_raw, title="", seed_idea="", spec=locked_spec,
+        )
+        s0_blob = json.dumps(scrubbed[0], ensure_ascii=False)
+        self.assertIn("影视诸天长生慢穿", scrubbed[0]["tag"])
+        self.assertIn("万界不老不死长生体", json.dumps(scrubbed[0]["golden_finger"], ensure_ascii=False))
+        self.assertIn("长生稳健老六", scrubbed[0]["protagonist"]["personality"])
+        for forbidden in ("主神空间", "抹杀任务", "偷听心声", "轮回广场"):
+            self.assertNotIn(forbidden, s0_blob, f"后置规范化器必须清扫跑偏/违禁词「{forbidden}」: {s0_blob}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
