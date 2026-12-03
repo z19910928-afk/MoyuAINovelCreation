@@ -10,7 +10,9 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import threading
+import time
 import uuid
 import zipfile
 from collections.abc import Mapping, Sequence
@@ -6822,10 +6824,12 @@ def _is_non_zhushen_zhutian(
 
 
 _ANTI_SLOP_CONCRETENESS_LAW = (
-    "【具象落地与反套话铁律（所有立项/地基/总纲/章纲强制执行）】\n"
+    "【具象落地、逻辑自洽与反套话铁律】\n"
     "- 严禁使用「利益断层线、执律司、底层公理、回声测试、破规立威、幕后执棋者、情绪张力拉满、开启全新篇章」等空洞企划黑话。\n"
-    "- 每一个总纲、卷纲节拍、章纲目标与钩子都必须落到【具体人物 + 具体场景 + 具体动作/金手指触发 + 可感知的实利/局面改变】，严禁抽象概括喊口号！\n"
-    "- 严禁跨题材借用低俗都市套路：除非本书题材本身就是都市商战/神豪，否则**绝对禁止**出现「极品亲戚、当众羞辱、打进手机、全网直播跪服、富二代踩脸」等出戏桥段！"
+    "- 每条总纲、卷节拍、章纲与钩子都必须落到【具体人物 + 具体场景 + 具体动作/金手指触发 + 可感知的实利/局面改变】，严禁抽象喊口号。\n"
+    "- 严禁跨题材借用低俗都市套路：非都市商战/神豪题材绝对禁止「极品亲戚、当众羞辱、打进手机、全网直播跪服、富二代踩脸」。\n"
+    "- 【逻辑自洽与原著考据】若点名知名武侠/影视/历史世界（如《笑傲江湖》《射雕》《倚天》等），必须用原著真实门派、地名与人物关系，严禁生造“青阳城、铁旗帮赫连豹”式廉价龙套硬扣原著帽子；人物年龄、身份与能力必须前后自洽。\n"
+    "- 【严禁画蛇添足乱加机制】作者未勾选「分身多开 / 聊天群 / 主神空间 / 两界倒爷」时，绝不要擅自给主角加分身、加莫名其妙的洪荒残破小阁或无关副外挂，专心把作者选定的核心金手指玩透玩出彩！"
 )
 
 _URBAN_GENRE_IDS = frozenset({"都市异能", "都市神豪", "都市日常", "现言豪门", "青春职场"})
@@ -6964,15 +6968,19 @@ def _compose_conception_system_prompt(
         base_sys = user_sys
     else:
         preset_sys = str(effective_preset.get("system_prompt") or "").strip()
-        # 七猫/飞卢沿用快节奏预设时自动把首句“番茄小说”主编人设替换为本平台专属主编人设，绝不串台！
-        if plat_id in {"qimao", "feilu"} and "番茄小说" in preset_sys:
+        # 若预设首行已含“你是...”主编人设，直接替换为本平台专属人设，避免系统提示词开头重复两遍人设！
+        if preset_sys.startswith("你是"):
             preset_sys = re.sub(
-                r"^你是[^\n]+主编。\n?",
+                r"^你是[^\n]+\n?",
                 f"{plat['editor_persona']}\n",
                 preset_sys,
                 count=1,
-            ).replace("番茄爆款生死铁律", f"{plat['label']}爆款生死铁律")
-        base_sys = f"{plat['editor_persona']}\n\n{preset_sys}" if plat["editor_persona"] not in preset_sys else preset_sys
+            )
+            if plat_id in {"qimao", "feilu"}:
+                preset_sys = preset_sys.replace("番茄爆款生死铁律", f"{plat['label']}爆款生死铁律")
+            base_sys = preset_sys
+        else:
+            base_sys = f"{plat['editor_persona']}\n\n{preset_sys}" if plat["editor_persona"] not in preset_sys else preset_sys
     return "\n\n".join([
         base_sys,
         str(plat.get("reader_scene_rule") or "").strip(),
@@ -7107,23 +7115,38 @@ def _build_genre_charter_prompt_section(
         for key, val in pillars.items()
         if isinstance(val, Mapping)
     ]
+    # 过滤掉与作者已锁定子流派冲突的书名参考范式，防止把“同时穿越/分身/九叔民国”等无关词误喂给模型带偏生成
+    lock_probe = f"{' '.join(tropes)} {gf_custom} {seed_idea}"
+    filtered_titles: list[str] = []
+    for tex in title_examples:
+        if any(k in tex for k in ("同时穿越", "九十九个我", "分身")) and not any(k in lock_probe for k in ("同时穿越", "分身", "多开")):
+            continue
+        if "九叔" in tex and "九叔" not in lock_probe and "民国" not in lock_probe and ("武侠" in lock_probe or "仙侠" in lock_probe):
+            continue
+        filtered_titles.append(tex)
+    eff_title_examples = filtered_titles or title_examples[:1]
     parts = [
-        ch_rule["hard_rule"],
-        "",
         f"【本次已确诊细分题材铁律：{ch_rule['short_label']} · {gc['label']}】",
         f"- 题材核心基因：{('聚焦【' + gc['label'] + ' × ' + ' + '.join(tropes) + '】专属跑道') if locks['has_trope_lock'] else gc['tagline']}",
-        f"- 本题材原生爽点核心：{payload['dopamine_axis']}",
-        f"- 对味书名参考范式（仅学气口结构，严禁照抄）：{'、'.join(title_examples)}",
-        f"- 已锁定子流派：{' + '.join(tropes) if tropes else '紧贴本题材核心玩法（' + ' / '.join(gc['sub_genres'][:4]) + '）'}",
-        f"- 已锁定核心金手指：{gf_custom or ('请严格从本题材对味金手指中取材深化：' + '、'.join(gc['golden_fingers'][:6]))}",
+        f"- 对味书名参考气口（仅学直白结构，严禁照抄设定）：{'、'.join(eff_title_examples[:2])}",
     ]
-    if archetype:
-        parts.append(f"- 已锁定主角/爽点底色：{archetype}")
     if _is_non_zhushen_zhutian(gc["id"], tropes, gf_custom, seed_idea):
+        locked_focus = " × ".join([x for x in (" + ".join(tropes), gf_custom) if x]) or "自由跨界诸天穿越"
+        extra_gimmick_bans = [
+            g for g, kws in (
+                ("分身多开/同时穿越", ("分身", "同时穿越", "多开")),
+                ("诸天聊天群", ("聊天群", "群聊")),
+                ("两界倒爷", ("两界", "倒爷", "双穿门")),
+            )
+            if not any(k in lock_probe for k in kws)
+        ]
+        ban_tail = (
+            f"同时作者并未选择「{'、'.join(extra_gimmick_bans)}」，严禁画蛇添足擅自塞入这些机制！"
+            if extra_gimmick_bans else ""
+        )
         parts.append(
-            "- ⚠️【非主神空间诸天格局铁律】本书属于自由跨界诸天穿越（如影视诸天不死长生慢穿、自由肉身穿、两界门往返、同时穿越分身共享或聊天群），"
-            "**严禁强行套用「主神空间发布抹杀任务、轮回广场结算点数、资深轮回小队猎杀」等陈旧无限流模板！**"
-            "请充分打开格局，突出主角自由穿梭影视/武侠/民国/仙侠诸天、长生久视沉淀底蕴或跨界改写时代风云的宏大魅力！"
+            f"- 【非主神空间诸天格局铁律】本书聚焦「{locked_focus}」，"
+            f"严禁强行套用「主神空间发布抹杀任务、轮回广场结算点数、资深轮回小队猎杀」等陈旧无限流模板！{ban_tail}"
         )
     if stage == "directions":
         if locks["has_trope_lock"]:
@@ -7133,15 +7156,10 @@ def _build_genre_charter_prompt_section(
             if archetype:
                 lock_combo_parts.append(f"主角底色「{archetype}」")
             lock_summary = " × ".join(lock_combo_parts)
-            parts.append("- 🔒【作者已锁死核心散发锚点（同核三切口死锁模式）— 绝对禁止跑偏换题！】")
-            parts.append(
-                f"  * 作者已明确选定：{lock_summary}。"
-                "全部 3 套立项方案必须 100% 全部围绕上述锁定组合展开，**严禁在方案 2 或方案 3 擅自更换成其他流派、其他金手指或违背主角底色！**"
-            )
-            parts.append("  * 3 套方案只允许在「开局身份切口 / 首章破局钩子 / 中后期滚雪球纵深」上拉开差异：")
-            parts.append(f"    1. 方向 1【王道高燃直球切口】：100% 立足「{lock_summary}」，采用最直观炸裂的开局身份与首章高燃亮挂直击核心爽点。")
-            parts.append(f"    2. 方向 2【身份反差奇招切口】：100% 立足「{lock_summary}」，换一种更具反差感的开局处境与信息差奇招破局，绝不更换作者已选流派与金手指。")
-            parts.append(f"    3. 方向 3【长线底蕴大格局切口】：100% 立足「{lock_summary}」，从纵深最大的初始舞台切入，放大长线滚雪球成长与高上限大地图。")
+            parts.append(f"- 🔒【同核三切口死锁模式】全部 3 套方案必须 100% 立足「{lock_summary}」，严禁在方案 2/3 擅自更换流派或金手指，仅在开局身份、首章破局点与长线舞台上拉开差异：")
+            parts.append("  1. 方向 1【王道直球切口】：最直接抓人的开局身份与首章亮挂爽点。")
+            parts.append("  2. 方向 2【反差奇招切口】：更具反差感的低位开局与信息差奇招破局。")
+            parts.append("  3. 方向 3【长线大格局切口】：纵深最大的初始舞台与稳健滚雪球大地图。")
         else:
             if gf_custom or archetype:
                 extra_locks = []
@@ -7150,19 +7168,19 @@ def _build_genre_charter_prompt_section(
                 if archetype:
                     extra_locks.append(f"主角底色「{archetype}」")
                 parts.append(
-                    f"- 🔒【作者锁定要求】：全部 3 套方案必须 100% 保留{'与'.join(extra_locks)}，严禁私自替换成其他金手指或冲突人设！"
+                    f"- 🔒【作者锁定要求】：全部 3 套方案必须 100% 保留{'与'.join(extra_locks)}，严禁私自替换！"
                 )
-            parts.append("- 同题材 3 套差异化发散轴（3 套方案必须 100% 全部属于【" + gc["label"] + "】内部的不同流派，绝不准跳出本题材！）：")
+            parts.append("- 同题材 3 套差异化发散轴（必须全部属于【" + gc["label"] + "】内部）：")
             for ax in gc["direction_axes"]:
                 parts.append(f"  * {ax}")
     else:
         parts.append(
-            "- 🔒【单一路线贯穿铁律】当前已进入立项深化阶段，必须 100% 延续已拍板的子流派、金手指、主角性格与本题材原生爽点，严禁中途换流派或回退为都市打脸流水账！"
+            "- 🔒【单一路线贯穿铁律】必须 100% 延续已拍板的子流派、金手指、主角性格与本题材原生爽点，严禁中途换流派！"
         )
-    if pillar_lines and stage in {"directions", "foundation", "bible"}:
+    if pillar_lines and stage in {"foundation", "bible"}:
         parts.append("- 本题材专属小说地基四柱要求：")
         parts.extend(pillar_lines)
-    parts.append(f"- ⛔ 本题材绝对禁词与防串频黑名单：严禁出现「{'、'.join(all_bans)}」！")
+    parts.append(f"- ⛔ 本题材绝对禁词黑名单：严禁出现「{'、'.join(all_bans)}」！")
     return "\n".join(parts)
 
 
@@ -7956,6 +7974,8 @@ def _call_conception_llm(
     temperature: float = 0.7,
     idle_timeout: int = 150,
     total_timeout: int = 300,
+    stage_label: str = "",
+    telemetry_out: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
     caps = moyu_provider.resolve_model_capabilities(
         str(cfg.get("model") or ""),
@@ -7974,6 +7994,7 @@ def _call_conception_llm(
         runtime_cfg["connect_timeout"] = 15
         runtime_cfg["idle_timeout"] = idle_timeout
         runtime_cfg["total_timeout"] = total_timeout
+        t0 = time.monotonic()
         try:
             reply = moyu_provider.call_chat_completion(
                 runtime_cfg,
@@ -7987,7 +8008,36 @@ def _call_conception_llm(
                 stream=True,
                 parameters={"temperature": temperature},
             )
+            latency_ms = int((time.monotonic() - t0) * 1000)
             raw_text = str(reply.get("text") or "")
+            usage = reply.get("usage") if isinstance(reply.get("usage"), Mapping) else {}
+            comp_details = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), Mapping) else {}
+            pt = int(usage.get("prompt_tokens") or 0)
+            ct = int(usage.get("completion_tokens") or 0)
+            rt = int(comp_details.get("reasoning_tokens") or usage.get("reasoning_tokens") or 0)
+            req_model = str(cfg.get("model") or "")
+            ret_model = str(reply.get("returned_model") or reply.get("model") or req_model)
+            if isinstance(telemetry_out, dict):
+                telemetry_out.update({
+                    "stage": stage_label or "conception",
+                    "model": req_model,
+                    "returned_model": ret_model,
+                    "latency_ms": latency_ms,
+                    "prompt_chars": len(system_prompt) + len(user_prompt),
+                    "output_chars": len(raw_text),
+                    "prompt_tokens": pt,
+                    "completion_tokens": ct,
+                    "reasoning_tokens": rt,
+                })
+            try:
+                sys.stderr.write(
+                    f"[studio-ai] stage={stage_label or 'conception'} model={req_model} returned={ret_model} "
+                    f"latency={latency_ms}ms prompt_chars={len(system_prompt) + len(user_prompt)} "
+                    f"out_chars={len(raw_text)} prompt_tok={pt} completion_tok={ct} reasoning_tok={rt}\n"
+                )
+                sys.stderr.flush()
+            except Exception:
+                pass
             parsed = _strip_think_and_parse_json(raw_text)
             return parsed, raw_text
         except Exception as exc:
@@ -8159,23 +8209,16 @@ def _build_conception_directions_messages(
         "",
         charter_section,
         "",
-        f"【目标发书平台强制准则：{plat['label']}】",
-        plat["reader_scene_rule"],
+        f"【平台创作要点：{plat['label']}】",
         plat["title_rule"],
         plat["golden_finger_rule"],
         plat["world_and_cast_rule"],
         _ANTI_SLOP_CONCRETENESS_LAW,
         "",
         "【本次立项确诊输入资料】",
-        f"- 目标频道：{CHANNEL_GUARDRAILS[channel_id]['label']}（绝对锁定，严禁串频）",
-        f"- 目标发书平台：{plat['label']}（建议单章 {plat['default_wpc']} 字）",
-        f"- 细分题材：{gc['label']}",
         f"- {title_line}",
-        f"- 立项规格总览：{_format_conception_spec_summary(spec)}",
-        f"- 已选子流派：{trope_text}",
-        f"- 叙事人称：{pov_label}",
-        f"- 已确诊金手指：{gf or ('作者未手写，请严格从【' + gc['label'] + '】专属金手指库深化：' + '、'.join(gc['golden_fingers'][:4]))}",
-        f"- 主角与风格倾向：{('指定主角名「' + hero_hint + '」，') if hero_hint else '主角姓名由你起名（贴合频道题材、严禁烂大街重名），'}{style_line}",
+        f"- 规格：{_format_conception_spec_summary(spec)}",
+        f"- 主角与风格倾向：{('指定主角名「' + hero_hint + '」，') if hero_hint else '主角姓名由你起名（贴合题材、顺口不重名），'}{style_line}",
         f"- {seed_line}",
         *edit_anchor_lines,
         "",
@@ -8502,6 +8545,8 @@ def _scrub_direction_text(
     extra_slop_bans: Sequence[str] = (),
 ) -> str:
     res = str(text or "")
+    # 清除历史版本可能遗留的生硬机器拼接前缀
+    res = re.sub(r"^(?:严格围绕「[^」]{1,80}」展开[：:]\s*|【锁定流派[：:][^】]{1,80}】\s*)+", "", res)
     for term in banned_terms:
         if term and term in res:
             res = res.replace(term, "")
@@ -8573,11 +8618,23 @@ def _normalize_conception_directions(
         "archetype": archetype,
         "strict_locked": bool(locks["is_locked"]),
     }
-    gf_keywords = [
-        seg.strip()[:6]
-        for seg in re.split(r"[+＋、,，：:]+", gf_hint)
-        if len(seg.strip()) >= 2
-    ] if gf_hint else []
+    gf_keywords: list[str] = []
+    if gf_hint:
+        for seg in re.split(r"[+＋、,，：:\s]+", gf_hint):
+            s_seg = seg.strip()
+            if len(s_seg) < 2:
+                continue
+            gf_keywords.append(s_seg[:6])
+            # 拆出 2 字核心词干（如“熟练度无限破限面板”->“熟练”“破限”“面板”），避免 AI 写自然句却被死板 6 字串误判跑偏
+            if len(s_seg) >= 4:
+                for i in range(0, len(s_seg) - 1, 2):
+                    tok = s_seg[i:i + 2]
+                    if len(tok) == 2 and tok not in {"无限", "万界", "世界", "系统", "能力", "开始"}:
+                        gf_keywords.append(tok)
+                tail2 = s_seg[-2:]
+                if tail2 not in gf_keywords:
+                    gf_keywords.append(tail2)
+        gf_keywords = list(dict.fromkeys(gf_keywords))
 
     for idx, entry in enumerate(list(raw_items)[:3]):
         base = fallback[idx] if idx < len(fallback) else fallback[0]
@@ -8594,14 +8651,11 @@ def _normalize_conception_directions(
         if not premise:
             premise = high_concept
 
-        # 后置防跑偏锁死：确保作者已选子流派、金手指、主角底色在每套 AI 方案中都被硬性守住
+        # 后置防跑偏锁死：保持标签贴合所选子流派，绝不往自然语言正文里硬贴机械前缀
         if tropes:
             trope_prefix = "·".join(tropes[:2])
             if not any(t[:4] in tag for t in tropes):
                 tag = f"{trope_prefix} · {tag}"[:36]
-            combined_text = f"{raw_title} {tag} {high_concept} {selling_point} {premise}"
-            if not any(t[:4] in combined_text for t in tropes):
-                selling_point = f"【锁定流派：{' + '.join(tropes[:2])}】{selling_point or base['core_selling_point']}"[:360]
 
         p_raw = entry.get("protagonist")
         if isinstance(p_raw, Mapping):
@@ -8649,9 +8703,9 @@ def _normalize_conception_directions(
             }
         if gf_hint and gf_keywords:
             gf_blob = f"{golden_finger['name']} {golden_finger['mechanism']}"
+            # 只有 AI 彻底跑偏到毫不相干的外挂（0 个关键词命中）时，才把名称对齐回作者锁定的金手指名，绝不往 mechanism 塞生硬机器前缀！
             if not any(kw in gf_blob for kw in gf_keywords):
                 golden_finger["name"] = gf_short_name or golden_finger["name"]
-                golden_finger["mechanism"] = f"严格围绕「{gf_hint}」展开：{golden_finger['mechanism']}"[:300]
 
         g3_raw = entry.get("golden_three_chapters")
         g3: list[str] = []
@@ -9383,8 +9437,7 @@ def _build_conception_foundation_messages(
         f"{focus_inst}\n\n"
         f"{route_contract}\n\n"
         f"{charter_section}\n\n"
-        f"【目标发书平台强制准则：{plat['label']}】\n"
-        f"{plat['reader_scene_rule']}\n"
+        f"【平台创作准则：{plat['label']}】\n"
         f"{plat['title_rule']}\n"
         f"{plat['golden_finger_rule']}\n"
         f"{plat['world_and_cast_rule']}\n"
@@ -9746,8 +9799,7 @@ def _build_conception_outline_messages(
         f"请你严格按【{CHANNEL_GUARDRAILS[channel_id]['short_label']} · {gc['label']} × {plat['label']}】真实读者习惯与商业漏斗，在此地基之上产出全书总纲与第 {vol_no} 卷节奏骨架（远粗近细，暂不展开逐章细纲）。\n\n"
         f"{route_contract}\n\n"
         f"{charter_section}\n\n"
-        f"【目标发书平台强制准则：{plat['label']}】\n"
-        f"{plat['reader_scene_rule']}\n"
+        f"【平台总纲与卷纲准则：{plat['label']}】\n"
         f"{plat['synopsis_rule']}\n"
         f"{plat['outline_beats_rule']}\n"
         f"{plat['golden_finger_rule']}\n"
@@ -10192,8 +10244,7 @@ def _build_conception_chapters_messages(
         f"{mode_hint}\n\n"
         f"{route_contract}\n\n"
         f"{charter_section}\n\n"
-        f"【目标发书平台章纲施工铁律：{plat['label']}】\n"
-        f"{plat['reader_scene_rule']}\n"
+        f"【平台章纲施工铁律：{plat['label']}】\n"
         f"{plat['chapters_rule']}\n"
         f"{_ANTI_SLOP_CONCRETENESS_LAW}\n"
         f"{bible_block}\n"
@@ -10297,36 +10348,55 @@ def _build_conception_refine_field_messages(
     plat_id = _resolve_platform_id(spec, hint_seed, str(preset.get("id") or ""))
     plat = _platform_profile(plat_id)
     channel_id = _resolve_channel_id(spec, hint_seed)
+    ch_rule = CHANNEL_GUARDRAILS["female" if channel_id == "female" else "male"]
     gc = _resolve_genre_charter(str(spec.get("genre") or ""), channel_id)
-    effective_preset = _get_conception_preset(plat["default_preset"]) if (
-        plat_id in {"fanqie", "qimao", "feilu"} and str(preset.get("id") or "") == "qidian-platinum-pitch"
-    ) else preset
-    cp_clean = _resolve_effective_custom_prompts(custom_prompts, effective_preset)
-    sys_prompt = _compose_conception_system_prompt(cp_clean, effective_preset, plat, channel_id)
-    route_contract = _build_locked_route_contract_block(
-        spec=spec, plat=plat, channel_id=channel_id, gc=gc, seed_idea=hint_seed,
-        direction=direction, foundation=foundation, outline=outline,
-        stage=stage if stage in {"directions", "foundation", "outline", "chapters", "bible"} else "foundation",
-    )
+    locks = _extract_author_locks(spec)
+    all_bans, non_zhushen, is_fast_plat, slop_bans = _collect_scrub_context(spec, hint_seed, plat_id)
+    ban_preview = "、".join(list(dict.fromkeys([*all_bans[:10], *slop_bans[:8]])))
+    # 局部微调使用高聚焦短系统提示，绝不用几千字立项口号淹没作者本轮的精准修改意见！
+    sys_prompt = "\n".join([
+        f"你是【{plat['label']} × {ch_rule['label']} · {gc['label']}】顶尖网文主笔编辑，负责按作者要求对指定条目做精准高水平改写。",
+        "【微调铁律】",
+        "1. 彻底落实作者本轮修改意见：必须根据意见实质性重写到位，写出画面感、爽点与逻辑自洽，严禁敷衍照抄原文、严禁只在末尾加括号备注！",
+        "2. 严守原著考据与设定洁癖：点名武侠/影视原著世界时必须用真实原著门派地名人物，严禁硬造廉价龙套地名；作者没选分身/聊天群/主神时严禁乱加。",
+        f"3. 严禁串频与套话黑话（禁词：{ban_preview}）；{'禁折寿吐血虐主，语言大白话适合听书。' if is_fast_plat else '保持题材质感与自洽张力。'}",
+        "4. 只输出严格合法 JSON，不要解释、不要 Markdown 代码块。",
+    ])
     eff_inst = instruction.strip() or (
-        f"在完全尊重作者当前已写/已手改意图的前提下，按【{plat['label']} × {gc['label']}】真实读者习惯把本项打磨得更顺口抓人、更具象有画面感、零套话黑话。"
+        f"保留作者核心意图，按【{plat['label']} × {gc['label']}】高点击高完读标准把本项重写得更有画面感、冲突更直给、逻辑完全自洽、零机器套话。"
     )
+    anchor_parts = [f"{ch_rule['short_label']} · {plat['label']} · {gc['label']}"]
+    if locks["tropes"]:
+        anchor_parts.append("子流派：" + " + ".join(locks["tropes"]))
+    if locks["golden_finger"]:
+        anchor_parts.append("金手指：" + locks["golden_finger"])
+    if locks["archetype"]:
+        anchor_parts.append("底色：" + locks["archetype"])
     ctx_chunks: list[str] = [
-        f"作品书名：《{title or '未命名长篇'}》｜规格：{_format_conception_spec_summary(spec)}",
+        f"- 锁定赛道：{'｜'.join(anchor_parts)}",
+        f"- 作品书名：《{title or '未命名长篇'}》",
     ]
     if hint_seed:
-        ctx_chunks.append(f"原始脑洞：{hint_seed[:600]}")
-    if isinstance(direction, Mapping) and direction:
-        ctx_chunks.append(f"当前方向摘要：{json.dumps(direction, ensure_ascii=False)[:1000]}")
-    if isinstance(foundation, Mapping) and foundation:
-        ctx_chunks.append(f"当前核心地基：{json.dumps(foundation, ensure_ascii=False)[:1800]}")
-    if isinstance(outline, Mapping) and outline:
-        ctx_chunks.append(f"当前总纲与首卷：{json.dumps(outline, ensure_ascii=False)[:1800]}")
-    if isinstance(chapters, list) and chapters:
-        ctx_chunks.append(f"当前章纲摘要：{json.dumps(chapters[:6], ensure_ascii=False)[:1800]}")
+        ctx_chunks.append(f"- 作者原始脑洞：{hint_seed[:500]}")
+    if stage in {"directions", "idea"} and isinstance(direction, Mapping) and direction:
+        ctx_chunks.append(f"- 当前方向参考：{json.dumps(direction, ensure_ascii=False)[:900]}")
+    elif stage == "foundation" and isinstance(foundation, Mapping) and foundation:
+        ctx_chunks.append(f"- 当前地基参考：{json.dumps(foundation, ensure_ascii=False)[:1200]}")
+    elif stage == "outline":
+        if isinstance(foundation, Mapping) and foundation:
+            ctx_chunks.append(f"- 已锁地基：{json.dumps(foundation, ensure_ascii=False)[:800]}")
+        if isinstance(outline, Mapping) and outline:
+            ctx_chunks.append(f"- 当前总纲首卷：{json.dumps(outline, ensure_ascii=False)[:1000]}")
+    elif stage == "chapters":
+        if isinstance(outline, Mapping) and outline:
+            ctx_chunks.append(f"- 已锁总纲首卷：{json.dumps(outline, ensure_ascii=False)[:800]}")
+        if isinstance(chapters, list) and chapters:
+            ctx_chunks.append(f"- 相邻章纲：{json.dumps(chapters[:4], ensure_ascii=False)[:1000]}")
+    elif isinstance(foundation, Mapping) and foundation:
+        ctx_chunks.append(f"- 当前地基参考：{json.dumps(foundation, ensure_ascii=False)[:900]}")
 
     schema_by_kind = {
-        "text": '{"refined_text": "微调后的最终文本（直接可填回输入框，不要加多余前缀或引号）"}',
+        "text": '{"refined_text": "改写后的最终文本（直接可填回输入框，不要加多余前缀、书名号外说明或括号备注）"}',
         "character": '{"refined_object": {"role": "角色定位", "name": "顺口好记的角色姓名", "identity": "开局身份与处境", "desire": "核心欲望与动机", "flaw": "弱点/执念/可被反制的破绽"}}',
         "beat": '{"refined_object": {"stage": "阶段标题（对齐目标平台商业节点）", "goal": "本阶段具体核心事件、爽点兑现与结果"}}',
         "thread": '{"refined_object": {"title": "伏笔短标题", "text": "埋设方式与中后期引爆回收规划"}}',
@@ -10338,30 +10408,27 @@ def _build_conception_refine_field_messages(
         ),
         "direction": (
             '{"refined_object": {"suggested_title": "符合目标平台点击率公式的书名", "title": "切入角短标题", '
-            '"tag": "细分赛道短标签", "high_concept": "一句话卖点钩子", "premise": "180-300字大白话故事主线", '
+            '"tag": "细分赛道短标签", "high_concept": "一句0.5秒上头的大白话卖点钩子", "premise": "180-300字大白话故事主线（逻辑自洽、原著考据严谨）", '
             '"protagonist": {"name": "主角名", "identity": "身份与处境", "personality": "性格", "desire": "欲望", "flaw": "特色/软肋"}, '
-            '"golden_finger": {"name": "金手指名", "mechanism": "核心机制与爽点", "hard_cost": "触发规则或边界", "upgrade_path": "升级路线"}}}'
+            '"golden_finger": {"name": "金手指名", "mechanism": "核心机制与爽点（自然大白话，不要机械前缀）", "hard_cost": "触发规则或边界", "upgrade_path": "升级路线"}}}'
         ),
     }
     schema_txt = schema_by_kind.get(target_kind, schema_by_kind["text"])
     current_payload = (
-        json.dumps(current_object, ensure_ascii=False)[:1800]
+        json.dumps(current_object, ensure_ascii=False)[:1600]
         if target_kind != "text" and isinstance(current_object, Mapping)
         else (current_value or "（当前为空，请根据上下文与意见直接起草）")
     )
     user_prompt = "\n".join([
-        f"你正在执行【局部精准意见微调】：只针对作者点选的「{field_label}」（字段键：{field_key}，所在工位：{stage}）进行定向改写，绝不破坏全书已锁定的频道、平台、题材与其它字段设定！",
+        f"【作者本轮微调指令（最高优先级，必须彻底落实）】",
+        f"修改目标：「{field_label}」（{field_key}）",
+        f"修改要求：{eff_inst}",
         "",
-        route_contract,
+        f"【当前原始内容】",
+        current_payload,
         "",
-        _ANTI_SLOP_CONCRETENESS_LAW,
-        "",
-        "【当前全书最新上下文（含作者所有已手改内容）】",
+        "【全书锁定锚点与参考上下文】",
         *ctx_chunks,
-        "",
-        f"【待微调目标：{field_label}】",
-        f"- 当前原始内容：\n{current_payload}",
-        f"- 作者本轮微调意见：\n{eff_inst}",
         "",
         f"请严格只返回一个合法 JSON 对象（不要 Markdown 代码块、不要解释），结构如下：\n{schema_txt}",
     ])
@@ -10487,6 +10554,7 @@ def _normalize_refined_field(
     instruction: str,
     spec: Mapping[str, Any],
     seed_idea: str = "",
+    allow_offline_fallback: bool = True,
 ) -> tuple[str, dict[str, Any] | None]:
     fb_text, fb_obj = _build_offline_refined_field(
         target_kind=target_kind, field_label=field_label,
@@ -10494,14 +10562,49 @@ def _normalize_refined_field(
         instruction=instruction, spec=spec, seed_idea=seed_idea,
     )
     if not isinstance(parsed, Mapping):
-        return fb_text, fb_obj
+        return (fb_text, fb_obj) if allow_offline_fallback else ("", None)
     all_bans, non_zhushen, is_fast_plat, slop_bans = _collect_scrub_context(spec, seed_idea)
     _sc = lambda val: _scrub_direction_text(val, all_bans, non_zhushen, fast_dopamine=is_fast_plat, extra_slop_bans=slop_bans)
     if target_kind == "text":
-        raw_txt = str(parsed.get("refined_text") or parsed.get("text") or parsed.get("value") or "").strip()
+        raw_txt = ""
+        for k in ("refined_text", "text", "value", "content", "result", "output", "rewritten"):
+            v = parsed.get(k)
+            if isinstance(v, str) and v.strip():
+                raw_txt = v.strip()
+                break
+        if not raw_txt:
+            str_vals = [v.strip() for v in parsed.values() if isinstance(v, str) and v.strip()]
+            if len(str_vals) == 1:
+                raw_txt = str_vals[0]
         cleaned = _sc(raw_txt)[:2400]
-        return cleaned or fb_text, None
-    raw_obj = parsed.get("refined_object") if isinstance(parsed.get("refined_object"), Mapping) else parsed
+        if not cleaned:
+            return (fb_text, None) if allow_offline_fallback else ("", None)
+        return cleaned, None
+    raw_obj: Mapping[str, Any] | None = None
+    for k in ("refined_object", target_kind, "result", "data", "item"):
+        cand = parsed.get(k)
+        if isinstance(cand, Mapping):
+            raw_obj = cand
+            break
+    if raw_obj is None:
+        for arr_k in ("directions", "chapters", "characters", "scenes", "beats", "plot_threads"):
+            arr = parsed.get(arr_k)
+            if isinstance(arr, list) and arr and isinstance(arr[0], Mapping):
+                raw_obj = arr[0]
+                break
+    if raw_obj is None:
+        raw_obj = parsed
+    expected_keys_by_kind = {
+        "character": ("role", "name", "identity", "desire", "flaw"),
+        "beat": ("stage", "goal"),
+        "thread": ("title", "text"),
+        "scene": ("title", "location", "goal"),
+        "chapter": ("title", "goal", "hook", "scenes", "conflict_beat"),
+        "direction": ("suggested_title", "title", "high_concept", "premise", "protagonist", "golden_finger"),
+    }
+    expected_ks = expected_keys_by_kind.get(target_kind, ())
+    if not allow_offline_fallback and expected_ks and not any(k in raw_obj for k in expected_ks):
+        return "", None
     base = dict(fb_obj or {})
     if target_kind == "character":
         nm = _clean_conception_name(raw_obj.get("name"), reject_cliche=True, fast_dopamine=is_fast_plat) or base.get("name") or "主角"
@@ -12063,9 +12166,11 @@ def install(service: Any) -> None:
                             "directions": dirs,
                         })
                     assert editor_cfg is not None
+                    ai_telemetry: dict[str, Any] = {}
                     parsed_obj, raw_text = _call_conception_llm(
                         moyu_provider, editor_cfg, sys_prompt, user_prompt,
                         preferred_max_tokens=16384, temperature=0.72, idle_timeout=150, total_timeout=300,
+                        stage_label="directions", telemetry_out=ai_telemetry,
                     )
                     raw_list = parsed_obj.get("directions") if isinstance(parsed_obj, dict) and isinstance(parsed_obj.get("directions"), list) else []
                     notice = ""
@@ -12081,6 +12186,7 @@ def install(service: Any) -> None:
                         "ok": True,
                         "source": "ai",
                         "model_used": str(editor_cfg.get("model") or ""),
+                        "telemetry": ai_telemetry,
                         "notice": notice,
                         "locked_anchors": dirs[0].get("locked_anchors") if dirs else {},
                         "compiled_prompt": {"system": sys_prompt, "user": user_prompt},
@@ -12324,9 +12430,11 @@ def install(service: Any) -> None:
                             "foundation": found,
                         })
                     assert editor_cfg is not None
+                    ai_telemetry: dict[str, Any] = {}
                     parsed_obj, _raw_text = _call_conception_llm(
                         moyu_provider, editor_cfg, sys_prompt, user_prompt,
                         preferred_max_tokens=8192, temperature=0.68, idle_timeout=120, total_timeout=240,
+                        stage_label=f"foundation:{focus_part}", telemetry_out=ai_telemetry,
                     )
                     if parsed_obj is None:
                         raise ValueError("模型未返回有效的核心地基 JSON，请点重试")
@@ -12336,6 +12444,7 @@ def install(service: Any) -> None:
                     )
                     return self.send_json(200, {
                         "ok": True, "source": "ai", "model_used": str(editor_cfg.get("model") or ""),
+                        "telemetry": ai_telemetry,
                         "focus_part": focus_part, "foundation": found,
                     })
 
@@ -12386,9 +12495,11 @@ def install(service: Any) -> None:
                             "ok": True, "source": "offline", "model_used": "", "focus_part": focus_part, "outline": outline,
                         })
                     assert editor_cfg is not None
+                    ai_telemetry: dict[str, Any] = {}
                     parsed_obj, _raw_text = _call_conception_llm(
                         moyu_provider, editor_cfg, sys_prompt, user_prompt,
                         preferred_max_tokens=8192, temperature=0.64, idle_timeout=120, total_timeout=240,
+                        stage_label=f"outline:{focus_part}", telemetry_out=ai_telemetry,
                     )
                     if parsed_obj is None:
                         raise ValueError("模型未返回有效的总纲与首卷 JSON，请点重试")
@@ -12400,6 +12511,7 @@ def install(service: Any) -> None:
                     )
                     return self.send_json(200, {
                         "ok": True, "source": "ai", "model_used": str(editor_cfg.get("model") or ""),
+                        "telemetry": ai_telemetry,
                         "focus_part": focus_part, "outline": outline,
                     })
 
@@ -12664,9 +12776,11 @@ def install(service: Any) -> None:
                             "start_ordinal": start_ordinal, "chapters": final_offline,
                         })
                     assert editor_cfg is not None
+                    ai_telemetry: dict[str, Any] = {}
                     parsed_obj, raw_text = _call_conception_llm(
                         moyu_provider, editor_cfg, sys_prompt, user_prompt,
                         preferred_max_tokens=12288, temperature=0.66, idle_timeout=150, total_timeout=280,
+                        stage_label=f"chapters:{mode}", telemetry_out=ai_telemetry,
                     )
                     if parsed_obj is None:
                         salvaged = _salvage_json_objects_from_array(raw_text, "chapters")
@@ -12682,6 +12796,7 @@ def install(service: Any) -> None:
                     chapters_out = [*prefix_chs, *chapters_slice, *suffix_chs] if (prefix_chs or suffix_chs) else chapters_slice
                     return self.send_json(200, {
                         "ok": True, "source": "ai", "model_used": str(editor_cfg.get("model") or ""),
+                        "telemetry": ai_telemetry,
                         "mode": mode, "volume_id": target_volume_id, "volume_title": volume_title,
                         "start_ordinal": start_ordinal, "chapters": chapters_out,
                     })
@@ -12739,19 +12854,30 @@ def install(service: Any) -> None:
                             "refined_text": ref_text, "refined_object": ref_obj,
                         })
                     assert editor_cfg is not None
-                    parsed_obj, _raw_text = _call_conception_llm(
+                    ai_telemetry: dict[str, Any] = {}
+                    parsed_obj, raw_text = _call_conception_llm(
                         moyu_provider, editor_cfg, sys_prompt, user_prompt,
                         preferred_max_tokens=4096, temperature=0.65, idle_timeout=90, total_timeout=180,
+                        stage_label=f"refine:{field_key}", telemetry_out=ai_telemetry,
                     )
+                    if parsed_obj is None and target_kind == "text":
+                        plain = re.sub(r"<\s*(?:think|analysis|reasoning)\s*>[\s\S]*?<\s*/\s*(?:think|analysis|reasoning)\s*>", "", str(raw_text or ""), flags=re.IGNORECASE).strip()
+                        plain = re.sub(r"^```(?:json|text|markdown)?\s*|\s*```$", "", plain, flags=re.IGNORECASE).strip()
+                        if plain and not plain.startswith("{") and not plain.startswith("["):
+                            parsed_obj = {"refined_text": plain}
                     if parsed_obj is None:
                         raise ValueError(f"模型未返回有效的「{field_label}」微调结果，请点重试")
                     ref_text, ref_obj = _normalize_refined_field(
                         parsed_obj, target_kind=target_kind, field_label=field_label,
                         current_value=current_value, current_object=current_object,
                         instruction=instruction, spec=spec, seed_idea=seed_idea,
+                        allow_offline_fallback=False,
                     )
+                    if (target_kind == "text" and not ref_text) or (target_kind != "text" and ref_obj is None):
+                        raise ValueError(f"模型返回的「{field_label}」结构不完整，为防静默回落原样已中止替换，请点重试")
                     return self.send_json(200, {
                         "ok": True, "source": "ai", "model_used": str(editor_cfg.get("model") or ""),
+                        "telemetry": ai_telemetry,
                         "target_kind": target_kind, "field_key": field_key,
                         "refined_text": ref_text, "refined_object": ref_obj,
                     })

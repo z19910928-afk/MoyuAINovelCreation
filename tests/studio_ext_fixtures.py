@@ -3361,6 +3361,89 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertLess(elapsed, 5.0, f"全新库 prompt-preview 耗时过长（疑似 SQLite 写锁竞争）: {elapsed:.2f}s")
         self.assertIsInstance(body.get("messages"), list)
 
+    def test_v52_clean_prompts_no_robot_prefix_and_strict_refine(self):
+        """v52 回归：去机械拼接前缀、去重提示词与无跨流派范例污染、微调绝不静默退回假模板并透传真实模型观测。"""
+        spec = {
+            "channel": "male",
+            "channelLabel": "男频连载",
+            "platform": "fanqie",
+            "genre": "诸天无限",
+            "tropes": ["武侠仙侠万界证道"],
+            "goldenFinger": "熟练度无限破限面板",
+            "archetype": "长生稳健老六",
+            "pov": "third_limited",
+            "povLabel": "第三人称限知",
+            "wordsPerChapter": 2000,
+            "totalChapters": 300,
+            "totalVolumes": 6,
+            "hint": "",
+        }
+        preset = moyu_studio_ext._get_conception_preset("fanqie-golden3-hook")
+
+        # 1. 系统提示词开头绝不重复粘贴两遍人设；未选分身流时不喂《同时穿越：九十九个我》污染范例
+        s_dir, u_dir = moyu_studio_ext._build_conception_directions_messages(
+            title="", seed_idea="", spec=spec, preset=preset,
+        )
+        self.assertEqual(s_dir.count("2025–2026 番茄小说巅峰榜"), 1, "system 提示词开头人设不得重复两遍")
+        self.assertNotIn("《同时穿越：九十九个我", u_dir, "未选分身流时不得把同时穿越分身范例喂给模型")
+        self.assertNotIn("【番茄小说真实读者场景铁律", u_dir, "读者场景铁律已在 system 中，user 不得整段重复")
+        self.assertIn("逻辑自洽与原著考据", u_dir)
+
+        # 2. AI 写出自然金手指文案时，绝不再被 6 字死匹配强行贴「严格围绕「...」展开：」或「【锁定流派：...】」
+        ai_raw = [
+            {
+                "suggested_title": "诸天：从华山扫地开始熟练度破限",
+                "title": "华山苟道破限",
+                "tag": "武侠仙侠万界证道",
+                "high_concept": "华山派外门杂役靠面板练剑破限，从笑傲江湖熬到白日飞升。",
+                "core_selling_point": "慢穿武侠步步证道，扎实练功无憋屈。",
+                "premise": "主角穿越到华山派后山杂役房，靠面板把基础剑法练至破限，暗中稳健成长。",
+                "protagonist": {"name": "陈长庚", "identity": "华山外门杂役", "personality": "长生稳健老六", "desire": "长生证道", "flaw": "极度谨慎"},
+                "golden_finger": {
+                    "name": "破限熟练度面板",
+                    "mechanism": "严格围绕「熟练度无限破限面板」展开：每挥一次剑熟练度必涨一点，满格即可打破功法上限。",
+                    "upgrade_path": "凡俗武学破限入先天，再跨界悟仙法",
+                    "hard_cost": "需亲手练出第一遍起手式才可开格",
+                },
+            }
+        ]
+        norm = moyu_studio_ext._normalize_conception_directions(ai_raw, title="", seed_idea="", spec=spec)
+        self.assertNotIn("严格围绕「", norm[0]["golden_finger"]["mechanism"], "不得保留或拼接丑陋机器前缀")
+        self.assertNotIn("【锁定流派", norm[0]["core_selling_point"], "不得往卖点正文硬贴机械前缀")
+        self.assertIn("每挥一次剑熟练度必涨一点", norm[0]["golden_finger"]["mechanism"])
+
+        # 3. 微调提示词用户意见置顶精简 + 容错解包多种 JSON 字段名 + 绝不静默返回假模板
+        s_ref, u_ref = moyu_studio_ext._build_conception_refine_field_messages(
+            stage="directions", target_kind="text", field_key="dir.premise", field_label="故事主线梗概",
+            current_value="旧梗概内容", current_object=None,
+            instruction="删掉分身设定，改成单身穿越《笑傲江湖》华山派后山",
+            title="测试书名", seed_idea="", spec=spec, preset=preset,
+        )
+        self.assertLess(len(s_ref), 500, "微调系统提示词应保持短小聚焦，不淹没用户意见")
+        self.assertTrue(u_ref.startswith("【作者本轮微调指令"), "作者修改指令必须置于 user_prompt 最顶部")
+        txt_ok, _ = moyu_studio_ext._normalize_refined_field(
+            {"content": "单身穿越《笑傲江湖》华山思过崖后山，靠熟练度面板苦练基础剑招破限。"},
+            target_kind="text", field_label="故事主线梗概", current_value="旧梗概",
+            current_object=None, instruction="删掉分身", spec=spec, allow_offline_fallback=False,
+        )
+        self.assertIn("华山思过崖后山", txt_ok)
+        self.assertNotIn("已按意见微调", txt_ok)
+        txt_bad, obj_bad = moyu_studio_ext._normalize_refined_field(
+            {"unrelated": 123},
+            target_kind="text", field_label="故事主线梗概", current_value="旧梗概",
+            current_object=None, instruction="删掉分身", spec=spec, allow_offline_fallback=False,
+        )
+        self.assertEqual(txt_bad, "", "在线模式解析不到有效正文时不得静默退回假模板")
+        self.assertIsNone(obj_bad)
+
+        _, dir_ok = moyu_studio_ext._normalize_refined_field(
+            {"direction": {"suggested_title": "诸天：华山杂役练剑成仙", "high_concept": "单身练剑破限", "premise": "在华山后山稳健练剑。"}},
+            target_kind="direction", field_label="方向 1", current_value="",
+            current_object=norm[0], instruction="删掉分身", spec=spec, allow_offline_fallback=False,
+        )
+        self.assertIsInstance(dir_ok, dict)
+        self.assertEqual(dir_ok["suggested_title"], "诸天：华山杂役练剑成仙")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

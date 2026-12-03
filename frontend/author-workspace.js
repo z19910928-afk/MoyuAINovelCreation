@@ -7921,7 +7921,15 @@ function authorCreateInlineRefineController({
    closePop();
    syncUndoButtons();
    flashEls(touched);
-   toast(`✨ 已按意见微调「${label}」（点旁侧「↩ 撤回」可随时还原）`);
+   const tel=res?.telemetry||{};
+   const sec=tel.latency_ms?`${(Number(tel.latency_ms)/1000).toFixed(1)}s`:'';
+   const rTok=Number(tel.reasoning_tokens||0)>0?` · 思考 ${tel.reasoning_tokens} tok`:'';
+   if(res?.source==='ai'){
+    const mLabel=String(res.model_used||tel.returned_model||tel.model||'在线模型');
+    toast(`✨ ${mLabel} 已微调「${label}」${sec?`（${sec}${rTok}）`:''}· 点「↩ 撤回」可还原`);
+   }else{
+    toast(`⚠️ 当前为离线占位微调「${label}」（未调用在线模型，建议先连接在线模型）`);
+   }
   }catch(err){
    if(errEl){errEl.textContent=err.message||'微调失败，请重试';errEl.hidden=false}
    if(goBtn){goBtn.disabled=false;goBtn.textContent='✨ 按意见微调'}
@@ -8084,6 +8092,8 @@ function authorOpenBookWizard({mode='new'}={}){
  let directions=[];
  let selectedDirIdx=0;
  let directionModelUsed='';
+ let directionSource='';
+ let directionTelemetry=null;
  let directionNotice='';
  let directionRefine='';
  let dirInputsDirty=false;
@@ -8094,14 +8104,28 @@ function authorOpenBookWizard({mode='new'}={}){
  };
  let foundation=null;
  let foundationModelUsed='';
+ let foundationSource='';
+ let foundationTelemetry=null;
  let foundationRefine='';
  let outlineData=null;
  let outlineModelUsed='';
+ let outlineSource='';
+ let outlineTelemetry=null;
  let outlineRefine='';
  let checkedThreadIndices=new Set();
  let openingChapters=[];
  let chaptersModelUsed='';
+ let chaptersSource='';
+ let chaptersTelemetry=null;
  let chaptersRefine='';
+ const fmtStageSourceTag=(source,modelUsed,tel)=>{
+  if(source==='offline')return '⚠️ 离线本地样板（未调用在线模型）';
+  if(!modelUsed&&!tel?.model)return '';
+  const m=String(modelUsed||tel?.returned_model||tel?.model||'在线模型');
+  const sec=tel?.latency_ms?` · ${(Number(tel.latency_ms)/1000).toFixed(1)}s`:'';
+  const rTok=Number(tel?.reasoning_tokens||0)>0?` · 思考 ${tel.reasoning_tokens} tok`:'';
+  return `🤖 ${m}${sec}${rTok}`;
+ };
  let busyText='';
  let errorText='';
  let busyTickTimer=null;
@@ -8469,7 +8493,7 @@ function authorOpenBookWizard({mode='new'}={}){
     });
    stopBusyTicker();if(!alive())return;
    directions=Array.isArray(res.directions)?res.directions:[];
-   selectedDirIdx=0;directionModelUsed=res.model_used||'';directionNotice=res.notice||'';
+   selectedDirIdx=0;directionModelUsed=res.model_used||'';directionSource=res.source||'';directionTelemetry=res.telemetry||null;directionNotice=res.notice||'';
    dirInputsDirty=false;
    busyText='';renderWizard();
    requestAnimationFrame(()=>{wrap.querySelector('.studio-v33-dir-section')?.scrollIntoView({behavior:'smooth',block:'start'})});
@@ -8506,7 +8530,7 @@ function authorOpenBookWizard({mode='new'}={}){
    foundation=res.foundation;if(foundation?.title)title=foundation.title;
    if(foundation?.characters?.[0]?.name)spec.protagonistName=String(foundation.characters[0].name).trim();
    if(foundation?.golden_finger?.mechanism)spec.goldenFinger=String(foundation.golden_finger.mechanism).trim().slice(0,220);
-   foundationModelUsed=res.model_used||'';busyText='';
+   foundationModelUsed=res.model_used||'';foundationSource=res.source||'';foundationTelemetry=res.telemetry||null;busyText='';
    step='foundation';reachedStepIdx=Math.max(reachedStepIdx,1);
    renderWizard();
   }catch(err){stopBusyTicker();if(alive()){busyText='';errorText=err.message;renderWizard()}}
@@ -8540,7 +8564,7 @@ function authorOpenBookWizard({mode='new'}={}){
     })
    });
    stopBusyTicker();if(!alive())return;
-   outlineData=res.outline;outlineModelUsed=res.model_used||'';
+   outlineData=res.outline;outlineModelUsed=res.model_used||'';outlineSource=res.source||'';outlineTelemetry=res.telemetry||null;
    checkedThreadIndices=new Set((outlineData?.plot_threads||[]).map((_,i)=>i));
    busyText='';step='outline';reachedStepIdx=Math.max(reachedStepIdx,2);
    renderWizard();
@@ -8581,7 +8605,7 @@ function authorOpenBookWizard({mode='new'}={}){
    });
    stopBusyTicker();if(!alive())return;
    openingChapters=Array.isArray(res.chapters)?res.chapters:[];
-   chaptersModelUsed=res.model_used||'';busyText='';
+   chaptersModelUsed=res.model_used||'';chaptersSource=res.source||'';chaptersTelemetry=res.telemetry||null;busyText='';
    step='chapters';reachedStepIdx=Math.max(reachedStepIdx,3);
    renderWizard();
   }catch(err){stopBusyTicker();if(alive()){busyText='';errorText=err.message;renderWizard()}}
@@ -9021,7 +9045,7 @@ function authorOpenBookWizard({mode='new'}={}){
    const curPickedGf=curPickedDir&&(typeof curPickedDir.golden_finger==='object'&&curPickedDir.golden_finger?curPickedDir.golden_finger:{name:'',mechanism:String(curPickedDir.golden_finger||'')});
    const dirCardsHtml=directions.length?`<section class="studio-v33-dir-section">
     <div class="studio-wiz-sec-head">
-     <h4>🧭 已严格按「${activeChannel==='female'?'女频':'男频'} · ${esc(activeGenreMeta.label)}${s.goldenFinger?` · ${esc(s.goldenFinger.slice(0,18))}`:''}」发散 3 套方向${directionModelUsed?` <small>（${esc(directionModelUsed)}）</small>`:''}</h4>
+     <h4>🧭 已严格按「${activeChannel==='female'?'女频':'男频'} · ${esc(activeGenreMeta.label)}${s.goldenFinger?` · ${esc(s.goldenFinger.slice(0,18))}`:''}」发散 3 套方向${fmtStageSourceTag(directionSource,directionModelUsed,directionTelemetry)?` <small>（${esc(fmtStageSourceTag(directionSource,directionModelUsed,directionTelemetry))}）</small>`:''}</h4>
      <div class="studio-wiz-sec-tools">
       <button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-regen ${busyText?'disabled':''} title="保持大类锁定，彻底换 3 个全新的开局切口">↻ 换 3 个新方向</button>
       <button type="button" class="ghost-btn studio-wiz-mini-btn studio-wiz-regen-edited-btn${dirInputsDirty?' is-dirty':''}" data-wiz-regen-edited ${busyText?'disabled':''} title="手动改完上方选项、脑洞或下方选中方案后，点此严格基于你的最新改动重新生成">🔄 按改动重新生成</button>
@@ -9217,7 +9241,7 @@ function authorOpenBookWizard({mode='new'}={}){
    const pIron=pillars.narrative_iron_rules||{label:'④ 本书叙事铁律',placeholder:''};
    bodyHtml=`${proHtml}
    ${offlineNoticeHtml}
-   <div class="studio-v33-step-banner"><strong>🧱 第 2 站：${activeChannel==='female'?'女频':'男频'} · ${esc(activeGenreMeta.label)} 专属地基四柱${s.platformLabel?` × ${esc(s.platformLabel)}`:''}${foundationModelUsed?` · ${esc(foundationModelUsed)}`:''}</strong><span>每个输入框右上角都可点「✨ 微调」单独精修；手动改动后，在底部点一次「🔄 按改动与意见重修地基」即可联动对齐全地基。</span></div>
+   <div class="studio-v33-step-banner"><strong>🧱 第 2 站：${activeChannel==='female'?'女频':'男频'} · ${esc(activeGenreMeta.label)} 专属地基四柱${s.platformLabel?` × ${esc(s.platformLabel)}`:''}${fmtStageSourceTag(foundationSource,foundationModelUsed,foundationTelemetry)?` · ${esc(fmtStageSourceTag(foundationSource,foundationModelUsed,foundationTelemetry))}`:''}</strong><span>每个输入框右上角都可点「✨ 微调」单独精修；手动改动后，在底部点一次「🔄 按改动与意见重修地基」即可联动对齐全地基。</span></div>
    <div class="studio-v33-top-meta">
     <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>确定书名</span>${authorRefineChipHtml('found.title','确定书名',{stage:'foundation',target:'#wizFoundTitle'})}</span><input id="wizFoundTitle" maxlength="100" value="${esc(foundation.title||title)}"></label>
     <label class="studio-wiz-field"><span class="studio-wiz-field-head"><span>一句话高概念钩子</span>${authorRefineChipHtml('found.hook','一句话高概念钩子',{stage:'foundation',target:'#wizFoundHook'})}</span><input id="wizFoundHook" maxlength="300" value="${esc(foundation.one_line_hook||'')}"></label>
@@ -9254,7 +9278,7 @@ function authorOpenBookWizard({mode='new'}={}){
    const threads=Array.isArray(outlineData.plot_threads)?outlineData.plot_threads:[];
    bodyHtml=`${proHtml}
    ${offlineNoticeHtml}
-   <div class="studio-v33-step-banner"><strong>🗺️ 第 3 站：总纲与首卷节奏骨架${outlineModelUsed?` · ${esc(outlineModelUsed)}`:''}</strong><span>每项右上角均可点「✨ 微调」精准改写；手改总纲或首卷后，点各卡「↻ 重算」或底部「🔄 按改动与意见重修总纲」绝不覆盖你保留的设定。</span></div>
+   <div class="studio-v33-step-banner"><strong>🗺️ 第 3 站：总纲与首卷节奏骨架${fmtStageSourceTag(outlineSource,outlineModelUsed,outlineTelemetry)?` · ${esc(fmtStageSourceTag(outlineSource,outlineModelUsed,outlineTelemetry))}`:''}</strong><span>每项右上角均可点「✨ 微调」精准改写；手改总纲或首卷后，点各卡「↻ 重算」或底部「🔄 按改动与意见重修总纲」绝不覆盖你保留的设定。</span></div>
    <div class="studio-v33-found-grid">
     <section class="studio-v33-card">
      <div class="studio-v33-card-head"><strong>🎯 全书核心总纲</strong><button type="button" class="ghost-btn studio-wiz-mini-btn" data-wiz-outline-part="master" ${busyText?'disabled':''}>↻ 重算总纲</button></div>
@@ -9285,7 +9309,7 @@ function authorOpenBookWizard({mode='new'}={}){
   }else if(step==='chapters'){
    bodyHtml=`${proHtml}
    ${offlineNoticeHtml}
-   <div class="studio-v33-step-banner is-ready"><strong>📖 第 4 站：黄金前 ${openingChapters.length} 章可执行章纲${chaptersModelUsed?` · ${esc(chaptersModelUsed)}`:''}</strong><span>每章及每个字段右上角均可点「✨ 微调」；手改某章剧情或断章钩子后，点「↻ 顺延重算后续章」即可无缝承接。</span></div>
+   <div class="studio-v33-step-banner is-ready"><strong>📖 第 4 站：黄金前 ${openingChapters.length} 章可执行章纲${fmtStageSourceTag(chaptersSource,chaptersModelUsed,chaptersTelemetry)?` · ${esc(fmtStageSourceTag(chaptersSource,chaptersModelUsed,chaptersTelemetry))}`:''}</strong><span>每章及每个字段右上角均可点「✨ 微调」；手改某章剧情或断章钩子后，点「↻ 顺延重算后续章」即可无缝承接。</span></div>
    <div class="studio-v33-ch-list">${openingChapters.map((ch,idx)=>`<article class="studio-v33-ch-card" data-wiz-ch-idx="${idx}">
     <div class="studio-v49-ch-bar">
      <span class="studio-v49-ch-badge">第 ${idx+1} 章施工卡</span>
