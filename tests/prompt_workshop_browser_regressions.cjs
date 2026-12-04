@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile} = require('./_studio_ui_helper.cjs');
 /* 提示词工坊面板的真实浏览器回归。
  *
  * 覆盖：列表分组渲染、内置模板只读与按钮禁用、另存为自定义、编辑保存、
@@ -85,7 +86,7 @@ async function main(){
   await openBtn.waitFor({timeout:15000});await openBtn.click();
   await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
  }
- await page.locator('[data-view="prompts"]').click();
+ await openView(page, 'prompts');
  await page.locator('[data-prompt-root] .prompt-row').first().waitFor();
 
  await test('列表按动作分组渲染内置模板',async()=>{

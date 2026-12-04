@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile, openChapterAnalysis} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -186,20 +187,20 @@ async function openProject(project, viewport) {
   await page.goto(base);
   await page.waitForFunction(() => backendOnline, null, {timeout: 15000});
   if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
-    await page.locator('[data-view="library"]').click();
+    await openView(page, 'library');
   }
   await page.locator(`[data-project-open="${project.id}"]`).waitFor({timeout: 15000});
   await page.locator(`[data-project-open="${project.id}"]`).click();
   await page.waitForFunction(id => requestedProject === id && backendOnline &&
     !document.body.classList.contains('is-project-hub'), project.id, {timeout: 15000});
-  await page.locator('[data-view="editor"]').click();
+  await openView(page, 'editor');
   await page.locator(`[data-chapter="${project.chapterId}"]`).click();
   await waitSaved(page);
   return {context, page, errors};
 }
 
 async function openAnalysis(page) {
-  await page.locator('[data-action="chapterAnalysis"]').click();
+  await openChapterAnalysis(page);
   await page.locator('.analysis-modal').waitFor();
 }
 

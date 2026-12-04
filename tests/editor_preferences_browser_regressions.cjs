@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -58,12 +59,12 @@ async function selectChapter(page, id) {
 }
 async function openProject(page, id) {
   if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
-    await page.locator('[data-view="library"]').click();
+    await openView(page, 'library');
   }
   await page.locator(`[data-project-open="${id}"]`).click();
   await page.waitForFunction(value => requestedProject === value && backendOnline &&
     !document.body.classList.contains('is-project-hub'), id);
-  await page.locator('[data-view="editor"]').click(); await saved(page);
+  await openView(page, 'editor'); await saved(page);
 }
 async function position(page) {
   return page.evaluate(() => {
@@ -140,7 +141,7 @@ async function main() {
   await page.goto(base); await page.waitForFunction(() => backendOnline);
   await page.evaluate(() => authorSwitchProject('default-project'));
   await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
-  await page.locator('[data-view="editor"]').click(); await selectChapter(page, first.id); await saved(page);
+  await openView(page, 'editor'); await selectChapter(page, first.id); await saved(page);
   await page.waitForFunction(() => [...document.styleSheets].some(sheet =>
     sheet.href && new URL(sheet.href).pathname === '/editor-preferences.css'));
 
@@ -190,7 +191,7 @@ async function main() {
     assertPosition(await position(page), secondPosition);
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'chapterBody');
     await page.reload(); await page.waitForFunction(() => backendOnline);
-    await page.locator('[data-view="editor"]').click(); await saved(page);
+    await openView(page, 'editor'); await saved(page);
     assert.equal(await page.evaluate(() => activeChapter), secondId);
     assertPosition(await position(page), secondPosition);
     const styles = await page.locator('#chapterBody').evaluate(input => ({
@@ -316,7 +317,7 @@ async function main() {
       await openBtn.click();
       await blocked.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
     }
-    await blocked.locator('[data-view="editor"]').click();
+    await openView(blocked, 'editor');
     assert.equal(await blocked.locator('#chapterBody').evaluate(input => getComputedStyle(input).fontSize), '16px');
     await blocked.locator('.editor-reading-settings>summary').click();
     await preference(blocked, 'font_size', 18);

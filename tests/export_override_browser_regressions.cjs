@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile} = require('./_studio_ui_helper.cjs');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
@@ -47,7 +48,7 @@ async function overrideInput(page){
 }
 async function blockedExport(page,format,downloads){
  const before=downloads.length;
- await page.locator(format==='markdown'?'#markdownExportBtn':'#epubExportBtn').click();
+ await clickExportAction(page, format==='markdown'?'#markdownExportBtn':'#epubExportBtn');
  const dialog=await finalDialog(page);
  assert.equal(await dialog.locator('[data-export]').isEnabled(),false);
  const response=await fetch(base+'/api/export/'+format);
@@ -56,7 +57,7 @@ async function blockedExport(page,format,downloads){
 }
 async function downloadExport(page,format){
  const pending=page.waitForEvent('download',{timeout:15000});
- await page.locator(format==='markdown'?'#markdownExportBtn':'#epubExportBtn').click();
+ await clickExportAction(page, format==='markdown'?'#markdownExportBtn':'#epubExportBtn');
  const downloaded=await pending;
  assert.equal(await downloaded.failure(),null);
  assert.ok(downloaded.suggestedFilename().endsWith(format==='markdown'?'.md':'.epub'));
@@ -103,7 +104,7 @@ async function main(){
   assert.equal(downloads.length,0);assert.equal((await publicationEvents()).length,0);
  });
  await test('软件内理由框获得焦点，取消和Esc都不保存理由也不允许导出',async()=>{
-  await page.locator('#finalCheckBtn').click();
+  await clickExportAction(page, '#finalCheckBtn');
   for(const action of ['cancel','escape']){
    const input=await overrideInput(page);
    const field=input.locator('textarea[data-text-input]');
@@ -123,7 +124,7 @@ async function main(){
   const snapshot=await page.evaluate(()=>({project:requestedProject,body:state.chapters[0].body}));
   const reasonsBefore=await page.evaluate(()=>Object.keys(localStorage).filter(key=>key.includes(':final-override:')).sort());
   for(const change of ['manuscript','project']){
-   await page.locator('#finalCheckBtn').click();const input=await overrideInput(page);
+   await clickExportAction(page, '#finalCheckBtn');const input=await overrideInput(page);
    await input.locator('textarea[data-text-input]').fill('此理由只能用于弹窗打开时的合成作品与稿件。');
    await page.evaluate(kind=>{
     if(kind==='manuscript')state.chapters[0].body+='\n等待填写时收到的新稿。';
@@ -142,7 +143,7 @@ async function main(){
   assert.equal((await publicationEvents()).length,0);
  });
  await test('七个中文字符或七个emoji的理由仍被页面阻断，按完整字符计算',async()=>{
-  await page.locator('#finalCheckBtn').click();const dialog=await finalDialog(page);
+  await clickExportAction(page, '#finalCheckBtn');const dialog=await finalDialog(page);
   results.short_reason_lengths=[];
   for(const short of ['作者已经核对稿','😀'.repeat(7)]){
    assert.equal(Array.from(short).length,7);const input=await overrideInput(page);
@@ -196,7 +197,7 @@ async function main(){
   assert.ok(events.every(event=>event.payload_json.author_override.reason===reason));
   results.epub={bytes:fs.statSync(filename).size,source_sha256:inspected.source_sha256,
    manifest_reason:inspected.manifest.author_override.reason,audit_reason:events[0].payload_json.author_override.reason};
-  await page.locator('#finalCheckBtn').click();const dialog=await finalDialog(page);
+  await clickExportAction(page, '#finalCheckBtn');const dialog=await finalDialog(page);
   await dialog.locator('.override-note').waitFor();
   const screenshot=process.env.MOYU_EXPORT_OVERRIDE_SCREENSHOT||path.join(temporary,'export-override-desktop.png');
   fs.mkdirSync(path.dirname(screenshot),{recursive:true});await page.screenshot({path:screenshot,fullPage:false});
@@ -204,7 +205,7 @@ async function main(){
   await dialog.locator('[data-close]').click();
  });
  await test('导出后改稿会使旧中文理由失效，两种格式重新要求作者确认',async()=>{
-  await page.locator('[data-view="editor"]').click();
+  await openView(page, 'editor');
   await page.locator('#chapterBody').fill(body+'\n改稿后的合成新句子。');
   await page.waitForFunction(()=>!isDirty()&&!syncInFlight);
   await blockedExport(page,'markdown',downloads);await blockedExport(page,'epub',downloads);

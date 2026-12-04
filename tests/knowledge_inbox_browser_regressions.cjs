@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -61,12 +62,12 @@ async function selectChapter(page, id) {
 }
 async function openProject(page, id) {
   if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
-    await page.locator('[data-view="library"]').click();
+    await openView(page, 'library');
   }
   await page.locator(`[data-project-open="${id}"]`).click();
   await page.waitForFunction(value => requestedProject === value && backendOnline &&
     !document.body.classList.contains('is-project-hub'), id);
-  await page.locator('[data-view="editor"]').click();
+  await openView(page, 'editor');
   await saved(page);
 }
 async function openKnowledge(page, id = 'browser_lan') {
@@ -276,7 +277,7 @@ async function main() {
   await page.goto(base); await page.waitForFunction(() => backendOnline);
   await page.evaluate(() => authorSwitchProject('default-project'));
   await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
-  await page.locator('[data-view="editor"]').click(); await selectChapter(page, first.id); await saved(page);
+  await openView(page, 'editor'); await selectChapter(page, first.id); await saved(page);
 
   await test('打开知识关联保留正文 DOM、选区方向与两层滚动', async () => {
     await page.locator('[data-library-tab="knowledge"]').click();
@@ -368,7 +369,7 @@ async function main() {
       assert.equal(await page.evaluate(() => activeChapter), first.id);
       if (action === 'page') {
         assert.equal(await page.evaluate(() => view), 'memory');
-        await page.locator('[data-view="editor"]').click();
+        await openView(page, 'editor');
       } else {
         assert.deepEqual(await position(page), before);
         if (action !== 'close') {
@@ -523,7 +524,7 @@ async function main() {
     await page.waitForFunction(value => document.querySelector('[data-inbox-kind-count="all"]')?.textContent === String(value), inbox.total_all);
   });
   await test('较早的顶部待办摘要迟到，不能覆盖已经读到的新列表数量', async () => {
-    await page.locator('[data-view="editor"]').click();
+    await openView(page, 'editor');
     const delayed = await holdNext(page, '**/api/writing-inbox?limit=1', body => ({
       ...body, total: 0, total_all: 0, counts: {agent: 0, queue: 0, analysis: 0, review: 0}, items: [],
     }));
@@ -540,7 +541,7 @@ async function main() {
     let delayed = await holdNext(page, '**/api/writing-inbox?kind=all&limit=25&offset=0');
     await page.locator('[data-inbox-refresh]').click();
     await delayed.entered;
-    await page.locator('[data-view="editor"]').click();
+    await openView(page, 'editor');
     await delayed.finish();
     assert.equal(await page.locator('#writingInboxItems').count(), 0);
     await openInbox(page);
@@ -571,7 +572,7 @@ async function main() {
       const delayed = await holdNext(page, target.pattern);
       await page.locator(`[data-inbox-row="${target.row}"] [data-inbox-open]`).click();
       await delayed.entered;
-      await page.locator('[data-view="editor"]').click();
+      await openView(page, 'editor');
       await delayed.finish();
       assert.equal(await page.evaluate(() => view), 'editor', target.row);
       assert.equal(await page.locator('[data-author-chapter-report],[data-inbox-job-dialog],[data-memory-evidence-dialog]').count(), 0, target.row);

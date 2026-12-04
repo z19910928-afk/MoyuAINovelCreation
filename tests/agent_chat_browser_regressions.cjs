@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile, openWorkbenchSection, closeWorkbenchResults} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -363,7 +364,7 @@ async function main() {
   });
   await page.route('**/api/agent-chat/**', chatRoute);
   await page.route('**/api/writing-agent**', writingRoute);
-  await page.goto(base); await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
+  await page.goto(base); await page.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline && globalThis.MoyuAgentChat && typeof authorSwitchProject === 'function');
   await page.evaluate(() => authorSwitchProject('default-project'));
   await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
 
@@ -399,7 +400,7 @@ async function main() {
     await page.evaluate(() => MoyuAgentChat.refresh());
     await page.locator('.agent-chat-connection').waitFor({state: 'hidden'});
     assert.equal(await page.locator('#agentChatSend').isEnabled(), true);
-    await page.locator('[data-view="dashboard"]').click();
+    await openView(page, 'dashboard');
     await page.locator('[data-chat-new]').click();
   });
 
@@ -407,7 +408,7 @@ async function main() {
     await page.locator('#agentChatInput').fill('讨论林岚为什么没有进门。');
     await page.evaluate(() => {globalThis.__chatNode = document.querySelector('#agentChatInput');});
     for (const view of ['editor', 'blueprint', 'world', 'memory', 'plot', 'story', 'dashboard']) {
-      await page.locator(`[data-view="${view}"]`).click();
+      await openView(page, view);
       assert.equal(await page.evaluate(() => globalThis.__chatNode === document.querySelector('#agentChatInput')), true);
       assert.equal(await page.locator('#agentChatInput').inputValue(), '讨论林岚为什么没有进门。');
     }
@@ -417,7 +418,7 @@ async function main() {
     for (const size of [{width: 1280, height: 900}, {width: 1440, height: 1000}, {width: 1920, height: 1080}]) {
       await page.setViewportSize(size);
       for (const view of ['dashboard', 'blueprint', 'world', 'memory', 'settings', 'editor']) {
-        await page.locator(`[data-view="${view}"]`).click();
+        await openView(page, view);
         if (view === 'settings') await page.locator('#settingsHost .settings-form').waitFor();
         const dimensions = await page.evaluate(() => ({
           width: innerWidth, scroll: document.documentElement.scrollWidth,
@@ -438,7 +439,7 @@ async function main() {
           });
           assert.ok(layout.aligned && layout.editor >= 550 && layout.bottom <= layout.height, JSON.stringify(layout));
           for (const id of ['workbenchAgentSection', 'workbenchCandidateSection', 'workbenchContextSection']) {
-            await page.locator(`[data-chat-result="${id}"]`).click();
+            await openWorkbenchSection(page, id);
             assert.equal(await page.locator('#' + id).isVisible(), true);
             assert.equal(await page.locator('.workbench-rail-section:visible').count(), 1);
             const summary = page.locator('details.chapter-plan > summary');
@@ -448,16 +449,20 @@ async function main() {
               const editor = document.querySelector('.workbench-manuscript').getBoundingClientRect();
               const results = document.querySelector('#workbenchResults').getBoundingClientRect();
               const plan = document.querySelector('details.chapter-plan > summary').getBoundingClientRect();
-              return {editorBottom: editor.bottom, resultTop: results.top, planBottom: plan.bottom};
+              return {editorRight: editor.right, resultLeft: results.left, resultRight: results.right,
+                resultTop: results.top, resultBottom: results.bottom, planRight: plan.right,
+                viewportWidth: innerWidth, viewportHeight: innerHeight};
             });
-            assert.ok(resultsLayout.editorBottom <= resultsLayout.resultTop &&
-              resultsLayout.planBottom <= resultsLayout.resultTop, JSON.stringify(resultsLayout));
+            assert.ok(resultsLayout.editorRight <= resultsLayout.resultLeft + 1 &&
+              resultsLayout.planRight <= resultsLayout.resultLeft + 1 &&
+              resultsLayout.resultRight <= resultsLayout.viewportWidth + 1 &&
+              resultsLayout.resultBottom <= resultsLayout.viewportHeight + 1, JSON.stringify(resultsLayout));
             if (id === 'workbenchCandidateSection') {
               const file = path.join(temporary, `agent-chat-results-${size.width}x${size.height}.png`);
               await page.screenshot({path: file}); report.screenshots.push(file);
             }
           }
-          await page.locator('[data-workbench-results-close]').click();
+          await closeWorkbenchResults(page);
           await page.locator('[data-workbench-focus]').click();
           assert.equal(await page.locator('#agentChat').isVisible(), false);
           await page.locator('[data-workbench-focus]').click();
@@ -513,30 +518,30 @@ async function main() {
   await test('新对话未发送草稿刷新后恢复，旧会话历史仍可打开', async () => {
     await page.locator('[data-chat-new]').click();
     await page.locator('#agentChatInput').fill('新话题的未发送草稿。');
-    await page.reload(); await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
+    await page.reload(); await page.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline && globalThis.MoyuAgentChat);
     await pause(200);
     assert.equal(await page.locator('#agentChatInput').inputValue(), '新话题的未发送草稿。');
     assert.equal(await page.locator('[data-chat-message]').count(), 0);
     await page.locator('[data-chat-history]').click();
     await page.locator('[data-chat-session]').first().click();
     await until(() => page.locator('[data-chat-message]').count().then(value => value >= 4), 'history restored');
-    await page.reload(); await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
+    await page.reload(); await page.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline && globalThis.MoyuAgentChat);
     await until(() => page.locator('[data-chat-message]').count().then(value => value >= 4), 'last saved conversation');
-    await page.locator('[data-view="editor"]').click();
+    await openView(page, 'editor');
     await pause(1200);
     assert.equal(await page.evaluate(() => aiDraft?.task || null), null);
     assert.equal(await page.locator('#aiOutput').inputValue(), '');
   });
 
   await test('正文选区附带已保存版本与Unicode范围，可预览和移除', async () => {
-    await page.locator('[data-view="editor"]').click();
+    await openView(page, 'editor');
     const quote = '😀她把铜钥匙留在门槛上。';
     await page.locator('#chapterBody').evaluate((input, text) => {
       const start = input.value.indexOf(text);
       input.focus(); input.setSelectionRange(start, start + text.length);
       input.dispatchEvent(new Event('select'));
     }, quote);
-    await page.locator('[data-agent-chat-quote]').click();
+    await page.locator('[data-chat-quote]').click();
     await page.locator('[data-chat-reference]').waitFor();
     await page.locator('[data-chat-reference]').click();
     assert.equal(await page.locator('[data-chat-reference-preview] blockquote').textContent(), quote);
@@ -570,18 +575,20 @@ async function main() {
   });
 
   await test('停止与动作确认通过真实请求入口，失败时不跳转或改稿', async () => {
-    await page.locator('[data-view="editor"]').click();
+    await openView(page, 'editor');
     delayedReply = true;
     await sent(page, '这次先停止回复。');
     await page.locator('#agentChatSend[data-stopping="true"]').waitFor();
     await page.locator('#agentChatSend').click();
     await until(() => page.locator('#agentChatSend').getAttribute('data-stopping').then(value => value === 'false'), 'canceled');
     assert.ok(requests.some(row => row.suffix.endsWith('/cancel')));
-    const data = workspace('default-project', 'main'), messages = [...data.messages.values()].at(0);
+    const data = workspace('default-project', 'main'), sessionId = [...data.messages.keys()].at(0), messages = data.messages.get(sessionId);
     messages.push({id: crypto.randomUUID(), role: 'assistant', content: '可以打开规划继续处理。',
       created_at: timestamp(), actions: [{id: 'ui-open-blueprint', kind: 'open', label: '打开创作规划',
         status: 'proposed', result: {view: 'blueprint'}}]});
-    await pause(3700);
+    await page.locator('[data-chat-history]').click();
+    await page.locator('[data-chat-session="' + sessionId + '"]').waitFor();
+    await page.locator('[data-chat-session="' + sessionId + '"]').click();
     await page.locator('[data-chat-confirm]').waitFor();
     failAction = true; await page.locator('[data-chat-confirm]').click();
     await until(() => page.locator('[data-chat-action-error]').textContent(), 'action failure');
@@ -599,7 +606,7 @@ async function main() {
         label: '恢复已确认的续写步骤', instruction: '继续描写门外的冲突。',
         chapter_id: firstId, status: 'confirming', result: {}}]});
     const before = requests.filter(row => row.suffix.endsWith('/confirm')).length;
-    await page.reload(); await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
+    await page.reload(); await page.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline && globalThis.MoyuAgentChat);
     const row = page.locator('[data-chat-action="ui-recover-confirmation"]');
     await row.getByText('恢复此步骤', {exact: true}).waitFor();
     assert.equal(await row.locator('[data-chat-dismiss]').count(), 0);
@@ -617,12 +624,13 @@ async function main() {
     delayedReply = false;
     const data = workspace('default-project', 'main'), observations = [];
     for (const outcome of ['success', '503', 'abort']) {
-      await page.locator('[data-view="memory"]').click();
+      await openView(page, 'memory');
       const fixture = fixtureSession(data, firstId, '原卡继续门外冲突 ' + outcome, {proposed: true});
       const card = await selectChat(page, fixture);
       const oldBundle = gateOnce(row => row.method === 'GET' && row.suffix === '/sessions/' + fixture.session.id, outcome);
       let oldTask;
       try {
+        await page.evaluate(() => globalThis.MoyuAgentChat?.refresh());
         await bounded(oldBundle.entered, 'chat bundle held before confirmation: ' + outcome);
         const draft = '旧读取结束后仍保留的问题 ' + outcome;
         await page.locator('#agentChatInput').fill(draft);
@@ -666,7 +674,7 @@ async function main() {
           });
           assert.ok(![...data.writing.keys()].reverse().slice(0, 50).includes(id));
           const reads = exactReads(id).length;
-          await page.reload(); await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
+          await page.reload(); await page.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline && globalThis.MoyuAgentChat);
           await card.locator('[data-chat-writing-session="' + id + '"][data-chat-task-status="awaiting_job"]').waitFor();
           assert.ok(exactReads(id).length > reads, '刷新后按准确编号读取，不能使用最近五十条猜测');
           assert.equal(starts(id).length, 1, '刷新不能自动重新启动');
@@ -682,7 +690,7 @@ async function main() {
   });
 
   await test('确认和启动回应丢失后读取原绑定，不自动重发或清除作者草稿', async () => {
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     const data = workspace('default-project', 'main');
     const fixture = fixtureSession(data, firstId, '回应丢失的原任务', {proposed: true});
     const card = await selectChat(page, fixture), draft = '回应丢失期间仍保留的问题。';
@@ -706,7 +714,7 @@ async function main() {
     assert.equal(await page.locator('#agentChatInput').inputValue(), draft);
     assert.equal(await page.evaluate(() => view), 'memory');
     const recoveredReads = exactReads(id).length;
-    await page.reload(); await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
+    await page.reload(); await page.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline && globalThis.MoyuAgentChat);
     await card.locator('[data-chat-task-status="awaiting_job"]').waitFor();
     assert.ok(exactReads(id).length > recoveredReads);
     assert.equal(starts(id).length, 1);
@@ -714,7 +722,7 @@ async function main() {
   });
 
   await test('原聊天任务卡区分任务类型与真实节点，候选完成不冒充作者采纳', async () => {
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     const data = workspace('default-project', 'main');
     const fixtures = [
       {mode: 'continue', label: '续写正文', status: 'awaiting_adoption', calls: 1,
@@ -782,7 +790,7 @@ async function main() {
   });
 
   await test('正文成果安全折叠，在手动核对和轮询重绘后保持展开且不会多启动', async () => {
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     const data = workspace('default-project', 'main');
     const longParagraphs = Array.from({length: 30}, (_, index) =>
       `第${index + 1}段候选正文：雨停在门外，渡口的灯亮着，林岚要把这封来信读完再决定下一步。`).join('\n\n');
@@ -816,6 +824,7 @@ async function main() {
 
     const message = data.messages.get(fixture.session.id)[0];
     message.content = '候选已生成，等待作者阅读后决定是否采纳。';
+    await page.evaluate(() => globalThis.MoyuAgentChat?.refresh());
     await until(() => page.locator('[data-chat-message="' + message.id + '"] .agent-chat-message-body')
       .textContent().then(text => text === message.content), 'chat polling redraw with original task preview');
     assert.equal(await preview.evaluate(node => node.open), true, '轮询重绘仍保留展开状态');
@@ -835,7 +844,7 @@ async function main() {
   });
 
   await test('规划卡内确认与完整采用先核对最新检查点，轮询和双击不会重复执行', async () => {
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     const data = workspace('default-project', 'main');
     const candidate = {premise: '铜钥匙指向一座被所有人遗忘的城。', genre: '悬疑奇幻',
       core_conflict: '<img src=x onerror="globalThis.__moyuPlanXss=1">', protagonist: '林岚'};
@@ -899,7 +908,7 @@ async function main() {
     assert.equal(fixture.row.calls_used, 4, '采用完整规划不增加模型调用');
     assert.equal(await card.locator('[data-chat-plan-apply],[data-chat-plan-confirm],[data-chat-start]').count(), 0);
     assert.equal(await page.evaluate(() => view), 'memory');
-    await page.reload(); await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
+    await page.reload(); await page.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline && globalThis.MoyuAgentChat);
     await card.locator('[data-chat-task-status="review_ready"]').waitFor();
     assert.equal(taskPosts(id).length, 2, '重新打开不会再次确认、采用或启动');
     assert.deepEqual((await api('/api/state')).chapters, baseline.chapters);
@@ -908,7 +917,7 @@ async function main() {
   });
 
   await test('规划确认与采用保留来源保护，迟到核对不能操作其他聊天', async () => {
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     const data = workspace('default-project', 'main'), observations = [];
     for (const action of ['confirm', 'apply']) {
       const status = action === 'confirm' ? 'awaiting_plan_confirmation' : 'awaiting_plan_application';
@@ -959,7 +968,7 @@ async function main() {
   });
 
   await test('任务读取失败或编号章节方式指令不符时撤销启动资格，恢复后重新核实', async () => {
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     const data = workspace('default-project', 'main');
     const fixture = fixtureSession(data, firstId, '严格核对来源的任务');
     const card = await selectChat(page, fixture), id = fixture.row.id, observations = [];
@@ -1020,7 +1029,7 @@ async function main() {
   });
 
   await test('续写先保存稿件和未保存规划，保存失败不读取或启动，成功使用最新检查点', async () => {
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     const data = workspace('default-project', 'main');
     const fixture = fixtureSession(data, firstId, '续写前保留作者规划');
     const card = await selectChat(page, fixture), id = fixture.row.id;
@@ -1070,7 +1079,7 @@ async function main() {
   });
 
   await test('历史只读未知结果和待处理任务不能启动，终态经过聊天轮询仍不高频读取', async () => {
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     const data = workspace('default-project', 'main');
     const fixture = fixtureSession(data, firstId, '保留终态任务', {task: {status: 'unknown'}});
     const variants = [
@@ -1094,6 +1103,9 @@ async function main() {
     const counts = ids.map(id => exactReads(id).length);
     const chatReads = () => requests.filter(row => row.method === 'GET' && row.suffix === '/sessions/' + fixture.session.id).length;
     const previous = chatReads();
+    await page.evaluate(() => globalThis.MoyuAgentChat?.refresh());
+    await until(() => chatReads() >= previous + 1, 'first chat refresh with terminal tasks');
+    await page.evaluate(() => globalThis.MoyuAgentChat?.refresh());
     await until(() => chatReads() >= previous + 2, 'two chat polls with terminal tasks');
     assert.deepEqual(ids.map(id => exactReads(id).length), counts);
     assert.ok(ids.every(id => starts(id).length === 0));
@@ -1114,7 +1126,7 @@ async function main() {
   });
 
   await test('历史规划或缺失规划记录的任务不跳转，也不会打开其他规划', async () => {
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     const data = workspace('default-project', 'main');
     const other = await api('/api/planning-workflows', 'POST',
       {initial: {premise: '另一份绝不能被历史任务打开的规划'}});
@@ -1163,20 +1175,20 @@ async function main() {
     await page.evaluate(() => authorLoadPlanning());
     assert.equal(await page.evaluate(() => authorPlanning), null, '再次读取也不回退到另一份规划');
     assert.equal(await page.evaluate(() => authorPlanningSelected), 'ui_missing_planning_history');
-    await page.locator('[data-view="memory"]').click();
-    await page.locator('[data-view="blueprint"]').click();
+    await openView(page, 'memory');
+    await openView(page, 'blueprint');
     await page.locator('[data-planning-latest]').waitFor();
     assert.equal(await page.evaluate(() => authorPlanning), null, '切页返回仍保留显式缺失记录');
     await page.locator('[data-planning-latest]').click();
     await page.waitForFunction(id => authorPlanning?.id === id, other.id);
     assert.equal(await page.locator('[data-planning-latest]').count(), 0, '作者明确选择才打开当前规划');
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     report.inline_historical_plan_guard = {historical: id, missing: brokenId, other_planning: other.id,
       reads: exactReads(id).length + exactReads(brokenId).length};
   });
 
   await test('规划确认与采用回应丢失后不重复写入，刷新和切会话仍保持', async () => {
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     const data = workspace('default-project', 'main'), observations = [];
     for (const action of ['confirm', 'apply']) {
       const status = action === 'confirm' ? 'awaiting_plan_confirmation' : 'awaiting_plan_application';
@@ -1201,8 +1213,8 @@ async function main() {
       assert.equal(taskPosts(id, action).length, 1, action + ' 只写入一次');
       await pause(600);
       assert.equal(taskPosts(id, action).length, 1, action + ' 轮询不重复写入');
-      await page.reload(); await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
-      await page.locator('[data-view="memory"]').click();
+      await page.reload(); await page.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline && globalThis.MoyuAgentChat);
+      await openView(page, 'memory');
       await card.locator('[data-chat-task-status="' + expected + '"]').waitFor();
       assert.equal(taskPosts(id, action).length, 1, action + ' 刷新后不重复写入');
       const other = fixtureSession(data, secondId, '回应丢失后的另一段讨论');
@@ -1217,7 +1229,7 @@ async function main() {
   });
 
   await test('操作前重新读取发现候选变化时放弃确认，恢复后可正常继续', async () => {
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     const data = workspace('default-project', 'main');
     const fixture = fixtureSession(data, firstId, '候选变化的规划', {mode: 'plan',
       task: {status: 'awaiting_plan_confirmation', stage: 'overview', calls_used: 1,
@@ -1243,7 +1255,7 @@ async function main() {
   });
 
   await test('原步骤未收到请求时可手动恢复，刷新切会话不自动重试或丢失原检查点', async () => {
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     const data = workspace('default-project', 'main'), observations = [];
     for (const action of ['authorize', 'confirm', 'apply']) {
       const fixture = fixtureSession(data, firstId, '请求未送达的步骤 ' + action,
@@ -1277,7 +1289,7 @@ async function main() {
         const screenshot = path.join(temporary, 'agent-chat-manual-recovery-1440x1000.png');
         await card.scrollIntoViewIfNeeded();await page.screenshot({path:screenshot});report.screenshots.push(screenshot);
       }
-      await page.reload(); await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
+      await page.reload(); await page.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline && globalThis.MoyuAgentChat);
       await retry.waitFor();
       const other = fixtureSession(data, secondId, '断网后继续保留的讨论 ' + action);
       await selectChat(page, other); await selectChat(page, fixture);
@@ -1301,7 +1313,7 @@ async function main() {
   });
 
   await test('手动恢复前发现原候选或任务身份变化时不重发请求', async () => {
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     const data = workspace('default-project', 'main');
     const fixture = fixtureSession(data, firstId, '恢复前必须再核对候选', {mode: 'plan', task: {
       status: 'awaiting_plan_confirmation', stage: 'overview', calls_used: 1,
@@ -1348,7 +1360,7 @@ async function main() {
       const value=JSON.parse(localStorage.getItem(key));delete value.identity;
       localStorage.setItem(key,JSON.stringify(value));
     },id);
-    await page.reload();await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
+    await page.reload();await page.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline && globalThis.MoyuAgentChat);
     await until(() => card.textContent().then(text=>text.includes('旧版记录缺少原候选校验')),
       'legacy uncertain identity warning');
     assert.equal(await card.locator('[data-chat-task-retry],[data-chat-plan-confirm]').count(),0,
@@ -1358,7 +1370,7 @@ async function main() {
   });
 
   await test('场景候选显示所属分卷和章节标题', async () => {
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     const data = workspace('default-project', 'main');
     const blueprint = {premise: '铜钥匙指向遗忘之城。', volumes: [
       {id: 'ui_title_volume', title: '第一卷 遗忘之城',
@@ -1389,7 +1401,7 @@ async function main() {
     const observations = [];
     report.inline_task_scope_races = observations;
     if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
-      await page.locator('[data-view="library"]').click();
+      await openView(page, 'library');
     }
     await page.locator('[data-project-open="' + otherId + '"]').waitFor();
     const syntheticBranch = 'inline-task-synthetic';
@@ -1405,7 +1417,7 @@ async function main() {
     try {
     for (const kind of ['refresh', 'result']) for (const transition of ['chat', 'project', 'branch']) {
       await page.evaluate(() => authorSwitchProject('default-project'));
-      await page.locator('[data-view="memory"]').click();
+      await openView(page, 'memory');
       const data = workspace('default-project', 'main');
       const source = fixtureSession(data, firstId, '迟到来源 ' + kind + ' ' + transition);
       const sourceCard = await selectChat(page, source);
@@ -1433,7 +1445,7 @@ async function main() {
           }, syntheticBranch);
         } else target = fixtureSession(data, firstId, '目标聊天', {task: {status: 'requires_action'}});
         const targetCard = await selectChat(page, target);
-        await page.locator('[data-view="memory"]').click();
+        await openView(page, 'memory');
         const draft = '保留目标输入 ' + kind + ' ' + transition;
         await page.locator('#agentChatInput').fill(draft);
         const identity = () => page.evaluate(() => ({project: requestedProject, branch: state.branch_id || 'main',
@@ -1475,7 +1487,7 @@ async function main() {
     message.content = '# 暗河中的来信\n\n**核心冲突**\n\n1. 寻找失踪父亲。\n2. 保护渡口的秘密。\n\n> 守住人物动机。\n\n`<img src=x onerror="globalThis.__moyuChatXss=1">`\n\n<script>globalThis.__moyuChatXss=2</script>\n\n[危险链接](javascript:globalThis.__moyuChatXss=3)';
     Object.assign(fixture.action, {title: '暗河来信的故事方向',
       content: '## 灵感草稿\n\n一封来自失踪父亲的信，指向没有出现在地图上的渡口。'});
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     await selectChat(page, fixture);
     const article = page.locator('[data-chat-message="' + message.id + '"]');
     const body = article.locator('.agent-chat-message-body');
@@ -1533,7 +1545,7 @@ async function main() {
     const data = workspace('default-project', 'main'), current = report.inspiration_fixture;
     data.summaries.set(current.session_id, {project_materials_included: true, chapter_included: true,
       chapter_title: firstTitle, reference_count: 2});
-    await page.reload(); await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
+    await page.reload(); await page.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline && globalThis.MoyuAgentChat);
     await until(() => summary.textContent().then(value => value.includes(firstTitle) && value.includes('2处正文引用')), 'reference summary');
     await page.locator('[data-chat-new]').click();
     assert.equal(await summary.isHidden(), true);
@@ -1576,7 +1588,7 @@ async function main() {
     data.runs.set('ui_stale_reply', {id: 'ui_stale_reply', session_id: session.id, status: 'success'});
     const beforePosts = requests.filter(row => row.method === 'POST').length;
     const beforeWriting = writingRequests.length;
-    await page.reload(); await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
+    await page.reload(); await page.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline && globalThis.MoyuAgentChat);
     const article = page.locator('[data-chat-message="' + message.id + '"]');
     await article.waitFor();
     assert.equal(await article.locator('.agent-chat-message-state').textContent(),

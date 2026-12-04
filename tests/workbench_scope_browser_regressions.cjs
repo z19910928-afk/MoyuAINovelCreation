@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -48,7 +49,7 @@ async function saved(page) {
 async function openEditor(page, project = 'default-project') {
   await page.evaluate(id => authorSwitchProject(id), project);
   await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
-  await page.locator('[data-view="editor"]').click();
+  await openView(page, 'editor');
   if (project === 'default-project') {
     await page.locator('[data-library-tab="chapters"]').click();
     await page.locator(`[data-chapter="${firstChapterId}"]`).click();
@@ -171,7 +172,7 @@ async function main() {
     }
   });
   await test('设定在知识库页面保存后仍刷新列表', async () => {
-    await page.locator('[data-view="world"]').click();
+    await openView(page, 'world');
     await page.evaluate(id => editRecord(id), record.id);
     await page.locator('#recordDesc').fill('知识库页面保存后也保留新描述。');
     await page.locator('.author-form [type="submit"]').click();
@@ -209,7 +210,7 @@ async function main() {
       });
       await page.evaluate(id => {globalThis.__lateEvidence = showMemoryEvidence(id);}, memory.id);
       await block.ready;
-      if (transition === 'page') await page.locator('[data-view="library"]').click();
+      if (transition === 'page') await openView(page, 'library');
       if (transition === 'chapter') await page.locator('[data-chapter="workbench_scope_second"]').click();
       if (transition === 'project') await page.evaluate(id => authorSwitchProject(id), otherId);
       if (transition === 'branch') await syntheticBranch(page, 'scope_synthetic_other');
@@ -270,7 +271,7 @@ async function main() {
   });
   for (const stage of ['重新定位原文', '原文范围起点', '原文范围终点']) {
     await test(`证据${stage}输入框取消与 Esc 都不保存`, async () => {
-      await openEditor(page); await page.locator('[data-view="memory"]').click(); await saved(page);
+      await openEditor(page); await openView(page, 'memory'); await saved(page);
       const before = await api(`/api/memory/${memory.id}`), count = memoryWrites.length;
       for (const mode of ['cancel', 'escape']) {
         await page.locator(`[data-memory-reanchor="${memory.id}"]`).click();
@@ -287,7 +288,7 @@ async function main() {
     });
   }
   await test('拒绝记忆的理由输入取消与 Esc 都保持原状态', async () => {
-    await openEditor(page); await page.locator('[data-view="memory"]').click(); await saved(page);
+    await openEditor(page); await openView(page, 'memory'); await saved(page);
     const before = await api(`/api/memory/${memory.id}`), count = memoryWrites.length;
     for (const mode of ['cancel', 'escape']) {
       await page.locator(`[data-memory-reject="${memory.id}"]`).click();
@@ -311,7 +312,7 @@ async function main() {
             await submitText(page, title, 'retracted'); title = '审查理由';
           }
         } else {
-          await page.locator('[data-view="memory"]').click(); await saved(page);
+          await openView(page, 'memory'); await saved(page);
           await page.locator(`[data-memory-${action === 'reanchor' ? 'reanchor' : 'reject'}="${memory.id}"]`).click();
           title = action === 'reanchor' ? '重新定位原文' : '拒绝记忆';
           if (action === 'reanchor' && transition === 'branch') {
@@ -356,7 +357,7 @@ async function main() {
     }
   }
   await test('同一作品完整重新定位原文只发送一次且保留原文范围', async () => {
-    await openEditor(page); await page.locator('[data-view="memory"]').click(); await saved(page);
+    await openEditor(page); await openView(page, 'memory'); await saved(page);
     const count = memoryWrites.length;
     await page.locator(`[data-memory-reanchor="${memory.id}"]`).click();
     await submitText(page, '重新定位原文', quote);
@@ -378,7 +379,7 @@ async function main() {
     assert.equal(await page.locator('dialog[data-text-request]').count(), 0);
   });
   await test('同一作品确认拒绝记忆只发送一次并保存理由', async () => {
-    await openEditor(page); await page.locator('[data-view="memory"]').click(); await saved(page);
+    await openEditor(page); await openView(page, 'memory'); await saved(page);
     const count = memoryWrites.length, reason = '本条只是角色猜测，不能作为已发生事实。';
     await page.locator(`[data-memory-reject="${memory.id}"]`).click();
     const response = page.waitForResponse(item => item.request().method() === 'PATCH' &&
@@ -438,11 +439,11 @@ async function main() {
     }));
     await api('/api/state', 'PUT', book, owner);
     if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
-      await page.locator('[data-view="library"]').click();
+      await openView(page, 'library');
     }
     await page.locator(`[data-project-open="${owner}"]`).click();
     await page.waitForFunction(id => requestedProject === id && !document.body.classList.contains('is-project-hub'), owner, {timeout: 15000});
-    await page.locator('[data-view="editor"]').click(); await saved(page);
+    await openView(page, 'editor'); await saved(page);
     for (const viewport of [{width: 1440, height: 1000}, {width: 1280, height: 900}]) {
       await page.setViewportSize(viewport);
       for (const index of [59, 79, 0, 78, 1, 32]) {

@@ -11668,6 +11668,11 @@ def install(service: Any) -> None:
     if isinstance(getattr(service, "CONTEXT_PROFILE_LIMITS", None), dict):
         service.CONTEXT_PROFILE_LIMITS.update(moyu_context.PROFILE_LIMITS)
 
+    # 提升本机 HTTP 监听队列上限（Python 默认仅 5，浏览器并发加载十余个静态资源时易触发内核 SYN 丢包）
+    http_server_cls = getattr(service, "ThreadingHTTPServer", None)
+    if http_server_cls is not None and int(getattr(http_server_cls, "request_queue_size", 5) or 5) < 128:
+        http_server_cls.request_queue_size = 128
+
     # 幂等装饰 service.ai_context：在不修改 server.py 且不触碰 author_guidance / _material_source 的前提下，
     # 仅在预算有足够安全余量时为正文续写/润色动态挂载「全书活账本（story_bible_snapshot）」，杜绝长篇失忆与吃伏笔。
     orig_ai_context = getattr(service, "ai_context", None)

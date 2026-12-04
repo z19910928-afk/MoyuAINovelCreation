@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile, openWorkbenchSection, openChapterAnalysis} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -90,7 +91,7 @@ async function waitSaved(page) {
 }
 
 async function openCandidate(page) {
-  await page.locator('[data-chat-result="workbenchCandidateSection"]').click();
+  await openWorkbenchSection(page, 'workbenchCandidateSection');
   await page.locator('#aiInstruction').waitFor();
 }
 
@@ -110,7 +111,7 @@ async function open(viewport) {
     await openBtn.click();
     await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
   }
-  await page.locator('[data-view="editor"]').click();
+  await openView(page, 'editor');
   await page.locator(`[data-chapter="${chapterId}"]`).click();
   await waitSaved(page);
   await openCandidate(page);
@@ -122,7 +123,7 @@ async function currentBody() {
 }
 
 async function openSavedCandidate(page, runId) {
-  await page.locator('[data-view="tasks"]').click();
+  await openView(page, 'tasks');
   const button = page.locator(`[data-task-open="${runId}"]`);
   await button.waitFor({timeout: 15000});
   await button.click();
@@ -294,7 +295,7 @@ async function main() {
 
   await test('旧章后分析仍可读报告，资料变化后确认禁用且直接确认接口拒绝写入', async () => {
     providerMode = 'analysis';
-    await page.locator('[data-action="chapterAnalysis"]').click();
+    await openChapterAnalysis(page);
     await page.locator('[data-extract]').click();
     await page.waitForFunction(() =>
       queueJobs.some(job => job.task === 'chapter_analysis' && job.status === 'success'),
@@ -308,8 +309,8 @@ async function main() {
     const before = await api('/api/state');
     await page.reload();
     await page.waitForFunction(() => backendOnline);
-    await page.locator('[data-view="editor"]').click();
-    await page.locator('[data-action="chapterAnalysis"]').click();
+    await openView(page, 'editor');
+    await openChapterAnalysis(page);
     await page.locator('.analysis-modal').waitFor();
     assert.match(await page.locator('.analysis-modal').innerText(), /重新提取|资料.*变化/);
     assert.equal(await page.locator('[data-confirm-analysis]').isEnabled(), false);

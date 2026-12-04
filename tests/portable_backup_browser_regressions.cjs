@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -332,7 +333,7 @@ async function openPage(viewport = {width: 1440, height: 1000}, project = 'defau
 }
 
 async function backupsPage(page) {
-  await page.locator('[data-view="backups"]').click();
+  await openView(page, 'backups');
   await page.locator('[data-action="importBackup"]').waitFor();
   await page.waitForFunction(() => view === 'backups' &&
     document.querySelector('#backupList')?.textContent !== '正在读取备份…');
@@ -341,11 +342,11 @@ async function backupsPage(page) {
 
 async function switchProject(page, project) {
   if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
-    await page.locator('[data-view="library"]').click();
+    await openView(page, 'library');
   }
   await page.locator(`[data-project-open="${project}"]`).waitFor({timeout: 15000});
   await page.locator(`[data-project-open="${project}"]`).click();
-  await page.waitForFunction(id => backendOnline && state.project.id === id && requestedProject === id &&
+  await page.waitForFunction(id => typeof backendOnline !== 'undefined' && backendOnline && state.project.id === id && requestedProject === id &&
     !document.body.classList.contains('is-project-hub'),
     project, {timeout: 15000});
   await waitSaved(page);
@@ -782,7 +783,7 @@ async function main() {
         assert.deepEqual((await api('/api/state')).chapters, original.chapters);
         assert.equal(await pending(page), null);
         assert.equal(postsSince(start).length, 1);
-        await page.locator('[data-view="editor"]').click();
+        await openView(page, 'editor');
         const first = restored.chapters[0];
         await page.locator(`[data-chapter="${first.id}"]`).click();
         const body = first.body.replace(/\r\n?/g, '\n') +
@@ -806,8 +807,8 @@ async function main() {
         await page.route(blueprintPattern, holdBlueprint);
         try {
           await page.reload();
-          await page.waitForFunction(id => backendOnline && requestedProject === id, restoredId);
-          await page.locator('[data-view="editor"]').click();
+          await page.waitForFunction(id => typeof backendOnline !== 'undefined' && backendOnline && requestedProject === id, restoredId);
+          await openView(page, 'editor');
           await page.locator(`[data-chapter="${first.id}"]`).click();
           assert.equal(await page.locator('#chapterBody').inputValue(), body);
           assert.equal((await api('/api/state', 'GET', undefined, restoredId)).chapters[0].body, body);
@@ -1204,7 +1205,7 @@ async function main() {
         await editing.waitForFunction(() => backendOnline);
         await waitSaved(editing);
         await switchProject(editing, committed.project.id);
-        await editing.locator('[data-view="editor"]').click();
+        await openView(editing, 'editor');
         await editing.locator(`[data-chapter="${restored.chapters[0].id}"]`).click();
         await editing.route(statePattern, offlineHandler);
         await editing.locator('#chapterBody').fill(body);

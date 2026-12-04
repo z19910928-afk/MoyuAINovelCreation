@@ -1,5 +1,10 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile, openWorkbenchSection, closeWorkbenchResults, openChapterAnalysis} = require('./_studio_ui_helper.cjs');
+async function selectAiTask(targetPage, task){
+ await openWorkbenchSection(targetPage, 'workbenchCandidateSection');
+ await targetPage.locator('#aiTask').selectOption(task);
+}
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
@@ -28,7 +33,7 @@ async function api(route,method='GET',body,project='default-project'){
 }
 async function currentBody(id,project){const data=await api('/api/state','GET',undefined,project);return data.chapters.find(c=>c.id===id)?.body}
 async function waitSaved(page){
- try{await page.waitForFunction(()=>backendOnline&&confirmedState&&!isDirty()&&!syncInFlight&&!independentWrite&&!adopting&&!saveError&&!mergePending,null,{timeout:15000})}
+ try{await page.waitForFunction(()=>typeof backendOnline!=='undefined'&&backendOnline&&confirmedState&&!isDirty()&&!syncInFlight&&!independentWrite&&!adopting&&!saveError&&!mergePending,null,{timeout:15000})}
  catch(error){
   const details=await page.evaluate(()=>({backendOnline,dirty:isDirty(),syncInFlight,independentWrite,adopting,saveError,merge:mergePending?.conflicts,
    stateVersion:state.version,confirmedVersion:confirmedState?.version,status:document.querySelector('#saveState')?.innerText}));
@@ -49,15 +54,15 @@ async function rejectCandidate(page){
 async function open(viewport={width:1440,height:1000}){
  const context=await browser.newContext({viewport});const page=await context.newPage();const errors=[];
  page.on('pageerror',error=>errors.push(error.message));await page.goto(base);
- try{await page.waitForFunction(()=>backendOnline===true)}
+ try{await page.waitForFunction(()=>typeof backendOnline!=='undefined'&&backendOnline===true)}
  catch(error){throw new Error(`${error.message}; page errors: ${errors.join('; ')}; save status: ${await page.locator('#saveState').innerText()}`)}
  if(await page.evaluate(()=>document.body.classList.contains('is-project-hub'))){
   const openBtn=page.locator('#projectList [data-project-open="default-project"], #projectList [data-project-open]').first();
   await openBtn.waitFor({timeout:15000});await openBtn.click();
   await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
  }
- await page.locator('[data-view="editor"]').click();
- await page.locator('[data-chat-result="workbenchCandidateSection"]').click();
+ await openView(page, 'editor');
+ await openWorkbenchSection(page, 'workbenchCandidateSection');
  return {context,page,errors};
 }
 async function test(name,fn){
@@ -197,7 +202,7 @@ async function main(){
  await test('请求等待时切章，迟到候选保持来源身份且单次采纳',async()=>{
   providerText='第一章专属候选哨兵。';providerDelay=750;
   const originalSecond=await currentBody('browser_second');
-  await desktop.page.locator('#aiTask').selectOption('continue');await desktop.page.locator('#aiGenerate').click();
+  await selectAiTask(desktop.page, 'continue');await desktop.page.locator('#aiGenerate').click();
   await desktop.page.waitForFunction(()=>candidateStore.size>0);
   await desktop.page.locator('[data-chapter="browser_second"]').click();
   await desktop.page.waitForFunction(()=>queueJobs.some(j=>j.status==='success'),null,{timeout:15000});
@@ -216,7 +221,7 @@ async function main(){
   await desktop.page.locator('#chapterBody').fill(value);await waitSaved(desktop.page);
   providerText='改好的第二处。';providerDelay=200;
   await desktop.page.locator('#chapterBody').evaluate(el=>{const start=el.value.lastIndexOf('😀同一句。');el.focus();el.setSelectionRange(start,start+'😀同一句。'.length);el.dispatchEvent(new Event('select'))});
-  await desktop.page.locator('#aiTask').selectOption('polish');await desktop.page.locator('#aiGenerate').click();
+  await selectAiTask(desktop.page, 'polish');await desktop.page.locator('#aiGenerate').click();
   await desktop.page.waitForFunction(()=>aiDraft?.complete&&aiDraft?.task==='polish',null,{timeout:15000});
   await desktop.page.locator('#aiAdopt').click();await desktop.page.locator('[data-apply]').click();
   await desktop.page.waitForFunction(()=>!document.querySelector('[data-apply]'));await waitSaved(desktop.page);
@@ -233,7 +238,7 @@ async function main(){
    await desktop.page.locator('[data-chapter="browser_second"]').click();
    await desktop.page.locator(`[data-chapter="${firstId}"]`).click();
    assert.equal(await desktop.page.locator('#chapterBody').inputValue(),sentinel);
-   await desktop.page.locator('#aiTask').selectOption('continue');await desktop.page.locator('#aiGenerate').click();
+   await selectAiTask(desktop.page, 'continue');await desktop.page.locator('#aiGenerate').click();
    await desktop.page.waitForFunction(value=>aiDraft?.complete&&aiDraft?.text===value,candidate,{timeout:15000});
    const runId=await desktop.page.evaluate(()=>aiDraft.ai_run_id);
    await desktop.page.locator('#aiAdopt').click();await desktop.page.locator('[data-apply]').click();
@@ -247,7 +252,7 @@ async function main(){
  await test('已采纳候选在无缓存的新浏览器中不会再次出现可采纳状态',async()=>{
   const fresh=await open();
   await fresh.page.locator(`[data-chapter="${firstId}"]`).click();
-  await fresh.page.locator('[data-view="tasks"]').click();
+  await openView(fresh.page, 'tasks');
   await fresh.page.waitForFunction(()=>queueJobs.some(job=>job.author_decision==='accepted'));
   const runId=await fresh.page.evaluate(()=>queueJobs.find(job=>job.author_decision==='accepted').ai_run_id);
   const body=await currentBody(firstId);
@@ -263,7 +268,7 @@ async function main(){
  });
  await test('结构候选更新场景计划并保持正文与作者决定',async()=>{
   const before=await currentBody(firstId);providerDelay=80;
-  await desktop.page.locator('#aiTask').selectOption('scene');await desktop.page.locator('#aiGenerate').click();
+  await selectAiTask(desktop.page, 'scene');await desktop.page.locator('#aiGenerate').click();
   await desktop.page.waitForFunction(()=>aiDraft?.complete&&aiDraft?.task==='scene',null,{timeout:15000});
   const runId=await desktop.page.evaluate(()=>aiDraft.ai_run_id);
   await desktop.page.locator('#aiAdopt').click();await desktop.page.locator('[data-apply]').click();
@@ -276,7 +281,7 @@ async function main(){
  });
  await test('真实流式任务停止后刷新仍为已停止且迟到内容不落正文',async()=>{
   const before=await currentBody(firstId);providerDelay=4000;providerText='取消任务不准进入正文。';
-  await desktop.page.locator('#aiTask').selectOption('continue');await desktop.page.locator('#aiGenerate').click();
+  await selectAiTask(desktop.page, 'continue');await desktop.page.locator('#aiGenerate').click();
   await desktop.page.waitForFunction(()=>aiDraft?.job_id&&!aiDraft.complete&&aiDraft.text,null,{timeout:15000});
   const {jobId,runId}=await desktop.page.evaluate(()=>({jobId:aiDraft.job_id,runId:aiDraft.ai_run_id}));
   assert.equal(await desktop.page.locator('#aiOutput').evaluate(el=>el.readOnly),true);
@@ -285,8 +290,8 @@ async function main(){
    candidateStore.get(runId)?.text&&(candidateStore.get(runId).terminal_snapshot||candidateStore.get(runId).terminal_replay_complete),
    {jobId,runId},{timeout:15000});
   const partial=await desktop.page.evaluate(id=>candidateStore.get(id).text,runId);
-  await desktop.page.reload();await desktop.page.waitForFunction(()=>backendOnline);
-  await desktop.page.locator('[data-view="tasks"]').click();
+  await desktop.page.reload();await desktop.page.waitForFunction(()=>typeof backendOnline!=='undefined'&&backendOnline);
+  await openView(desktop.page, 'tasks');
   await desktop.page.waitForFunction(value=>queueJobs.some(job=>job.id===value&&job.status==='canceled'),jobId);
   assert.equal(await currentBody(firstId),before);
   assert.equal(await desktop.page.locator(`[data-task-cancel="${jobId}"]`).count(),0);
@@ -300,7 +305,7 @@ async function main(){
   assert.equal(await desktop.page.locator('#aiCopy').isEnabled(),true);
   assert.match(await desktop.page.locator('#aiStatus').innerText(),/已停止.*仅供阅读和复制/);
   const fresh=await open(),calls=providerRequests.length;
-  await fresh.page.locator('[data-view="tasks"]').click();
+  await openView(fresh.page, 'tasks');
   await fresh.page.locator(`[data-task-open="${runId}"]`).click();
   await fresh.page.waitForFunction(text=>aiDraft?.text===text,partial);
   assert.equal(await fresh.page.locator('#aiOutput').inputValue(),partial);
@@ -318,11 +323,11 @@ async function main(){
   const before=await currentBody(firstId),text='截断前收到的内容，只能阅读，不准进入原稿。';
   providerText=text;providerFinishReason='length';providerDelay=80;
   try{
-   await desktop.page.locator('#aiTask').selectOption('continue');await desktop.page.locator('#aiGenerate').click();
+   await selectAiTask(desktop.page, 'continue');await desktop.page.locator('#aiGenerate').click();
    await desktop.page.waitForFunction(value=>aiDraft?.text===value&&aiDraft.job_status==='failed',text,{timeout:15000});
    const {runId,jobId}=await desktop.page.evaluate(()=>({runId:aiDraft.ai_run_id,jobId:aiDraft.job_id}));
    const calls=providerRequests.length,fresh=await open();
-   await fresh.page.locator('[data-view="tasks"]').click();
+   await openView(fresh.page, 'tasks');
    await fresh.page.locator(`[data-task-open="${runId}"]`).waitFor();
    assert.equal(await fresh.page.locator(`[data-task-open="${runId}"]`).innerText(),'查看片段');
    assert.equal(await fresh.page.locator(`[data-task-retry="${jobId}"]`).count(),1);
@@ -347,7 +352,7 @@ async function main(){
     aiDraft.completion_state==='unknown',text,{timeout:15000});
    const {runId,jobId}=await desktop.page.evaluate(()=>({runId:aiDraft.ai_run_id,jobId:aiDraft.job_id}));
    const calls=providerRequests.length,fresh=await open();
-   await fresh.page.locator('[data-view="tasks"]').click();
+   await openView(fresh.page, 'tasks');
    await fresh.page.locator(`[data-task-open="${runId}"]`).waitFor();
    assert.equal(await fresh.page.locator(`[data-task-retry="${jobId}"]`).count(),0);
    await fresh.page.screenshot({path:path.join(temporary,'desktop-interrupted-task.png'),fullPage:true});
@@ -358,9 +363,10 @@ async function main(){
    assert.match(await fresh.page.locator('#aiStatus').innerText(),/执行结果未知.*仅供阅读和复制/);
    await fresh.page.screenshot({path:path.join(temporary,'desktop-interrupted-fragment.png'),fullPage:true});
    await fresh.context.grantPermissions(['clipboard-read','clipboard-write']);
+   await openWorkbenchSection(fresh.page, 'workbenchCandidateSection');
    await fresh.page.locator('#aiCopy').click();
    assert.equal(await fresh.page.evaluate(()=>navigator.clipboard.readText()),text);
-   await fresh.page.locator('[data-view="tasks"]').click();
+   await openView(fresh.page, 'tasks');
    const source=await fresh.page.evaluate(id=>({...candidateStore.get(id).source}),runId);
    await fresh.page.evaluate(id=>{
     candidateStore.get(id).source={...candidateStore.get(id).source,project_id:'stale-project'};
@@ -381,16 +387,16 @@ async function main(){
   }finally{providerOmitDone=false}
  });
  await test('预算续写开关默认不勾选且只在续写任务下出现',async()=>{
-  await desktop.page.locator('#aiTask').selectOption('polish');
+  await selectAiTask(desktop.page, 'polish');
   assert.equal(await desktop.page.locator('#aiBudgetRow').isVisible(),false);
-  await desktop.page.locator('#aiTask').selectOption('continue');
+  await selectAiTask(desktop.page, 'continue');
   assert.equal(await desktop.page.locator('#aiBudgetRow').isVisible(),true);
   assert.equal(await desktop.page.locator('#aiBudgetContinuation').isChecked(),false);
   assert.match(await desktop.page.locator('#aiBudgetRow').innerText(),/^按字数预算多轮续写（约 3,000 字）$/);
  });
  await test('勾选预算后续写先报目标与计划轮数，再报逐轮字数且不虚构轮数上限',async()=>{
   providerText='多轮预算续写的一小段候选。';providerDelay=1600;
-  await desktop.page.locator('#aiTask').selectOption('continue');
+  await selectAiTask(desktop.page, 'continue');
   await desktop.page.locator('#aiBudgetContinuation').check();
   await desktop.page.locator('#aiGenerate').click();
   await desktop.page.waitForFunction(()=>/^目标 3,000 字 · 计划 6 轮$/.test(
@@ -404,12 +410,12 @@ async function main(){
   assert.match(await desktop.page.locator('#aiStatus').innerText(),/(排队中|正在生成) · 第 \d+ 轮 · 已写/);
  });
  await test('运行中任务中心同步显示续写轮次与字数',async()=>{
-  await desktop.page.locator('[data-view="tasks"]').click();
+  await openView(desktop.page, 'tasks');
   await desktop.page.waitForFunction(()=>/^续写 · 生成中 · 第 \d+ 轮 [\d,]+\/3,000 字$/.test(
    document.querySelector('#taskList [data-task-progress]')?.textContent||''),null,{timeout:15000});
   const text=await desktop.page.locator('#taskList [data-task-progress]').innerText();
   assert.match(text,/^续写 · 生成中 · 第 \d+ 轮 [\d,]+\/3,000 字$/);
-  await desktop.page.locator('[data-view="editor"]').click();
+  await openView(desktop.page, 'editor');
   await desktop.page.locator(`[data-chapter="${firstId}"]`).click();
  });
  await test('预算续写完成后显示轮数、字数与目标判定',async()=>{
@@ -423,7 +429,7 @@ async function main(){
  });
  await test('未勾选预算时回退旧文案且不带进度标记',async()=>{
   providerText='普通单次续写候选。';providerDelay=80;
-  await desktop.page.locator('#aiTask').selectOption('continue');
+  await selectAiTask(desktop.page, 'continue');
   if(await desktop.page.locator('#aiBudgetContinuation').isChecked())await desktop.page.locator('#aiBudgetContinuation').uncheck();
   await desktop.page.locator('#aiGenerate').click();
   await desktop.page.waitForFunction(()=>aiDraft?.complete===true&&aiDraft?.job_status==='success'&&!aiDraft?.budgeted_continuation,null,{timeout:20000});
@@ -470,9 +476,9 @@ async function main(){
   authorBudgetPage=await open({width:1440,height:1000});
   const page=authorBudgetPage.page;
   assert.equal(await page.locator('#aiBudgetRow').count(),1);
-  await page.locator('#aiTask').selectOption('polish');
+  await selectAiTask(page, 'polish');
   assert.equal(await page.locator('#aiBudgetRow').isVisible(),false);
-  await page.locator('#aiTask').selectOption('continue');
+  await selectAiTask(page, 'continue');
   assert.equal(await page.locator('#aiBudgetRow').isVisible(),true);
   assert.equal(await page.locator('#aiBudgetContinuation').isChecked(),false);
   assert.match(await page.locator('#aiBudgetRow').innerText(),/按字数预算多轮续写（约 3,000 字）/);
@@ -481,7 +487,7 @@ async function main(){
   const page=authorBudgetPage.page,posts=[];
   page.on('request',request=>{if(request.method()==='POST'&&request.url().includes('/api/ai/queue')&&request.postData())posts.push(JSON.parse(request.postData()))});
   providerText='作者工作台不勾预算的候选。';providerDelay=80;
-  await page.locator('#aiTask').selectOption('continue');
+  await selectAiTask(page, 'continue');
   if(await page.locator('#aiBudgetContinuation').isChecked())await page.locator('#aiBudgetContinuation').uncheck();
   await page.locator('#aiGenerate').click();
   await page.waitForFunction(()=>aiDraft?.complete===true&&aiDraft?.text==='作者工作台不勾预算的候选。',null,{timeout:25000});
@@ -494,7 +500,7 @@ async function main(){
   const page=authorBudgetPage.page,posts=[];
   page.on('request',request=>{if(request.method()==='POST'&&request.url().includes('/api/ai/queue')&&request.postData())posts.push(JSON.parse(request.postData()))});
   providerText='作者工作台勾选预算的候选。';providerDelay=80;
-  await page.locator('#aiTask').selectOption('continue');
+  await selectAiTask(page, 'continue');
   await page.locator('#aiBudgetContinuation').check();
   await page.locator('#aiGenerate').click();
   await page.waitForFunction(()=>document.querySelector('#aiStatus')?.getAttribute('data-ai-progress'),null,{timeout:20000});
@@ -531,7 +537,7 @@ async function main(){
    if(reads===1){await route.abort('failed');readFailed();return}
    return route.continue();
   });
-  await page.goto(base);await page.waitForFunction(()=>backendOnline);await failed;
+  await page.goto(base);await page.waitForFunction(()=>typeof backendOnline!=='undefined'&&backendOnline);await failed;
   await page.waitForFunction(id=>!streamReaders.has(id)&&!queueLoading,jobId);
   assert.equal(await page.evaluate(id=>!!candidateStore.get(id).terminal_replay_complete,runId),false);
   await page.evaluate(()=>refreshQueue());
@@ -542,7 +548,7 @@ async function main(){
    await openBtn.waitFor({timeout:15000});await openBtn.click();
    await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
   }
-  await page.locator('[data-view="tasks"]').click();
+  await openView(page, 'tasks');
   assert.equal(await page.locator(`[data-task-retry="${jobId}"]`).count(),0);
   await page.locator(`[data-task-open="${runId}"]`).click();
   assert.equal(await page.locator('#aiOutput').inputValue(),text);
@@ -578,7 +584,7 @@ async function main(){
   const value='不可删除章首。'+'完整正文。'.repeat(2600);
   await desktop.page.locator('#chapterBody').fill(value);await waitSaved(desktop.page);
   await desktop.page.locator('#chapterBody').evaluate(el=>{el.focus();el.setSelectionRange(0,0);el.dispatchEvent(new Event('select'))});
-  await desktop.page.locator('#aiTask').selectOption('polish');const jobsBefore=(await api('/api/ai/queue')).jobs.length;
+  await selectAiTask(desktop.page, 'polish');const jobsBefore=(await api('/api/ai/queue')).jobs.length;
   await desktop.page.locator('#aiGenerate').click();await pause(200);
   assert.match(await desktop.page.locator('#toast').innerText(),/先选中/);
   assert.equal((await api('/api/ai/queue')).jobs.length,jobsBefore);assert.equal(await currentBody(firstId),value);
@@ -592,8 +598,8 @@ async function main(){
   const boxes=await other.page.locator('.conflict-columns textarea').allTextContents();assert.ok(boxes.some(x=>x.includes('林岚')));assert.ok(boxes.some(x=>x.includes('守门人')));
   await other.page.locator('[data-merge-choice]').selectOption('manual');await other.page.locator('[data-merge-text]').fill('合并：林岚先接过灯，再交给守门人。');
   await other.page.locator('[data-merge]').click();await waitSaved(other.page);assert.equal(await currentBody(firstId),'合并：林岚先接过灯，再交给守门人。');await other.context.close();
-  await desktop.page.reload();await desktop.page.waitForFunction(()=>backendOnline);
-  await desktop.page.locator('[data-view="editor"]').click();await desktop.page.locator(`[data-chapter="${firstId}"]`).click();
+  await desktop.page.reload();await desktop.page.waitForFunction(()=>typeof backendOnline!=='undefined'&&backendOnline);
+  await openView(desktop.page, 'editor');await desktop.page.locator(`[data-chapter="${firstId}"]`).click();
   assert.equal(await desktop.page.locator('#chapterBody').inputValue(),'合并：林岚先接过灯，再交给守门人。');
  });
  await test('两窗口非重叠改稿同步可见正文，保留emoji选区并继续写而不丢远端段',async()=>{
@@ -822,10 +828,10 @@ async function main(){
   await desktop.page.locator(`[data-chapter="${firstId}"]`).click();
   const prose='林岚把红铜罗盘交给守灯人。\n守灯人答应在子夜把罗盘送回渡口。';
   await desktop.page.locator('#chapterBody').fill(prose);await waitSaved(desktop.page);
-  await desktop.page.locator('[data-action="chapterAnalysis"]').click();await desktop.page.locator('[data-extract]').click();
+  await openChapterAnalysis(desktop.page);await desktop.page.locator('[data-extract]').click();
   await desktop.page.waitForFunction(()=>queueJobs.some(job=>job.task==='chapter_analysis'&&job.status==='success'),null,{timeout:15000});
-  await desktop.page.locator('[data-view="editor"]').click();await desktop.page.locator(`[data-chapter="${firstId}"]`).click();
-  await desktop.page.locator('[data-action="chapterAnalysis"]').click();await desktop.page.locator('[data-analysis-decision]').waitFor();
+  await openView(desktop.page, 'editor');await desktop.page.locator(`[data-chapter="${firstId}"]`).click();
+  await openChapterAnalysis(desktop.page);await desktop.page.locator('[data-analysis-decision]').waitFor();
   assert.match(await desktop.page.locator('.analysis-modal blockquote').innerText(),/红铜罗盘/);
   await desktop.page.locator('[data-analysis-decision]').selectOption('accepted');
   await desktop.page.locator('#analysisSummaryDecision').selectOption('accepted');
@@ -836,11 +842,11 @@ async function main(){
   assert.match(current.recap,/红铜罗盘/);assert.match(current.next_brief,/归还罗盘/);
   const confirmed=saved.memory.find(item=>item.name==='交出罗盘');assert.ok(confirmed);
   assert.equal(confirmed.status,'已确认');assert.equal(confirmed.source_span_status,'valid');
-  await desktop.page.locator('[data-view="memory"]').click();await desktop.page.locator(`[data-memory-source="${confirmed.id}"]`).click();
+  await openView(desktop.page, 'memory');await desktop.page.locator(`[data-memory-source="${confirmed.id}"]`).click();
   const selection=await desktop.page.locator('#chapterBody').evaluate(el=>el.value.slice(el.selectionStart,el.selectionEnd));
   assert.equal(selection,'林岚把红铜罗盘交给守灯人。');
   await desktop.page.locator('#chapterBody').fill('林岚把罗盘留在自己手里，独自离开渡口。');await waitSaved(desktop.page);
-  await desktop.page.locator('[data-action="chapterAnalysis"]').click();
+  await openChapterAnalysis(desktop.page);
   assert.match(await desktop.page.locator('.analysis-modal').innerText(),/原稿已变|重新提取/);
   assert.equal(await desktop.page.locator('[data-confirm-analysis]').isEnabled(),false);
   await desktop.page.locator('.analysis-modal [data-close]').click();
@@ -861,7 +867,7 @@ async function main(){
   await desktop.page.locator('#chapterBody').fill(body);await waitSaved(desktop.page);
   await desktop.page.locator('[data-action="reviewChapter"]').click();await desktop.page.locator('[data-semantic-review]').click();
   await desktop.page.waitForFunction(()=>queueJobs.some(job=>job.task==='semantic_review'&&job.status==='success'),null,{timeout:15000});
-  await desktop.page.locator('[data-view="editor"]').click();await desktop.page.locator(`[data-chapter="${firstId}"]`).click();
+  await openView(desktop.page, 'editor');await desktop.page.locator(`[data-chapter="${firstId}"]`).click();
   await desktop.page.locator('[data-action="reviewChapter"]').click();await desktop.page.locator('[data-review-choice]').waitFor();
   assert.match(await desktop.page.locator('.analysis-modal blockquote').innerText(),/红铜罗盘/);
   await desktop.page.locator('[data-review-reason]').fill('下一段已补交代，她以罗盘换取渡船通行。');
@@ -887,7 +893,7 @@ async function main(){
   const reviewsBefore=await desktop.page.evaluate(()=>queueJobs.filter(job=>job.task==='semantic_review'&&job.status==='success').length);
   await desktop.page.locator('[data-action="reviewChapter"]').click();await desktop.page.locator('[data-semantic-review]').click();
   await desktop.page.waitForFunction(n=>queueJobs.filter(job=>job.task==='semantic_review'&&job.status==='success').length>n,reviewsBefore,{timeout:15000});
-  await desktop.page.locator('[data-view="editor"]').click();await desktop.page.locator(`[data-chapter="${firstId}"]`).click();
+  await openView(desktop.page, 'editor');await desktop.page.locator(`[data-chapter="${firstId}"]`).click();
   await desktop.page.locator('[data-action="reviewChapter"]').click();await desktop.page.locator('[data-review-issue="1"]').waitFor();
   const jobsBefore=(await api('/api/ai/queue')).jobs.length;
   await desktop.page.locator('[data-review-repair="0"]').click();
@@ -963,14 +969,14 @@ async function main(){
   const completed=await desktop.page.evaluate(()=>queueJobs.filter(job=>job.task==='semantic_review'&&job.status==='success').length);
   reviewMode='single';await desktop.page.locator('[data-semantic-review]').click();
   await desktop.page.waitForFunction(n=>queueJobs.filter(job=>job.task==='semantic_review'&&job.status==='success').length>n,completed,{timeout:15000});
-  await desktop.page.locator('[data-view="editor"]').click();await desktop.page.locator(`[data-chapter="${firstId}"]`).click();
+  await openView(desktop.page, 'editor');await desktop.page.locator(`[data-chapter="${firstId}"]`).click();
   await desktop.page.locator('[data-action="reviewChapter"]').click();await desktop.page.locator('[data-review-choice]').waitFor();
   assert.equal(await desktop.page.locator('[data-review-choice]').isEnabled(),true);
   await desktop.page.locator('.analysis-modal [data-close]').click();
  });
  await test('超限完整候选保留并阻止采纳，手工整理合限后才能进入原稿',async()=>{
   const body=await currentBody(firstId);providerText='这份候选超出要求。'.repeat(6);
-  await desktop.page.locator('#aiTask').selectOption('continue');await desktop.page.locator('#aiInstruction').fill('续写20至30字。');
+  await selectAiTask(desktop.page, 'continue');await desktop.page.locator('#aiInstruction').fill('续写20至30字。');
   await desktop.page.locator('#aiGenerate').click();
   await desktop.page.waitForFunction(()=>aiDraft?.complete&&aiDraft?.output_validation?.eligible===false,null,{timeout:15000});
   assert.equal(await desktop.page.locator('#aiOutput').inputValue(),providerText);
@@ -1031,7 +1037,7 @@ async function main(){
  await test('整理超限候选保留父原文，双击仅一次调用且合限子候选等待明确采纳',async()=>{
   const body=await currentBody(firstId),parentText='😀原候选超过作者要求，林岚守住钥匙。'.repeat(5);
   providerText=parentText;providerDelay=600;
-  await desktop.page.locator('#aiTask').selectOption('continue');await desktop.page.locator('#aiInstruction').fill('续写20至30字。');
+  await selectAiTask(desktop.page, 'continue');await desktop.page.locator('#aiInstruction').fill('续写20至30字。');
   await desktop.page.locator('#aiGenerate').click();
   await desktop.page.waitForFunction(text=>aiDraft?.complete&&aiDraft.originalText===text,parentText,{timeout:15000});
   await desktop.page.waitForFunction(()=>!document.querySelector('#aiRevise').disabled);
@@ -1064,7 +1070,7 @@ async function main(){
   const revisionMaterial=JSON.parse(providerRequests.at(-1).messages.at(-1).content);
   assert.equal(revisionMaterial.candidate_text,parentText);assert.equal(revisionMaterial.author_notes,notes);
   assert.equal(revisionMaterial.output_contract.minimum_characters,20);assert.equal(revisionMaterial.output_contract.maximum_characters,30);
-  await desktop.page.locator('[data-view="tasks"]').click();
+  await openView(desktop.page, 'tasks');
   const row=desktop.page.locator('.task-row').filter({has:desktop.page.locator(`[data-task-open="${childRun}"]`)});
   assert.match(await row.innerText(),/整理候选/);
   await desktop.page.locator(`[data-task-open="${childRun}"]`).click();
@@ -1072,8 +1078,8 @@ async function main(){
   assert.equal(await desktop.page.locator('[data-original-text]').innerText(),parentText);
   await desktop.page.locator('[data-original-candidate] [data-close]').click();
   await desktop.page.screenshot({path:path.join(temporary,'desktop-revised-candidate.png'),fullPage:true});
-  await desktop.page.reload();await desktop.page.waitForFunction(()=>backendOnline);
-  await desktop.page.locator('[data-view="editor"]').click();
+  await desktop.page.reload();await desktop.page.waitForFunction(()=>typeof backendOnline!=='undefined'&&backendOnline);
+  await openView(desktop.page, 'editor');
   await desktop.page.waitForFunction(child=>aiDraft?.complete&&aiDraft.ai_run_id===child,childRun);
   assert.equal(await desktop.page.locator('#aiOutput').inputValue(),revised);
   assert.equal(await currentBody(firstId),body);
@@ -1169,8 +1175,8 @@ async function main(){
   await desktop.page.locator('[data-revise-submit]').click();
   await desktop.page.waitForFunction(()=>document.querySelector('[data-revise-dialog] .form-error')?.textContent.includes('提交结果尚未确认'));
   assert.equal(submissions,1);assert.equal(await currentBody(firstId),body);
-  await desktop.page.reload();await desktop.page.waitForFunction(()=>backendOnline);
-  await desktop.page.locator('[data-view="editor"]').click();
+  await desktop.page.reload();await desktop.page.waitForFunction(()=>typeof backendOnline!=='undefined'&&backendOnline);
+  await openView(desktop.page, 'editor');
   await desktop.page.waitForFunction(parent=>candidateStore.get(parent)?.revision_request?.child_run_id,parentRun,{timeout:15000});
   assert.equal(await desktop.page.evaluate(parent=>candidateStore.get(parent).revision_request.request_id,parentRun),identity.request_id);
   assert.equal(submissions,1);
@@ -1189,7 +1195,7 @@ async function main(){
  await test('模型写作思考完整保留且不能采纳，普通对白和独白可整理后使用',async()=>{
   const before=await currentBody(firstId);
   providerText='我们需要分析任务。\n林岚把钥匙压在掌心。';
-  await desktop.page.locator('#aiTask').selectOption('continue');await desktop.page.locator('#aiGenerate').click();
+  await selectAiTask(desktop.page, 'continue');await desktop.page.locator('#aiGenerate').click();
   await desktop.page.waitForFunction(()=>aiDraft?.complete&&aiDraft?.text==='我们需要分析任务。\n林岚把钥匙压在掌心。',null,{timeout:15000});
   await desktop.page.waitForFunction(()=>!streamReaders.size);
   assert.equal(await desktop.page.evaluate(()=>aiDraft.complete),true);
@@ -1216,7 +1222,7 @@ async function main(){
   providerText='林岚握住钥匙，沿着钟声走向空船。';providerReasoning='私密思考正文不能保存或显示';
   try{
    await api('/api/ai/settings','PUT',{parameters:{...settings.parameters,thinking:{type:'disabled'},reasoning_effort:undefined}});
-   await desktop.page.locator('#aiTask').selectOption('continue');
+   await selectAiTask(desktop.page, 'continue');
    await desktop.page.locator('#aiInstruction').fill('续写10至100字。');
    await desktop.page.locator('#aiGenerate').click();
    await desktop.page.waitForFunction(()=>aiDraft?.complete&&aiDraft.reasoning_observation?.unexpected_reasoning,null,{timeout:15000});
@@ -1255,7 +1261,7 @@ async function main(){
    held={route,response,body};streamBuffered();
   });
   try{
-   await desktop.page.locator('#aiTask').selectOption('continue');await desktop.page.locator('#aiGenerate').click();
+   await selectAiTask(desktop.page, 'continue');await desktop.page.locator('#aiGenerate').click();
    await observed;
    await desktop.page.waitForFunction(()=>aiDraft?.job_id&&!aiDraft.complete);
    const identity=await desktop.page.evaluate(()=>({run_id:aiDraft.ai_run_id,job_id:aiDraft.job_id}));
@@ -1317,7 +1323,7 @@ async function main(){
   const child=jobs.find(job=>job.status==='success'&&job.candidate_revision);
   assert.ok(child);assert.equal(child.restored_read_only,true);
   await readOnly.page.evaluate(async copied=>{authorProjects.push(copied);await authorSwitchProject(copied.id)},copied.project);
-  await readOnly.page.locator('[data-view="tasks"]').click();
+  await openView(readOnly.page, 'tasks');
   await readOnly.page.locator(`[data-task-open="${child.ai_run_id}"]`).waitFor();
   await readOnly.page.locator(`[data-task-open="${child.ai_run_id}"]`).click();
   assert.equal(await readOnly.page.locator('#aiOutput').getAttribute('readonly'),'');
@@ -1333,6 +1339,7 @@ async function main(){
   assert.equal(await readOnly.page.locator('[data-revise-dialog]').count(),0);
   assert.equal(await readOnly.page.locator('[data-apply]').count(),0);
   assert.equal(providerRequests.length,calls);assert.equal(await currentBody(firstId),sourceBody);
+  await openWorkbenchSection(readOnly.page, 'workbenchCandidateSection');
   await readOnly.page.locator('#aiOriginal').click();await readOnly.page.locator('[data-original-text]').waitFor();
   assert.ok((await readOnly.page.locator('[data-original-text]').innerText()).length>0);
   await readOnly.page.locator('[data-original-candidate] [data-close]').click();
@@ -1340,11 +1347,11 @@ async function main(){
  assert.deepEqual(readOnly.errors,[]);await readOnly.context.close();
  const workspace=await open();
  await test('两作品切换隔离，卷章场景保存后建立目录',async()=>{
-  await workspace.page.locator('[data-view="library"]').click();await workspace.page.locator('[data-action="createProject"]').click();
+  await openView(workspace.page, 'library');await workspace.page.locator('[data-action="createProject"]').click();
   await workspace.page.locator('#newBookTitle').fill('独立第二部');await workspace.page.locator('#newBookSummary').fill('雪地邮差追查封缄。');
   await workspace.page.locator('.author-form [type="submit"]').click();await workspace.page.waitForFunction(()=>state.project.title==='独立第二部');
   await waitSaved(workspace.page);
-  await workspace.page.locator('[data-view="blueprint"]').click();await workspace.page.locator('[data-blueprint-field="premise"]').waitFor();
+  await openView(workspace.page, 'blueprint');await workspace.page.locator('[data-blueprint-field="premise"]').waitFor();
   await workspace.page.locator('[data-action="addVolume"]').click();await workspace.page.locator('#volumeTitle').fill('第一卷 雪路');
   await workspace.page.locator('.author-form [type="submit"]').click();await workspace.page.locator('[data-plan-add-chapter]').waitFor();
   await workspace.page.locator('[data-plan-add-chapter]').click();await workspace.page.locator('#planChapterTitle').fill('第一章 封缄');
@@ -1355,23 +1362,23 @@ async function main(){
   await workspace.page.locator('[data-plan-edit-scene]').waitFor();await workspace.page.locator('[data-action="materializePlan"]').click();
   await workspace.page.waitForFunction(()=>state.chapters.some(item=>item.plan_id&&item.title==='第一章 封缄'),null,{timeout:15000});
   await waitSaved(workspace.page);
-  await workspace.page.locator('[data-view="editor"]').click();assert.ok((await workspace.page.locator('.chapter-sidebar').innerText()).includes('封缄'));
+  await openView(workspace.page, 'editor');assert.ok((await workspace.page.locator('.chapter-sidebar').innerText()).includes('封缄'));
   const newId=await workspace.page.evaluate(()=>requestedProject);assert.notEqual(newId,'default-project');
-  await workspace.page.locator('[data-view="library"]').click();await workspace.page.locator('[data-project-open="default-project"]').waitFor();
+  await openView(workspace.page, 'library');await workspace.page.locator('[data-project-open="default-project"]').waitFor();
   await workspace.page.locator('[data-project-open="default-project"]').click();await workspace.page.waitForFunction(()=>state.project.title==='浏览器隔离测试作品');
   assert.equal((await api('/api/state','GET',undefined,newId)).project.title,'独立第二部');
  });
  await test('电脑端四阶段规划中途刷新和失败重做，最终采用蓝图不改变已写正文',async()=>{
-  await workspace.page.locator('[data-view="library"]').click();
+  await openView(workspace.page, 'library');
   const secondId=(await api('/api/projects')).projects.find(project=>project.title==='独立第二部').id;
   await workspace.page.locator(`[data-project-open="${secondId}"]`).click();
   await workspace.page.waitForFunction(()=>state.project.title==='独立第二部');await waitSaved(workspace.page);
   const owner=await workspace.page.evaluate(()=>requestedProject);
-  await workspace.page.locator('[data-view="editor"]').click();
+  await openView(workspace.page, 'editor');
   await workspace.page.locator('#chapterBody').fill('😀先前章节的已写正文。雪地邮差把封缄压在油灯下，这一段不能被新规划覆盖。');
   await waitSaved(workspace.page);
   const before=await api('/api/state','GET',undefined,owner);
-  await workspace.page.locator('[data-view="blueprint"]').click();await workspace.page.locator('[data-blueprint-field="premise"]').waitFor();
+  await openView(workspace.page, 'blueprint');await workspace.page.locator('[data-blueprint-field="premise"]').waitFor();
   await workspace.page.locator('[data-action="beginPlanning"]').click();
   await workspace.page.locator('#planningPremise').fill('雪地邮差追查封缄，旧驿站的蜡印藏着寄信人的名字。');
   await workspace.page.locator('#planningVolumes').fill('2');await workspace.page.locator('#planningChapters').fill('2');
@@ -1392,8 +1399,8 @@ async function main(){
    await workspace.page.locator('[data-planning-confirm]').waitFor({timeout:15000});
    assert.equal(await workspace.page.evaluate(()=>authorPlanning.attempt.status),'complete');
    if(stage==='overview'){
-    await workspace.page.reload();await workspace.page.waitForFunction(()=>backendOnline);
-    await workspace.page.locator('[data-view="blueprint"]').click();await workspace.page.locator('[data-planning-confirm]').waitFor();
+    await workspace.page.reload();await workspace.page.waitForFunction(()=>typeof backendOnline!=='undefined'&&backendOnline);
+    await openView(workspace.page, 'blueprint');await workspace.page.locator('[data-planning-confirm]').waitFor();
     assert.equal(await workspace.page.evaluate(()=>authorPlanning.id),workflowId);
    }
    await workspace.page.locator('[data-planning-confirm]').click();
@@ -1408,7 +1415,7 @@ async function main(){
   const blueprint=(await api('/api/blueprint','GET',undefined,owner)).blueprint;
   assert.equal(blueprint.volumes.length,2);assert.equal(blueprint.volumes.flatMap(v=>v.chapters).length,4);
   assert.equal(blueprint.volumes.flatMap(v=>v.chapters).flatMap(c=>c.scenes).length,4);
-  await workspace.page.locator('[data-view="tasks"]').click();await workspace.page.locator('[data-task-planning]').first().waitFor();
+  await openView(workspace.page, 'tasks');await workspace.page.locator('[data-task-planning]').first().waitFor();
   await workspace.page.locator('[data-task-planning]').first().click();await workspace.page.locator('[data-planning-status]').waitFor();
   assert.match(await workspace.page.locator('[data-planning-status]').innerText(),/已采用/);
   const planIds=blueprint.volumes.flatMap(v=>v.chapters).map(c=>c.id);
@@ -1425,7 +1432,7 @@ async function main(){
   await workspace.page.waitForFunction(version=>Number(state.version)>Number(version),materialized.version);
   await waitSaved(workspace.page);
   assert.deepEqual((await api('/api/state','GET',undefined,owner)).chapters.map(c=>c.id),chapterIds);
-  await workspace.page.locator('[data-view="library"]').click();await workspace.page.locator('[data-project-open="default-project"]').click();
+  await openView(workspace.page, 'library');await workspace.page.locator('[data-project-open="default-project"]').click();
   await workspace.page.waitForFunction(()=>requestedProject==='default-project');await waitSaved(workspace.page);
  });
  const raceProjects=[];
@@ -1440,7 +1447,7 @@ async function main(){
  }
  async function switchThroughLibrary(project){
   if(!await workspace.page.evaluate(()=>document.body.classList.contains('is-project-hub')||view==='library')){
-   await workspace.page.locator('[data-view="library"]').click();
+   await openView(workspace.page, 'library');
   }
   await workspace.page.locator(`[data-project-open="${project.id}"]`).waitFor();
   await workspace.page.locator(`[data-project-open="${project.id}"]`).click();
@@ -1461,11 +1468,11 @@ async function main(){
   assert.equal((await api('/api/state','GET',undefined,project.id)).chapters[0].body,project.body);
  }
  await test('同一时刻连续点击打开两书，最终作品与缓存完全隔离',async()=>{
-  await workspace.page.locator('[data-view="library"]').click();
+  await openView(workspace.page, 'library');
   await workspace.page.locator(`[data-project-open="${raceProjects[1].id}"]`).waitFor();
   await workspace.page.evaluate(ids=>ids.forEach(id=>document.querySelector(`[data-project-open="${id}"]`).click()),raceProjects.map(item=>item.id));
   await workspace.page.evaluate(()=>authorSwitchChain);await assertProject(raceProjects[1]);
-  await workspace.page.locator('[data-view="editor"]').click();
+  await openView(workspace.page, 'editor');
   assert.equal(await workspace.page.locator('#chapterBody').inputValue(),raceProjects[1].body);
  });
  await test('旧作品读取成功与错误迟到，均不改变当前正文、缓存和保存状态',async()=>{
@@ -1531,7 +1538,7 @@ async function main(){
     });
     await bounded(gates[0].ready,'甲显式刷新已扣住');if(gates[0].error)throw gates[0].error;
     // The complete switch helper would wait on the deliberately held status response.
-    await workspace.page.locator('[data-view="library"]').click();
+    await openView(workspace.page, 'library');
     await workspace.page.locator(`[data-project-open="${raceProjects[1].id}"]`).click();
     await workspace.page.evaluate(()=>{
      window.raceSwitchSettled=false;window.raceSwitch=authorSwitchChain;
@@ -1589,7 +1596,7 @@ async function main(){
  });
  await test('设置页保存风格和用途模型，真实本机探测成功且请求使用所选模型',async()=>{
   providerDelay=80;providerText='连接正常';
-  await workspace.page.locator('[data-view="settings"]').click();await workspace.page.locator('#modelSettings').waitFor();
+  await openView(workspace.page, 'settings');await workspace.page.locator('#modelSettings').waitFor();
   const registered={};
   for(const model of ['browser-mock','browser-special-continue']){
    const before=providerRequests.length;
@@ -1628,8 +1635,8 @@ async function main(){
   assert.equal(configured.last_probe.success,true);
   assert.equal(configured.parameters.max_tokens,4096);assert.equal(configured.parameters.reasoning_effort,'none');
   assert.equal(configured.api_key_configured,false);
-  await workspace.page.locator('[data-view="editor"]').click();await workspace.page.locator(`[data-chapter="${firstId}"]`).click();
-  providerText='用途模型测试唯一候选。';await workspace.page.locator('#aiTask').selectOption('continue');await workspace.page.locator('#aiGenerate').click();
+  await openView(workspace.page, 'editor');await workspace.page.locator(`[data-chapter="${firstId}"]`).click();
+  providerText='用途模型测试唯一候选。';await selectAiTask(workspace.page, 'continue');await workspace.page.locator('#aiGenerate').click();
   await workspace.page.waitForFunction(()=>aiDraft?.complete&&aiDraft?.text==='用途模型测试唯一候选。',null,{timeout:15000});
   const actual=providerRequests.at(-1);assert.equal(actual.model,'browser-special-continue');
   assert.equal(actual.max_tokens,4096);assert.equal(actual.reasoning_effort,'none');
@@ -1637,26 +1644,26 @@ async function main(){
   await rejectCandidate(workspace.page);
  });
  await test('电脑端明确关闭DeepSeek思考，保存回读和实际请求均保留开关',async()=>{
-  await workspace.page.locator('[data-view="settings"]').click();await workspace.page.locator('#modelSettings').waitFor();
+  await openView(workspace.page, 'settings');await workspace.page.locator('#modelSettings').waitFor();
   await workspace.page.locator('#modelAdvancedParameters').evaluate(details=>details.open=true);
   await workspace.page.locator('#modelReasoning').selectOption('deepseek_disabled');
   await workspace.page.locator('#modelSettings [type="submit"]').click();
   await workspace.page.waitForFunction(()=>authorSettings?.parameters?.thinking?.type==='disabled');
-  await workspace.page.reload();await workspace.page.waitForFunction(()=>backendOnline);
-  await workspace.page.locator('[data-view="settings"]').click();await workspace.page.locator('#modelSettings').waitFor();
+  await workspace.page.reload();await workspace.page.waitForFunction(()=>typeof backendOnline!=='undefined'&&backendOnline);
+  await openView(workspace.page, 'settings');await workspace.page.locator('#modelSettings').waitFor();
   await workspace.page.locator('#modelAdvancedParameters').evaluate(details=>details.open=true);
   assert.equal(await workspace.page.locator('#modelReasoning').inputValue(),'deepseek_disabled');
   const configured=(await api('/api/ai/settings')).settings;
   assert.deepEqual(configured.parameters.thinking,{type:'disabled'});
   assert.equal(configured.parameters.reasoning_effort,undefined);
-  await workspace.page.locator('[data-view="editor"]').click();await workspace.page.locator(`[data-chapter="${firstId}"]`).click();
+  await openView(workspace.page, 'editor');await workspace.page.locator(`[data-chapter="${firstId}"]`).click();
   providerText='明确思考开关测试候选。';
-  await workspace.page.locator('#aiTask').selectOption('continue');await workspace.page.locator('#aiGenerate').click();
+  await selectAiTask(workspace.page, 'continue');await workspace.page.locator('#aiGenerate').click();
   await workspace.page.waitForFunction(()=>aiDraft?.complete&&aiDraft?.text==='明确思考开关测试候选。',null,{timeout:15000});
   const actual=providerRequests.at(-1);
   assert.deepEqual(actual.thinking,{type:'disabled'});assert.equal(actual.reasoning_effort,undefined);
   await rejectCandidate(workspace.page);
-  await workspace.page.locator('[data-view="settings"]').click();await workspace.page.locator('#modelSettings').waitFor();
+  await openView(workspace.page, 'settings');await workspace.page.locator('#modelSettings').waitFor();
   await workspace.page.locator('#modelAdvancedParameters').evaluate(details=>details.open=true);
   await workspace.page.locator('#modelReasoning').selectOption('');
   await workspace.page.locator('#modelSettings [type="submit"]').click();
@@ -1666,7 +1673,7 @@ async function main(){
  await test('旧书预览拆分合并导入独立作品，原作品保持原稿',async()=>{
   const oldBody=await currentBody(firstId);
   const text='短序言。\n第一章 同名\n林岚留住月牙密钥。\n第一章 同名\n\n第二章 渡口\n守灯人带来冷灰药粉。\n';
-  await workspace.page.locator('[data-view="references"]').click();
+  await openView(workspace.page, 'references');
   await workspace.page.locator('#bookFileInput').setInputFiles({name:'old-book.txt',mimeType:'text/plain',buffer:Buffer.from(text)});
   await workspace.page.locator('[data-import-confirm]').waitFor();
   await workspace.page.locator('#importBookTitle').fill('浏览器旧书导入');
@@ -1685,7 +1692,7 @@ async function main(){
   const project=await workspace.page.evaluate(()=>requestedProject);
   const before=await api('/api/state','GET',undefined,project);
   const text='# 资料书\n\n## 第一章 规则\n红铜罗盘只有在子夜才能指向北塔。\n\n## 第二章 药粉\n冷灰药粉不能沾水。\n';
-  await workspace.page.locator('[data-view="references"]').click();
+  await openView(workspace.page, 'references');
   await workspace.page.locator('#bookFileInput').setInputFiles({name:'reference.md',mimeType:'text/markdown',buffer:Buffer.from(text)});
   await workspace.page.locator('[data-import-confirm]').waitFor();await workspace.page.locator('#importBookMode').selectOption('reference');
   await workspace.page.locator('#importBookTitle').fill('浏览器资料书');await workspace.page.locator('[data-import-confirm]').click();
@@ -1707,7 +1714,7 @@ async function main(){
  await test('完整备份下载与恢复副本保留正文和参考来源',async()=>{
   const sourceId=await workspace.page.evaluate(()=>requestedProject);
   const before=await api('/api/state','GET',undefined,sourceId);
-  await workspace.page.locator('[data-view="backups"]').click();await workspace.page.locator('[data-action="createBackup"]').click();
+  await openView(workspace.page, 'backups');await workspace.page.locator('[data-action="createBackup"]').click();
   await workspace.page.locator('[data-backup-download]').waitFor();
   const downloaded=workspace.page.waitForEvent('download');
   await workspace.page.locator('[data-backup-download]').first().click();const download=await downloaded;
@@ -1728,12 +1735,12 @@ async function main(){
  await test('200字作品名恢复可读写，读取失败后只重开已建立副本且不提前报成功',async()=>{
   const page=workspace.page,previousProject=await page.evaluate(()=>requestedProject);
   const title='长'.repeat(200),body='长作品名的原稿😀。恢复读取失败也不能改写这段文字。';
-  await page.locator('[data-view="library"]').click();await page.locator('[data-action="createProject"]').click();
+  await openView(page, 'library');await page.locator('[data-action="createProject"]').click();
   await page.locator('#newBookTitle').fill(title);await page.locator('.author-form [type="submit"]').click();
   await page.waitForFunction(previous=>requestedProject!==previous,previousProject);await waitSaved(page);
   const sourceId=await page.evaluate(()=>requestedProject);
-  await page.locator('[data-view="editor"]').click();await page.locator('#chapterBody').fill(body);await waitSaved(page);
-  await page.locator('[data-view="backups"]').click();await page.locator('[data-action="createBackup"]').click();
+  await openView(page, 'editor');await page.locator('#chapterBody').fill(body);await waitSaved(page);
+  await openView(page, 'backups');await page.locator('[data-action="createBackup"]').click();
   await page.locator('[data-backup-restore]').waitFor();
   const projectsBefore=(await api('/api/projects')).projects.length,providerBefore=providerRequests.length;
   let restores=0;
@@ -1763,12 +1770,12 @@ async function main(){
   assert.match(await page.locator('#toast').innerText(),/恢复副本已打开/);
   assert.equal(await page.locator('#chapterBody').inputValue(),body);
   await page.locator('#chapterBody').fill(body+'\n重新打开副本后继续写。');await waitSaved(page);
-  await page.reload();await waitSaved(page);await page.locator('[data-view="editor"]').click();
+  await page.reload();await waitSaved(page);await openView(page, 'editor');
   assert.equal(await page.locator('#chapterBody').inputValue(),body+'\n重新打开副本后继续写。');
   assert.equal((await api('/api/state','GET',undefined,sourceId)).chapters[0].body,body);
   assert.equal((await api('/api/state','GET',undefined,sourceId)).project.title,title);
   assert.equal(restores,1);page.off('request',observe);
-  await page.locator('[data-view="library"]').click();
+  await openView(page, 'library');
   await page.locator(`[data-project-copy="${restoredId}"]`).click();
   const copyTitle=await page.locator('#copyTitle').inputValue();
   assert.equal(Array.from(copyTitle).length,200);assert.ok(copyTitle.endsWith(' · 副本'));
@@ -1783,7 +1790,7 @@ async function main(){
  await test('恢复成功回复后原作和副本读取同时失败，重开仍只有一次恢复写入',async()=>{
   const page=workspace.page,sourceId=await page.evaluate(()=>requestedProject),providerBefore=providerRequests.length;
   const source=await api('/api/state','GET',undefined,sourceId);
-  await page.locator('[data-view="backups"]').click();await page.locator('[data-action="createBackup"]').click();
+  await openView(page, 'backups');await page.locator('[data-action="createBackup"]').click();
   await page.locator('[data-backup-restore]').waitFor();
   const projectsBefore=(await api('/api/projects')).projects.length;
   let restores=0,failedReads=0;
@@ -1814,14 +1821,14 @@ async function main(){
   const page=workspace.page,previousProject=await page.evaluate(()=>requestedProject);
   const prefix='书'.repeat(192)+'😀',title=prefix+'卷'.repeat(7),body='含emoji作品名的原稿。副本和原作分别保存。';
   const providerBefore=providerRequests.length;
-  await page.locator('[data-view="library"]').click();await page.locator('[data-action="createProject"]').click();
+  await openView(page, 'library');await page.locator('[data-action="createProject"]').click();
   await page.locator('#newBookTitle').fill(prefix+'卷'.repeat(6));await page.locator('#newBookTitle').press('End');
   await page.keyboard.insertText('卷');assert.equal(await page.locator('#newBookTitle').inputValue(),title);
   await page.locator('.author-form [type="submit"]').click();
   await page.waitForFunction(previous=>requestedProject!==previous,previousProject);await waitSaved(page);
   const sourceId=await page.evaluate(()=>requestedProject);
-  await page.locator('[data-view="editor"]').click();await page.locator('#chapterBody').fill(body);await waitSaved(page);
-  await page.locator('[data-view="backups"]').click();await page.locator('[data-action="createBackup"]').click();
+  await openView(page, 'editor');await page.locator('#chapterBody').fill(body);await waitSaved(page);
+  await openView(page, 'backups');await page.locator('[data-action="createBackup"]').click();
   await page.locator('[data-backup-restore]').waitFor();await page.locator('[data-backup-restore]').first().click();
   await page.locator('#restoreConfirm').check();await page.locator('.author-form [type="submit"]').click();
   await page.waitForFunction(previous=>requestedProject!==previous,sourceId);
@@ -1829,10 +1836,10 @@ async function main(){
   const restoredId=await page.evaluate(()=>requestedProject),restoredTitle=prefix+' · 恢复副本';
   assert.equal(Array.from(restoredTitle).length,200);assert.equal(restoredTitle.length,201);
   assert.equal(await page.locator('#projectTitle').innerText(),restoredTitle);
-  await page.reload();await waitSaved(page);await page.locator('[data-view="editor"]').click();
+  await page.reload();await waitSaved(page);await openView(page, 'editor');
   assert.equal(await page.locator('#chapterBody').inputValue(),body);
   await page.locator('#chapterBody').fill(body+'\n恢复后新写的一句。');await waitSaved(page);
-  await page.locator('[data-view="library"]').click();await page.locator(`[data-project-copy="${restoredId}"]`).click();
+  await openView(page, 'library');await page.locator(`[data-project-copy="${restoredId}"]`).click();
   const initialCopyTitle=await page.locator('#copyTitle').inputValue();
   await page.locator('#copyTitle').focus();
   await page.evaluate(()=>document.querySelector('#copyTitle').setSelectionRange(0,1));
@@ -1847,7 +1854,7 @@ async function main(){
   await page.locator('.author-form [type="submit"]').click();
   await page.waitForFunction(previous=>requestedProject!==previous,restoredId);await waitSaved(page);
   const copiedId=await page.evaluate(()=>requestedProject);
-  await page.locator('[data-view="editor"]').click();
+  await openView(page, 'editor');
   assert.equal(await page.locator('#chapterBody').inputValue(),body+'\n恢复后新写的一句。');
   assert.equal(await page.locator('#projectTitle').innerText(),copyTitle);
   assert.equal((await api('/api/state','GET',undefined,sourceId)).chapters[0].body,body);
@@ -1864,56 +1871,56 @@ async function main(){
   for(const viewport of [{width:1440,height:1000},{width:1280,height:900},{width:1280,height:800}]){
    await page.setViewportSize(viewport);
    await page.evaluate(async()=>{
-    window.scrollTo(0,0);document.querySelector('.nav-list').scrollTop=0;
+    window.scrollTo(0,0);
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
    });
    const layout=await page.evaluate(()=>{
-    const rect=selector=>{const b=document.querySelector(selector).getBoundingClientRect();return {top:b.top,bottom:b.bottom,left:b.left,right:b.right,height:b.height}};
+    const rect=selector=>{const b=document.querySelector(selector).getBoundingClientRect();return {top:b.top,bottom:b.bottom,left:b.left,right:b.right,height:b.height,width:b.width}};
     const hit=selector=>{
-     const element=document.querySelector(selector),b=element.getBoundingClientRect(),x=b.left+b.width/2,y=b.top+b.height/2;
-     return b.top>=0&&b.bottom<=innerHeight&&element.contains(document.elementFromPoint(x,y));
+     const element=document.querySelector(selector);
+     if(!element)return false;
+     const b=element.getBoundingClientRect(),x=b.left+b.width/2,y=b.top+b.height/2;
+     return b.width>0&&b.height>0&&b.top>=0&&b.bottom<=innerHeight&&b.left>=0&&b.right<=innerWidth&&element.contains(document.elementFromPoint(x,y));
     };
-    const title=document.querySelector('#projectTitle'),nav=document.querySelector('.nav-list');
-    return {title:title.textContent,full_title:title.title,title_height:title.getBoundingClientRect().height,
-     title_line_height:parseFloat(getComputedStyle(title).lineHeight),header:rect('.topbar'),sidebar:rect('.sidebar'),
-     main:rect('#main'),page_scroll:scrollY,nav_scroll:nav.scrollTop,nav_height:nav.clientHeight,nav_content_height:nav.scrollHeight,
-     library_visible:hit('[data-view="library"]'),editor_visible:hit('[data-view="editor"]'),edit_visible:hit('[data-workbench-project]'),
+    const title=document.querySelector('#projectTitle'),pill=document.querySelector('#topBookTitlePill');
+    return {title:title.textContent,full_title:title.title,pill_title:pill?.title||'',pill_height:pill?.getBoundingClientRect().height||0,
+     header:rect('.topbar'),main:rect('#main'),page_scroll:scrollY,
+     library_visible:hit('#topBackHubBtn'),editor_visible:hit('#topWriteBtn'),modules_visible:hit('#topModulesBtn'),
+     edit_visible:hit('[data-workbench-project]'),
      horizontal_overflow:document.documentElement.scrollWidth>innerWidth};
    });
    assert.equal(layout.title,title);assert.equal(layout.full_title,title);
-   assert.ok(layout.title_height<=layout.title_line_height*2+.5);
-   assert.equal(layout.page_scroll,0);assert.equal(layout.nav_scroll,0);
-   assert.equal(layout.header.top,0);assert.equal(layout.header.bottom,64);assert.equal(layout.sidebar.top,64);
-   assert.ok(layout.sidebar.bottom<=viewport.height+.5);
-   assert.ok(layout.main.left>=layout.sidebar.right);
-   assert.equal(layout.library_visible,true);assert.equal(layout.editor_visible,true);assert.equal(layout.edit_visible,true);
-   assert.equal(layout.horizontal_overflow,false);assert.ok(layout.nav_height>200);
-   await page.evaluate(async()=>{
-    const nav=document.querySelector('.nav-list');nav.scrollTop=nav.scrollHeight;
-    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-   });
+   assert.ok(layout.pill_title.includes(title));
+   assert.ok(layout.pill_height>0&&layout.pill_height<=48);
+   assert.equal(layout.page_scroll,0);
+   assert.equal(layout.header.top,0);assert.ok(layout.header.bottom>=48&&layout.header.bottom<=80);
+   assert.ok(layout.main.top>=layout.header.bottom-1);
+   assert.equal(layout.library_visible,true);assert.equal(layout.editor_visible,true);
+   assert.equal(layout.modules_visible,true);assert.equal(layout.edit_visible,true);
+   assert.equal(layout.horizontal_overflow,false);
+   await page.locator('#topModulesBtn').click();
+   await page.locator('#topModulesMenu [data-top-view="references"]').waitFor({state:'visible',timeout:5000});
    const last=await page.evaluate(()=>{
-    const nav=document.querySelector('.nav-list'),element=nav.querySelector('[data-view="references"]'),b=element.getBoundingClientRect(),n=nav.getBoundingClientRect();
-    return {page_scroll:scrollY,nav_scroll:nav.scrollTop,visible:b.top>=n.top&&b.bottom<=n.bottom&&b.bottom<=innerHeight,
+    const menu=document.querySelector('#topModulesMenu'),element=menu.querySelector('[data-top-view="references"]'),b=element.getBoundingClientRect();
+    return {page_scroll:scrollY,visible:b.top>=0&&b.bottom<=innerHeight&&b.left>=0&&b.right<=innerWidth,
      hit:element.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2))};
    });
    assert.equal(last.page_scroll,0);assert.equal(last.visible,true);assert.equal(last.hit,true);
-   if(layout.nav_content_height>layout.nav_height)assert.ok(last.nav_scroll>0);
-   await page.locator('[data-view="references"]').click();
+   await page.locator('#topModulesMenu [data-top-view="references"]').click();
    await page.locator('#referenceList').waitFor();
-   await page.locator('[data-view="editor"]').click();await page.locator('#chapterBody').waitFor();
+   await openView(page, 'editor');await page.locator('#chapterBody').waitFor();
    await page.evaluate(async()=>{
     window.scrollTo(0,220);await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
    });
    const scrolled=await page.evaluate(()=>{
     const editor=document.querySelector('.workbench-manuscript');editor.scrollTop=220;
-    return {page_scroll:scrollY,editor_scroll:editor.scrollTop,sidebar_top:document.querySelector('.sidebar').getBoundingClientRect().top,
+    return {page_scroll:scrollY,editor_scroll:editor.scrollTop,
      header_top:document.querySelector('.topbar').getBoundingClientRect().top};
    });
-   assert.equal(scrolled.page_scroll,0);assert.ok(scrolled.editor_scroll>0);assert.equal(scrolled.sidebar_top,64);assert.equal(scrolled.header_top,0);
+   assert.equal(scrolled.page_scroll,0);assert.ok(scrolled.editor_scroll>0);assert.equal(scrolled.header_top,0);
    measurements.push({viewport,layout,last,scrolled});
    await page.evaluate(async()=>{
-    window.scrollTo(0,0);document.querySelector('.nav-list').scrollTop=0;
+    window.scrollTo(0,0);
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
    });
    await page.screenshot({path:path.join(temporary,viewport.height===1000?'desktop-long-title-navigation.png':
@@ -1924,7 +1931,8 @@ async function main(){
  });
  await test('设定的揭晓章节和知情人物经页面保存刷新后仍限制实际写作材料',async()=>{
   const page=workspace.page,project=await page.evaluate(()=>requestedProject),providerBefore=providerRequests.length;
-  await page.locator('[data-view="world"]').click();
+  await api('/api/studio/model-connections/sync-to-project','POST',{target_project_id:project,overwrite:false},project);
+  await openView(page, 'world');
   const createPerson=async name=>{
    await page.locator('[data-action="newRecord"]').click();
    await page.locator('#recordName').fill(name);await page.locator('#recordDesc').fill('范围回归专用人物。');
@@ -1939,7 +1947,7 @@ async function main(){
   await page.locator('.author-form [type="submit"]').click();await page.locator('.author-form').waitFor({state:'hidden'});await waitSaved(page);
   const record=(await api('/api/state','GET',undefined,project)).records.find(item=>item.name==='银窗秘密');
   assert.deepEqual(record.known_by,[villain]);assert.equal(record.knowledge_scope.available_from,'9');
-  await page.reload();await waitSaved(page);await page.locator('[data-view="world"]').click();
+  await page.reload();await waitSaved(page);await openView(page, 'world');
   const card=page.locator('.record-card').filter({has:page.locator(`[data-record="${record.id}"]`)});
   assert.match(await card.locator('.record-scope').innerText(),/第 9 章起.*范围访客/);
   await page.locator(`[data-record="${record.id}"]`).click();
@@ -1949,17 +1957,17 @@ async function main(){
   await page.waitForFunction(()=>document.querySelector('.author-form .form-error')?.textContent.includes('不能早于'));
   assert.equal((await api('/api/state','GET',undefined,project)).records.find(item=>item.id===record.id).knowledge_scope.valid_end,'');
   await page.locator('#recordUntil').fill('');await page.locator('.author-form [data-close]').click();
-  await page.locator('[data-view="editor"]').click();await page.locator('details.chapter-plan > summary').click();
+  await openView(page, 'editor');await page.locator('details.chapter-plan > summary').click();
   await page.locator('#chapterPov').fill('范围作者');await waitSaved(page);
   const chapterId=await page.evaluate(()=>activeChapter);
   const preview=await api('/api/ai/prompt-preview','POST',{task:'continue',chapter_id:chapterId,instruction:'银窗秘密'},project);
   assert.ok(!JSON.stringify(preview).includes(secret));
-  await page.locator('[data-view="world"]').click();await page.locator(`[data-record="${record.id}"]`).click();
+  await openView(page, 'world');await page.locator(`[data-record="${record.id}"]`).click();
   await page.locator('#recordAvailable').fill('1');await page.locator('#recordKnown').selectOption([hero]);
   await page.locator('.author-form [type="submit"]').click();await page.locator('.author-form').waitFor({state:'hidden'});await waitSaved(page);
   const visible=await api('/api/ai/prompt-preview','POST',{task:'continue',chapter_id:chapterId,instruction:'银窗秘密'},project);
   assert.ok(JSON.stringify(visible).includes(secret));
-  const downloadEvent=page.waitForEvent('download');await page.locator('#exportBtn').click();const download=await downloadEvent;
+  const downloadEvent=page.waitForEvent('download');await clickExportAction(page, '#exportBtn');const download=await downloadEvent;
   const exportedPath=path.join(temporary,'record-scope-manuscript.json');await download.saveAs(exportedPath);
   const exported=JSON.parse(fs.readFileSync(exportedPath,'utf8')).records.find(item=>item.id===record.id);
   assert.equal(exported.knowledge_scope.available_from,'1');assert.deepEqual(exported.known_by,[hero]);
@@ -1970,9 +1978,9 @@ async function main(){
   results.record_scope={record_id:record.id,refresh_preserved:true,hidden_before_reveal:true,visible_after_author_change:true,
    json_scope_preserved:true,invalid_range_rejected:true,model_requests:0};
  });
- await workspace.page.locator('[data-view="library"]').click();
+ await openView(workspace.page, 'library');
  await workspace.page.locator(`[data-project-open="${results.restored_project}"]`).click();await waitSaved(workspace.page);
- await workspace.page.locator('[data-view="editor"]').click();
+ await openView(workspace.page, 'editor');
  await workspace.page.screenshot({path:path.join(temporary,'desktop-editor.png'),fullPage:true});
  assert.deepEqual(workspace.errors,[]);await workspace.context.close();
  results.passed=true;

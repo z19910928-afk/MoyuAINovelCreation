@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile} = require('./_studio_ui_helper.cjs');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
@@ -38,7 +39,7 @@ async function test(name,action){
  console.log(JSON.stringify({test:name,state:'passed'}));
 }
 async function settingsPage(){
- await page.locator('[data-view="settings"]').click();
+ await openView(page, 'settings');
  await page.locator('#connectionAdd').waitFor();await page.locator('#modelSettings').waitFor();
  await page.locator('#modelTaskSettings,#modelAdvancedParameters').evaluateAll(details=>details.forEach(item=>item.open=true));
 }
@@ -46,7 +47,7 @@ async function closeConnection(){
  if(await page.evaluate(()=>document.querySelector('#connectionDialog')?.open))await page.locator('#connectionCancel').click();
 }
 async function reopenSettings(){
- await closeConnection();await page.locator('[data-view="editor"]').click();await settingsPage();
+ await closeConnection();await openView(page, 'editor');await settingsPage();
 }
 async function fillConnection(model,url=providerBase){
  await closeConnection();await page.locator('#connectionAdd').click();
@@ -139,7 +140,7 @@ async function frozenRequest(task){
 async function switchProject(identifier){
  await closeConnection();
  if(!await page.evaluate(()=>document.body.classList.contains('is-project-hub')||view==='library')){
-  await page.locator('[data-view="library"]').click();
+  await openView(page, 'library');
  }
  await page.locator(`[data-project-open="${identifier}"]`).click();
  await page.waitForFunction(id=>requestedProject===id&&backendOnline===true&&
@@ -237,10 +238,10 @@ async function main(){
  }
  await settingsPage();
 
- await test('新连接默认不请求用量统计，模型未测试不能保存或用于写作',async()=>{
+ await test('新连接默认请求用量统计，模型未测试不能保存或用于写作',async()=>{
   await fillConnection('manual-fixture-model');
   assert.equal(await page.locator('#connectionOutputTokenParameter').inputValue(),'max_tokens');
-  assert.equal(await page.locator('#connectionIncludeUsage').isChecked(),false);
+  assert.equal(await page.locator('#connectionIncludeUsage').isChecked(),true);
   assert.equal(await page.locator('#connectionSave').isDisabled(),true);
   assert.equal(await page.locator('#modelDefault option[value]:not([value=""])').count(),0);
   assert.equal((await api('/api/ai/connections')).connections.length,0);
@@ -296,12 +297,10 @@ async function main(){
   result=await probeDraft();assert.equal(result.probe.success,true);
   assert.equal(calls.at(-1).payload.max_completion_tokens>0,true);
   assert.equal('max_tokens' in calls.at(-1).payload,false);
-  await page.locator('#connectionIncludeUsage').check();
+  await page.locator('#connectionIncludeUsage').uncheck();
   assert.equal(await page.locator('#connectionSave').isDisabled(),true);
   result=await probeDraft();assert.equal(result.probe.success,true);
   assert.equal('stream_options' in calls.at(-1).payload,false,'非流式测试无需流式统计字段');
-  await page.locator('#connectionIncludeUsage').uncheck();
-  assert.equal(await page.locator('#connectionSave').isDisabled(),true);
   await page.locator('#connectionIncludeUsage').check();
   assert.equal(await page.locator('#connectionSave').isDisabled(),true);
   assert.equal((await probeDraft()).probe.success,true);
@@ -335,6 +334,7 @@ async function main(){
  });
  await test('未回传模型名称仍可保存，但测试和模型库必须明确提示未核实名称',async()=>{
   await fillConnection('unreported-fixture-model');probeMode='unreported';
+  await openCompatibility();await page.locator('#connectionIncludeUsage').uncheck();
   const result=await probeDraft();
   assert.equal(result.probe.success,true);assert.equal(result.probe.identity_status,'unreported');
   assert.equal(result.probe.model_identity_match,null);assert.ok(result.verification_token);

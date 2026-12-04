@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile, openWorkbenchSection, openChapterAnalysis} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -100,7 +101,7 @@ async function waitSaved() {
 }
 
 async function openChapter(id) {
-  await page.locator('[data-view="editor"]').click();
+  await openView(page, 'editor');
   await page.locator(`[data-chapter="${id}"]`).click();
   await page.waitForFunction(value => activeChapter === value, id);
 }
@@ -126,7 +127,7 @@ async function reviewAll(ids) {
 async function openAnalysisCandidate(id, task, label, body) {
   await page.waitForFunction(value => aiDraft?.task === value.task &&
     aiDraft.source?.chapter_id === value.id && aiDraft.complete, {id, task});
-  await page.locator('[data-chat-result="workbenchCandidateSection"]').click();
+  await openWorkbenchSection(page, 'workbenchCandidateSection');
   await page.locator('#aiTask').selectOption('continue');
   assert.equal(await page.locator('.ai-copilot h3').innerText(), label);
   assert.match(await page.locator('#aiStatus').innerText(), new RegExp(`${label}已生成`));
@@ -166,7 +167,7 @@ async function openAnalysisCandidate(id, task, label, body) {
 async function analysisAndReview(id) {
   const body = await page.locator('#chapterBody').inputValue();
   const before = await page.evaluate(() => queueJobs.filter(job => job.task === 'chapter_analysis' && job.status === 'success').length);
-  await page.locator('[data-action="chapterAnalysis"]').click();
+  await openChapterAnalysis(page);
   await page.locator('[data-extract]').click();
   await page.waitForFunction(count => queueJobs.filter(job => job.task === 'chapter_analysis' &&
     job.status === 'success').length > count, before, {timeout: 15000});
@@ -203,7 +204,7 @@ async function analysisAndReview(id) {
 }
 
 async function lifecycle(plotId, chapterId, stage, quote, existingLinkId) {
-  await page.locator('[data-view="plot"]').click();
+  await openView(page, 'plot');
   await page.locator(`[data-plot-move="${plotId}"]`).click();
   await page.locator('#plotStage').selectOption(stage);
   await page.locator('#plotSourceChapter').selectOption(chapterId);
@@ -229,7 +230,7 @@ async function lifecycle(plotId, chapterId, stage, quote, existingLinkId) {
 }
 
 async function finalDialog() {
-  await page.locator('#finalCheckBtn').click();
+  await clickExportAction(page, '#finalCheckBtn');
   await page.locator('.modal h3').filter({hasText: '终稿检查'}).waitFor();
   return page.locator('.modal').filter({has: page.locator('h3', {hasText: '终稿检查'})});
 }
@@ -341,17 +342,20 @@ async function main() {
   const ids = [];
   let plotId, originalLinks;
   await test('作者通过书架创建作品并真实填写五章、记忆确认、审稿和归档', async () => {
-    await page.locator('[data-view="library"]').click();
+    if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+      await openView(page, 'library');
+    }
     await page.locator('[data-action="createProject"]').click();
     await page.locator('#newBookTitle').fill('铜匙与白色水线');
     await page.locator('#newBookSummary').fill('林岚沿渡口线索寻找旧闸门，用月牙铜匙救出守灯人。');
     await page.locator('#newBookGenre').fill('悬疑');
     await page.locator('.author-form [type="submit"]').click();
-    await page.waitForFunction(() => state.project.title === '铜匙与白色水线');
+    await page.waitForFunction(() => state.project.title === '铜匙与白色水线' &&
+      !document.body.classList.contains('is-project-hub'));
     await waitSaved();
     project = await page.evaluate(() => requestedProject);
     assert.notEqual(project, 'default-project');
-    await page.locator('[data-view="editor"]').click();
+    await openView(page, 'editor');
     for (const [index, chapter] of story.entries()) {
       const id = await page.evaluate(() => activeChapter);
       ids.push(id);
@@ -368,7 +372,7 @@ async function main() {
       await waitSaved();
       await analysisAndReview(id);
       if (index === 0) {
-        await page.locator('[data-view="plot"]').click();
+        await openView(page, 'plot');
         await page.locator('[data-action="newPlot"]').click();
         await page.locator('#plotText').fill(plotText);
         await page.locator('.author-form [type="submit"]').click();
@@ -414,7 +418,7 @@ async function main() {
       assert.equal(link.chapter_id, ids[index]);
       assert.equal(link.source_quote, story[index].quote);
       assert.equal(link.evidence_status, 'valid');
-      await page.locator('[data-view="plot"]').click();
+      await openView(page, 'plot');
       await page.locator(`[data-plot-move="${plotId}"]`).click();
       await page.locator(`[data-plot-source="${link.id}"]`).click();
       assert.equal(await page.locator('#chapterBody').evaluate(element =>
@@ -446,7 +450,7 @@ async function main() {
     assert.ok(manifest.finalization.issues.some(issue => issue.includes('回收原句需要重新确认')));
     const downloads = [];
     page.on('download', download => downloads.push(download.suggestedFilename()));
-    await page.locator('#markdownExportBtn').click();
+    await clickExportAction(page, '#markdownExportBtn');
     await page.locator('.modal h3').filter({hasText: '终稿检查'}).waitFor();
     const refused = await fetch(base + '/api/export/markdown', {headers: {'X-Moyu-Project': project}});
     assert.equal(refused.status, 409);
@@ -491,10 +495,17 @@ async function main() {
     await openChapter(ids[4]);
     assert.equal(await page.locator('#chapterBody').inputValue(), story[4].body);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true);
-    for (const selector of ['#chapterBody', '#finalCheckBtn', '#markdownExportBtn', '#epubExportBtn']) {
+    for (const selector of ['#chapterBody', '#topWriteBtn', '#topModulesBtn', '#topExportMenuBtn']) {
       const bounds = await page.locator(selector).boundingBox();
       assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 1281, `${selector} extends beyond the compact desktop`);
     }
+    await page.locator('#topExportMenuBtn').click();
+    for (const selector of ['#finalCheckBtn', '#markdownExportBtn', '#epubExportBtn']) {
+      await page.locator(selector).waitFor({state: 'visible', timeout: 5000});
+      const bounds = await page.locator(selector).boundingBox();
+      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 1281, `${selector} extends beyond the compact desktop`);
+    }
+    await page.keyboard.press('Escape');
     const dialog = await finalDialog();
     assert.equal(await dialog.locator('[data-complete]').isEnabled(), true);
     await dialog.locator('[data-close]').click();
@@ -533,7 +544,7 @@ async function main() {
 
   await test('真实下载Markdown和EPUB均含五章原稿，空白交接章不进入出版文件', async () => {
     const markdownWaiting = page.waitForEvent('download');
-    await page.locator('#markdownExportBtn').click();
+    await clickExportAction(page, '#markdownExportBtn');
     const markdown = await markdownWaiting;
     const markdownPath = path.join(temporary, 'five-chapter-final.md');
     await markdown.saveAs(markdownPath);
@@ -549,7 +560,7 @@ async function main() {
     assert.equal(manuscript.project.title, '铜匙与白色水线');
     assert.deepEqual(manuscript.chapters, story.map(({title, body}) => ({title, body})));
     const epubWaiting = page.waitForEvent('download');
-    await page.locator('#epubExportBtn').click();
+    await clickExportAction(page, '#epubExportBtn');
     const epub = await epubWaiting;
     const epubPath = path.join(temporary, 'five-chapter-final.epub');
     await epub.saveAs(epubPath);

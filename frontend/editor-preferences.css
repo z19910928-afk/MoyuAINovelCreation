@@ -3776,6 +3776,8 @@ dialog[open]{
   width:100%;
   margin:0;
 }
+button.review-pill{background:transparent;border:0;padding:2px 6px;border-radius:6px;cursor:pointer;font:inherit;line-height:1.4;min-height:auto}
+button.review-pill:hover{background:var(--studio-hover)}
 .studio-toolbar-more{
   position:relative;
   flex:none;

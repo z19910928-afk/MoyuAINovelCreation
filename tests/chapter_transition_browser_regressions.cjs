@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile, closeWorkbenchResults} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -78,7 +79,7 @@ async function restoreNavigationRead(page) {
 }
 
 async function selectChapter(page, id) {
-  await page.locator('[data-view="editor"]').click();
+  await openView(page, 'editor');
   await page.locator(`.workbench-library [data-chapter="${id}"]`).click();
   await page.waitForFunction(id => activeChapter === id, id);
   await saved(page);
@@ -252,6 +253,7 @@ async function main() {
     assert.equal(next.pov, plan.pov);
     const history = await commits(fixture.project, fixture.chapters[0].id);
     for (let index = 0; index < 2; index += 1) {
+      await closeWorkbenchResults(page);
       await page.locator(`[data-chat-action="${action.id}"] [data-chat-open-result]`).click();
       await page.waitForFunction(id => activeChapter === id, next.id);
     }
@@ -391,6 +393,7 @@ async function main() {
       if (request.url().includes('/api/writing-agent?session_id=')) requests.push(request.url());
     };
     page.on('request', record);
+    await closeWorkbenchResults(page);
     await page.locator(`[data-chat-action="${focusAction.id}"] [data-chat-open-result]`).click();
     await until(async () => (await page.locator('[data-agent-session]').count()) === 1, 'precise task focus');
     assert.equal(await page.locator('[data-agent-session]').getAttribute('data-agent-session'), focusedTask);
@@ -403,6 +406,7 @@ async function main() {
     await page.route(targetUrl, route => route.fulfill({
       status: 404, contentType: 'application/json', body: JSON.stringify({error: '这条写作任务已经不存在，请重新打开。'})
     }));
+    await closeWorkbenchResults(page);
     await page.locator(`[data-chat-action="${focusAction.id}"] [data-chat-open-result]`).click();
     await until(async () => /已经不存在/.test(await page.locator(
       `[data-chat-action="${focusAction.id}"] [data-chat-action-error]`).textContent()), 'missing task error');
@@ -418,6 +422,7 @@ async function main() {
         authorRememberProject(metadata); await authorSwitchProject(metadata.id); view = 'editor'; render();
       }, {id: focusFixture.project, branch_id: focusFixture.branch});
       await selectChapter(page, focusFixture.chapters[0].id);
+      await closeWorkbenchResults(page);
       const openButton = page.locator(`[data-chat-action="${focusAction.id}"] [data-chat-open-result]`);
       await openButton.waitFor();
       await page.locator(`[data-chat-action="${focusAction.id}"] [data-chat-task-refresh]`).click();
@@ -472,6 +477,7 @@ async function main() {
       authorRememberProject(metadata); await authorSwitchProject(metadata.id); view = 'editor'; render();
     }, {id: focusFixture.project, branch_id: focusFixture.branch});
     await selectChapter(page, focusFixture.chapters[0].id);
+    await closeWorkbenchResults(page);
     const openButton = page.locator(`[data-chat-action="${focusAction.id}"] [data-chat-open-result]`);
     await openButton.waitFor();
     await page.locator(`[data-chat-action="${focusAction.id}"] [data-chat-task-refresh]`).click();

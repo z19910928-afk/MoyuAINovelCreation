@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile} = require('./_studio_ui_helper.cjs');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
@@ -38,13 +39,13 @@ async function closeConnection(){
  if(await page.evaluate(()=>document.querySelector('#connectionDialog')?.open))await page.locator('#connectionCancel').click();
 }
 async function settings(openMain=true){
- await page.locator('[data-view="settings"]').click();
+ await openView(page, 'settings');
  await page.locator('#connectionAdd').waitFor();await page.locator('#agentConnectionSettings').waitFor();
  await page.locator('#modelTaskSettings,#modelAdvancedParameters').evaluateAll(details=>details.forEach(item=>item.open=true));
  if(openMain)await page.locator('#connectionAdd').click();
 }
 async function reopen(openMain=true){
- await closeConnection();await page.locator('[data-view="editor"]').click();await settings(openMain);
+ await closeConnection();await openView(page, 'editor');await settings(openMain);
 }
 async function agentAdvanced(){
  await page.locator('.agent-settings-compatibility').evaluate(details=>details.open=true);
@@ -448,7 +449,7 @@ async function main(){
   await held('/api/ai/connections/models',()=>page.locator('#connectionFetchModels').click(),async()=>{
    await closeConnection();
    if(!await page.evaluate(()=>document.body.classList.contains('is-project-hub')||view==='library')){
-    await page.locator('[data-view="library"]').click();
+    await openView(page, 'library');
    }
    await page.locator(`[data-project-open="${created.project.id}"]`).click();
    await page.waitForFunction(id=>requestedProject===id&&backendOnline===true&&

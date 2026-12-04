@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile} = require('./_studio_ui_helper.cjs');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
@@ -43,7 +44,7 @@ async function test(name,action){
  await action();report.cases.push({name,passed:true});console.log(JSON.stringify({test:name,state:'passed'}));
 }
 async function settingsPage(){
- await page.locator('[data-view="settings"]').click();
+ await openView(page, 'settings');
  await page.locator('#modelSettings').waitFor();await page.locator('#connectionAdd').waitFor();
 }
 async function expandSettings(){
@@ -53,7 +54,7 @@ async function closeConnection(){
  if(await page.evaluate(()=>document.querySelector('#connectionDialog')?.open))await page.locator('#connectionCancel').click();
 }
 async function reopenSettings(){
- await closeConnection();await page.locator('[data-view="editor"]').click();await settingsPage();await expandSettings();
+ await closeConnection();await openView(page, 'editor');await settingsPage();await expandSettings();
 }
 async function fillConnection(model,url=providerBase){
  await closeConnection();await page.locator('#connectionAdd').click();
@@ -498,7 +499,7 @@ async function main(){
   const project=created.project.id;
   await api('/api/ai/settings','PUT',{base_url:providerBase,model:'legacy-fixture',api_key:secret},project);
   if(!await page.evaluate(()=>document.body.classList.contains('is-project-hub')||view==='library')){
-   await page.locator('[data-view="library"]').click();
+   await openView(page, 'library');
   }
   await page.locator(`[data-project-open="${project}"]`).click();
   await page.waitForFunction(id=>requestedProject===id&&backendOnline&&
@@ -533,7 +534,7 @@ async function main(){
   const filePage=await browser.newPage({viewport:{width:1280,height:900}});
   try{
    await filePage.goto(pathToFileURL(path.join(root,'frontend','index.html')).href);
-   await filePage.locator('[data-view="settings"]').click();
+   await openView(filePage, 'settings');
    const message=filePage.locator('#settingsHost .settings-unavailable');
    await message.waitFor();
    assert.match(await message.textContent(),/请在墨屿软件中配置模型/);

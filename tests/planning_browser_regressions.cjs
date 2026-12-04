@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -82,10 +83,18 @@ async function openPage() {
 
 async function switchProject(page, projectId) {
   if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
-    await page.locator('[data-view="library"]').click();
+    await openView(page, 'library');
   }
-  await page.locator(`[data-project-open="${projectId}"]`).waitFor({timeout: 15000});
-  await page.locator(`[data-project-open="${projectId}"]`).click();
+  const target = page.locator(`[data-project-open="${projectId}"]`);
+  if (!await target.isVisible()) {
+    await page.reload();
+    await page.waitForFunction(() => backendOnline === true, null, {timeout: 15000});
+    if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+      await openView(page, 'library');
+    }
+  }
+  await target.waitFor({state: 'visible', timeout: 15000});
+  await target.click();
   await page.waitForFunction(id => requestedProject === id &&
     !document.body.classList.contains('is-project-hub'), projectId, {timeout: 15000});
   await waitSaved(page);
@@ -199,7 +208,7 @@ async function completeWorkflow(project, premise, counts = {
 
 async function applyWorkflowInBrowser(page, project, workflow) {
   await switchProject(page, project);
-  await page.locator('[data-view="blueprint"]').click();
+  await openView(page, 'blueprint');
   await page.locator('[data-blueprint-field="premise"]').waitFor({timeout: 15000});
   await page.evaluate(async id => {
     authorPlanningSelected = id;
@@ -320,7 +329,7 @@ async function main() {
       parameters: {temperature: 0, max_tokens: 4000},
     }, project.id);
     await switchProject(workspace.page, project.id);
-    await workspace.page.locator('[data-view="blueprint"]').click();
+    await openView(workspace.page, 'blueprint');
     await workspace.page.locator('[data-blueprint-field="premise"]').waitFor();
     const first = '第一次自动保存的规划哨兵。';
     const second = '第二次同框修改，应该真正保存的规划哨兵。';
@@ -345,7 +354,7 @@ async function main() {
     }, project.id);
     const workflow = await completeWorkflow(project.id, '模型生成的旧规划');
     await switchProject(workspace.page, project.id);
-    await workspace.page.locator('[data-view="blueprint"]').click();
+    await openView(workspace.page, 'blueprint');
     await workspace.page.locator('[data-blueprint-field="premise"]').waitFor();
     await workspace.page.evaluate(async id => {
       authorPlanningSelected = id;
@@ -363,8 +372,8 @@ async function main() {
     });
     await workspace.page.locator('[data-planning-apply]').click();
     await responseReady;
-    await workspace.page.locator('[data-view="editor"]').click();
-    await workspace.page.locator('[data-view="blueprint"]').click();
+    await openView(workspace.page, 'editor');
+    await openView(workspace.page, 'blueprint');
     await workspace.page.locator('[data-blueprint-field="premise"]').waitFor();
     const late = '采用等待重返页面后新写的规划，不得被迟到回应覆盖。';
     assert.equal(await workspace.page.locator('[data-blueprint-field="premise"]').isEnabled(), false);
@@ -391,7 +400,7 @@ async function main() {
   await test('规划保存失败后刷新仍能恢复本地规划草稿并阻止静默离开', async () => {
     const project = await createProject('规划草稿恢复测试');
     await switchProject(workspace.page, project.id);
-    await workspace.page.locator('[data-view="blueprint"]').click();
+    await openView(workspace.page, 'blueprint');
     await workspace.page.locator('[data-blueprint-field="premise"]').waitFor();
     await workspace.page.route('**/api/blueprint', route =>
       route.request().method() === 'PUT' ? route.abort('failed') : route.continue());
@@ -411,7 +420,7 @@ async function main() {
     await workspace.page.reload();
     workspace.page.off('dialog', acceptReload);
     await workspace.page.waitForFunction(() => backendOnline === true, null, {timeout: 15000});
-    await workspace.page.locator('[data-view="blueprint"]').click();
+    await openView(workspace.page, 'blueprint');
     await workspace.page.locator('[data-blueprint-field="premise"]').waitFor({timeout: 15000});
     assert.equal(await workspace.page.locator('[data-blueprint-field="premise"]').inputValue(), draft);
     assert.equal(await workspace.page.evaluate(() => authorBlueprint.premise), draft);
@@ -423,7 +432,7 @@ async function main() {
   await test('两标签同字段规划冲突保留双方并按作者选择保存', async () => {
     const project = await createProject('两标签规划冲突测试');
     await switchProject(workspace.page, project.id);
-    await workspace.page.locator('[data-view="blueprint"]').click();
+    await openView(workspace.page, 'blueprint');
     await workspace.page.locator('[data-blueprint-field="premise"]').waitFor();
     const other = await workspace.context.newPage();
     const errors = [];
@@ -437,7 +446,7 @@ async function main() {
       await other.waitForFunction(id => requestedProject === id &&
         !document.body.classList.contains('is-project-hub'), project.id, {timeout: 15000});
     }
-    await other.locator('[data-view="blueprint"]').click();
+    await openView(other, 'blueprint');
     await other.locator('[data-blueprint-field="premise"]').waitFor();
     for (const [index, choice] of ['local', 'remote'].entries()) {
       await workspace.page.evaluate(() => authorLoadPage());
@@ -491,7 +500,7 @@ async function main() {
     let state = await materializeInBrowser(workspace.page, project.id);
     const firstChapter = state.chapters.find(chapter => chapter.plan_id);
     assert.ok(firstChapter, '第一轮物化未建立章节');
-    await workspace.page.locator('[data-view="editor"]').click();
+    await openView(workspace.page, 'editor');
     await workspace.page.locator(`[data-chapter="${firstChapter.id}"]`).click();
     await workspace.page.locator('#chapterBody').fill('第一轮已经写好的旧正文，第二轮规划不能覆盖。');
     await workspace.page.locator('#chapterTitle').fill('第一轮旧章真实标题');

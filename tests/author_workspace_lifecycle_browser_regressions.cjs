@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -91,12 +92,20 @@ async function openProject(project, viewport = {width: 1440, height: 1000}) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(base);
-  await page.waitForFunction(() => backendOnline, null, {timeout: 15000});
+  await page.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline, null, {timeout: 15000});
   if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
     await page.locator('#topBackHubBtn').click();
   }
-  await page.locator(`[data-project-open="${project.id}"]`).waitFor({timeout: 15000});
-  await page.locator(`[data-project-open="${project.id}"]`).click();
+  const target = page.locator(`[data-project-open="${project.id}"]`);
+  if (!await target.isVisible()) {
+    await page.reload();
+    await page.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline, null, {timeout: 15000});
+    if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+      await page.locator('#topBackHubBtn').click();
+    }
+  }
+  await target.waitFor({state: 'visible', timeout: 15000});
+  await target.click();
   await page.waitForFunction(id => requestedProject === id && backendOnline &&
     !document.body.classList.contains('is-project-hub'), project.id, {timeout: 15000});
   if (await page.evaluate(() => view !== 'editor')) {
@@ -358,7 +367,7 @@ async function main() {
     assert.equal((await api('/api/state', 'GET', undefined, project.id)).chapters.length, 5);
     await workspace.page.reload();
     await workspace.page.waitForFunction(() => backendOnline);
-    await workspace.page.locator('[data-view="editor"]').click();
+    await openView(workspace.page, 'editor');
     await workspace.page.locator(`[data-chapter="${project.firstId}"]`).click();
     await finish(workspace.page, baseline.chapters[1].id);
     assert.equal((await api('/api/state', 'GET', undefined, project.id)).chapters.length, 5);
@@ -560,8 +569,7 @@ async function main() {
     await page.locator('.form-error').filter({hasText: '不能超过200字'}).waitFor();
     assert.equal(posts, 0);
     await page.locator('#newBookTitle').fill('名'.repeat(198) + '😀');
-    await page.locator('#newBookTitle').press('Home');
-    await page.locator('#newBookTitle').press('ArrowRight');
+    await page.locator('#newBookTitle').evaluate(el => { el.focus(); el.setSelectionRange(1, 1); });
     await page.keyboard.insertText('名');
     await page.locator('.author-form [type="submit"]').click();
     await page.waitForFunction(() => !document.querySelector('.author-form'), null, {timeout: 15000});
@@ -640,7 +648,7 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     try {
       await page.goto(base);
-      await page.waitForFunction(() => backendOnline, null, {timeout: 15000});
+      await page.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline, null, {timeout: 15000});
       assert.equal(await page.evaluate(() => document.body.classList.contains('is-project-hub')), true);
       assert.equal(await page.locator('.sidebar').isVisible(), false);
       assert.equal(await page.locator('#agentChat').isVisible(), false);
@@ -685,14 +693,16 @@ async function main() {
       assert.equal(await page.locator('#chapterBody').isVisible(), true);
       assert.equal(await page.locator('#agentChat').isVisible(), true);
       assert.equal(await page.locator('[data-pane-resizer="left"]').isVisible(), true);
-      assert.equal(await page.locator('[data-pane-resizer="right"]').isVisible(), true);
+      assert.equal(await page.locator('#agentChat [data-pane-resizer="right"]').isVisible(), true);
 
       await page.locator('#topModulesBtn').click();
       await page.locator('#topModulesMenu [data-top-view="dashboard"]').click();
       await page.waitForFunction(() => view === 'dashboard', null, {timeout: 15000});
       assert.equal(await page.locator('.studio-pm-profile-card').isVisible(), true);
       assert.equal(await page.locator('.studio-pm-modules-grid').isVisible(), true);
-      assert.equal(await page.locator('.sidebar').isVisible(), true);
+      assert.equal(await page.locator('.sidebar').isVisible(), false);
+      assert.equal(await page.locator('#topModulesBtn').isVisible(), true);
+      assert.equal(await page.locator('#topWriteBtn').isVisible(), true);
 
       await page.locator('#topBackHubBtn').click();
       await page.waitForFunction(() => document.body.classList.contains('is-project-hub'), null, {timeout: 15000});

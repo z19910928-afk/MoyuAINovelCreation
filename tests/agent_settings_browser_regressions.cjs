@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile} = require('./_studio_ui_helper.cjs');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
@@ -108,7 +109,7 @@ async function main(){
   await openBtn.waitFor({timeout:15000});await openBtn.click();
   await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
  }
- await page.locator('[data-view="settings"]').click();
+ await openView(page, 'settings');
  await page.locator('#agentConnectionSettings').waitFor();await page.locator('#modelSettings').waitFor();
  let primary,secondary;
  await test('默认总管沿用已验证默认模型，主模型在按需弹窗中测试并保存',async()=>{
@@ -231,7 +232,7 @@ async function main(){
   assert.equal(changed.every(item=>item.draft_key_matches&&!item.key_matches),true);
   assert.equal((await api('/api/agent-chat/settings')).settings.provider,'deepseek');
   await page.reload();await page.waitForFunction(()=>backendOnline);
-  await page.locator('[data-view="settings"]').click();await page.locator('#agentConnectionSettings').waitFor();
+  await openView(page, 'settings');await page.locator('#agentConnectionSettings').waitFor();
  });
  await test('跨服务编辑不会自动沿用已保存密钥，失败不影响原连接',async()=>{
   const before=calls.length;await page.locator('#agentBaseUrl').fill(providerBase+'/changed');

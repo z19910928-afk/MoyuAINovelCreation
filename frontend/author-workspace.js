@@ -1406,6 +1406,7 @@ function authorEditorView(){
    <button type="button" class="ghost-btn" data-studio-toolkit title="敏感词预检 / 朗读听书 / 灵感起名器">🛠 码字百宝箱（敏感词/听书/起名）</button>
    <button type="button" class="ghost-btn" data-studio-voice-btn title="个人文风样本与去AI味黑名单">🎨 本书文风与去AI味</button>
    <button type="button" class="ghost-btn" data-studio-copy-platform title="一键复制网文平台纯享投稿格式（去除格式符号、段首空两格）">📋 网文平台投稿复制</button>
+   <button type="button" class="ghost-btn" data-action="chapterAnalysis" title="提取当前章摘要、交接与候选记忆">📑 章后记忆分析</button>
    <button class="ghost-btn" data-action="revisionHistory">🕒 本章修改历史</button>
   </div>
  </details>
@@ -1479,7 +1480,7 @@ function authorEditorView(){
  </div>
  <div class="editor-footer"><span id="liveCount">${Array.from(c.body.replace(/\s/g,'')).length} 字</span><button type="button" class="studio-chapter-goal-pill" data-studio-chapter-goal title="点击调整单章目标字数"></button><span class="studio-reading-meta" id="studioReadingMeta"></span>
  <select id="chapterStatus" aria-label="章节状态">${['草稿','进行中','完成'].map(label=>`<option ${c.status===label?'selected':''}>${label}</option>`).join('')}</select>
- <span class="review-pill">审稿：${reviewLabel}</span>
+ <button type="button" class="review-pill" data-action="reviewChapter" title="打开本章审稿面板（审查逻辑、动机与表达）">审稿：${reviewLabel}</button>
  ${state.project.book_status==='complete'?'':`<button type="button" class="ghost-btn studio-footer-ledger-btn" data-open-chapter-digest title="提炼本章人物状态、关系变化与伏笔推进并写入记忆中枢">🧠 提炼记忆</button><button class="ghost-btn" data-action="finishChapter" ${authorFinishing?'disabled':''}>完成本章，写下一章</button>`}</div>
  <details class="chapter-plan"><summary>本章任务与回顾${c.chapter_goal?`（${esc(String(c.chapter_goal).slice(0,28))}）`:''}</summary>
  ${previous?.next_brief?`<label>上章交接<textarea id="previousChapterHandoff" readonly>${esc(previous.next_brief)}</textarea></label>
@@ -14592,18 +14593,20 @@ async function authorExecuteEditorialRewrite(candidate,{notes,authorNote='',audi
  if(backendOnline&&['continue','polish'].includes(task)&&ch){
   const opPid=requestedProject,opBid=state.branch_id||'main';
   const sameScope=()=>requestedProject===opPid&&(state?.branch_id||'main')===opBid;
+  const stillAutoOwned=()=>sameScope()&&(!isAutoLoop||(aiDraft?.ai_run_id===candidate.ai_run_id&&!['accepted','rejected'].includes(candidate.decision)&&!['accepted','rejected'].includes(aiDraft?.decision)));
   const ctrl=new AbortController();
   authorPrivateAbortControllers.add(ctrl);
   authorEditorialRewriting=true;
   try{
    if(!await syncBackend())throw new Error('请先保存当前稿件');
-   if(!sameScope())return;
+   if(!stillAutoOwned())return;
    const fresh=chapter(ch.id)||ch;
    let reqSource=candidate.source;
    const bodyText=String(fresh.body||'');
    const currentBodyHash=await sha256(bodyText);
-   if(!sameScope())return;
+   if(!stillAutoOwned())return;
    if(!reqSource||reqSource.chapter_id!==fresh.id||reqSource.source_revision_id!==fresh.revision_id||reqSource.source_body_hash!==currentBodyHash){
+    if(isAutoLoop)return;
     if(task==='polish'&&candidate.source?.range?.quote){
      const q=String(candidate.source.range.quote);
      const pos=bodyText.indexOf(q);
@@ -14663,7 +14666,7 @@ async function authorExecuteEditorialRewrite(candidate,{notes,authorNote='',audi
         if(typeof ev.text==='string'){
          streamText+=ev.text;
          const liveChars=Array.from(streamText.replace(/\s/g,'')).length;
-         if(sameScope()){
+         if(stillAutoOwned()){
           authorUpdateLiveTheaterStream(streamText,{task,chars:liveChars,jobId:job.id,runId});
           const outEl=document.querySelector('#aiOutput');if(outEl)outEl.value=streamText;
          }
@@ -14698,8 +14701,9 @@ async function authorExecuteEditorialRewrite(candidate,{notes,authorNote='',audi
    draft._selectionOrigin=Boolean(candidate._selectionOrigin||reqSource?.mode==='replace');
    draft._editorialRound=nextRound;
    draft._editorialParentRunId=candidate.ai_run_id||'';
-   authorManuscriptAuditTarget=null;
    candidateStore.set(draft.ai_run_id,draft);persistCandidates();
+   if(!stillAutoOwned())return;
+   authorManuscriptAuditTarget=null;
    aiDraft=draft;aiRunId=draft.ai_run_id;
    if(typeof rememberCandidateView==='function')rememberCandidateView(draft);
    displayCandidate(draft);
@@ -14949,9 +14953,12 @@ function authorSyncLiveTheaterAndAudit(candidate){
  const maxAutoRounds=Math.max(0,Math.min(2,Number(authorStudioRoleRouting?.auto_revise_rounds??1)));
  const curRound=Math.max(1,Number(candidate._editorialRound||1));
  const waitServer=backendOnline&&(authorStudioRoleRouting?.ai_audit_enabled!==false)&&audit.source!=='server';
+ const hasOutputIssues=typeof candidateOutputIssues==='function'&&candidateOutputIssues(candidate).length>0;
+ const sourceStillCurrent=!candidate.source||chapter(candidate.source.chapter_id)?.revision_id===candidate.source.source_revision_id;
  const shouldAutoLoop=Boolean(
   backendOnline&&authorAIModelConfigured()&&!decided&&!candidate._inspectionOnly&&!authorEditorialRewriting
   &&['continue','polish'].includes(candidate.task)
+  &&!hasOutputIssues&&sourceStillCurrent&&!candidate.candidate_revision
   &&!waitServer&&!aiAuditingNow
   &&maxAutoRounds>0&&curRound<=maxAutoRounds
   &&audit.recommend_rewrite
@@ -14963,7 +14970,10 @@ function authorSyncLiveTheaterAndAudit(candidate){
   const passLine=audit.pass_line||80;
   toast(`🏛 总编拦截第 ${curRound} 稿（${audit.total_score} 分未过 ${passLine} 分签发线）→ 自动打回 AI 作者重写第 ${curRound+1} 稿！`);
   setTimeout(()=>{
-   if(view==='editor'&&aiDraft?.ai_run_id===candidate.ai_run_id&&!authorEditorialRewriting){
+   const stillPending=!['accepted','rejected'].includes(candidate.decision)&&!['accepted','rejected'].includes(aiDraft?.decision);
+   const stillClean=!(typeof candidateOutputIssues==='function'&&candidateOutputIssues(candidate).length>0);
+   const stillCurrent=!candidate.source||chapter(candidate.source.chapter_id)?.revision_id===candidate.source.source_revision_id;
+   if(view==='editor'&&aiDraft?.ai_run_id===candidate.ai_run_id&&stillPending&&stillClean&&stillCurrent&&!authorEditorialRewriting){
     void authorExecuteEditorialRewrite(candidate,{
      notes:audit.executive_editor?.mandate_prompt||audit.compiled_rewrite_prompt,
      audit,isAutoLoop:true,roundIndex:curRound+1

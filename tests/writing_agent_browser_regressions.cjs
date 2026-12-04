@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile, openWorkbenchSection, closeWorkbenchResults, openChapterAnalysis} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -60,7 +61,7 @@ function output(input){
 async function test(name,fn){await fn();report.cases.push({name,passed:true});console.log(JSON.stringify({test:name,passed:true}))}
 async function screenshot(page,name,fullPage=true){const file=path.join(temporary,name);await page.screenshot({path:file,fullPage});report.screenshots.push(file)}
 async function createSavedPlan(page,query,mode='continue'){
- await page.locator('[data-view="assistant"]').click();
+ await openView(page, 'assistant');
  const response=await api('/api/writing-agent','POST',{request_id:crypto.randomUUID(),query,mode,chapter_id:firstId});
  const row=response.session;await page.evaluate(()=>authorLoadAgent());
  await page.locator(`[data-agent-session="${row.id}"] [data-agent-action="authorize"]`).waitFor();return row;
@@ -69,9 +70,7 @@ async function confirmAgentMemory(page,id,project='default-project'){
  const waiting=await waitStatus(id,'awaiting_memory',project),calls=requests.length;
  assert.equal(waiting.current_job.task,'chapter_analysis');
  await page.evaluate(()=>authorLoadAgent());
- if(await page.locator('[data-chat-result="workbenchAgentSection"]').isVisible()){
-  await page.locator('[data-chat-result="workbenchAgentSection"]').click();
- }
+ if(await page.evaluate(()=>view==='editor'))await openWorkbenchSection(page, 'workbenchAgentSection');
  await page.locator(`[data-agent-session="${id}"] [data-agent-analysis]`).click();
  const modal=page.locator('[data-author-chapter-report="analysis"]');await modal.waitFor();
  assert.equal(await modal.getAttribute('data-analysis-id'),waiting.result_refs.chapter_analysis.id);
@@ -83,9 +82,7 @@ async function confirmAgentMemory(page,id,project='default-project'){
 }
 async function openAgentMemory(page,id,analysisId){
  await page.evaluate(()=>authorLoadAgent());
- if(await page.locator('[data-chat-result="workbenchAgentSection"]').isVisible()){
-  await page.locator('[data-chat-result="workbenchAgentSection"]').click();
- }
+ if(await page.evaluate(()=>view==='editor'))await openWorkbenchSection(page, 'workbenchAgentSection');
  await page.locator(`[data-agent-session="${id}"] [data-agent-analysis]`).click();
  const modal=page.locator('[data-author-chapter-report="analysis"]');await modal.waitFor();
  assert.equal(await modal.getAttribute('data-analysis-id'),analysisId);return modal;
@@ -110,15 +107,15 @@ async function createMemoryProject(page,width){
  await api('/api/state','PUT',saved,owner);
  await api('/api/records','POST',{type:'人物',name:'林岚',description:'旧门外的来客。'},owner);
  if(!await page.evaluate(()=>document.body.classList.contains('is-project-hub')||view==='library')){
-  await page.locator('[data-view="library"]').click();
+  await openView(page, 'library');
  }
  await page.locator(`[data-project-open="${owner}"]`).click();
  await page.waitForFunction(id=>requestedProject===id&&backendOnline&&!document.body.classList.contains('is-project-hub')&&!isDirty()&&!syncInFlight,owner);
- await page.locator('[data-view="editor"]').click();
+ await openView(page, 'editor');
  const row=(await api('/api/writing-agent','POST',{request_id:crypto.randomUUID(),chapter_id:saved.chapters[0].id,
   query:'核对铜钥匙去向，逐项处理章后资料。',mode:'inspect'},owner)).session;
  await page.evaluate(()=>authorLoadAgent());
- await page.locator('[data-chat-result="workbenchAgentSection"]').click();
+ await openWorkbenchSection(page, 'workbenchAgentSection');
  await page.locator(`[data-agent-session="${row.id}"] [data-agent-action="authorize"]`).click();
  return {owner,chapterId:saved.chapters[0].id,row};
 }
@@ -144,8 +141,8 @@ async function main(){
  }
  let mainSession;
  await test('桌面三栏工作台接入真实章节、人物资料、上下文和专注模式',async()=>{
-  await page.locator('[data-view="editor"]').click();
-  await page.locator('[data-chat-result="workbenchContextSection"]').click();
+  await openView(page, 'editor');
+  await openWorkbenchSection(page, 'workbenchContextSection');
   await page.locator('#workbenchContext [data-context-state]').waitFor();
   const sizes=await page.evaluate(()=>{
    const rect=selector=>{const r=document.querySelector(selector).getBoundingClientRect();return {left:r.left,right:r.right,width:r.width,top:r.top,bottom:r.bottom,height:r.height}};
@@ -160,12 +157,12 @@ async function main(){
   await page.getByRole('button',{name:'取消',exact:true}).click();assert.equal(await page.locator('#chapterBody').inputValue(),body);
   await page.locator('#workbenchFilter').fill('找不到的资料');await page.locator('.workbench-filter-empty').waitFor({state:'visible'});
   await page.locator('#workbenchFilter').fill('');await page.locator('[data-library-tab="chapters"]').click();
-  await page.locator('[data-workbench-results-close]').click();
+  await closeWorkbenchResults(page);
   await page.locator('[data-workbench-focus]').click();await page.locator('.agent-chat').waitFor({state:'hidden'});
   assert.equal(await page.locator('#chapterBody').inputValue(),body);await page.locator('[data-workbench-focus]').click();
   await page.locator('.agent-chat').waitFor({state:'visible'});
   for(const id of ['workbenchCandidateSection','workbenchContextSection','workbenchAgentSection']){
-   await page.locator(`[data-chat-result="${id}"]`).click();
+   await openWorkbenchSection(page, id);
    await page.waitForFunction(id=>{
     const rail=document.querySelector('.workbench-rail-scroll').getBoundingClientRect(),section=document.getElementById(id).getBoundingClientRect();
     return section.top>=rail.top-2&&section.top<rail.bottom;
@@ -180,7 +177,7 @@ async function main(){
   await page.locator(`[data-agent-session="${mainSession.id}"] [data-agent-action="authorize"]`).waitFor();assert.equal(requests.length,0);
   await page.locator(`[data-agent-session="${mainSession.id}"] .agent-context-evidence`).waitFor();
   await screenshot(page,'writing-agent-plan-1440x1000.png');
-  await page.reload();await page.waitForFunction(()=>backendOnline);await page.locator('[data-view="assistant"]').click();
+  await page.reload();await page.waitForFunction(()=>backendOnline);await openView(page, 'assistant');
   await page.locator(`[data-agent-session="${mainSession.id}"]`).waitFor();assert.equal((await api('/api/writing-agent')).sessions.length,1);
  });
  await test('启动后后台生成正文，重复确认只复用原任务',async()=>{
@@ -197,7 +194,7 @@ async function main(){
   const ready=await confirmAgentMemory(page,mainSession.id);assert.equal(ready.calls_used,3);assert.equal(requests.length,3);
   assert.ok((await api('/api/state')).chapters.find(c=>c.id===firstId).body.endsWith(prose));
   assert.equal((await api(`/api/chapter-analysis?chapter_id=${firstId}`)).analyses.length,1);
-  await page.locator('[data-chat-result="workbenchAgentSection"]').click();
+  await openWorkbenchSection(page, 'workbenchAgentSection');
   await page.locator(`[data-agent-session="${mainSession.id}"] [data-agent-review]`).waitFor();
   for(const selector of ['[data-agent-review]','[data-agent-analysis]','[data-agent-open]']){
    await page.evaluate(()=>{
@@ -213,16 +210,16 @@ async function main(){
    assert.deepEqual(position,{same:true,start:3,end:8,scroll});
    await page.locator('[data-author-chapter-report] [data-close]').click();
   }
-  await page.locator('[data-view="assistant"]').click();await page.locator(`[data-agent-session="${mainSession.id}"] [data-agent-review]`).waitFor();
+  await openView(page, 'assistant');await page.locator(`[data-agent-session="${mainSession.id}"] [data-agent-review]`).waitFor();
   await screenshot(page,'writing-agent-complete-1440x1000.png');
  });
  await test('检查模式仅调用两次，服务重启后沿已存计划继续',async()=>{
   const row=await createSavedPlan(page,'核对人物动作、因果和章后记忆。','inspect');await stopApp();await startApp();
-  await page.reload();await page.waitForFunction(()=>backendOnline);await page.locator('[data-view="assistant"]').click();
+  await page.reload();await page.waitForFunction(()=>backendOnline);await openView(page, 'assistant');
   await page.locator(`[data-agent-session="${row.id}"] [data-agent-action="authorize"]`).click();
   const waiting=await waitStatus(row.id,'awaiting_memory');assert.equal(waiting.calls_used,1);assert.equal(requests.length,4);
   await stopApp();await startApp();await page.reload();await page.waitForFunction(()=>backendOnline);
-  await page.locator('[data-view="assistant"]').click();
+  await openView(page, 'assistant');
   const ready=await confirmAgentMemory(page,row.id);assert.equal(ready.calls_used,2);assert.equal(requests.length,5);
  });
  await test('已启动任务停止后不追加调用，迟到内容不进入正文',async()=>{
@@ -239,7 +236,7 @@ async function main(){
   await page.locator(`[data-agent-session="${row.id}"] [data-agent-action="authorize"]`).click();
   const stopped=await waitStatus(row.id,'requires_action');assert.equal(requests.length,7);assert.equal(stopped.calls_used,1);
   await api(`/api/writing-agent/${row.id}/resume`,'POST',{action:'advance',checkpoint_id:stopped.checkpoint_id});
-  await page.reload();await page.waitForFunction(()=>backendOnline);await page.locator('[data-view="assistant"]').click();await pause(300);
+  await page.reload();await page.waitForFunction(()=>backendOnline);await openView(page, 'assistant');await pause(300);
   assert.equal(requests.length,7);fault='';
  });
  // Message draft races and retry identity are covered by agent_chat_browser_regressions.cjs.
@@ -250,7 +247,7 @@ async function main(){
   assert.deepEqual(report.page_errors,[]);
  });
  await test('1280电脑正文、资料和总管仍保持三栏，当前稿改动使依据过期',async()=>{
-  await page.locator('[data-view="editor"]').click();await page.locator('[data-chat-result="workbenchContextSection"]').click();
+  await openView(page, 'editor');await openWorkbenchSection(page, 'workbenchContextSection');
   await page.locator('#workbenchContext [data-context-state]').waitFor();
   const before=await page.locator('#chapterBody').inputValue();await page.locator('#chapterBody').fill(before+'\n\n她没有越过那道门槛。');
   assert.match(await page.locator('#workbenchContext [data-context-state]').textContent(),/已变化/);
@@ -264,14 +261,14 @@ async function main(){
   assert.ok(dimensions.scroll<=dimensions.width&&dimensions.editor>=400&&!dimensions.overlap,JSON.stringify(dimensions));
   assert.ok(dimensions.pageHeight<=dimensions.height&&dimensions.editorBottom<=dimensions.height+.5&&dimensions.agentBottom<=dimensions.height+.5,JSON.stringify(dimensions));
   await screenshot(page,'writing-workbench-1280x900.png');assert.deepEqual(report.page_errors,[]);
-  await page.locator('[data-view="assistant"]').click();
+  await openView(page, 'assistant');
  });
  await test('章后记忆和审稿延迟回应在页面或作品切换后不弹出旧报告',async()=>{
   const owner=await page.evaluate(()=>requestedProject);
   const other=await api('/api/projects','POST',{title:'延迟报告隔离作品'}),otherId=other.project?.id||other.state?.project?.id;
   for(const item of [{action:'chapterAnalysis',route:'chapter-analysis'},{action:'reviewChapter',route:'story-reviews'}]){
    for(const switchBook of [false,true]){
-    await page.evaluate(id=>authorSwitchProject(id),owner);await page.locator('[data-view="editor"]').click();
+    await page.evaluate(id=>authorSwitchProject(id),owner);await openView(page, 'editor');
     let release,observed,finished,seen=false;const held=new Promise(r=>release=r),ready=new Promise(r=>observed=r),done=new Promise(r=>finished=r);
     const pattern=`**/api/${item.route}?*`;
     await page.route(pattern,async route=>{
@@ -283,13 +280,13 @@ async function main(){
     });
     await page.evaluate(action=>{void actions[action]()},item.action);await ready;
     if(switchBook)await page.evaluate(id=>authorSwitchProject(id),otherId);
-    else await page.locator('[data-view="assistant"]').click();
+    else await openView(page, 'assistant');
     release();await done;await pause(100);await page.unroute(pattern);
     assert.equal(await page.locator('[data-author-chapter-report]').count(),0);
    }
   }
-  await page.evaluate(id=>authorSwitchProject(id),owner);await page.locator('[data-view="editor"]').click();
-  await page.locator('[data-action="chapterAnalysis"]').click();await page.locator('[data-author-chapter-report]').waitFor();
+  await page.evaluate(id=>authorSwitchProject(id),owner);await openView(page, 'editor');
+  await openChapterAnalysis(page);await page.locator('[data-author-chapter-report]').waitFor();
   await page.evaluate(()=>{view='assistant';render()});
   assert.equal(await page.locator('[data-author-chapter-report]').count(),0);assert.deepEqual(report.page_errors,[]);
  });
@@ -299,17 +296,17 @@ async function main(){
    intercepted=true;const response=await route.fetch();observed();await held;await route.fulfill({response});fulfilled();return}return route.continue()});
   await page.evaluate(()=>{authorLoadAgent()});await ready;
   const other=await api('/api/projects','POST',{title:'隔离作品'});const id=other.project?.id||other.state?.project?.id;
-  assert.ok(id,JSON.stringify(other));await page.evaluate(id=>authorSwitchProject(id),id);await page.locator('[data-view="assistant"]').click();
+  assert.ok(id,JSON.stringify(other));await page.evaluate(id=>authorSwitchProject(id),id);await openView(page, 'assistant');
   release();await finished;await page.unroute('**/api/writing-agent');await pause(300);
   assert.equal(await page.locator('[data-agent-session]').count(),0);assert.deepEqual(report.page_errors,[]);
  });
  await test('整章修订忽略编辑选区，明确采纳后替换全章并继续记忆审稿',async()=>{
-  await page.evaluate(()=>authorSwitchProject('default-project'));await page.locator('[data-view="editor"]').click();
+  await page.evaluate(()=>authorSwitchProject('default-project'));await openView(page, 'editor');
   const before=(await api('/api/state')).chapters.find(c=>c.id===firstId).body,beforeCalls=requests.length;
   await page.locator('#chapterBody').evaluate(element=>element.setSelectionRange(2,7));
   const row=(await api('/api/writing-agent','POST',{request_id:crypto.randomUUID(),chapter_id:firstId,
    query:'整章修订，保留门外冲突和人物视角。',mode:'polish'})).session;
-  await page.evaluate(()=>authorLoadAgent());await page.locator('[data-chat-result="workbenchAgentSection"]').click();
+  await page.evaluate(()=>authorLoadAgent());await openWorkbenchSection(page, 'workbenchAgentSection');
   assert.equal(row.mode,'polish');assert.equal(requests.length,beforeCalls);
   await page.locator(`[data-agent-session="${row.id}"] [data-agent-action="authorize"]`).click();
   const candidate=await waitStatus(row.id,'awaiting_adoption');
@@ -353,13 +350,13 @@ async function main(){
  await test('全书规划任务刷新可恢复，不依赖当前打开的章节',async()=>{
   const beforeCalls=requests.length;
   planningSession=await createSavedPlan(page,'林岚追查铜钥匙的来历，从旧门冲突展开悬疑长篇。','plan');
-  await page.reload();await page.waitForFunction(()=>backendOnline);await page.locator('[data-view="assistant"]').click();
+  await page.reload();await page.waitForFunction(()=>backendOnline);await openView(page, 'assistant');
   assert.equal(planningSession.max_calls,4);assert.equal(requests.length,beforeCalls);
-  await page.locator('[data-view="editor"]').click();
-  await page.locator('[data-chat-result="workbenchAgentSection"]').click();
+  await openView(page, 'editor');
+  await openWorkbenchSection(page, 'workbenchAgentSection');
   await page.locator(`[data-agent-session="${planningSession.id}"]`).waitFor();
   assert.match(await page.locator(`[data-agent-session="${planningSession.id}"] h3`).textContent(),/全书规划/);
-  await page.locator('[data-view="assistant"]').click();
+  await openView(page, 'assistant');
  });
  await test('四阶段规划逐次确认，完整采用前不改变蓝图或正文',async()=>{
   const beforeCalls=requests.length,before=await api('/api/state'),original=await api('/api/blueprint');
@@ -402,7 +399,7 @@ async function main(){
   const row=await createSavedPlan(page,'根据当前蓝图继续规划。','plan'),beforeCalls=requests.length;
   const current=await api('/api/blueprint');current.blueprint.premise+=' 后来的作者修改。';
   await api('/api/blueprint','PUT',{blueprint:current.blueprint,expected_version:current.version});
-  await page.reload();await page.waitForFunction(()=>backendOnline);await page.locator('[data-view="assistant"]').click();
+  await page.reload();await page.waitForFunction(()=>backendOnline);await openView(page, 'assistant');
   const section=page.locator(`[data-agent-session="${row.id}"]`);await section.locator('.agent-source-stale').waitFor();
   assert.match(await section.locator('.agent-source-stale').textContent(),/创作规划已变化/);
   await section.locator('[data-agent-action="authorize"]').click();await waitStatus(row.id,'requires_action');
@@ -495,7 +492,7 @@ async function main(){
   await page.evaluate(()=>authorLoadAgent());
   await page.locator(`[data-agent-session="${row.id}"] [data-agent-action="cancel"]`).click();
   const canceled=await waitStatus(row.id,'canceled',owner);assert.equal(canceled.calls_used,1);
-  await page.locator('[data-action="chapterAnalysis"]').click();
+  await openChapterAnalysis(page);
   const modal=page.locator('[data-author-chapter-report="analysis"]');await modal.waitFor();
   assert.equal(await modal.getAttribute('data-analysis-id'),waiting.result_refs.chapter_analysis.id);
   await modal.locator('#analysisSummaryDecision').selectOption('rejected');
@@ -507,16 +504,16 @@ async function main(){
   assert.equal(requests.length,beforeCalls);
   assert.equal((await api(`/api/story-reviews?chapter_id=${chapterId}`,'GET',undefined,owner)).reviews.length,0);
   richAnalysis=false;await page.evaluate(()=>authorSwitchProject('default-project'));
-  await page.locator('[data-view="editor"]').click();assert.deepEqual(report.page_errors,[]);
+  await openView(page, 'editor');assert.deepEqual(report.page_errors,[]);
  });
  await test('全书完稿后工作台和空章节状态均隐藏新建入口，直接操作也不新增',async()=>{
   const saved=await api('/api/state');saved.project.book_status='complete';await api('/api/state','PUT',saved);
-  await page.reload();await page.waitForFunction(()=>backendOnline);await page.locator('[data-view="editor"]').click();
+  await page.reload();await page.waitForFunction(()=>backendOnline);await openView(page, 'editor');
   assert.equal(await page.locator('[data-action="newChapter"]').count(),0);
   assert.equal(await page.locator('[data-action="finishChapter"]').count(),0);
   const count=(await api('/api/state')).chapters.length;
   await page.evaluate(()=>actions.newChapter());assert.equal((await api('/api/state')).chapters.length,count);
-  await page.locator('[data-view="dashboard"]').click();assert.equal(await page.locator('[data-action="newChapter"]').count(),0);
+  await openView(page, 'dashboard');assert.equal(await page.locator('[data-action="newChapter"]').count(),0);
   await page.evaluate(()=>{state.chapters=[];activeChapter=null;view='editor';render()});
   assert.equal(await page.locator('[data-action="newChapter"]').count(),0);
   assert.deepEqual(report.page_errors,[]);

@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile, openWorkbenchSection} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -98,12 +99,17 @@ async function waitHeld(read, label) {
 }
 
 async function openCandidate() {
-  await page.locator('[data-chat-result="workbenchCandidateSection"]').click();
+  await openWorkbenchSection(page, 'workbenchCandidateSection');
   await page.locator('#aiReferenceTools').waitFor();
 }
 
+async function selectAiTask(task) {
+  await openWorkbenchSection(page, 'workbenchCandidateSection');
+  await page.locator('#aiTask').selectOption(task);
+}
+
 async function editor() {
-  await page.locator('[data-view="editor"]').click();
+  await openView(page, 'editor');
   await openCandidate();
 }
 
@@ -135,7 +141,7 @@ async function selectedQuote() {
 async function openProject(id) {
   await closeModals();
   if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
-    await page.locator('[data-view="library"]').click();
+    await openView(page, 'library');
   }
   await page.locator(`[data-project-open="${id}"]`).click();
   await page.waitForFunction(project => requestedProject === project && backendOnline && state.project.id === project &&
@@ -384,7 +390,7 @@ async function main() {
     await page.reload();await page.waitForFunction(() => backendOnline);await editor();await assertNoSelection();
   });
   await test('参考库搜索结果可直接选用并返回原写作章', async () => {
-    await page.locator('[data-view="references"]').click();
+    await openView(page, 'references');
     await page.locator(`[data-reference-open="${referenceId}"]`).click();
     await page.waitForFunction(() => !document.querySelector('#referenceDocument').disabled);
     await page.locator('#referenceQuery').fill('檐雨原句');await page.locator('[data-reference-search]').click();
@@ -462,12 +468,12 @@ async function main() {
     await pick('檐雨原句', quoteA);
   });
   await test('不支持的写作任务阻止引用提交网络失败保留本次引用', async () => {
-    await page.locator('#aiTask').selectOption('scene');
+    await selectAiTask('scene');
     const sends = queuePayloads.length, baseline = await databaseFingerprint();
     await page.locator('#aiGenerate').click();
     await page.locator('#toast').filter({hasText: '当前任务不支持参考片段'}).waitFor();
     assert.equal(queuePayloads.length, sends);assert.equal(await selectedQuote(), quoteA);
-    await page.locator('#aiTask').selectOption('continue');
+    await selectAiTask('continue');
     await page.route('**/api/ai/queue', route => route.fulfill({
       status: 503, contentType: 'application/json', body: JSON.stringify({error: '合成网络失败'}),
     }));
@@ -493,7 +499,7 @@ async function main() {
     assert.equal((await api('/api/state')).chapters.find(c => c.id === firstChapter).body, before + '\n\n' + prose);
   });
   await test('先选正文再选参考返回仍保留润色选区三个入口一致且仅替换选区', async () => {
-    await page.locator('#aiTask').selectOption('polish');
+    await selectAiTask('polish');
     await page.locator('#chapterBody').evaluate(input => {input.focus();input.setSelectionRange(0, 40);captureSelection();});
     await pick('钟楼原句', quoteB);
     assert.deepEqual(await page.locator('#chapterBody').evaluate(input => [input.selectionStart, input.selectionEnd]), [0, 40]);
@@ -523,7 +529,7 @@ async function main() {
     assert.equal(await page.evaluate(() => syncBackend()), true);
     await page.evaluate(() => {savedSelection = null;});
     await pick('檐雨原句', quoteA);
-    await page.locator('#aiTask').selectOption('polish');
+    await selectAiTask('polish');
     await page.locator('[data-context-preview]').click();
     await page.locator('.context-modal').waitFor();
     assert.equal(await page.locator('.reference-preview-section blockquote').innerText(), quoteA);
@@ -548,7 +554,7 @@ async function main() {
       get_request_line_bytes: contextSource.request_line_bytes, full_quote_in_post: true, model_requests: 0};
   });
   await test('202后状态读取失败仍清当次参考并恢复已保存候选', async () => {
-    await page.locator('#aiTask').selectOption('continue');await pick('檐雨原句', quoteA);
+    await selectAiTask('continue');await pick('檐雨原句', quoteA);
     let committed = false, fail = true;
     await page.route('**/api/**', async route => {
       const request = route.request(), pathname = new URL(request.url()).pathname;

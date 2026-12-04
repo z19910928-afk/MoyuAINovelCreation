@@ -493,6 +493,12 @@
   try{applyBundle(await request('/sessions/'+encodeURIComponent(id),{},captured),captured)}
   catch(error){if(current(captured)){loadError=publicError(error);loading=false;renderMessages()}}
  }
+ async function refreshCurrentSession(){
+  if(!session||!backendOnline||sendOperation||actionOperation)return;
+  const captured=capture();
+  try{applyBundle(await request('/sessions/'+encodeURIComponent(session.id),{},captured),captured)}
+  catch(error){if(current(captured)&&captured.bundleRevision===bundleRevision){loadError=publicError(error);notify(loadError);updateControls()}}
+ }
  async function newSession(){
   if(creating||sendOperation)return;
   pollFailures=0;
@@ -734,6 +740,7 @@
   if(!action||actionOperation||sendOperation||creating||session?.restored_read_only&&kind!=='result')return;
   const captured=capture(),startingChapter=activeChapter,operation={actionId:action.id};actionOperation=operation;
   captured.bundleRevision=++bundleRevision;actionErrors.delete(action.id);renderMessages();
+  let reconcileConfirm=false;
   try{
    if(!await syncBackend())throw new Error('请先保存或合并当前稿件。');
    if(!current(captured))return;
@@ -766,9 +773,14 @@
     }else if(updated.kind==='save_inspiration')notify('灵感已保存到设定库。');
     else await openActionResult(updated,captured);
    }
-  }catch(error){if(current(captured))actionErrors.set(action.id,{kind,message:publicError(error)})}
+  }catch(error){
+   if(current(captured)){
+    actionErrors.set(action.id,{kind,message:publicError(error)});
+    if(kind==='confirm'&&(!error.status||error.status>=500))reconcileConfirm=true;
+   }
+  }
   finally{
-   if(actionOperation===operation){actionOperation=null;if(current(captured)){++bundleRevision;renderMessages();schedule(0)}}
+   if(actionOperation===operation){actionOperation=null;if(current(captured)){++bundleRevision;renderMessages();schedule(0);if(reconcileConfirm)void refreshCurrentSession()}}
   }
  }
  async function openActionResult(action,captured=capture(),startingChapter=activeChapter){
@@ -874,6 +886,6 @@
  window.addEventListener('moyu:agent-settings-changed',()=>{notify('');loadSessions(false)});
  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session&&backendOnline)schedule()});
  window.addEventListener('pagehide',rememberDraft);
- globalThis.MoyuAgentChat={sync,quoteSelection,selectionChanged:updateControls,focus:()=>input.focus(),refresh:()=>loadSessions(false),fillDraft};
+ globalThis.MoyuAgentChat={sync,quoteSelection,selectionChanged:updateControls,focus:()=>input.focus(),refresh:()=>{loadSessions(false);refreshCurrentSession()},fillDraft};
  sync();
 })();

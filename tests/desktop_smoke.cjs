@@ -108,41 +108,14 @@ async function readAPI(route) {
   }, route);
 }
 
+const studioUi = require('./_studio_ui_helper.cjs');
+
 async function openView(targetView) {
-  if (targetView === 'editor') {
-    const topWrite = page.locator('#topWriteBtn');
-    if (await topWrite.isVisible()) {
-      await topWrite.click();
-      return;
-    }
-  }
-  const sidebarNav = page.locator(`[data-view="${targetView}"]`);
-  if (await sidebarNav.isVisible()) {
-    await sidebarNav.click();
-    return;
-  }
-  const modulesBtn = page.locator('#topModulesBtn');
-  if (await modulesBtn.isVisible()) {
-    await modulesBtn.click();
-    const menuItem = page.locator(`#topModulesMenu [data-top-view="${targetView}"]`);
-    await menuItem.waitFor({state: 'visible', timeout: 5000});
-    await menuItem.click();
-    return;
-  }
-  await sidebarNav.click();
+  await studioUi.openView(page, targetView);
 }
 
 async function clickExportAction(selector) {
-  const direct = page.locator(selector);
-  if (await direct.isVisible()) {
-    await direct.click();
-    return;
-  }
-  const menuBtn = page.locator('#topExportMenuBtn');
-  await menuBtn.waitFor({state: 'visible', timeout: 5000});
-  await menuBtn.click();
-  await direct.waitFor({state: 'visible', timeout: 5000});
-  await direct.click();
+  await studioUi.clickExportAction(page, selector);
 }
 
 async function launch() {

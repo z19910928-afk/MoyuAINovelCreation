@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile, closeWorkbenchResults} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -145,7 +146,7 @@ async function saved(page) {
 }
 async function switchProject(page, projectId) {
   if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
-    await page.locator('[data-view="library"]').click();
+    await openView(page, 'library');
   }
   await page.locator('[data-project-open="' + projectId + '"]').click();
   await page.waitForFunction(id => backendOnline && requestedProject === id && state.project.id === id &&
@@ -207,7 +208,7 @@ async function main() {
   await page.goto(base); await page.waitForFunction(() => backendOnline && globalThis.MoyuAgentChat);
   await page.evaluate(() => authorSwitchProject('default-project'));
   await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
-  await page.locator('[data-view="editor"]').click();
+  await openView(page, 'editor');
 
   await test('持续对话通过真实聊天服务保存，普通讨论不创建写作任务', async () => {
     await send(page, '林岚现在在哪里，守卫知道什么？');
@@ -224,11 +225,11 @@ async function main() {
       if (queueJobs.some(job => job.task === 'assistant_chat')) throw new Error('聊天进入通用任务列表');
       if ([...candidateStore.values()].some(item => item.task === 'assistant_chat')) throw new Error('聊天进入正文候选');
     });
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     assert.equal(await page.locator('.agent-chat-message').count(), 2);
     await page.reload(); await page.waitForFunction(() => backendOnline);
     await until(() => page.locator('.agent-chat-message').count().then(count => count === 2), 'saved chat after reload');
-    await page.locator('[data-view="editor"]').click();
+    await openView(page, 'editor');
     await pause(1200);
     assert.equal(await page.evaluate(() => aiDraft?.task || null), null);
     assert.equal(await page.locator('#aiOutput').inputValue(), '');
@@ -242,7 +243,7 @@ async function main() {
       localStorage.setItem(cacheKey(':candidate-open'), JSON.stringify({run_id: legacy.ai_run_id, ...legacy.source}));
     }, chatJob);
     await page.reload(); await page.waitForFunction(() => backendOnline);
-    await page.locator('[data-view="editor"]').click();
+    await openView(page, 'editor');
     await page.evaluate(async () => {await refreshQueue();});
     assert.equal(await page.evaluate(() => aiDraft?.task || null), null);
     assert.equal(await page.locator('#aiOutput').inputValue(), '');
@@ -302,7 +303,7 @@ async function main() {
     await proposal.locator('[data-chat-open-result]').click();
     await page.waitForFunction(() => view === 'world');
     await page.getByText('铜钥匙的秘密', {exact: true}).first().waitFor();
-    await page.locator('[data-view="editor"]').click();
+    await openView(page, 'editor');
     await page.locator('#agentChatIncludeChapter').check();
   });
 
@@ -343,7 +344,7 @@ async function main() {
     assert.equal((await api('/api/state')).chapters[0].body, before.chapters[0].body);
     assert.equal(providerRequests.length, callsBefore + 1, '保存和重复确认不会再调用模型');
     await page.reload(); await page.waitForFunction(() => backendOnline);
-    await page.locator('[data-view="editor"]').click();
+    await openView(page, 'editor');
     const restored = page.locator('[data-chat-action="' + actionId + '"]');
     await restored.getByText('已保存为灵感草稿', {exact: true}).waitFor();
     await restored.locator('summary').click();
@@ -357,10 +358,10 @@ async function main() {
   });
 
   await test('聊天原卡显示准确任务与调用上限，作者手动启动和采纳后再接续章后流程', async () => {
-    await page.locator('[data-view="editor"]').click();
+    await openView(page, 'editor');
     const proposal = await action(page, 'continue');
     assert.equal((await api('/api/writing-agent')).sessions.length, 0);
-    await page.locator('[data-view="memory"]').click();
+    await openView(page, 'memory');
     const callsBefore = providerRequests.length;
     await proposal.element.locator('[data-chat-confirm]').click();
     const card = page.locator('[data-chat-action="' + proposal.id + '"]');
@@ -430,12 +431,12 @@ async function main() {
   await test('选区修订回到原章比较，仅替换引用内容并保留其余正文', async () => {
     const current = (await api('/api/state')).chapters[0].body;
     selectedQuote = '她把铜钥匙留在门槛上。';
-    await page.locator('[data-workbench-results-close]').click();
+    await closeWorkbenchResults(page);
     await page.locator('#chapterBody').evaluate((input, quote) => {
       const start = input.value.indexOf(quote); input.focus(); input.setSelectionRange(start, start + quote.length);
       input.dispatchEvent(new Event('select'));
     }, selectedQuote);
-    await page.locator('[data-agent-chat-quote]').click();
+    await page.locator('[data-chat-quote]').click();
     await page.locator('[data-chat-reference]').waitFor();
     const proposal = await action(page, 'polish');
     await proposal.element.locator('[data-chat-confirm]').click();
@@ -451,7 +452,7 @@ async function main() {
     assert.equal(await page.evaluate(() => aiDraft?.ai_run_id), runId);
     assert.equal(await page.locator('#aiOutput').inputValue(), revised);
     await page.reload(); await page.waitForFunction(() => backendOnline);
-    await page.locator('[data-view="editor"]').click();
+    await openView(page, 'editor');
     await page.waitForFunction(id => aiDraft?.ai_run_id === id && aiDraft.complete, runId);
     await page.evaluate(async () => {await refreshQueue();});
     assert.equal(await page.locator('#aiOutput').inputValue(), revised);
@@ -467,7 +468,7 @@ async function main() {
   });
 
   await test('作者改稿后旧聊天建议被拒绝，不产生额外写作任务', async () => {
-    await page.locator('[data-workbench-results-close]').click();
+    await closeWorkbenchResults(page);
     const proposal = await action(page, 'continue');
     const before = await page.locator('#chapterBody').inputValue();
     await page.locator('#chapterBody').fill(before + '\n\n后来，作者加上了新的动作。'); await saved(page);
@@ -560,7 +561,7 @@ async function main() {
       daily_limit: 100, parameters: {temperature: 0, max_tokens: 4000},
     }, projectId);
     await switchProject(page, projectId);
-    await page.locator('[data-view="editor"]').click();
+    await openView(page, 'editor');
     await saved(page);
     await until(() => page.locator('[data-chat-message]').count().then(count => count === 0),
       'isolated planning conversation');
@@ -700,7 +701,7 @@ async function main() {
       await page.waitForFunction(premise => authorBlueprint?.premise === premise, adopted.blueprint.premise);
       assert.equal(await page.evaluate(() => authorPlanningSelected), workflowId);
       await page.reload(); await page.waitForFunction(() => backendOnline);
-      await page.locator('[data-view="editor"]').click();
+      await openView(page, 'editor');
       const restored = page.locator('[data-chat-action="' + proposal.id + '"]');
       await restored.locator('[data-chat-task-status="review_ready"]').waitFor();
       assert.equal(await restored.locator('[data-chat-start],[data-chat-plan-confirm],[data-chat-plan-apply]').count(), 0);

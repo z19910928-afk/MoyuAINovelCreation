@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile, openWorkbenchSection} = require('./_studio_ui_helper.cjs');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
@@ -34,7 +35,7 @@ async function test(name,run){
  results.cases.push({name,passed:true});console.log(JSON.stringify({test:name,state:'passed'}));
 }
 async function openCandidate(page){
- await page.locator('[data-chat-result="workbenchCandidateSection"]').click();
+ await openWorkbenchSection(page, 'workbenchCandidateSection');
  await page.locator('#aiInstruction').waitFor();
 }
 async function draft(page){
@@ -46,11 +47,11 @@ async function fillDraft(page,task,instruction){
  await page.locator('#aiTask').selectOption(task);await page.locator('#aiInstruction').fill(instruction);
 }
 async function enterEditor(page){
- await page.locator('[data-view="editor"]').click();await openCandidate(page);
+ await openView(page, 'editor');await openCandidate(page);
 }
 async function openProject(page,id){
  if(!await page.evaluate(()=>document.body.classList.contains('is-project-hub')||view==='library')){
-  await page.locator('[data-view="library"]').click();
+  await openView(page, 'library');
  }
  await page.locator(`[data-project-open="${id}"]`).click();
  await page.waitForFunction(project=>backendOnline&&requestedProject===project&&state.project.id===project&&
@@ -114,7 +115,7 @@ async function main(){
 
  await test('切页查看设定与刷新后保留当前章任务及完整要求',async()=>{
   await fillDraft(page,firstDraft.task,firstDraft.instruction);
-  await page.locator('[data-view="world"]').click();await enterEditor(page);assert.deepEqual(await draft(page),firstDraft);
+  await openView(page, 'world');await enterEditor(page);assert.deepEqual(await draft(page),firstDraft);
   await reloadEditor(page);assert.deepEqual(await draft(page),firstDraft);
  });
  await test('不同章节任务草稿互相隔离，刷新仍回到该章草稿',async()=>{
@@ -162,7 +163,7 @@ async function main(){
  });
  await test('显式清空恢复续写，刷新不复活旧要求且其他章节和作品不受影响',async()=>{
   await page.locator('#aiInstructionClear').click();assert.deepEqual(await draft(page),{task:'continue',instruction:''});
-  await page.locator('[data-view="world"]').click();await reloadEditor(page);assert.deepEqual(await draft(page),{task:'continue',instruction:''});
+  await openView(page, 'world');await reloadEditor(page);assert.deepEqual(await draft(page),{task:'continue',instruction:''});
   await page.locator(`[data-chapter="${secondId}"]`).click();assert.deepEqual(await draft(page),secondDraft);
   await openProject(page,secondProject);assert.deepEqual(await draft(page),otherDraft);
   await openProject(page,'default-project');await page.locator(`[data-chapter="${firstId}"]`).click();
@@ -178,10 +179,10 @@ async function main(){
   await page.evaluate(()=>{globalThis.__draftStorageSet=storage.set;storage.set=(key,value)=>key.includes(':instruction-draft:')?false:globalThis.__draftStorageSet(key,value)});
   await fillDraft(page,'outline','存储受限时先在当前浏览器保留。');
   assert.match(await page.locator('#toast').innerText(),/无法保存创作要求/);
-  await page.locator('[data-view="world"]').click();await enterEditor(page);
+  await openView(page, 'world');await enterEditor(page);
   assert.deepEqual(await draft(page),{task:'outline',instruction:'存储受限时先在当前浏览器保留。'});
   await page.evaluate(()=>{storage.set=globalThis.__draftStorageSet});
-  await page.locator('[data-view="world"]').click();await reloadEditor(page);
+  await openView(page, 'world');await reloadEditor(page);
   assert.deepEqual(await draft(page),{task:'outline',instruction:'存储受限时先在当前浏览器保留。'});
  });
  await test('已保存生成任务继续使用原冻结要求，后改草稿和刷新不重发模型',async()=>{
@@ -190,7 +191,7 @@ async function main(){
   await page.waitForFunction(()=>queueJobs.length>0);
   for(let attempt=0;attempt<200&&!providerRequests.length;attempt++)await pause(25);
   assert.equal(providerRequests.length,1);
-  await fillDraft(page,'scene',later);await page.locator('[data-view="world"]').click();await reloadEditor(page);
+  await fillDraft(page,'scene',later);await openView(page, 'world');await reloadEditor(page);
   assert.deepEqual(await draft(page),{task:'scene',instruction:later});
   const frozen=providerRequests[0].messages.map(item=>item.content).join('\n');
   assert.ok(frozen.includes(original));assert.ok(!frozen.includes(later));

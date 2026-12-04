@@ -1,5 +1,6 @@
 'use strict';
 
+const {openView, clickExportAction, clickProjectProfile} = require('./_studio_ui_helper.cjs');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
@@ -73,7 +74,7 @@ async function main(){
   await openBtn.waitFor({timeout:15000});await openBtn.click();
   await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
  }
- await page.locator('[data-view="search"]').click();
+ await openView(page, 'search');
 
  await test('后端搜索失败时实际回退到本地草稿并可搜别名',async()=>{
   await page.route('**/api/search*',route=>{
@@ -137,7 +138,7 @@ async function main(){
  });
 
  await test('章节正文改变后，旧搜索证据不能定位到错误位置',async()=>{
-  await page.locator('[data-view="search"]').click();
+  await openView(page, 'search');
   await search(page,'钟楼里');
   const button=page.locator('[data-search-jump][data-search-quote="钟楼里"]');
   await button.waitFor();
