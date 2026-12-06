@@ -3715,7 +3715,10 @@ function authorDestroyStoryGraph(){
  if(authorStoryGraphInst){try{authorStoryGraphInst.destroy()}catch{}authorStoryGraphInst=null}
 }
 
+let authorProjectSwitchActive=false;
 async function authorPerformProjectSwitch(id){
+ authorProjectSwitchActive=true;
+ try{
  if(id===requestedProject){
   const loaded=backendOnline&&state.project.id===id||await hydrate();
   authorMarkProjectEntered(id);
@@ -3757,6 +3760,9 @@ async function authorPerformProjectSwitch(id){
  authorMarkProjectEntered(id);
  view='editor';render();const loaded=await hydrate();if(loaded){await loadAIStatus();authorRefreshHubProfile(id)}scheduleQueue(0);
  return !!loaded&&backendOnline&&requestedProject===id&&state.project.id===id;
+ }finally{
+  authorProjectSwitchActive=false;
+ }
 }
 
 function authorRememberProject(project){
@@ -6372,7 +6378,11 @@ showCandidateDifference=function(draft,opts={}){
     replacement,structured,candidate_hash:await sha256(chosenText),decision:chosenText===draft.originalText?'accepted':'edited',
     expected_head:confirmedState?.head_revision,reason:chosenText===draft.text?'作者查看差异后确认采纳':'作者逐条筛选差异后确认采纳'});
    if(result.applied===false&&!result.idempotent)throw new Error('候选未应用，当前稿件保持原样');
-   draft.decision='accepted';persistCandidates();rememberCandidateView(null);wrap.remove();render();
+   draft.decision='accepted';persistCandidates();rememberCandidateView(null);wrap.remove();
+   if(!draft?.candidate_revision?.parent_run_id&&typeof authorSetRightPaneMode==='function'){
+    authorSetRightPaneMode('chat',{uncollapse:false,clearExplicit:true});
+   }
+   render();
    if(typeof opts?.onApplied==='function'){try{opts.onApplied({draft,result,chosenText})}catch{}}
    toast(result.idempotent?'这份候选已采纳过':'候选已经保存');
   }catch(error){toast(`采纳未完成：${error.message}`);applyBtn.disabled=false}
@@ -18231,7 +18241,7 @@ if(typeof MutationObserver==='function'&&document.body){
  });
  authorContextModalObserver.observe(document.body,{childList:true});
 }
-setInterval(()=>{if(!backendOnline&&!syncInFlight&&!document.hidden&&location.protocol!=='file:')reconnect()},5000);
+setInterval(()=>{if(!backendOnline&&!syncInFlight&&!authorProjectSwitchActive&&!document.hidden&&location.protocol!=='file:')reconnect()},5000);
 window.addEventListener('online',()=>reconnect());
 document.addEventListener('pointerdown',event=>{
  const settings=document.querySelector('.editor-reading-settings[open]');
