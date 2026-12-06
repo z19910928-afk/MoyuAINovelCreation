@@ -145,7 +145,7 @@ def _online_snapshot(source: Path, target: Path) -> None:
             except sqlite3.Error:
                 pass
             src_conn = None
-        uri = f"file:{urllib.parse.quote(source.as_posix(), safe='/')}?mode=ro"
+        uri = f"{source.resolve().as_uri()}?mode=ro"
         src_conn = sqlite3.connect(uri, uri=True, timeout=5.0)
     try:
         dst_conn = sqlite3.connect(str(target), timeout=5.0)

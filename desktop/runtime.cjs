@@ -70,6 +70,7 @@ function backendEnvironment(inherited, dataDirectory, token) {
     }
   }
   return {...env, PYTHONNOUSERSITE: '1', PYTHONUNBUFFERED: '1',
+    PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8',
     MOYU_DESKTOP_DATA_DIR: dataDirectory, MOYU_DESKTOP_TOKEN: token,
     MOYU_DESKTOP_PORT: '0', MOYU_DESKTOP_PARENT_PIPE: '1'};
 }

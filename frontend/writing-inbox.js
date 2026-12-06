@@ -8,6 +8,7 @@ let writingInboxSummarySequence=0;
 let writingInboxTimer=null;
 let writingInboxSummaryTimer=null;
 let writingInboxFocusedAgent=null;
+let writingInboxActionBusy=false;
 
 function writingInboxScope(){
  return {project:requestedProject||state.project?.id||'default-project',
@@ -132,6 +133,7 @@ function writingInboxOpenChapter(chapterId){
 async function openWritingInboxItem(row,scope,button,current){
  if(!current())return;
  button.disabled=true;
+ writingInboxActionBusy=true;
  const errorHost=button.closest('.inbox-row').querySelector('[data-inbox-item-error]');
  errorHost.textContent='';
  try{
@@ -190,7 +192,7 @@ async function openWritingInboxItem(row,scope,button,current){
   }
   throw new Error('这类记录还没有可用的处理入口');
  }catch(error){if(current())errorHost.textContent=error.message}
- finally{if(button.isConnected)button.disabled=false}
+ finally{writingInboxActionBusy=false;if(button.isConnected)button.disabled=false}
 }
 function showWritingInboxJob(job,scope){
  const wrap=document.createElement('div');wrap.className='modal-backdrop';wrap.dataset.inboxJobDialog='';
@@ -204,6 +206,7 @@ function showWritingInboxJob(job,scope){
   <div class="modal-actions"><button type="button" class="ghost-btn" data-close>关闭</button>
   ${chapter(job.chapter_id)?'<button type="button" class="ghost-btn" data-inbox-job-chapter>打开章节</button>':''}</div></section>`;
   const close=()=>{document.removeEventListener('keydown',onEsc);wrap.remove()};
+  wrap._close=close;
   const onEsc=e=>{if(e.key==='Escape')close()};
   document.addEventListener('keydown',onEsc);
   document.body.append(wrap);
@@ -235,7 +238,7 @@ function renderWritingInboxFocus(){
 const writingInboxOriginalRender=render;
 render=function(){
  ++writingInboxSequence;
- document.querySelectorAll('[data-inbox-job-dialog]').forEach(dialog=>dialog.remove());
+ document.querySelectorAll('[data-inbox-job-dialog]').forEach(dialog=>typeof dialog._close==='function'?dialog._close():dialog.remove());
  writingInboxOriginalRender();installWritingInboxButton();
  if(view==='inbox')bindWritingInboxPage();
  else{renderWritingInboxFocus();scheduleWritingInboxCount()}
@@ -244,13 +247,13 @@ const writingInboxNav=document.querySelector('[data-view="inbox"]');
 if(writingInboxNav){
  writingInboxNav.title='全书待办';writingInboxNav.setAttribute('aria-label','全书待办');
  writingInboxNav.onclick=async()=>{
-  if(authorBlueprintDirty&&!await authorSaveBlueprint())return;
+  if(typeof authorBlueprintDirty!=='undefined'&&authorBlueprintDirty&&typeof authorSaveBlueprint==='function'&&!await authorSaveBlueprint())return;
   writingInboxOffset=0;view='inbox';render();
  };
 }
 installWritingInboxButton();scheduleWritingInboxCount();
 writingInboxTimer=setInterval(()=>{
- if(document.hidden)return;
+ if(document.hidden||writingInboxActionBusy)return;
  if(document.querySelector('[data-inbox-job-dialog]'))return;
  if(typeof authorIsHubMode==='function'&&authorIsHubMode())return;
  if(view==='inbox')loadWritingInbox();else refreshWritingInboxCount();

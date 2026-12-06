@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import re
+import signal
 import sys
 import threading
 from http import HTTPStatus
@@ -167,6 +168,7 @@ def watch_parent_pipe(httpd):
 
 def main():
     httpd = None
+    backup_stop_event = threading.Event()
     try:
         parent_pipe = os.environ.get("MOYU_DESKTOP_PARENT_PIPE") == "1"
         auto_backup_enabled = os.environ.get("MOYU_AUTO_BACKUP", "1").strip().lower() not in {
@@ -190,10 +192,29 @@ def main():
         os.chdir(service.ROOT)
         service.init_db()
         if auto_backup_enabled:
-            moyu_auto_backup.start_scheduler(os.environ["MOYU_DB"])
+            moyu_auto_backup.start_scheduler(os.environ["MOYU_DB"], stop_event=backup_stop_event)
         httpd = DesktopHTTPServer(
             ("127.0.0.1", port), make_handler(service, token)
         )
+
+        def _graceful_shutdown(_signum=None, _frame=None):
+            backup_stop_event.set()
+            try:
+                from backend import moyu_trace
+                moyu_trace.TRACE_HUB.shutdown()
+            except Exception:
+                pass
+            if httpd is not None:
+                threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+        for sig_name in ("SIGTERM", "SIGINT"):
+            sig = getattr(signal, sig_name, None)
+            if sig is not None:
+                try:
+                    signal.signal(sig, _graceful_shutdown)
+                except (ValueError, OSError):
+                    pass
+
         resume_saved_work(service)
         print(json.dumps({
             "type": "moyu-ready", "port": httpd.server_port, "pid": os.getpid(),
@@ -210,6 +231,12 @@ def main():
         sys.stderr.write('{"type":"moyu-error","code":"startup_failed"}\n')
         return 1
     finally:
+        backup_stop_event.set()
+        try:
+            from backend import moyu_trace
+            moyu_trace.TRACE_HUB.shutdown()
+        except Exception:
+            pass
         if httpd is not None:
             httpd.server_close()
         db_file = os.environ.get("MOYU_DB")

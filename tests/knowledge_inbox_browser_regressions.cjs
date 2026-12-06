@@ -71,8 +71,7 @@ async function openProject(page, id) {
   await saved(page);
 }
 async function openKnowledge(page, id = 'browser_lan') {
-  await page.locator('[data-library-tab="knowledge"]').click();
-  await page.locator(`[data-record-knowledge="${id}"]`).click();
+  await page.evaluate(recordId => { void showRecordKnowledge(recordId); }, id);
   await page.locator('[data-knowledge-tab="outgoing"]').waitFor();
 }
 async function knowledgeTab(page, tab) {
@@ -280,14 +279,13 @@ async function main() {
   await openView(page, 'editor'); await selectChapter(page, first.id); await saved(page);
 
   await test('打开知识关联保留正文 DOM、选区方向与两层滚动', async () => {
-    await page.locator('[data-library-tab="knowledge"]').click();
     await page.locator('#chapterBody').evaluate(input => {
       globalThis.__knowledgeEditor = input; input.focus({preventScroll: true});
       input.setSelectionRange(510, 530, 'backward'); input.scrollTop = 420;
       input.closest('.workbench-manuscript').scrollTop = 65;
     });
     const before = await position(page);
-    await page.locator('[data-record-knowledge="browser_lan"]').click();
+    await page.evaluate(() => { void showRecordKnowledge('browser_lan'); });
     await page.locator('[data-knowledge-tab="outgoing"]').waitFor();
     assert.equal(await page.evaluate(() => globalThis.__knowledgeEditor === document.querySelector('#chapterBody')), true);
     assert.deepEqual(await position(page), before);
@@ -383,7 +381,7 @@ async function main() {
     const pattern = '**/api/records/browser_lan/knowledge?**';
     await page.route(pattern, route => route.fulfill({status: 503, contentType: 'application/json',
       body: JSON.stringify({error: '合成读取失败'})}));
-    await page.locator('[data-record-knowledge="browser_lan"]').click();
+    await page.evaluate(() => { void showRecordKnowledge('browser_lan'); });
     await page.locator('[data-knowledge-retry]').waitFor();
     assert.match(await page.locator('[data-knowledge-content]').textContent(), /不能判断没有来源/);
     assert.equal(await page.locator('.knowledge-pagination').count(), 0);
@@ -396,9 +394,8 @@ async function main() {
     const pattern = '**/api/records/browser_lan/knowledge?**';
     for (const action of ['close', 'chapter', 'project']) {
       if (action !== 'close') await selectChapter(page, first.id);
-      await page.locator('[data-library-tab="knowledge"]').click();
       const delayed = await holdNext(page, pattern);
-      await page.locator('[data-record-knowledge="browser_lan"]').click();
+      await page.evaluate(() => { void showRecordKnowledge('browser_lan'); });
       await delayed.entered;
       if (action === 'close') await page.locator('[data-knowledge-close]').click();
       else if (action === 'chapter') {

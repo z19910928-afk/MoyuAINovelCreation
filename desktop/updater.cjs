@@ -25,6 +25,18 @@ STAGED_APP="$3"
 BACKUP_APP="$4"
 CLEANUP_DIR="$5"
 RELAUNCH_FLAG="$6"
+TARGET_UID="\${7:-}"
+
+relaunch_app() {
+  if [ "$RELAUNCH_FLAG" != "1" ]; then
+    return 0
+  fi
+  if [ "$(id -u)" = "0" ] && [ -n "$TARGET_UID" ] && [ "$TARGET_UID" != "0" ]; then
+    /bin/launchctl asuser "$TARGET_UID" /usr/bin/open -n "$TARGET_APP" >/dev/null 2>&1 || true
+  else
+    /usr/bin/open -n "$TARGET_APP" >/dev/null 2>&1 || true
+  fi
+}
 
 WAIT_COUNT=0
 while kill -0 "$PARENT_PID" 2>/dev/null; do
@@ -45,18 +57,15 @@ mv -- "$TARGET_APP" "$BACKUP_APP"
 if mv -- "$STAGED_APP" "$TARGET_APP"; then
   /usr/bin/xattr -cr "$TARGET_APP" 2>/dev/null || true
   rm -rf -- "$BACKUP_APP" "$CLEANUP_DIR"
-  if [ "$RELAUNCH_FLAG" = "1" ]; then
-    /usr/bin/open -n "$TARGET_APP" >/dev/null 2>&1 || true
-  fi
+  relaunch_app
   exit 0
 else
-  if [ -e "$BACKUP_APP" ] && [ ! -e "$TARGET_APP" ]; then
+  if [ -e "$BACKUP_APP" ]; then
+    rm -rf -- "$TARGET_APP" 2>/dev/null || true
     mv -- "$BACKUP_APP" "$TARGET_APP" || true
   fi
   rm -rf -- "$CLEANUP_DIR"
-  if [ "$RELAUNCH_FLAG" = "1" ]; then
-    /usr/bin/open -n "$TARGET_APP" >/dev/null 2>&1 || true
-  fi
+  relaunch_app
   exit 1
 fi
 `;
@@ -792,6 +801,7 @@ function createDesktopUpdater({
             });
             child.unref();
           } else {
+            const uidArg = typeof process.getuid === 'function' ? String(process.getuid()) : '';
             const shellCmd = [
               '/bin/sh',
               scriptPath,
@@ -801,6 +811,7 @@ function createDesktopUpdater({
               backupApp,
               cleanupDir,
               relaunchArg,
+              uidArg,
             ].map(singleQuotePosix).join(' ') + ' >/dev/null 2>&1 &';
             const osaScript = `do shell script ${JSON.stringify(shellCmd)} with administrator privileges`;
             await execFileAsync('/usr/bin/osascript', ['-e', osaScript], {timeout: 120000});

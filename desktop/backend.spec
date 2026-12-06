@@ -1,10 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 
 project = Path(SPECPATH).resolve().parent
+if str(project) not in sys.path:
+    sys.path.insert(0, str(project))
 static_files = (
     "index.html",
     "app.js",

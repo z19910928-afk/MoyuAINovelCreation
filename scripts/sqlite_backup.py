@@ -180,7 +180,8 @@ def _connect_readonly(path: Path) -> sqlite3.Connection:
     # URI mode avoids accidentally creating an empty file for a typo.
     uri = "file:" + str(path.absolute()).replace("%", "%25").replace("?", "%3F").replace("#", "%23") + "?mode=ro"
     try:
-        conn = sqlite3.connect(uri, uri=True)
+        conn = sqlite3.connect(uri, uri=True, timeout=30.0)
+        conn.execute("PRAGMA busy_timeout = 30000")
     except sqlite3.DatabaseError as exc:
         raise CorruptDatabaseError(f"cannot open SQLite database {path}: {exc}") from exc
     conn.row_factory = sqlite3.Row
@@ -310,12 +311,17 @@ def _temp_database_path(destination: Path) -> Path:
 def _backup_online(source: Path, destination: Path, progress: Callable[..., Any] | None = None) -> None:
     src = _connect_readonly(source)
     try:
-        dst = sqlite3.connect(str(destination))
+        dst = sqlite3.connect(str(destination), timeout=30.0)
         try:
-            # ``pages=0`` means all pages.  A progress callback can be used by
-            # callers for logging without changing backup semantics.
-            src.backup(dst, pages=0, progress=progress, sleep=0.05)
+            dst.execute("PRAGMA busy_timeout = 30000")
+            src.backup(dst, pages=256, progress=progress, sleep=0.01)
             dst.commit()
+            try:
+                dst.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                dst.execute("PRAGMA journal_mode = DELETE")
+                dst.commit()
+            except sqlite3.DatabaseError:
+                pass
         finally:
             dst.close()
     except sqlite3.DatabaseError as exc:

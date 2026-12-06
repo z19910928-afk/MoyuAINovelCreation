@@ -58,6 +58,7 @@
   let draftBody = '';
   let draftAction = '';
   let requestSequence = 0;
+  let mutateToken = 0;
   let mountedRoot = null;
   let observer = null;
 
@@ -365,7 +366,7 @@
         '<div class="prompt-packs-tools">' +
           '<button type="button" class="ghost-btn" data-prompt-export' + (customCount ? '' : ' disabled title="先启用套装或新建自定义模板后再导出"') + '>📦 导出包</button>' +
           '<button type="button" class="ghost-btn" data-prompt-import>📥 导入包</button>' +
-          (customCount ? '<button type="button" class="ghost-btn" data-prompt-restore-all>↺ 全部恢复出厂</button>' : '') +
+          (customCount ? '<span class="prompt-packs-divider" aria-hidden="true"></span><button type="button" class="ghost-btn prompt-restore-danger-btn" data-prompt-restore-all>↺ 全部恢复出厂</button>' : '') +
           '<button type="button" class="ghost-btn" data-prompt-toggle-packs>' + (packsExpanded ? '收起套装库 ▴' : '展开 8 套大师套装 ▾') + '</button>' +
         '</div>' +
       '</div>' +
@@ -383,7 +384,7 @@
           '<p class="prompt-pack-source">核心技法：' + esc((suite.sources || []).join(' · ')) + '</p>' +
           '<div class="prompt-pack-actions">' +
             '<button type="button" class="ghost-btn" data-pack-preview="' + esc(suite.id) + '">👁️ 预览全套</button>' +
-            '<button type="button" class="' + (isCurrent ? 'ghost-btn' : 'primary-btn') + '" data-pack-apply="' + esc(suite.id) + '"' + (busy ? ' disabled' : '') + '>' + (isCurrent ? '重新应用' : '⚡ 一键启用全套') + '</button>' +
+            '<button type="button" class="ghost-btn ' + (isCurrent ? 'is-reapply' : 'prompt-pack-apply-btn') + '" data-pack-apply="' + esc(suite.id) + '"' + (busy ? ' disabled' : '') + '>' + (isCurrent ? '重新应用' : '启用此套装') + '</button>' +
           '</div>' +
         '</article>';
       }).join('') + '</div>' : '') +
@@ -682,16 +683,19 @@
 
   async function mutate(work, successText) {
     if (busy) return false;
+    const token = ++mutateToken;
     busy = true;
     actionError = '';
     renderPanel();
     try {
       const done = await work();
+      if (token !== mutateToken) return false;
       busy = false;
       if (done && successText) toast(successText);
       renderPanel();
       return done;
     } catch (error) {
+      if (token !== mutateToken) return false;
       busy = false;
       actionError = friendlyError(error);
       renderPanel();
@@ -850,7 +854,11 @@
     fileInput.onchange = async () => {
       const file = fileInput.files && fileInput.files[0];
       if (!file) return;
-      textArea.value = await file.text();
+      try {
+        textArea.value = await file.text();
+      } catch {
+        toast('读取本地文件失败，请重试或直接粘贴 JSON 内容');
+      }
     };
     wrap.querySelector('[data-import-confirm]').onclick = async () => {
       let parsed;
@@ -1135,9 +1143,11 @@
     const main = document.querySelector('#main');
     if (!main) return;
     const root = main.querySelector('[data-prompt-root]');
-    if (!root) { mountedRoot = null; return; }
+    if (!root) { mountedRoot = null; ++mutateToken; busy = false; return; }
     if (root === mountedRoot) return;
     mountedRoot = root;
+    ++mutateToken;
+    busy = false;
     root.addEventListener('click', handleClick);
     root.addEventListener('input', handleInput);
     errorText = '';
@@ -1175,7 +1185,7 @@
     if (!main) return;
     if (!observer) {
       observer = new MutationObserver(handleMainChange);
-      observer.observe(main, { childList: true, subtree: true });
+      observer.observe(main, { childList: true });
     }
     handleMainChange();
   }

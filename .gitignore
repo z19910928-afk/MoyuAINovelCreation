@@ -1,6 +1,11 @@
 moyu.sqlite3
 moyu.sqlite3-*
 *.sqlite3
+*.sqlite3-*
+*.sqlite
+*.sqlite-*
+*.db
+credentials/
 data/
 backups/
 auto-backups/
@@ -30,3 +35,4 @@ benchmarks/longform/.work/
 # Local agent ontology/verification scratch
 /clear/
 *.trend_radar.json
+*.trend_radar.json.*.tmp

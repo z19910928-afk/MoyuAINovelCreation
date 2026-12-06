@@ -23,6 +23,6 @@ if row and conn.execute("SELECT 1 FROM migration_ledger WHERE version=11 AND nam
         print('schema-v1.1 already applied; no-op')
         conn.close(); raise SystemExit(0)
     raise SystemExit('migration ledger is inconsistent with schema; refusing no-op')
-conn.executescript(Path(__file__).parents[1].joinpath('docs/schema-v1.1-migration.sql').read_text())
+conn.executescript(Path(__file__).parents[1].joinpath('docs/schema-v1.1-migration.sql').read_text(encoding='utf-8'))
 print('schema-v1.1 applied')
 conn.close()

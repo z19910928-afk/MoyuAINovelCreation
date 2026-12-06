@@ -199,7 +199,7 @@ def schema(conn: sqlite3.Connection | None = None) -> dict[str, dict[str, Any]]:
             "additionalProperties": False,
             "properties": {
                 "volumes": {
-                    "type": "array", "minItems": 1, "maxItems": 200,
+                    "type": "array", "minItems": 1, "maxItems": 1000,
                     "items": {
                         "type": "object", "required": ["id", "title", "summary"],
                         "additionalProperties": False,
@@ -218,14 +218,14 @@ def schema(conn: sqlite3.Connection | None = None) -> dict[str, dict[str, Any]]:
             "additionalProperties": False,
             "properties": {
                 "volumes": {
-                    "type": "array", "minItems": 1, "maxItems": 200,
+                    "type": "array", "minItems": 1, "maxItems": 1000,
                     "items": {
                         "type": "object", "required": ["id", "chapters"],
                         "additionalProperties": False,
                         "properties": {
                             "id": {"type": "string", "maxLength": 128},
                             "chapters": {
-                                "type": "array", "minItems": 1, "maxItems": 1000,
+                                "type": "array", "minItems": 1, "maxItems": 10000,
                                 "items": {
                                     "type": "object",
                                     "required": ["id", "title", "goal", "pov", "hook"],
@@ -250,14 +250,14 @@ def schema(conn: sqlite3.Connection | None = None) -> dict[str, dict[str, Any]]:
             "additionalProperties": False,
             "properties": {
                 "volumes": {
-                    "type": "array", "minItems": 1, "maxItems": 200,
+                    "type": "array", "minItems": 1, "maxItems": 1000,
                     "items": {
                         "type": "object", "required": ["id", "chapters"],
                         "additionalProperties": False,
                         "properties": {
                             "id": {"type": "string", "maxLength": 128},
                             "chapters": {
-                                "type": "array", "minItems": 1, "maxItems": 1000,
+                                "type": "array", "minItems": 1, "maxItems": 10000,
                                 "items": {
                                     "type": "object",
                                     "required": ["id", "scenes"],
@@ -298,18 +298,18 @@ def _normal_counts(initial: Mapping[str, Any], options: Mapping[str, Any] | None
         key: options[key] for key in DEFAULT_COUNTS if key in options
     }}
     result = {
-        "volumes": _positive_int(merged.get("volumes"), "counts.volumes", maximum=200),
+        "volumes": _positive_int(merged.get("volumes"), "counts.volumes", maximum=1000),
         "chapters_per_volume": _positive_int(
-            merged.get("chapters_per_volume"), "counts.chapters_per_volume", maximum=1000
+            merged.get("chapters_per_volume"), "counts.chapters_per_volume", maximum=10000
         ),
         "scenes_per_chapter": _positive_int(
             merged.get("scenes_per_chapter"), "counts.scenes_per_chapter", maximum=200
         ),
     }
-    if result["volumes"] * result["chapters_per_volume"] > 1000:
-        raise PlanningError("a workflow may plan at most 1000 chapters")
-    if result["volumes"] * result["chapters_per_volume"] * result["scenes_per_chapter"] > 10000:
-        raise PlanningError("a workflow may plan at most 10000 scenes")
+    if result["volumes"] * result["chapters_per_volume"] > 50000:
+        raise PlanningError("a workflow may plan at most 50000 chapters")
+    if result["volumes"] * result["chapters_per_volume"] * result["scenes_per_chapter"] > 200000:
+        raise PlanningError("a workflow may plan at most 200000 scenes")
     return result
 
 

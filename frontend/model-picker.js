@@ -350,11 +350,13 @@
   });
   listen(refresh, 'click', () => { void load(true); });
   listen(document, 'pointerdown', event => {
-   if (!input.parentElement.contains(event.target)) close();
+   if (!input.parentElement?.contains(event.target)) close();
   });
-  listen(input.parentElement, 'focusout', event => {
-   if (!input.parentElement.contains(event.relatedTarget)) close();
-  });
+  if (input.parentElement) {
+   listen(input.parentElement, 'focusout', event => {
+    if (!input.parentElement?.contains(event.relatedTarget)) close();
+   });
+  }
   const observer = new MutationObserver(() => { if (!input.isConnected) dispose(); });
   observer.observe(document.body, {childList: true, subtree: true});
   close();

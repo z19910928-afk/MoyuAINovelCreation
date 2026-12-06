@@ -1331,13 +1331,15 @@ class _Accumulator:
 
     def __init__(self, task: str, response_format: str, secret: str,
                  on_chunk: ChunkCallback | None, schema: Mapping[str, Any] | None,
-                 *, thinking_disabled: bool = False) -> None:
+                 *, thinking_disabled: bool = False, trace_session: Any = None) -> None:
         self.task = task
         self.response_format = response_format
         self.secret = secret
         self.on_chunk = on_chunk
         self.schema = schema or TASK_SCHEMAS.get(task, TASK_SCHEMAS["continue"])
+        self._trace = trace_session
         self.redactor = _SecretStream(secret)
+        self.thinking_redactor = _SecretStream(secret)
         self.chunks: list[dict[str, Any]] = []
         self.text = ""
         self.finish_reason: str | None = None
@@ -1370,9 +1372,27 @@ class _Accumulator:
                 self.on_chunk(dict(chunk))
             except Exception:
                 raise ProviderError("无法保存已生成分片，连接已停止。", code="chunk_persistence_failed") from None
+        if self._trace is not None:
+            try:
+                self._trace.append_output(piece)
+            except Exception:
+                pass
 
     def feed(self, piece: str, *, event: str = "message", provider_id: str = "") -> None:
         self.append(self.redactor.feed(piece), event=event, provider_id=provider_id)
+
+    def _emit_thinking(self, piece: str, *, mode: str = "streaming", cumulative: bool = False) -> None:
+        if not piece or self._trace is None or self.thinking_disabled:
+            return
+        safe = _redact(piece, self.secret) if cumulative else self.thinking_redactor.feed(piece)
+        if self.secret and "[密钥已隐藏]" in safe:
+            safe = safe.replace("[密钥已隐藏]", "[REDACTED]")
+        if not safe:
+            return
+        try:
+            self._trace.append_thinking(safe, mode=mode, cumulative=cumulative)
+        except Exception:
+            pass
 
     def observe_usage(self, value: Any) -> None:
         incoming = usage_accounting(value)
@@ -1483,6 +1503,7 @@ class _Accumulator:
             if isinstance(reasoning, str):
                 self.reasoning_characters += len(reasoning)
                 self.reasoning_nonempty_events += bool(reasoning.strip())
+                self._emit_thinking(reasoning, mode="streaming", cumulative=not sse)
             elif reasoning is not None:
                 self.reasoning_invalid_events += 1
         if "role" in message and message["role"] != "assistant":
@@ -1500,6 +1521,15 @@ class _Accumulator:
         if finalize:
             self.append(self.redactor.feed("", final=True), event="redaction-flush",
                         provider_id=self.provider_id)
+            if self._trace is not None and not self.thinking_disabled:
+                tail_think = self.thinking_redactor.feed("", final=True)
+                if self.secret and "[密钥已隐藏]" in tail_think:
+                    tail_think = tail_think.replace("[密钥已隐藏]", "[REDACTED]")
+                if tail_think:
+                    try:
+                        self._trace.append_thinking(tail_think, mode="streaming", cumulative=False)
+                    except Exception:
+                        pass
         finish = self.finish_reason or "unknown"
         if state is None:
             state = {"stop": "complete", "length": "truncated",
@@ -1663,11 +1693,12 @@ class _ResponsesAccumulator(_Accumulator):
             self.feed(piece, event="response.output_text", provider_id=self.provider_id)
         part["closed"] = part["closed"] or closed
 
-    def _reasoning(self, value: Any) -> None:
+    def _reasoning(self, value: Any, *, cumulative: bool = False) -> None:
         self.reasoning_field_events += 1
         if isinstance(value, str):
             self.reasoning_characters += len(value)
             self.reasoning_nonempty_events += bool(value.strip())
+            self._emit_thinking(value, mode="streaming", cumulative=cumulative)
         elif value is not None:
             self.reasoning_invalid_events += 1
             raise ProviderError("Responses 思考分片格式无效。",
@@ -1693,7 +1724,7 @@ class _ResponsesAccumulator(_Accumulator):
             return ""
         if kind == "reasoning_text":
             self._item_identity(output_index, item_id, "reasoning")
-            self._reasoning(part.get("text"))
+            self._reasoning(part.get("text"), cumulative=True)
             return ""
         raise ProviderError("Responses 返回了不支持的正文类型。",
                             code="invalid_response")
@@ -1714,7 +1745,7 @@ class _ResponsesAccumulator(_Accumulator):
                 if not isinstance(part, dict) or part.get("type") != "summary_text":
                     raise ProviderError("Responses 思考摘要格式无效。",
                                         code="invalid_response")
-                self._reasoning(part.get("text"))
+                self._reasoning(part.get("text"), cumulative=True)
             if "content" in item:
                 content = item["content"]
                 if not isinstance(content, list) or len(content) > 1000:
@@ -1724,7 +1755,7 @@ class _ResponsesAccumulator(_Accumulator):
                     if not isinstance(part, dict) or part.get("type") != "reasoning_text":
                         raise ProviderError("Responses 思考内容格式无效。",
                                             code="invalid_response")
-                    self._reasoning(part.get("text"))
+                    self._reasoning(part.get("text"), cumulative=True)
             return "", set()
         if kind != "message":
             if kind.endswith("_call") or kind in {
@@ -1890,7 +1921,7 @@ class _ResponsesAccumulator(_Accumulator):
             self._item_identity(self._index(data.get("output_index")),
                                 data.get("item_id"), "reasoning")
             self._index(data.get("summary_index" if "summary_text" in kind else "content_index"))
-            self._reasoning(data.get("text" if kind.endswith(".done") else "delta"))
+            self._reasoning(data.get("text" if kind.endswith(".done") else "delta"), cumulative=kind.endswith(".done"))
             return
         if kind in {"response.reasoning_summary_part.added",
                     "response.reasoning_summary_part.done"}:
@@ -1901,7 +1932,7 @@ class _ResponsesAccumulator(_Accumulator):
             if not isinstance(part, dict) or part.get("type") != "summary_text":
                 raise ProviderError("Responses 思考摘要部分格式无效。",
                                     code="invalid_response")
-            self._reasoning(part.get("text"))
+            self._reasoning(part.get("text"), cumulative=True)
             return
         if kind == "response.output_text.annotation.added":
             self._item_identity(self._index(data.get("output_index")),
@@ -2031,6 +2062,7 @@ class _AnthropicAccumulator(_Accumulator):
                     if isinstance(thinking_val, str):
                         self.reasoning_characters += len(thinking_val)
                         self.reasoning_nonempty_events += bool(thinking_val.strip())
+                        self._emit_thinking(thinking_val, mode="streaming", cumulative=True)
             return
 
         kind = data.get("type") or event
@@ -2067,6 +2099,7 @@ class _AnthropicAccumulator(_Accumulator):
                     if isinstance(piece, str):
                         self.reasoning_characters += len(piece)
                         self.reasoning_nonempty_events += bool(piece.strip())
+                        self._emit_thinking(piece, mode="streaming", cumulative=False)
             return
         if kind == "message_delta":
             delta = data.get("delta")
@@ -2194,7 +2227,7 @@ def call_chat_completion(
     on_chunk: ChunkCallback | None = None, cancel_event: threading.Event | None = None,
     on_dispatch: DispatchCallback | None = None,
     request_id: str | None = None, schema: Mapping[str, Any] | None = None,
-    _clamped_retry: bool = False,
+    _clamped_retry: bool = False, _trace_session: Any = None,
 ) -> dict[str, Any]:
     """Send once, emit safe chunks immediately, and close on cancel/deadline.
 
@@ -2219,9 +2252,18 @@ def call_chat_completion(
     thinking_disabled = (effective.get("thinking") == {"type": "disabled"}
                          or effective.get("reasoning_effort") == "none"
                          or effective.get("reasoning", {}).get("effort") == "none")
+    from . import moyu_trace
+    trace_session = _trace_session if _trace_session is not None else moyu_trace.begin_provider_trace(
+        task=task,
+        model=str(effective.get("model") or config.get("model") or ""),
+        api_protocol=prepared["api_protocol"],
+        messages=messages,
+        secret=secret,
+        thinking_disabled=thinking_disabled,
+    )
     accumulator_type = _accumulator_class(prepared["api_protocol"])
     accumulator = accumulator_type(task, response_format, secret, on_chunk, schema,
-                                   thinking_disabled=thinking_disabled)
+                                   thinking_disabled=thinking_disabled, trace_session=trace_session)
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream" if stream else "application/json",
                "User-Agent": prepared["user_agent"], "X-Client-Request-Id": prepared["request_audit"]["request_id"]}
     if prepared["api_protocol"] == "anthropic_messages":
@@ -2294,6 +2336,17 @@ def call_chat_completion(
             "billing_state": exc.billing_state,
             "latency_ms": round((time.monotonic() - started) * 1000),
         })
+        if trace_session is not None:
+            try:
+                trace_session.finish(
+                    "canceled" if isinstance(exc, ProviderCanceled) else "error",
+                    returned_model=str(exc.partial_result.get("returned_model") or ""),
+                    usage=exc.partial_result.get("usage"),
+                    error=str(exc),
+                    elapsed_ms=exc.partial_result.get("latency_ms"),
+                )
+            except Exception:
+                pass
         return exc
 
     retry_clamped_tokens: int | None = None
@@ -2372,6 +2425,16 @@ def call_chat_completion(
             result["requested_model"] = _redact(prepared["payload"]["model"], secret)
             result["billing_state"] = "usage_reported" if result["usage_state"] == "reported" else "unknown"
             result["latency_ms"] = round((time.monotonic() - started) * 1000)
+            if trace_session is not None:
+                try:
+                    trace_session.finish(
+                        "success",
+                        returned_model=str(result.get("returned_model") or result.get("model") or ""),
+                        usage=result.get("usage"),
+                        elapsed_ms=result.get("latency_ms"),
+                    )
+                except Exception:
+                    pass
             return result
     except ProviderError as exc:
         if not isinstance(exc, ProviderCanceled) and (cancel.is_set() or state["abort"] == "canceled"):
@@ -2409,7 +2472,7 @@ def call_chat_completion(
         config, messages, task=task, response_format=response_format,
         max_tokens=retry_clamped_tokens, stream=stream, parameters=parameters,
         on_chunk=on_chunk, cancel_event=cancel_event, on_dispatch=None,
-        request_id=request_id, schema=schema, _clamped_retry=True,
+        request_id=request_id, schema=schema, _clamped_retry=True, _trace_session=trace_session,
     )
     retried["request_audit"] = {
         **prepared["request_audit"],

@@ -163,8 +163,8 @@ def validate_blueprint(raw: Any):
             raise ValueError(f"invalid blueprint.{key}")
         result[key] = value
     volumes = raw.get("volumes", [])
-    if not isinstance(volumes, list) or len(volumes) > 200:
-        raise ValueError("blueprint.volumes must contain at most 200 volumes")
+    if not isinstance(volumes, list) or len(volumes) > 1000:
+        raise ValueError("blueprint.volumes must contain at most 1000 volumes")
     result["volumes"] = []
     seen = set()
     for volume in volumes:
@@ -181,7 +181,7 @@ def validate_blueprint(raw: Any):
             if not isinstance(item[key], str) or len(item[key]) > limit:
                 raise ValueError("invalid volume " + key)
         chapters = volume.get("chapters", [])
-        if not isinstance(chapters, list) or len(chapters) > 1000:
+        if not isinstance(chapters, list) or len(chapters) > 10000:
             raise ValueError("invalid planned chapters")
         for chapter in chapters:
             if not isinstance(chapter, dict):

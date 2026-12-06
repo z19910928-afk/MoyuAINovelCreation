@@ -259,7 +259,11 @@ def _draft(conn: sqlite3.Connection, project: str, data: dict[str, Any]) -> tupl
         moyu_settings._validate_saved_key_target(base_url, current["base_url"])
     if not base_url or not model:
         raise ValueError("请填写写作总管的服务地址和模型名称。")
-    if not key and urlsplit(base_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
+    try:
+        host_lc = (urlsplit(base_url).hostname or "").lower()
+    except ValueError:
+        raise ProviderError("模型服务地址无效。", code="invalid_configuration") from None
+    if not key and host_lc not in {"localhost", "127.0.0.1", "::1"}:
         raise ValueError("远程连接需要填写密钥后测试。")
     prepare_chat_request(
         {"base_url": base_url, "model": model,
@@ -365,7 +369,7 @@ def list_models(conn: sqlite3.Connection, project: str, data: dict[str, Any]) ->
     if key and supplied is None:
         moyu_settings._validate_saved_key_target(base_url, saved["base_url"])
     try:
-        local = urlsplit(base_url).hostname in {"localhost", "127.0.0.1", "::1"}
+        local = (urlsplit(base_url).hostname or "").lower() in {"localhost", "127.0.0.1", "::1"}
     except ValueError:
         raise ProviderError("模型服务地址无效。", code="invalid_configuration") from None
     if not key and not local:

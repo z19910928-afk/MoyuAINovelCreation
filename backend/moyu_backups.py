@@ -35,6 +35,11 @@ STUDIO_TABLES = {
     "app_studio_editorial_policy",
     "app_studio_voice_profile",
     "app_studio_wiki_note",
+    "app_studio_volume_guide",
+    "app_studio_volume_stage",
+    "app_studio_chapter_plan_ext",
+    "app_studio_partner_proposal",
+    "app_studio_partner_prefs",
 }
 STUDIO_TABLE_DDL = {
     "app_studio_project_profile": """
@@ -97,6 +102,91 @@ STUDIO_TABLE_DDL = {
           source_entity_id TEXT NOT NULL DEFAULT '',
           pinned INTEGER NOT NULL DEFAULT 0,
           updated_at TEXT NOT NULL DEFAULT ''
+        )
+    """,
+    "app_studio_volume_guide": """
+        CREATE TABLE IF NOT EXISTS app_studio_volume_guide(
+          project_id TEXT NOT NULL,
+          branch_id TEXT NOT NULL,
+          volume_id TEXT NOT NULL,
+          main_target TEXT NOT NULL DEFAULT '',
+          branch_lines_json TEXT NOT NULL DEFAULT '[]',
+          climax_goal TEXT NOT NULL DEFAULT '',
+          target_entity_snapshot_json TEXT NOT NULL DEFAULT '[]',
+          rolling_recap_text TEXT NOT NULL DEFAULT '',
+          stage_count_hint INTEGER NOT NULL DEFAULT 4,
+          common_sense_json TEXT NOT NULL DEFAULT '[]',
+          cognitive_taboos_json TEXT NOT NULL DEFAULT '[]',
+          core_conflict TEXT NOT NULL DEFAULT '',
+          emotional_rhythm TEXT NOT NULL DEFAULT '',
+          volume_rules_json TEXT NOT NULL DEFAULT '[]',
+          negative_style_bans_json TEXT NOT NULL DEFAULT '[]',
+          compiled_guide_text TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL DEFAULT '',
+          PRIMARY KEY (project_id, branch_id, volume_id)
+        )
+    """,
+    "app_studio_volume_stage": """
+        CREATE TABLE IF NOT EXISTS app_studio_volume_stage(
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          branch_id TEXT NOT NULL,
+          volume_id TEXT NOT NULL,
+          stage_index INTEGER NOT NULL DEFAULT 1,
+          stage_name TEXT NOT NULL DEFAULT '',
+          start_chapter INTEGER NOT NULL DEFAULT 1,
+          end_chapter INTEGER NOT NULL DEFAULT 10,
+          pacing_role TEXT NOT NULL DEFAULT '',
+          analysis_thinking TEXT NOT NULL DEFAULT '',
+          overview TEXT NOT NULL DEFAULT '',
+          target_entity_snapshot_json TEXT NOT NULL DEFAULT '[]',
+          review_gate TEXT NOT NULL DEFAULT '',
+          review_markdown TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL DEFAULT ''
+        )
+    """,
+    "app_studio_chapter_plan_ext": """
+        CREATE TABLE IF NOT EXISTS app_studio_chapter_plan_ext(
+          project_id TEXT NOT NULL,
+          branch_id TEXT NOT NULL,
+          plan_id TEXT NOT NULL,
+          chapter_id TEXT NOT NULL DEFAULT '',
+          volume_id TEXT NOT NULL DEFAULT '',
+          stage_id TEXT NOT NULL DEFAULT '',
+          featured_entities_json TEXT NOT NULL DEFAULT '[]',
+          conflict_beat TEXT NOT NULL DEFAULT '',
+          target_metrics TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL DEFAULT '',
+          PRIMARY KEY (project_id, branch_id, plan_id)
+        )
+    """,
+    "app_studio_partner_proposal": """
+        CREATE TABLE IF NOT EXISTS app_studio_partner_proposal(
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          branch_id TEXT NOT NULL,
+          session_id TEXT NOT NULL DEFAULT '',
+          turn_id TEXT NOT NULL DEFAULT '',
+          kind TEXT NOT NULL DEFAULT '',
+          title TEXT NOT NULL DEFAULT '',
+          summary TEXT NOT NULL DEFAULT '',
+          target_kind TEXT NOT NULL DEFAULT '',
+          target_id TEXT NOT NULL DEFAULT '',
+          payload_json TEXT NOT NULL DEFAULT '{}',
+          status TEXT NOT NULL DEFAULT 'pending',
+          result_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL DEFAULT '',
+          updated_at TEXT NOT NULL DEFAULT ''
+        )
+    """,
+    "app_studio_partner_prefs": """
+        CREATE TABLE IF NOT EXISTS app_studio_partner_prefs(
+          project_id TEXT NOT NULL,
+          branch_id TEXT NOT NULL,
+          model_connection_id TEXT NOT NULL DEFAULT '',
+          thinking_enabled INTEGER NOT NULL DEFAULT 1,
+          updated_at TEXT NOT NULL DEFAULT '',
+          PRIMARY KEY (project_id, branch_id)
         )
     """,
 }
@@ -165,6 +255,11 @@ EXTRA_REFERENCES = {
         "chapter_id": "document_node",
     },
     "app_studio_wiki_note": {"branch_id": "branch"},
+    "app_studio_volume_guide": {"project_id": "project", "branch_id": "branch"},
+    "app_studio_volume_stage": {"project_id": "project", "branch_id": "branch"},
+    "app_studio_chapter_plan_ext": {"project_id": "project", "branch_id": "branch"},
+    "app_studio_partner_proposal": {"project_id": "project", "branch_id": "branch"},
+    "app_studio_partner_prefs": {"project_id": "project", "branch_id": "branch"},
 }
 PROVENANCE_TYPES = {
     "entity": "entity", "document_node": "document_node", "revision": "document_revision",
@@ -240,6 +335,16 @@ UNCHANGED_JSON = {
     ("app_studio_wiki_note", "tags_json"),
     ("app_studio_wiki_note", "properties_json"),
     ("app_studio_wiki_note", "outlinks_json"),
+    ("app_studio_volume_guide", "branch_lines_json"),
+    ("app_studio_volume_guide", "target_entity_snapshot_json"),
+    ("app_studio_volume_guide", "common_sense_json"),
+    ("app_studio_volume_guide", "cognitive_taboos_json"),
+    ("app_studio_volume_guide", "volume_rules_json"),
+    ("app_studio_volume_guide", "negative_style_bans_json"),
+    ("app_studio_volume_stage", "target_entity_snapshot_json"),
+    ("app_studio_chapter_plan_ext", "featured_entities_json"),
+    ("app_studio_partner_proposal", "payload_json"),
+    ("app_studio_partner_proposal", "result_json"),
 }
 
 
@@ -447,6 +552,9 @@ def _scrub_studio_connections(table, row):
     elif table == "app_studio_editorial_policy":
         if "executive_editor_connection_id" in row:
             row["executive_editor_connection_id"] = ""
+    elif table == "app_studio_partner_prefs":
+        if "model_connection_id" in row:
+            row["model_connection_id"] = ""
 
 
 def capture(conn, project):
@@ -897,7 +1005,7 @@ def _check_chat_graph(data, indexes, project, branch_of):
                 if turn is None or turn["session_id"] != session["id"]:
                     raise ValueError("备份中的聊天消息不属于当前会话")
             if table == "app_agent_chat_turn":
-                if row["status"] not in {"queued", "running", "success", "failed", "canceled"}:
+                if row["status"] not in {"queued", "running", "success", "completed", "failed", "canceled"}:
                     raise ValueError("备份中的聊天回复状态无效")
                 if row["job_id"]:
                     context = _strict_json(indexes["app_ai_job"][row["job_id"]]["context_json"])
@@ -1317,6 +1425,16 @@ def transplant(conn, payload, new_project, title=None):
             if table == "app_studio_wiki_note" and row.get("source_entity_id"):
                 old_seid = row["source_entity_id"]
                 row["source_entity_id"] = mapping.get(old_seid, old_seid)
+            if table == "app_studio_chapter_plan_ext":
+                for col in ("chapter_id", "stage_id"):
+                    val = row.get(col)
+                    if isinstance(val, str) and val:
+                        row[col] = mapping.get(val, val)
+            if table == "app_studio_partner_proposal":
+                for col in ("session_id", "turn_id", "target_id"):
+                    val = row.get(col)
+                    if isinstance(val, str) and val:
+                        row[col] = mapping.get(val, val)
             for key, value in list(row.items()):
                 if key.endswith("_json") and isinstance(value, str):
                     if table in PLANNING_TABLES or table in AGENT_TABLES or table == "app_model_settings":
@@ -1325,7 +1443,14 @@ def transplant(conn, payload, new_project, title=None):
                         continue
                     parsed = _strict_json(value)
                     if (table, key) in UNCHANGED_JSON:
-                        changed = parsed
+                        if table == "app_studio_partner_proposal" and key == "payload_json" and isinstance(parsed, dict):
+                            changed = dict(parsed)
+                            for id_k in ("chapter_id", "record_id", "target_id", "stage_id"):
+                                old_v = changed.get(id_k)
+                                if isinstance(old_v, str) and old_v:
+                                    changed[id_k] = mapping.get(old_v, old_v)
+                        else:
+                            changed = parsed
                     elif table == "app_timeline_event" and key == "entity_ids_json":
                         changed = [_remap_reference(item, mapping, identities, "entity") for item in parsed]
                     elif table == "app_entity_scope" and key == "scope_json":
@@ -1367,8 +1492,11 @@ def transplant(conn, payload, new_project, title=None):
                 row.update(status="restored", restored_read_only=1)
             if table == "app_agent_chat_session":
                 row["restored_read_only"] = 1
-            if table == "app_agent_chat_turn" and row["status"] in {"queued", "running"}:
-                row["status"] = "failed"
+            if table == "app_agent_chat_turn":
+                if row["status"] == "completed":
+                    row["status"] = "success"
+                elif row["status"] in {"queued", "running"}:
+                    row["status"] = "failed"
             if table == "app_agent_chat_action" and row["status"] == "confirming":
                 row["status"] = "proposed"
     order = _table_order(data, schema)

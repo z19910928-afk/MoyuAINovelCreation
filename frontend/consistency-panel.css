@@ -25,8 +25,9 @@
 .consistency-counts strong{color:var(--ink);font-variant-numeric:tabular-nums}
 .consistency-meta{margin:0;font-size:11px;line-height:1.7;color:var(--muted)}
 
-/* 七类分类统计 */
-.consistency-categories{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+/* 七类分类统计：桌面端均衡 4+3 排布（宽屏自动 7 列），杜绝 6+1 孤儿卡 */
+.consistency-categories{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+@media(min-width:1540px){.consistency-categories{grid-template-columns:repeat(7,minmax(0,1fr))}}
 .consistency-category{display:grid;gap:3px;padding:12px 14px;background:var(--card);border:1px solid var(--line);border-radius:9px;min-width:0}
 .consistency-category.has-issues{border-color:#e2c9bd;background:#fffaf7}
 .consistency-category-label{font-size:12px;color:var(--muted);white-space:normal;overflow:visible;text-overflow:clip;line-height:1.45}
@@ -40,7 +41,8 @@
 .consistency-filter-hint{margin:5px 0 0;font-size:11px;line-height:1.7;color:var(--muted);max-width:760px}
 .consistency-result-count{font-size:12px;color:var(--muted);white-space:nowrap;padding-top:2px}
 .consistency-filters{display:flex;flex-wrap:wrap;gap:6px}
-.consistency-filter{min-height:32px;height:auto;padding:5px 12px;border:1px solid var(--line);border-radius:999px;background:#fff;color:var(--muted);font-size:12px;line-height:1.4}
+.consistency-filter{display:inline-flex;align-items:center;gap:5px;min-height:32px;height:auto;padding:5px 12px;border:1px solid var(--line);border-radius:999px;background:#fff;color:var(--muted);font-size:12px;line-height:1.4}
+.consistency-filter-num{font-size:11px;font-variant-numeric:tabular-nums;opacity:.78;font-weight:600}
 .consistency-filter:hover{border-color:var(--accent);color:var(--accent)}
 .consistency-filter[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:#fff}
 .consistency-filter[aria-pressed="true"]:hover{background:#2d3d43;border-color:#2d3d43;color:#fff}

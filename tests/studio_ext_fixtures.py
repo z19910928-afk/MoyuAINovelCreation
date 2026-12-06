@@ -3814,6 +3814,184 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             mock_srv.server_close()
             mock_thread.join(timeout=3)
 
+    def test_v54_ai_trace_live_thinking_stream_and_scope_isolation(self):
+        """v54 回归：AI 运行过程与真实思考流（reasoning_content + 内联 <think> + 直出模式 + 密钥脱敏 + 跨作品隔离 + SSE）。"""
+        import time
+        import urllib.request as _ureq
+        from backend import moyu_provider, moyu_trace
+
+        mode_box = {"mode": "reasoning_sse"}
+        secret_key = "sk-v54-super-secret-trace-key-99999"
+
+        class MockTraceProvider(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                cur_mode = mode_box["mode"]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.end_headers()
+                if cur_mode == "reasoning_sse":
+                    frames = [
+                        {"id": "t1", "model": "deepseek-reasoner-v54", "choices": [{"delta": {"role": "assistant", "reasoning_content": f"先梳理渡口伏笔，密钥绝不能泄露({secret_key})。"}}]},
+                        {"id": "t1", "model": "deepseek-reasoner-v54", "choices": [{"delta": {"reasoning_content": "接着安排林岚亮出铜钥匙反制。"}}]},
+                        {"id": "t1", "model": "deepseek-reasoner-v54", "choices": [{"delta": {"content": "林岚反手扣住门环，"}}]},
+                        {"id": "t1", "model": "deepseek-reasoner-v54", "choices": [{"delta": {"content": "铜钥匙在灯影下泛着冷光。"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 120, "completion_tokens": 45, "total_tokens": 165, "completion_tokens_details": {"reasoning_tokens": 28}}},
+                    ]
+                elif cur_mode == "inline_think":
+                    frames = [
+                        {"id": "t2", "model": "inline-think-v54", "choices": [{"delta": {"role": "assistant", "content": "<think>先盘点主角动机和本场冲突。</think>"}}]},
+                        {"id": "t2", "model": "inline-think-v54", "choices": [{"delta": {"content": "夜雨落满青石阶。"}, "finish_reason": "stop"}]},
+                    ]
+                else:
+                    frames = [
+                        {"id": "t3", "model": "direct-fast-v54", "choices": [{"delta": {"role": "assistant", "content": "直出模式直接成稿。"}, "finish_reason": "stop"}]},
+                    ]
+                for frame in frames:
+                    self.wfile.write(("data: " + json.dumps(frame, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                    self.wfile.flush()
+                    time.sleep(0.02)
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), MockTraceProvider)
+        mock_port = mock_srv.server_address[1]
+        mock_thread = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+        mock_thread.start()
+        try:
+            proj_a = "default-project"
+            st_pb, res_pb = self.api("POST", "/api/projects", {"title": "v54思考隔离对比书"})
+            self.assertEqual(st_pb, 201, res_pb)
+            proj_b = res_pb["project"]["id"]
+            moyu_trace.TRACE_HUB.clear_scope(proj_a, "main")
+            moyu_trace.TRACE_HUB.clear_scope(proj_b, "main")
+
+            # 1. 打开 SSE 流监听 proj_a
+            sse_events: list[tuple[str, dict]] = []
+            sse_ready = threading.Event()
+            sse_stop = threading.Event()
+
+            def _read_sse():
+                req = _ureq.Request(f"{self.base}/api/studio/ai-trace/stream?project_id={proj_a}&branch_id=main")
+                with _ureq.urlopen(req, timeout=10) as resp:
+                    cur_ev = ""
+                    for raw_line in resp:
+                        if sse_stop.is_set():
+                            break
+                        line = raw_line.decode("utf-8", errors="ignore").strip()
+                        if line.startswith("event:"):
+                            cur_ev = line.split(":", 1)[1].strip()
+                        elif line.startswith("data:"):
+                            payload = json.loads(line.split(":", 1)[1].strip() or "{}")
+                            sse_events.append((cur_ev, payload))
+                            if cur_ev == "snapshot":
+                                sse_ready.set()
+                            if cur_ev == "trace" and payload.get("status") == "success" and payload.get("thinking_mode") == "streaming":
+                                break
+
+            sse_thread = threading.Thread(target=_read_sse, daemon=True)
+            sse_thread.start()
+            self.assertTrue(sse_ready.wait(timeout=5), "SSE 通道应在 5 秒内推送初始 snapshot")
+
+            # 2. 触发原生 reasoning_content 流式调用（带 <manuscript> 资料摘要与敏感密钥）
+            cfg = {"base_url": f"http://127.0.0.1:{mock_port}/v1", "model": "deepseek-reasoner-v54", "api_key": secret_key}
+            manuscript_payload = json.dumps({
+                "current_chapter": {"title": "第1章 渡口夜雨"},
+                "records": [{"name": "林岚"}, {"name": "守灯人"}],
+                "story_bible_snapshot": "核心伏笔：铜钥匙",
+            }, ensure_ascii=False)
+            with moyu_trace.trace_meta(project_id=proj_a, branch_id="main", title="续写正文", role_label="AI 作家", channel="studio"):
+                res_1 = moyu_provider.call_chat_completion(
+                    cfg,
+                    [
+                        {"role": "system", "content": "你是长篇小说主笔。"},
+                        {"role": "user", "content": f"<manuscript>\n{manuscript_payload}\n</manuscript>\n继续写。"},
+                    ],
+                    task="continue",
+                    stream=True,
+                )
+            sse_thread.join(timeout=5)
+            sse_stop.set()
+
+            # 严守隔离红线：思考文字绝不混入正文
+            self.assertEqual(res_1["text"], "林岚反手扣住门环，铜钥匙在灯影下泛着冷光。")
+            self.assertNotIn("先梳理渡口伏笔", res_1["text"])
+
+            # SSE 必须收到实时 trace 推送
+            trace_pushes = [p for ev, p in sse_events if ev == "trace"]
+            self.assertTrue(len(trace_pushes) >= 2, f"应收到多条实时轨迹推送: {sse_events!r}")
+            final_push = trace_pushes[-1]
+            self.assertEqual(final_push["status"], "success")
+            self.assertEqual(final_push["thinking_mode"], "streaming")
+            self.assertIn("先梳理渡口伏笔", final_push["thinking_text"])
+            self.assertIn("林岚亮出铜钥匙反制", final_push["thinking_text"])
+            self.assertNotIn(secret_key, final_push["thinking_text"], "思考文本中的 API 密钥必须脱敏")
+            self.assertIn("[REDACTED]", final_push["thinking_text"])
+            self.assertTrue(any("渡口夜雨" in item for item in final_push["context_summary"]))
+            self.assertEqual(final_push["reasoning_tokens"], 28)
+
+            # 3. 测试内联 <think>...</think> 流式拆分
+            mode_box["mode"] = "inline_think"
+            with moyu_trace.trace_meta(project_id=proj_a, branch_id="main", title="开书方向", channel="studio"):
+                _ = moyu_provider.call_chat_completion(
+                    {**cfg, "model": "inline-think-v54"},
+                    [{"role": "user", "content": "给三个故事方向"}],
+                    task="outline",
+                    stream=True,
+                )
+
+            # 4. 测试直出模型（无思考过程）诚实标记 direct
+            mode_box["mode"] = "direct"
+            with moyu_trace.trace_meta(project_id=proj_a, branch_id="main", title="灵感助手回复", channel="chat"):
+                _ = moyu_provider.call_chat_completion(
+                    {**cfg, "model": "direct-fast-v54"},
+                    [{"role": "user", "content": "直出测试"}],
+                    task="assistant_chat",
+                    stream=True,
+                )
+
+            # 4b. 测试关闭思考时遇到意外 reasoning_content 必须严格屏蔽，不落入 thinking_text
+            mode_box["mode"] = "reasoning_sse"
+            with moyu_trace.trace_meta(project_id=proj_a, branch_id="main", title="关闭思考安全检验", channel="studio"):
+                _ = moyu_provider.call_chat_completion(
+                    {**cfg, "model": "disabled-think-v54", "parameters": {"thinking": {"type": "disabled"}}},
+                    [{"role": "user", "content": "关闭思考时不能保存意外思考文本"}],
+                    task="continue",
+                    stream=True,
+                )
+
+            # 5. 查询 recent 并验证跨作品严格隔离
+            st_a, rec_a = self.api("GET", f"/api/studio/ai-trace/recent?project_id={proj_a}&branch_id=main")
+            self.assertEqual(st_a, 200)
+            self.assertEqual(len(rec_a["traces"]), 4)
+            by_model = {item["model"]: item for item in rec_a["traces"]}
+            self.assertEqual(by_model["inline-think-v54"]["thinking_mode"], "inline_tag")
+            self.assertIn("先盘点主角动机", by_model["inline-think-v54"]["thinking_text"])
+            self.assertEqual(by_model["inline-think-v54"]["output_chars"], len("夜雨落满青石阶。"))
+            self.assertEqual(by_model["direct-fast-v54"]["thinking_mode"], "direct")
+            self.assertEqual(by_model["direct-fast-v54"]["thinking_text"], "")
+            self.assertEqual(by_model["direct-fast-v54"]["channel"], "chat")
+            self.assertEqual(by_model["disabled-think-v54"]["thinking_mode"], "disabled")
+            self.assertEqual(by_model["disabled-think-v54"]["thinking_text"], "", "关闭思考时绝不能保存或公开意外思考原文")
+            self.assertEqual(by_model["disabled-think-v54"]["thinking_chars"], 0)
+
+            st_b, rec_b = self.api("GET", f"/api/studio/ai-trace/recent?project_id={proj_b}&branch_id=main")
+            self.assertEqual(st_b, 200)
+            self.assertEqual(rec_b["traces"], [], "不同作品的 AI 思考轨迹必须严格隔离")
+
+            # 6. 清空已完成实况
+            st_clr, clr_res = self.api("POST", "/api/studio/ai-trace/clear", {}, headers={"X-Moyu-Project": proj_a, "X-Moyu-Branch": "main"})
+            self.assertEqual(st_clr, 200, clr_res)
+            st_a2, rec_a2 = self.api("GET", f"/api/studio/ai-trace/recent?project_id={proj_a}&branch_id=main")
+            self.assertEqual(st_a2, 200)
+            self.assertEqual(rec_a2["traces"], [])
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+            mock_thread.join(timeout=3)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -42,27 +42,387 @@
   settings:'<path d="M14 17H5"/><path d="M19 7h-9"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
   quote:'<path d="M17 5H3"/><path d="M21 12H8"/><path d="M21 19H8"/><path d="M3 12v7"/>',
   chat:'<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/>',
-  send:'<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>'
+  send:'<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>',
+  eye:'<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+  spark:'<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>',
+  edit:'<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>',
+  trash:'<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  check:'<path d="M20 6 9 17l-5-5"/>'
  };
  const icon=name=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]||icons.chat}</svg>`;
  const button=(name,label,attr='')=>`<button type="button" class="agent-chat-icon" title="${label}" aria-label="${label}" ${attr}>${icon(name)}</button>`;
- host.innerHTML=`<header class="agent-chat-head"><div class="agent-chat-heading">${icon('chat')}<div><strong>灵感助手</strong><small id="agentChatTitle">新对话</small></div></div>
-  <div class="agent-chat-head-actions">${button('plus','新对话','data-chat-new')}${button('history','历史对话','data-chat-history')}${button('settings','灵感助手模型设置','data-chat-settings')}</div></header>
+ host.innerHTML=`<header class="agent-chat-head"><div class="agent-chat-heading">${icon('spark')}<div><strong>AI 助手</strong><small id="agentChatTitle">新对话</small></div></div>
+  <div class="agent-chat-head-actions">${button('plus','新对话','data-chat-new')}${button('history','历史对话','data-chat-history')}${button('settings','AI 模型设置','data-chat-settings')}</div></header>
   <div class="agent-chat-scope"><span id="agentChatProject"></span><span class="agent-chat-branch" id="agentChatBranch"></span></div>
-  <div class="agent-chat-connection" role="status" hidden><span>灵感助手还没有连接模型</span><button type="button" data-chat-configure>连接模型</button></div>
+  <div class="partner-focus-wrap">
+   <div class="partner-focus-bar" id="partnerFocusBar" aria-label="当前创作焦点与快捷操作">
+    <span class="partner-focus-pill" id="partnerFocusPill" title="AI 助手实时感知中栏当前正在编辑的对象">当前：正文</span>
+    <div class="partner-focus-tools">
+     <button type="button" class="partner-mini-btn is-audit" data-chat-audit-chapter hidden title="审校当前章节正文或已划选段落，总编打分与修改建议将直接显示在此窗口"><span>审本章</span></button>
+     <button type="button" class="partner-mini-btn" data-chat-ctx-preview title="查看本轮发给 AI 助手的 7 层上下文与字数构成"><span>上下文</span></button>
+     <button type="button" class="partner-mini-btn is-accent" data-chat-finalize hidden title="将本轮讨论整理为当前焦点的可视化修改提案"><span>转提案</span></button>
+    </div>
+   </div>
+   <section class="partner-ctx-popover" id="partnerCtxPopover" aria-label="本轮上下文构成预览" hidden></section>
+  </div>
+  <div class="agent-chat-connection" role="status" hidden><span>AI 助手还没有连接模型</span><button type="button" data-chat-configure>连接模型</button></div>
   <div id="agentChatContextSummary" class="agent-chat-context-summary" aria-label="上一轮参考范围" hidden></div>
-  <nav class="agent-chat-results" aria-label="当前章节结果" hidden><button type="button" data-chat-result="workbenchAgentSection">任务进度</button><button type="button" data-chat-result="workbenchCandidateSection">正文候选</button><button type="button" data-chat-result="workbenchContextSection">本章依据</button></nav>
-  <div id="agentChatFeed" class="agent-chat-feed" role="log" aria-label="创作对话" aria-live="polite" aria-relevant="additions text"></div>
-  <section class="agent-chat-history" aria-label="历史对话" hidden><div class="agent-chat-history-head"><strong>历史对话</strong>${button('close','关闭历史对话','data-chat-history-close')}</div><div class="agent-chat-history-list"></div></section>
-  <form id="agentChatForm" class="agent-chat-composer"><div class="agent-chat-materials"><span>参考范围</span><strong>作品资料</strong><span id="agentChatReferenceCount"></span></div><div class="agent-chat-context"><label title="可额外带入当前章节正文"><input id="agentChatIncludeChapter" type="checkbox" checked><span id="agentChatChapter">当前章节</span></label><button type="button" class="studio-mention-btn" data-chat-mention title="输入 @ 引用人物、设定、伏笔或章节">@ 引用资料</button><button type="button" class="studio-mention-btn" data-chat-presets title="打开多题材快捷写作指令库">⚡ 指令</button><button type="button" data-chat-quote title="引用所选正文">${icon('quote')}引用选区</button></div>
+  <nav class="agent-chat-results" aria-label="当前章节结果" hidden><button type="button" data-chat-result="workbenchAgentSection">任务记录</button><button type="button" data-chat-result="workbenchCandidateSection">审校报告</button><button type="button" data-chat-result="workbenchContextSection">本章依据</button></nav>
+  <section id="agentChatLiveTrace" class="agent-chat-trace-dock" aria-label="AI 运行与思考实况" hidden></section>
+  <div id="agentChatFeed" class="agent-chat-feed" role="log" aria-label="AI 创作对话与运行记录" aria-live="polite" aria-relevant="additions text"></div>
+  <section class="agent-chat-history" aria-label="历史对话" hidden><div class="agent-chat-history-head"><strong>历史对话</strong><div class="agent-chat-history-head-ops"><button type="button" class="partner-mini-btn" data-chat-history-new>+ 新建</button>${button('close','关闭历史对话','data-chat-history-close')}</div></div><div class="agent-chat-history-list"></div></section>
+  <form id="agentChatForm" class="agent-chat-composer"><div class="agent-chat-materials"><span>参考范围</span><strong>作品资料</strong><span id="agentChatReferenceCount"></span></div><div class="agent-chat-context"><label title="可额外带入当前章节正文"><input id="agentChatIncludeChapter" type="checkbox" checked><span id="agentChatChapter">当前章节</span></label><div class="agent-chat-context-btns"><button type="button" class="studio-mention-btn" data-chat-mention title="输入 @ 引用人物、设定、伏笔或章节">@ 引用</button><button type="button" class="studio-mention-btn" data-chat-presets title="打开多题材快捷写作指令库">指令</button><button type="button" class="studio-mention-btn" data-chat-quote title="引用所选正文">${icon('quote')}<span>选区</span></button></div></div>
   <div id="agentChatReferences" class="agent-chat-references"></div><div id="agentChatMentions" class="studio-mention-chips" aria-label="已提及的作品资料"></div><p id="agentChatNotice" class="agent-chat-notice" role="status"></p>
-  <textarea id="agentChatInput" aria-label="给灵感助手的消息" maxlength="6000" placeholder="想写什么，或哪里需要调整？" rows="3"></textarea>
-  <div class="agent-chat-send-row"><span id="agentChatSaveState" class="agent-chat-save-state">正在连接本机…</span><button class="agent-chat-send" id="agentChatSend" type="submit" title="发送消息" aria-label="发送消息">${icon('send')}</button></div></form>`;
- const $=selector=>host.querySelector(selector),feed=$('#agentChatFeed'),input=$('#agentChatInput');
+  <textarea id="agentChatInput" aria-label="给 AI 助手的消息" maxlength="6000" placeholder="聊灵感、改大纲、问人物，或直接交代 AI 修改本章…" rows="3"></textarea>
+  <div class="partner-composer-bar" id="partnerComposerBar">
+   <select id="agentChatModelSelect" class="partner-model-select" aria-label="切换 AI 助手模型" title="快捷切换 AI 助手模型"><option value="">默认模型</option></select>
+   <button type="button" class="partner-chip-toggle" id="agentChatThinkingToggle" aria-pressed="true" title="开启或关闭深度思考过程">深度思考</button>
+   <button class="agent-chat-send" id="agentChatSend" type="submit" title="发送消息" aria-label="发送消息">${icon('send')}</button>
+  </div>
+  <div class="agent-chat-send-row is-compact-status"><span id="agentChatSaveState" class="agent-chat-save-state">正在连接本机…</span></div></form>`;
+ const $=selector=>host.querySelector(selector),feed=$('#agentChatFeed'),input=$('#agentChatInput'),traceDock=$('#agentChatLiveTrace');
  let observed='',observedScope=null,epoch=0,sessionEpoch=0,session=null,sessions=[],messages=[],activeRun=null,settings=null,contextSummary=null;
  let timer=null,loading=false,sessionsLoadedForScope=false,sendOperation=null,actionOperation=null,creating=false,polling=false,bundleRevision=0;
  let references=[],draftRevision=0,pendingSend=null,pendingCreation=null,historyOpen=false,messageSignature='',notice='',loadError='',disclosureState=new Map();
- const writingTasks=new Map(),actionErrors=new Map();
+ let partnerPrefs={model_connection_id:'',thinking_enabled:true},partnerModels=[],partnerHasNamedConnections=false,partnerModeExplicit=null,partnerStream=null;
+ let partnerProposals=[],partnerTurnMeta={},pendingAuditContext=null,ctxPreviewOpen=false,finalizing=false;
+ let studioActivities=[],studioActivitySeq=0,studioActivityTimer=null;
+ const writingTasks=new Map(),actionErrors=new Map(),messageTraceLinks=new Map();
+
+ /* ========== AI 实时运行过程与思考流订阅器（统一汇入灵感助手，兼顾开书弹窗） ========== */
+ const traceHub=(()=>{
+  let supported=null,es=null,retryTimer=null,tickTimer=null,retryDelay=1500;
+  let scopePid='',scopeBid='',traces=[],dockExpanded=false,historyExpanded=false;
+  const openThoughts=new Map(),userToggled=new Set(),listeners=new Set();
+  const fmtSec=ms=>{
+   const sec=Math.max(0,Number(ms||0))/1000;
+   return sec>=60?`${Math.floor(sec/60)}分${(sec%60).toFixed(0)}秒`:`${sec.toFixed(1)}s`;
+  };
+  const fmtTok=t=>{
+   const parts=[];
+   if(t.prompt_tokens>0)parts.push(`输入 ${t.prompt_tokens.toLocaleString()}`);
+   if(t.reasoning_tokens>0)parts.push(`思考 ${t.reasoning_tokens.toLocaleString()}`);
+   if(t.completion_tokens>0)parts.push(`输出 ${t.completion_tokens.toLocaleString()}`);
+   return parts.length?`${parts.join(' · ')} tok`:'';
+  };
+  const liveElapsed=t=>{
+   if(t.status==='running'&&typeof t._clientSeenMono==='number'){
+    return Math.max(Number(t.elapsed_ms||0),Number(t._baseElapsed||0)+(performance.now()-t._clientSeenMono));
+   }
+   return Number(t.elapsed_ms||0);
+  };
+  const hydrateTrace=raw=>{
+   if(!raw||typeof raw!=='object'||!raw.id)return null;
+   return {...raw,_baseElapsed:Number(raw.elapsed_ms||0),_clientSeenMono:performance.now()};
+  };
+  const notifyListeners=()=>{
+   for(const fn of [...listeners]){try{fn(traces)}catch{}}
+   syncTicker();
+  };
+  const syncTicker=()=>{
+   const hasRunning=traces.some(item=>item.status==='running');
+   if(hasRunning&&!tickTimer){
+    tickTimer=setInterval(()=>{
+     if(!traces.some(item=>item.status==='running')){clearInterval(tickTimer);tickTimer=null;return}
+     updateLiveTimers();
+    },250);
+   }else if(!hasRunning&&tickTimer){
+    clearInterval(tickTimer);tickTimer=null;
+   }
+  };
+  const updateLiveTimers=()=>{
+   document.querySelectorAll('[data-trace-elapsed]').forEach(el=>{
+    const item=traces.find(t=>t.id===el.dataset.traceElapsed);
+    if(item)el.textContent=fmtSec(liveElapsed(item));
+   });
+  };
+  const upsertTrace=raw=>{
+   const item=hydrateTrace(raw);if(!item)return;
+   if(item.project_id&&scopePid&&item.project_id!==scopePid)return;
+   if(item.branch_id&&scopeBid&&item.branch_id!==scopeBid)return;
+   const idx=traces.findIndex(row=>row.id===item.id);
+   if(idx>=0){
+    const prev=traces[idx];
+    if(prev.status==='running'&&item.status!=='running'&&!userToggled.has(item.id)){
+     // 运行结束自动收拢思考框，保持界面清爽；若用户手动点开过则尊重用户选择
+     openThoughts.set(item.id,false);
+     if(!traces.some((r,i)=>i!==idx&&r.status==='running'))dockExpanded=false;
+    }
+    traces[idx]=item;
+   }else{
+    traces.unshift(item);
+    if(traces.length>30)traces.length=30;
+    if(item.status==='running'){
+     if(!userToggled.has(item.id))openThoughts.set(item.id,true);
+    }
+   }
+   notifyListeners();
+  };
+  const replaceSnapshot=list=>{
+   const fresh=(Array.isArray(list)?list:[]).map(hydrateTrace).filter(Boolean).slice(0,30);
+   traces=fresh;
+   notifyListeners();
+  };
+  const closeStream=()=>{
+   if(retryTimer){clearTimeout(retryTimer);retryTimer=null}
+   if(es){try{es.close()}catch{}es=null}
+  };
+  const scheduleReconnect=()=>{
+   if(supported===false||!backendOnline||document.hidden||!scopePid)return;
+   if(retryTimer)return;
+   retryTimer=setTimeout(()=>{
+    retryTimer=null;
+    if(!document.hidden&&backendOnline&&scopePid&&supported!==false)openStream();
+   },retryDelay);
+   retryDelay=Math.min(10000,Math.round(retryDelay*1.7));
+  };
+  const openStream=()=>{
+   if(supported===false||!backendOnline||!scopePid||typeof EventSource==='undefined')return;
+   closeStream();
+   const url=`/api/studio/ai-trace/stream?project_id=${encodeURIComponent(scopePid)}&branch_id=${encodeURIComponent(scopeBid)}`;
+   const source=new EventSource(url);
+   es=source;
+   source.addEventListener('snapshot',ev=>{
+    retryDelay=1500;
+    try{const data=JSON.parse(ev.data||'{}');replaceSnapshot(data.traces)}catch{}
+   });
+   source.addEventListener('trace',ev=>{
+    retryDelay=1500;
+    try{upsertTrace(JSON.parse(ev.data||'{}'))}catch{}
+   });
+   source.addEventListener('cleared',()=>{
+    traces=traces.filter(item=>item.status==='running');
+    historyExpanded=false;
+    notifyListeners();
+   });
+   source.addEventListener('reconnect',()=>{
+    closeStream();
+    retryDelay=800;
+    scheduleReconnect();
+   });
+   source.onerror=()=>{
+    if(es===source){closeStream();scheduleReconnect()}
+   };
+  };
+  async function connect(pid,bid){
+   const nextPid=String(pid||'default-project'),nextBid=String(bid||'main');
+   if(nextPid===scopePid&&nextBid===scopeBid&&(es||supported===false))return;
+   scopePid=nextPid;scopeBid=nextBid;
+   closeStream();
+   traces=[];dockExpanded=false;historyExpanded=false;openThoughts.clear();userToggled.clear();
+   notifyListeners();
+   if(!backendOnline||supported===false||location.protocol==='file:')return;
+   try{
+    const resp=await fetch(`/api/studio/ai-trace/recent?project_id=${encodeURIComponent(scopePid)}&branch_id=${encodeURIComponent(scopeBid)}&limit=20`,{
+     headers:{'X-Moyu-Project':scopePid,'X-Moyu-Branch':scopeBid}
+    });
+    if(scopePid!==nextPid||scopeBid!==nextBid)return;
+    if(resp.status===404){supported=false;return}
+    if(!resp.ok)return;
+    supported=true;
+    const data=await resp.json().catch(()=>({}));
+    replaceSnapshot(data.traces);
+    openStream();
+   }catch{}
+  }
+  async function clearFinished(){
+   if(!scopePid||!backendOnline||supported===false)return;
+   traces=traces.filter(item=>item.status==='running');
+   dockExpanded=false;historyExpanded=false;
+   notifyListeners();
+   try{
+    await fetch('/api/studio/ai-trace/clear',{
+     method:'POST',
+     headers:{'Content-Type':'application/json','X-Moyu-Project':scopePid,'X-Moyu-Branch':scopeBid},
+     body:'{}'
+    });
+   }catch{}
+  }
+  const thoughtOpenFor=trace=>{
+   if(openThoughts.has(trace.id))return openThoughts.get(trace.id);
+   return trace.status==='running'&&trace.thinking_chars>0;
+  };
+  function renderThoughtBlock(trace,{compact=false}={}){
+   if(!trace)return '';
+   const isRun=trace.status==='running';
+   const hasThought=trace.thinking_chars>0&&typeof trace.thinking_text==='string'&&trace.thinking_text.length>0;
+   const isOpen=thoughtOpenFor(trace);
+   const secStr=trace.thinking_ms>0?fmtSec(trace.thinking_ms):fmtSec(liveElapsed(trace));
+   if(hasThought){
+    const label=isRun&&trace.stage==='thinking'
+     ?`🧠 深度思考中（${secStr} · ${trace.thinking_chars} 字）`
+     :`🧠 ${isRun?'已完成思考':'思考过程'}（${secStr} · ${trace.thinking_chars} 字）`;
+    return `<details class="agent-chat-thought-box ${isRun&&trace.stage==='thinking'?'is-live':''} ${compact?'is-compact':''}" data-trace-thought="${esc(trace.id)}" ${isOpen?'open':''}>
+     <summary><span>${esc(label)}</span><span class="agent-chat-thought-chevron" aria-hidden="true">▾</span></summary>
+     <div class="agent-chat-thought-body" data-trace-scroll="${esc(trace.id)}">${esc(trace.thinking_text)}${trace.thinking_truncated?'\n\n…（思考内容较长，已展示前 24,000 字）':''}</div>
+    </details>`;
+   }
+   if(trace.thinking_mode==='hidden_tokens'&&trace.reasoning_tokens>0){
+    return `<div class="agent-chat-thought-note">🧠 模型已完成内部推理（约 ${trace.reasoning_tokens.toLocaleString()} token；该接口未公开思考原文）</div>`;
+   }
+   if(trace.thinking_mode==='direct'){
+    return `<div class="agent-chat-thought-note">⚡ 当前模型为直出模式（未返回思考过程）${trace.output_chars>0?` · 已输出 ${trace.output_chars} 字`:''}</div>`;
+   }
+   if(trace.thinking_mode==='disabled'){
+    return `<div class="agent-chat-thought-note">⚡ 已按模型设置关闭思考，直接生成输出${trace.output_chars>0?` · 已输出 ${trace.output_chars} 字`:''}</div>`;
+   }
+   if(isRun){
+    return `<div class="agent-chat-thought-note is-live">⏳ 已发送至 ${esc(trace.returned_model||trace.model||'当前模型')}，等待首个思考或正文分片…</div>`;
+   }
+   return '';
+  }
+  function cleanTraceTitle(trace){
+   const raw=String(trace?.title||trace?.role_label||'AI 运行');
+   return raw
+    .replace(/\s*[（(]\s*editorial_audit\s*[)）]/gi,' · 审校')
+    .replace(/\s*[（(]\s*[a-z0-9_.-]+\s*[)）]/gi,'')
+    .trim()||'AI 运行';
+  }
+  function renderTraceCard(trace,{compact=false,hideHeader=false}={}){
+   if(!trace)return '';
+   const isRun=trace.status==='running';
+   const modelName=trace.returned_model||trace.model||'本机模型';
+   const tokStr=fmtTok(trace);
+   const stepsHtml=(Array.isArray(trace.steps)?trace.steps:[]).map(step=>{
+    const ico=step.status==='done'?'✓':step.status==='running'?'●':step.status==='error'?'✕':'○';
+    return `<span class="agent-chat-trace-step" data-step-status="${esc(step.status)}" title="${esc(step.detail||step.label)}"><i>${ico}</i><span>${esc(step.label)}</span></span>`;
+   }).join('');
+   const ctxChips=(Array.isArray(trace.context_summary)?trace.context_summary:[]).map(item=>`<span>${esc(item)}</span>`).join('');
+   const outputNote=isRun&&trace.output_chars>0
+    ?`<div class="agent-chat-trace-output-bar">✍️ 正在实时输出 · 已收到 <strong>${trace.output_chars}</strong> 字</div>`:'';
+   const errNote=trace.error?`<p class="agent-chat-trace-error">${esc(trace.error)}</p>`:'';
+   return `<div class="agent-chat-trace-card is-${esc(trace.status)} ${compact?'is-compact':''}" data-trace-card="${esc(trace.id)}">
+    ${hideHeader?'':`<div class="agent-chat-trace-card-head">
+     <div class="agent-chat-trace-title"><span class="agent-chat-trace-dot" aria-hidden="true"></span><strong>${esc(cleanTraceTitle(trace))}</strong><span class="agent-chat-trace-model" title="实际调用模型">${esc(modelName)}</span></div>
+     <span class="agent-chat-trace-time" data-trace-elapsed="${esc(trace.id)}">${esc(fmtSec(liveElapsed(trace)))}</span>
+    </div>`}
+    <div class="agent-chat-trace-steps" aria-label="AI 运行步骤">${stepsHtml}</div>
+    ${ctxChips?`<div class="agent-chat-trace-ctx" aria-label="本轮带入资料">${ctxChips}</div>`:''}
+    ${renderThoughtBlock(trace,{compact})}
+    ${outputNote}
+    ${errNote}
+    ${!isRun&&(tokStr||trace.output_chars>0)?`<div class="agent-chat-trace-meta">${trace.output_chars>0?`<span>产出 ${trace.output_chars} 字</span>`:''}${tokStr?`<span>${esc(tokStr)}</span>`:''}</div>`:''}
+   </div>`;
+  }
+  function bindThoughtToggles(container){
+   if(!container)return;
+   container.querySelectorAll('details[data-trace-thought]').forEach(node=>{
+    const id=node.dataset.traceThought;
+    const summary=node.querySelector('summary');
+    if(summary){
+     summary.addEventListener('click',()=>{
+      userToggled.add(id);
+      openThoughts.set(id,!node.open);
+     });
+    }
+    const body=node.querySelector('[data-trace-scroll]');
+    if(body&&node.open){
+     const item=traces.find(t=>t.id===id);
+     if(item&&item.status==='running')body.scrollTop=body.scrollHeight;
+    }
+   });
+  }
+  return {
+   connect,
+   clearFinished,
+   closeStream,
+   onVisible:()=>{if(supported!==false&&backendOnline&&scopePid&&!es)openStream()},
+   getTraces:()=>traces,
+   getRunningChat:()=>traces.find(t=>t.channel==='chat'&&t.status==='running')||null,
+   getChatTraces:()=>traces.filter(t=>t.channel==='chat'),
+   isDockExpanded:()=>dockExpanded,
+   setDockExpanded:v=>{dockExpanded=Boolean(v);notifyListeners()},
+   isHistoryExpanded:()=>historyExpanded,
+   setHistoryExpanded:v=>{historyExpanded=Boolean(v);notifyListeners()},
+   renderThoughtBlock,
+   renderTraceCard,
+   bindThoughtToggles,
+   fmtSec,
+   liveElapsed,
+   subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn)}
+  };
+ })();
+ globalThis.MoyuStudioAITrace=traceHub;
+
+ function renderTraceDock(){
+  if(!traceDock)return;
+  const all=traceHub.getTraces();
+  if(!all.length){traceDock.hidden=true;traceDock.innerHTML='';return}
+  const activeStudio=all.find(t=>t.status==='running'&&t.channel!=='chat')||null;
+  const activeAny=all.find(t=>t.status==='running')||null;
+  // 在创作台编辑页：所有 AI 运行过程、思考流与审校结果直接呈现在本窗口 #agentChatFeed 内，
+  // 不再画顶部跳转条，也不再把作者切到其他窗口。
+  if(typeof view!=='undefined'&&view==='editor'){
+   traceDock.hidden=true;traceDock.innerHTML='';return;
+  }
+  // 非编辑页（如开书工坊/规划页）：若仅有一条正在灵感助手气泡内直播的 chat 任务且无其他记录，不在顶部重复画第二张卡
+  if(activeAny&&activeAny.channel==='chat'&&running()&&all.length===1){
+   traceDock.hidden=true;traceDock.innerHTML='';return;
+  }
+  const primary=activeStudio||all.find(t=>t.channel!=='chat')||all[0];
+  if(!primary){traceDock.hidden=true;traceDock.innerHTML='';return}
+  traceDock.hidden=false;
+  const isRun=primary.status==='running';
+  const expanded=traceHub.isDockExpanded();
+  const showHistory=traceHub.isHistoryExpanded();
+  const statusIcon=isRun?'⚡':primary.status==='success'?'✓':primary.status==='canceled'?'■':'!';
+  const cleanTitle=String(primary.title||primary.role_label||'AI 运行')
+   .replace(/\s*[（(]\s*editorial_audit\s*[)）]/gi,' · 审校')
+   .replace(/\s*[（(]\s*[a-z0-9_.-]+\s*[)）]/gi,'')
+   .trim()||'AI 运行';
+  const thoughtBrief=primary.thinking_chars>0?` · 思考 ${primary.thinking_chars} 字`:(primary.reasoning_tokens>0?` · 推理 ${primary.reasoning_tokens} tok`:'');
+  const prevScrolls=new Map();
+  traceDock.querySelectorAll('[data-trace-scroll]').forEach(el=>{
+   const atBottom=el.scrollHeight-el.scrollTop-el.clientHeight<24;
+   prevScrolls.set(el.dataset.traceScroll,{top:el.scrollTop,atBottom});
+  });
+  traceDock.innerHTML=`<div class="agent-chat-trace-bar ${isRun?'is-running':''}">
+   <button type="button" class="agent-chat-trace-summary-btn" data-trace-toggle-dock aria-expanded="${expanded}">
+    <span class="agent-chat-trace-badge is-${esc(primary.status)}">${statusIcon}</span>
+    <span class="agent-chat-trace-summary-text">${isRun?'AI 运行中':'AI 实况'} · <strong>${esc(cleanTitle)}</strong> · ${esc(primary.returned_model||primary.model||'模型')}${esc(thoughtBrief)}</span>
+    <span class="agent-chat-trace-summary-time" data-trace-elapsed="${esc(primary.id)}">${esc(traceHub.fmtSec(traceHub.liveElapsed(primary)))}</span>
+    <span class="agent-chat-trace-caret" aria-hidden="true">${expanded?'▴':'▾'}</span>
+   </button>
+   <div class="agent-chat-trace-bar-actions">
+    ${all.length>1?`<button type="button" class="agent-chat-trace-mini-btn" data-trace-toggle-history aria-expanded="${showHistory}" title="展开或收起全部最近 AI 运行与思考记录">记录(${all.length})</button>`:''}
+    ${!isRun?`<button type="button" class="agent-chat-trace-mini-btn" data-trace-clear title="清空已完成的运行实况记录">清空</button>`:''}
+   </div>
+  </div>
+  ${expanded?`<div class="agent-chat-trace-panel">${traceHub.renderTraceCard(primary,{compact:true})}</div>`:''}
+  ${showHistory?`<div class="agent-chat-trace-history">${all.slice(0,15).map(item=>traceHub.renderTraceCard(item,{compact:true})).join('')}</div>`:''}`;
+  traceDock.querySelector('[data-trace-toggle-dock]')?.addEventListener('click',()=>traceHub.setDockExpanded(!expanded));
+  traceDock.querySelector('[data-trace-toggle-history]')?.addEventListener('click',()=>traceHub.setHistoryExpanded(!showHistory));
+  traceDock.querySelector('[data-trace-clear]')?.addEventListener('click',()=>traceHub.clearFinished());
+  traceHub.bindThoughtToggles(traceDock);
+  traceDock.querySelectorAll('[data-trace-scroll]').forEach(el=>{
+   const prev=prevScrolls.get(el.dataset.traceScroll);
+   if(prev&&!prev.atBottom)el.scrollTop=prev.top;
+   else el.scrollTop=el.scrollHeight;
+  });
+ }
+
+ function traceForAssistantMessage(message,index){
+  if(!message||message.role!=='assistant')return null;
+  const chatTraces=traceHub.getChatTraces().filter(t=>t.status!=='running');
+  if(!chatTraces.length)return null;
+  if(messageTraceLinks.has(message.id)){
+   const linkedId=messageTraceLinks.get(message.id);
+   return chatTraces.find(t=>t.id===linkedId)||null;
+  }
+  const msgMs=Date.parse(message.created_at||'');
+  if(!Number.isFinite(msgMs))return null;
+  const used=new Set(messageTraceLinks.values());
+  let best=null,bestDiff=120_000;
+  for(const item of chatTraces){
+   if(used.has(item.id))continue;
+   const tMs=Date.parse(item.updated_at||item.started_at||'');
+   if(!Number.isFinite(tMs))continue;
+   const diff=Math.abs(msgMs-tMs);
+   if(diff<bestDiff){bestDiff=diff;best=item}
+  }
+  if(best){messageTraceLinks.set(message.id,best.id);return best}
+  return null;
+ }
  const starters=[
   {id:'idea',label:'构思灵感',prompt:'我想构思一个故事。请结合已有作品资料，先给我三个有区别的故事方向，分别说清主角、核心冲突和独特看点，再和我一起打磨。'},
   {id:'character',label:'打磨人物',prompt:'我想把人物写得更鲜活。请结合已有设定，和我讨论人物的欲望、弱点、秘密和改变；资料没有明确的地方先问我。'},
@@ -76,7 +436,421 @@
  const stepLabels={pending:'尚未开始',queued:'排队中',running:'正在生成',success:'生成完成',complete:'候选待确认',
   confirmed:'作者已确认',failed:'执行未完成',canceled:'已停止',cancelled:'已停止',interrupted:'执行中断',unknown:'结果待核对'};
  const terminal=new Set(['success','failed','canceled','cancelled','interrupted','unknown','complete','completed']);
- const running=()=>activeRun&&!terminal.has(activeRun.status);
+ const running=()=>Boolean(partnerStream)||(activeRun&&!terminal.has(activeRun.status));
+ const usePartnerEngine=()=>partnerModeExplicit==='partner'||(partnerModeExplicit===null&&(partnerHasNamedConnections||Boolean(partnerPrefs.model_connection_id)))||Boolean(pendingAuditContext);
+ const getCenterFocus=()=>{
+  try{
+   const info=globalThis.MoyuStudioCenter?.getFocusInfo?.();
+   if(info&&info.kind)return info;
+  }catch{}
+  const c=chapter();
+  return {kind:'chapter',id:c?.id||'',title:c?.title||'当前章节',label:c?`正文 · ${c.title}`:'正文'};
+ };
+ async function partnerRequest(path,options={},captured=capture()){
+  const response=await fetch('/api/studio/partner'+path,{...options,headers:{'Content-Type':'application/json',
+   'X-Moyu-Project':captured.project,'X-Moyu-Branch':captured.branch,...options.headers}});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok)throw new Error(data.error||`请求失败（${response.status}）`);
+  return data;
+ }
+ function updateFocusPill(){
+  const pill=$('#partnerFocusPill');
+  const f=getCenterFocus();
+  if(pill){
+   const shortLabel=f.kind==='chapter'?(f.title||'当前章节'):(f.label||'正文');
+   pill.textContent='当前：'+shortLabel;
+   pill.title=`AI 助手已自动感知当前焦点：${f.label||shortLabel}`;
+  }
+  const auditBtn=$('[data-chat-audit-chapter]');
+  if(auditBtn){
+   const canAudit=typeof view!=='undefined'&&view==='editor'&&f.kind==='chapter'&&Boolean(chapter());
+   auditBtn.hidden=!canAudit;
+   auditBtn.disabled=!backendOnline||!canAudit;
+  }
+ }
+ function renderPartnerComposerControls(){
+  const sel=$('#agentChatModelSelect');
+  if(sel){
+   const opts=[`<option value="">默认模型</option>`,...partnerModels.map(m=>`<option value="${esc(m.id)}">${esc(m.label||m.model||m.id)}</option>`)].join('');
+   if(sel.innerHTML!==opts)sel.innerHTML=opts;
+   sel.value=partnerPrefs.model_connection_id||'';
+   sel.disabled=!backendOnline||!!session?.restored_read_only;
+  }
+  const thinkBtn=$('#agentChatThinkingToggle');
+  if(thinkBtn){
+   thinkBtn.setAttribute('aria-pressed',String(partnerPrefs.thinking_enabled!==false));
+   thinkBtn.disabled=!backendOnline||!!session?.restored_read_only;
+  }
+  const modeBtn=$('#agentChatModePill');
+  if(modeBtn){
+   const isP=usePartnerEngine();
+   modeBtn.setAttribute('aria-pressed',String(isP));
+   modeBtn.textContent=isP?'流式搭档':'任务总管';
+   modeBtn.title=isP?'当前为流式搭档模式（真流式思考、自动查资料、可视化安全提案）；点击可切回任务总管':'当前为任务总管模式；点击切换为流式搭档（实时思考、改稿提案）';
+  }
+  const finBtn=$('[data-chat-finalize]');
+  if(finBtn){
+   finBtn.hidden=!messages.length||!!session?.restored_read_only;
+   finBtn.disabled=!backendOnline||finalizing||!!running()||!!session?.restored_read_only||!messages.length;
+  }
+  const ctxBtn=$('[data-chat-ctx-preview]');
+  if(ctxBtn)ctxBtn.disabled=!backendOnline;
+ }
+ async function loadPartnerPrefs(){
+  if(!backendOnline)return;
+  const captured=capture();
+  try{
+   const data=await partnerRequest('/prefs',{},captured);
+   if(scopeKey(captured)!==observed)return;
+   if(data.prefs)partnerPrefs=data.prefs;
+   partnerModels=Array.isArray(data.models)?data.models:[];
+   partnerHasNamedConnections=Boolean(data.has_named_connections);
+   renderPartnerComposerControls();
+   updateControls();
+  }catch{}
+ }
+ async function loadPartnerProposals(sid){
+  if(!backendOnline||!sid){partnerProposals=[];partnerTurnMeta={};return}
+  const captured=capture();
+  try{
+   const data=await partnerRequest('/proposals?session_id='+encodeURIComponent(sid),{},captured);
+   if(scopeKey(captured)!==observed||(session?.id||null)!==sid)return;
+   partnerProposals=Array.isArray(data.proposals)?data.proposals:[];
+   partnerTurnMeta=data.turn_meta&&typeof data.turn_meta==='object'?data.turn_meta:{};
+   renderMessages();
+  }catch{}
+ }
+ function jumpToPartnerTarget(jump){
+  if(!jump||typeof jump!=='object')return;
+  if(jump.kind==='chapter'&&jump.chapterId){globalThis.MoyuStudioCenter?.openChapter?.(jump.chapterId);return}
+  if(jump.kind==='volume'&&jump.id){void globalThis.MoyuStudioCenter?.openTarget?.({kind:'volume',id:jump.id});return}
+  if(jump.kind==='stage'&&jump.stageId){void globalThis.MoyuStudioCenter?.openTarget?.({kind:'stage',volumeId:jump.volumeId||'',stageId:jump.stageId});return}
+  if(jump.kind==='chapter_plan'&&jump.planId){void globalThis.MoyuStudioCenter?.openTarget?.({kind:'chapter_plan',volumeId:jump.volumeId||'',planId:jump.planId});return}
+  if(jump.kind==='record'&&jump.recordId){void globalThis.MoyuStudioCenter?.openTarget?.({kind:'record',recordId:jump.recordId});return}
+ }
+ function proposalMarkup(prop){
+  if(!prop||!prop.id)return '';
+  const st=prop.status||'pending';
+  const payload=prop.payload||{};
+  const isProse=prop.kind==='prose_edits';
+  const diffs=Array.isArray(payload.diffs)?payload.diffs:[];
+  const edits=Array.isArray(payload.edits)?payload.edits:[];
+  const stLabel=st==='applied'?'✓ 已写入':st==='dismissed'?'已放弃':'待确认';
+  const stCls=st==='applied'?'is-applied':st==='dismissed'?'is-dismissed':'is-pending';
+  const disabled=!!actionOperation||!!sendOperation||!!running()||!backendOnline||!!session?.restored_read_only;
+  const bodyHtml=isProse
+   ?`<ol class="partner-prose-preview-list">${edits.slice(0,4).map((ed,i)=>`<li><div class="partner-prose-preview-reason"><strong>#${i+1}</strong><span>${esc(ed.reason||'局部精修')}</span></div><div class="partner-diff-before">${esc(String(ed.old_text||'').slice(0,90))}</div><div class="partner-diff-after">${esc(String(ed.new_text||'').slice(0,110))}</div></li>`).join('')}${edits.length>4?`<li class="partner-prose-more">共 ${edits.length} 处修改，进入正文审阅查看全部</li>`:''}</ol>`
+   :`<div class="partner-diff-list">${diffs.map(d=>`<div class="partner-diff-row"><span class="partner-diff-field">${esc(d.label||d.field)}</span>${d.before?`<div class="partner-diff-before">${esc(d.before)}</div>`:''}<div class="partner-diff-after">${esc(d.after)}</div></div>`).join('')}</div>`;
+  const actionsHtml=st==='pending'
+   ?(isProse
+    ?`<div class="partner-prop-actions"><button type="button" class="primary-btn" data-partner-prop-review="${esc(prop.id)}" ${disabled?'disabled':''}>逐条审阅</button><button type="button" class="ghost-btn" data-partner-prop-apply="${esc(prop.id)}" ${disabled?'disabled':''}>全部写入</button><button type="button" class="ghost-btn is-quiet" data-partner-prop-dismiss="${esc(prop.id)}" ${disabled?'disabled':''}>放弃</button></div>`
+    :`<div class="partner-prop-actions"><button type="button" class="primary-btn" data-partner-prop-apply="${esc(prop.id)}" ${disabled?'disabled':''}>✓ 确认写入</button><button type="button" class="ghost-btn is-quiet" data-partner-prop-dismiss="${esc(prop.id)}" ${disabled?'disabled':''}>放弃</button></div>`)
+   :'';
+  return `<section class="partner-proposal-card ${stCls}" data-partner-proposal="${esc(prop.id)}">
+   <div class="partner-prop-head"><strong>${esc(prop.title||'修改提案')}</strong><span class="partner-prop-status ${stCls}">${stLabel}</span></div>
+   ${prop.summary?`<p class="partner-prop-summary">${esc(prop.summary)}</p>`:''}
+   ${bodyHtml}
+   ${actionsHtml}
+  </section>`;
+ }
+ function friendlyModelName(raw){
+  const s=String(raw||'').trim();
+  if(!s)return '';
+  const hit=partnerModels.find(m=>m.model===s||m.id===s||m.label===s);
+  if(hit&&hit.label&&!/-stub|-mock|fixture/i.test(hit.label))return hit.label;
+  if(/-stub|-mock|_stub|_mock|fixture|synthetic/i.test(s))return '深度搭档模型';
+  return s;
+ }
+ function toolChipsMarkup(events){
+  if(!Array.isArray(events)||!events.length)return '';
+  return `<div class="partner-tool-strip">${events.map(ev=>{
+   const glyph=ev.running
+    ?'<span class="partner-tool-dot" aria-hidden="true"></span>'
+    :(ev.ok===false
+     ?'<span class="partner-tool-ico is-err" aria-hidden="true">✕</span>'
+     :`<span class="partner-tool-ico is-ok" aria-hidden="true">${icon('check')}</span>`);
+   return `<div class="partner-tool-chip ${ev.running?'is-running':ev.ok===false?'is-err':'is-ok'}">${glyph}<strong class="partner-tool-name">${esc(ev.label||ev.name)}</strong><span class="partner-tool-text">${esc(ev.summary||ev.args_preview||'执行中…')}</span>${ev.jump?`<button type="button" class="partner-tool-jump" data-partner-jump='${esc(JSON.stringify(ev.jump))}'>跳转 →</button>`:''}</div>`;
+  }).join('')}</div>`;
+ }
+ function thoughtBlockMarkup(reasoning,{open=false,streaming=false}={}){
+  if(!reasoning)return '';
+  const chars=Array.from(reasoning).length;
+  return `<details class="partner-thought-box" ${open?'open':''}><summary><span>${streaming?'深度思考中…':'深度思考过程'}</span><small>${chars.toLocaleString()} 字</small></summary><div class="partner-thought-body">${esc(reasoning)}</div></details>`;
+ }
+ async function handlePartnerProposalAction(propId,kind){
+  const prop=partnerProposals.find(p=>p.id===propId)||partnerStream?.proposals?.find(p=>p.id===propId);
+  if(!prop)return;
+  if(kind==='review'){
+   globalThis.MoyuProseReview?.open?.(prop);
+   return;
+  }
+  const captured=capture(),op={actionId:propId};
+  actionOperation=op;renderMessages();
+  try{
+   const res=await partnerRequest(`/proposals/${encodeURIComponent(propId)}/${kind}`,{method:'POST',body:'{}'},captured);
+   if(res.proposal){
+    partnerProposals=partnerProposals.map(p=>p.id===propId?res.proposal:p);
+    if(!partnerProposals.some(p=>p.id===propId))partnerProposals.push(res.proposal);
+   }
+   if(kind==='apply'){
+    notify('');
+    toast(`已确认写入：${prop.title}`);
+    await globalThis.MoyuStudioCenter?.reloadAll?.();
+   }else{
+    toast('已放弃该修改提案');
+   }
+  }catch(err){notify(publicError(err))}
+  finally{if(actionOperation===op){actionOperation=null;renderMessages()}}
+ }
+ let ctxPreviewSeq=0;
+ function abortPartnerStream(){
+  if(partnerStream){
+   try{partnerStream.controller?.abort()}catch{}
+   partnerStream=null;
+  }
+ }
+ async function toggleContextPreview(){
+  const pop=$('#partnerCtxPopover');
+  if(!pop)return;
+  if(ctxPreviewOpen){ctxPreviewOpen=false;pop.hidden=true;return}
+  ctxPreviewOpen=true;pop.hidden=false;
+  const seq=++ctxPreviewSeq;
+  const captured=capture();
+  pop.innerHTML='<div class="partner-ctx-loading">正在统计本轮 7 层上下文构成…</div>';
+  try{
+   const mentionRefs=(mentionController?.getMentions?.()||[]).map(m=>({kind:m.kind,id:m.id||'',name:m.title,snippet:m.snippet}));
+   const data=await partnerRequest('/context-preview',{
+    method:'POST',
+    body:JSON.stringify({
+     session_id:session?.id||'',
+     focus:getCenterFocus(),
+     chapter_id:chapter()?.id||'',
+     include_chapter:$('#agentChatIncludeChapter').checked,
+     mention_refs:mentionRefs,
+     references,
+     audit_context:pendingAuditContext||undefined
+    })
+   },captured);
+   if(!ctxPreviewOpen||seq!==ctxPreviewSeq||!current(captured))return;
+   const items=Array.isArray(data.summary_items)?data.summary_items:[];
+   const activeCnt=items.filter(it=>it.active!==false&&Number(it.chars||0)>0).length;
+   pop.innerHTML=`<div class="partner-ctx-head"><strong>7 层上下文构成（共 ${Number(data.total_chars||0).toLocaleString()} 字 · ${activeCnt}/${items.length} 层已注入）</strong><button type="button" class="agent-chat-icon is-mini" data-close-ctx aria-label="关闭上下文预览">${icon('close')}</button></div>
+    <ul class="partner-ctx-list">${items.map(it=>{
+     const isEmpty=it.active===false||Number(it.chars||0)<=0;
+     return `<li class="${isEmpty?'is-empty':'is-active'}"><span class="partner-ctx-layer">${esc(it.layer)}</span><strong>${esc(it.label)}</strong><em>${Number(it.chars||0).toLocaleString()} 字</em></li>`;
+    }).join('')}</ul>
+    <p class="partner-ctx-foot">系统自动按当前焦点裁剪预算，超出部分自动摘要。</p>`;
+   pop.querySelector('[data-close-ctx]')?.addEventListener('click',()=>{ctxPreviewOpen=false;pop.hidden=true});
+  }catch(err){
+   if(ctxPreviewOpen)pop.innerHTML=`<div class="partner-ctx-head"><strong>上下文预览失败</strong><button type="button" class="agent-chat-icon" data-close-ctx>${icon('close')}</button></div><p class="form-error">${esc(publicError(err))}</p>`;
+   pop.querySelector('[data-close-ctx]')?.addEventListener('click',()=>{ctxPreviewOpen=false;pop.hidden=true});
+  }
+ }
+ async function finalizeCurrentFocus(){
+  if(finalizing||running()||!backendOnline||session?.restored_read_only)return;
+  finalizing=true;renderPartnerComposerControls();notify('');
+  const captured=capture();
+  try{
+   if(!await syncBackend())throw new Error('请先保存当前稿件后再定稿');
+   if(!current(captured))return;
+   const data=await partnerRequest('/finalize',{
+    method:'POST',
+    body:JSON.stringify({
+     session_id:session?.id||'',
+     focus:getCenterFocus(),
+     chapter_id:chapter()?.id||'',
+     model_connection_id:partnerPrefs.model_connection_id||''
+    })
+   },captured);
+   if(!current(captured))return;
+   if(data.proposal){
+    partnerProposals=[...partnerProposals.filter(p=>p.id!==data.proposal.id),data.proposal];
+   }
+   if(data.session_id){
+    if(!session||session.id!==data.session_id){
+     await loadSessions(false);
+     await selectSession(data.session_id);
+    }else{
+     await refreshCurrentSession();
+    }
+   }
+   toast('已按本轮讨论生成可视化定稿提案，请核对后确认写入');
+  }catch(err){notify(publicError(err))}
+  finally{finalizing=false;renderPartnerComposerControls();renderMessages()}
+ }
+ async function sendPartnerStream(content,captured,revision,{overrideAudit=null}={}){
+  const controller=new AbortController();
+  const focus=getCenterFocus();
+  const cid=chapter()?.id||'';
+  const include=$('#agentChatIncludeChapter').checked;
+  const refs=references.map(ref=>MoyuSync.copy(ref));
+  const mentionRefs=(mentionController?.getMentions?.()||[]).map(m=>({kind:m.kind,id:m.id||'',name:m.title,snippet:m.snippet}));
+  const auditCtx=overrideAudit||pendingAuditContext||null;
+  partnerStream={
+   controller,turnId:'',userText:content,reasoning:'',reply:'',toolEvents:[],proposals:[],
+   model:'',focusLabel:focus.label||'正文',thinkingOpen:true
+  };
+  renderMessages(true);
+  try{
+   const response=await fetch('/api/studio/partner/stream-turn',{
+    method:'POST',
+    signal:controller.signal,
+    headers:{'Content-Type':'application/json','X-Moyu-Project':captured.project,'X-Moyu-Branch':captured.branch},
+    body:JSON.stringify({
+     session_id:session?.id||'',
+     request_id:crypto.randomUUID(),
+     content,
+     focus,
+     chapter_id:cid,
+     include_chapter:include,
+     mention_refs:mentionRefs,
+     references:refs,
+     audit_context:auditCtx||undefined,
+     model_connection_id:partnerPrefs.model_connection_id||'',
+     thinking_enabled:partnerPrefs.thinking_enabled!==false
+    })
+   });
+   if(!response.ok){
+    const errJson=await response.json().catch(()=>({}));
+    throw new Error(errJson.error||`流式连接失败（${response.status}）`);
+   }
+   if(draftRevision===revision&&input.value.trim()===content){
+    input.value='';references=[];mentionController?.clear();pendingAuditContext=null;++draftRevision;renderReferences();rememberDraft();
+   }
+   const reader=response.body.getReader();
+   const dec=new TextDecoder('utf-8');
+   let buf='',curEvent='message';
+   let lastPaint=0;
+   const paint=(force=false)=>{
+    const nowMs=performance.now();
+    if(force||nowMs-lastPaint>=45){lastPaint=nowMs;renderMessages()}
+   };
+   const myStream=partnerStream;
+   while(true){
+    const {done,value}=await reader.read();
+    if(done||!current(captured)||partnerStream!==myStream){
+     if(!done)try{controller.abort()}catch{}
+     break;
+    }
+    buf+=dec.decode(value,{stream:true});
+    const parts=buf.split('\n\n');
+    buf=parts.pop()||'';
+    for(const block of parts){
+     let evName='message',dataLines=[];
+     for(const line of block.split('\n')){
+      if(line.startsWith('event:'))evName=line.slice(6).trim();
+      else if(line.startsWith('data:'))dataLines.push(line.slice(5).trim());
+     }
+     if(!dataLines.length)continue;
+     let payload={};
+     try{payload=JSON.parse(dataLines.join('\n'))}catch{continue}
+     if(!partnerStream||partnerStream!==myStream||!current(captured)){try{controller.abort()}catch{};break}
+     if(evName==='session'&&payload.session){
+      session=payload.session;captured.sessionId=session.id;storage.set(lastKey(),session.id);
+      sessions=[session,...sessions.filter(r=>r.id!==session.id)];
+      $('#agentChatTitle').textContent=session.title||'新对话';
+     }else if(evName==='meta'){
+      partnerStream.turnId=payload.turn_id||'';
+      partnerStream.model=payload.model||'';
+      partnerStream.focusLabel=payload.focus_label||partnerStream.focusLabel;
+      paint(true);
+     }else if(evName==='reasoning'){
+      partnerStream.reasoning+=String(payload.delta||'');
+      paint(false);
+     }else if(evName==='tool_start'){
+      partnerStream.toolEvents.push({...payload,running:true});
+      paint(true);
+     }else if(evName==='tool_end'){
+      const idx=partnerStream.toolEvents.findIndex(e=>e.call_id===payload.call_id);
+      if(idx>=0)partnerStream.toolEvents[idx]={...payload,running:false};
+      else partnerStream.toolEvents.push({...payload,running:false});
+      paint(true);
+     }else if(evName==='token'){
+      partnerStream.thinkingOpen=false;
+      partnerStream.reply+=String(payload.delta||'');
+      paint(false);
+     }else if(evName==='proposal'&&payload.proposal){
+      partnerStream.proposals.push(payload.proposal);
+      partnerProposals=[...partnerProposals.filter(p=>p.id!==payload.proposal.id),payload.proposal];
+      paint(true);
+     }else if(evName==='error'){
+      throw new Error(payload.error||'流式生成发生错误');
+     }else if(evName==='done'){
+      partnerStream.thinkingOpen=false;
+      if(payload.session){session=payload.session;captured.sessionId=session.id;$('#agentChatTitle').textContent=session.title||'新对话'}
+      if(Array.isArray(payload.proposals)){
+       for(const pr of payload.proposals){
+        partnerProposals=[...partnerProposals.filter(p=>p.id!==pr.id),pr];
+       }
+      }
+      if(payload.turn_id){
+       partnerTurnMeta[payload.turn_id]={
+        reasoning:payload.reasoning||partnerStream.reasoning,
+        tool_events:payload.tool_events||partnerStream.toolEvents,
+        model:payload.model||partnerStream.model,
+        focus_label:partnerStream.focusLabel
+       };
+      }
+     }
+    }
+   }
+   if(!current(captured)||partnerStream!==myStream)return;
+   const finishedSessionId=session?.id||null;
+   partnerStream=null;
+   if(finishedSessionId){
+    await loadSessions(false);
+    if(!current(captured))return;
+    const fresh=await request('/sessions/'+encodeURIComponent(finishedSessionId),{},captured);
+    if(!current(captured))return;
+    applyBundle(fresh,captured);
+    await loadPartnerProposals(finishedSessionId);
+   }
+  }catch(err){
+   if(!current(captured))return;
+   if(err?.name==='AbortError'){notify('已停止本次流式回复')}
+   else{notify(publicError(err))}
+  }finally{
+   if(partnerStream&&partnerStream.controller===controller){partnerStream=null;renderMessages(true)}
+  }
+ }
+ async function deleteTurnByMessage(messageId){
+  if(!messageId||!backendOnline||session?.restored_read_only||running())return;
+  const turnId=String(messageId).replace(/_(user|assistant)$/,'');
+  try{
+   await partnerRequest('/turns/'+encodeURIComponent(turnId),{method:'DELETE'},capture());
+   partnerProposals=partnerProposals.filter(p=>p.turn_id!==turnId);
+   delete partnerTurnMeta[turnId];
+   await refreshCurrentSession();
+   toast('已删除该轮对话');
+  }catch(err){notify(publicError(err))}
+ }
+ async function regenerateFromAssistantMessage(messageId){
+  if(!messageId||running()||session?.restored_read_only)return;
+  const idx=messages.findIndex(m=>m.id===messageId);
+  const prevUser=idx>0?messages.slice(0,idx).reverse().find(m=>m.role==='user'):null;
+  if(!prevUser?.content)return;
+  fillDraft(prevUser.content,{replace:true});
+  await send();
+ }
+ function openWithAudit(audit,ch){
+  partnerModeExplicit='partner';
+  const eic=audit?.executive_editor||{};
+  const orders=Array.isArray(eic.must_fix_orders)?eic.must_fix_orders:[];
+  pendingAuditContext={
+   chapter_id:ch?.id||'',
+   chapter_title:ch?.title||'',
+   total_score:audit?.total_score,
+   grade:audit?.grade,
+   verdict:eic.verdict||'',
+   summary:eic.summary||'',
+   must_fix_orders:orders.slice(0,5)
+  };
+  const topHints=orders.slice(0,3).map((o,i)=>`${i+1}. ${o.order}${o.target_quote?`（原句：「${o.target_quote}」）`:''}`).join('\n');
+  const prompt=`请结合总编审校意见（当前 ${audit?.total_score??'-'} 分），用 propose_prose_edits 为《${ch?.title||'本章'}》生成逐条局部改稿提案，优先解决以下必改项：\n${topHints||'强化开篇冲突与章末钩子。'}`;
+  renderPartnerComposerControls();
+  updateFocusPill();
+  fillDraft(prompt,{replace:true});
+ }
  const scope=()=>({project:requestedProject||state.project?.id||'',branch:state.branch_id||state.project?.branch_id||'main'});
  const scopeKey=(value=scope())=>JSON.stringify([value.project,value.branch]);
  const capture=()=>({...scope(),epoch,sessionEpoch,bundleRevision,sessionId:session?.id||null});
@@ -179,25 +953,29 @@
   if(loadError)return '对话尚未读取';
   if(!backendOnline)return '本机服务未连接';
   if(sendOperation||creating)return '正在保存消息…';
-  if(running())return '已保存 · 灵感助手正在处理';
+  if(running())return '已保存 · AI 助手正在处理';
   if(activeRun?.status==='unknown')return '本次回复结果尚未确认';
   if(pendingSend)return '发送结果尚未确认';
   if(session?.restored_read_only)return '备份中的历史对话';
-  if(settings?.configured===false)return '请先连接灵感助手模型';
+  if(settings?.configured===false)return '请先连接 AI 模型';
   return session?'对话已保存在本机':'新对话';
  }
  function updateControls(){
   const active=!!running(),readOnly=!!session?.restored_read_only;
   const send=$('#agentChatSend');
+  const canSendUnconfigured=partnerModeExplicit==='partner'||partnerModels.length>0;
   send.innerHTML=icon(active?'stop':'send');send.type=active?'button':'submit';
   send.dataset.stopping=String(active);send.title=active?'停止本次回复':'发送消息';send.setAttribute('aria-label',send.title);
-  send.disabled=!backendOnline||!!sendOperation||!!actionOperation||creating||readOnly||(!active&&(settings?.configured===false||!input.value.trim()));
+  send.disabled=!backendOnline||!!sendOperation||!!actionOperation||creating||readOnly||(!active&&((settings?.configured===false&&!canSendUnconfigured)||!input.value.trim()));
   input.disabled=readOnly;
-  input.placeholder=readOnly?'这是恢复的历史对话，请新建对话继续。':'想写什么，或哪里需要调整？';
+  input.placeholder=readOnly?'这是恢复的历史对话，请新建对话继续。':'聊灵感、改大纲、问人物，或直接交代 AI 修改本章…';
   $('#agentChatSaveState').textContent=savedState();
-  $('.agent-chat-connection').hidden=settings?.configured!==false||!backendOnline;
+  $('.agent-chat-connection').hidden=(settings?.configured!==false||partnerModels.length>0)||!backendOnline;
+  renderPartnerComposerControls();
+  updateFocusPill();
   const summary=$('#agentChatContextSummary');
-  summary.hidden=!contextSummary||!messages.length;
+  const hideSummaryForPartner=usePartnerEngine()&&(partnerProposals.length>0||Object.keys(partnerTurnMeta).length>0||Boolean(partnerStream));
+  summary.hidden=!contextSummary||!messages.length||hideSummaryForPartner;
   if(contextSummary){
    const parts=[];
    if(contextSummary.project_materials_included)parts.push('作品资料');
@@ -210,8 +988,8 @@
   $('[data-chat-new]').disabled=creating||!!sendOperation;
   const c=chapter(),included=$('#agentChatIncludeChapter');
   included.disabled=!c||readOnly;
-  $('#agentChatChapter').textContent=c?'当前章 · '+c.title:'当前没有章节';
-  $('.agent-chat-context label').title=c?c.title:'当前没有章节';
+  $('#agentChatChapter').textContent=c?'带入本章正文':'当前没有章节';
+  $('.agent-chat-context label').title=c?`勾选后对话自动附带《${c.title}》正文`:'当前没有章节';
   $('[data-chat-quote]').disabled=!validSelection()||readOnly||references.length>=3;
   const mentionBtn=$('[data-chat-mention]');if(mentionBtn)mentionBtn.disabled=readOnly;
   const presetsBtn=$('[data-chat-presets]');if(presetsBtn)presetsBtn.disabled=readOnly;
@@ -358,29 +1136,227 @@
    ${done?`<button type="button" class="${resultPrimary?'primary-btn':'ghost-btn'}" data-chat-open-result ${disabled?'disabled':''}>${resultLabel}</button>`:''}
    ${entry?`<button type="button" class="ghost-btn" data-chat-task-refresh ${disabled||entry.pending?'disabled':''}>核对进度</button>`:''}</div><p class="form-error" data-chat-action-error role="alert">${esc(actionErrors.get(action.id)?.message||'')}</p></section>`;
  }
+ function ensureVisible({forceChat=false}={}){
+  if(typeof authorSetRightPaneMode==='function'){
+   const resultsOpen=typeof authorRightPaneMode!=='undefined'&&authorRightPaneMode==='results'&&!document.querySelector('#workbenchResults')?.hidden;
+   if(forceChat||!resultsOpen){
+    authorSetRightPaneMode('chat',{uncollapse:true});
+   }
+  }
+ }
+ function syncActivityTicker(){
+  const hasRun=studioActivities.some(a=>a.status==='running');
+  if(hasRun&&!studioActivityTimer){
+   studioActivityTimer=setInterval(()=>{
+    if(!studioActivities.some(a=>a.status==='running')){clearInterval(studioActivityTimer);studioActivityTimer=null;return}
+    feed.querySelectorAll('[data-activity-elapsed]').forEach(el=>{
+     const act=studioActivities.find(a=>a.id===el.dataset.activityElapsed);
+     if(act&&act.status==='running'){
+      el.textContent=traceHub.fmtSec(Math.max(0,Date.now()-(act.startedAt||Date.now())));
+     }
+    });
+   },300);
+  }else if(!hasRun&&studioActivityTimer){
+   clearInterval(studioActivityTimer);studioActivityTimer=null;
+  }
+ }
+ function upsertActivity(entry){
+  if(!entry||!entry.id)return null;
+  const idx=studioActivities.findIndex(a=>a.id===entry.id);
+  const now=Date.now();
+  if(idx>=0){
+   const prev=studioActivities[idx];
+   const wasRun=prev.status==='running';
+   const nextRun=(entry.status??prev.status)==='running';
+   const startedAt=entry.startedAt||(nextRun&&!wasRun?now:(prev.startedAt||now));
+   const elapsedMs=entry.elapsedMs??(!nextRun&&wasRun?Math.max(0,now-startedAt):prev.elapsedMs);
+   studioActivities[idx]={...prev,...entry,startedAt,elapsedMs,updatedAt:now};
+  }else{
+   studioActivities.push({
+    status:'running',dismissible:true,startedAt:now,elapsedMs:0,updatedAt:now,...entry
+   });
+   if(studioActivities.length>6){
+    const dropIdx=studioActivities.findIndex(a=>a.status!=='running');
+    studioActivities.splice(dropIdx>=0?dropIdx:0,1);
+   }
+  }
+  ++studioActivitySeq;
+  syncActivityTicker();
+  renderMessages(true);
+  return studioActivities.find(a=>a.id===entry.id)||null;
+ }
+ function updateActivity(id,patch){
+  const existing=studioActivities.find(a=>a.id===id);
+  if(!existing)return null;
+  return upsertActivity({...existing,...(patch||{}),id});
+ }
+ function removeActivity(id){
+  const before=studioActivities.length;
+  studioActivities=studioActivities.filter(a=>a.id!==id);
+  if(studioActivities.length!==before){
+   ++studioActivitySeq;
+   syncActivityTicker();
+   renderMessages(true);
+  }
+ }
+ function clearActivities(){
+  if(!studioActivities.length)return;
+  studioActivities=studioActivities.filter(a=>a.status==='running');
+  ++studioActivitySeq;
+  syncActivityTicker();
+  renderMessages(true);
+ }
+ function resolveActivityTrace(act,studioTraces){
+  if(!act||!studioTraces.length)return null;
+  if(act.traceId){
+   const exact=studioTraces.find(t=>t.id===act.traceId);
+   if(exact)return exact;
+  }
+  if(act.status==='running'){
+   return studioTraces.find(t=>t.status==='running')||null;
+  }
+  if(act.attachFinishedTrace){
+   const started=Number(act.startedAt||0);
+   return studioTraces.find(t=>{
+    const ts=Date.parse(t.updated_at||t.started_at||'')||0;
+    return !started||Math.abs(ts-started)<300_000;
+   })||null;
+  }
+  return null;
+ }
+ function studioActivityMarkup(act,linkedTrace){
+  const st=act.status||'running';
+  const modelRaw=act.model||linkedTrace?.returned_model||linkedTrace?.model||'';
+  const shownModel=friendlyModelName(modelRaw);
+  const elapsedTxt=linkedTrace
+   ?traceHub.fmtSec(traceHub.liveElapsed(linkedTrace))
+   :traceHub.fmtSec(st==='running'?Math.max(0,Date.now()-(act.startedAt||Date.now())):(act.elapsedMs||0));
+  const timeAttr=linkedTrace
+   ?`data-trace-elapsed="${esc(linkedTrace.id)}"`
+   :(st==='running'?`data-activity-elapsed="${esc(act.id)}"`:'');
+  const statusGlyph=st==='running'?'':st==='done'?'✓':st==='canceled'?'■':'!';
+  const traceHtml=linkedTrace&&(!act.hideTrace)
+   ?`<div class="studio-feed-ai-trace">${traceHub.renderTraceCard(linkedTrace,{compact:true,hideHeader:true})}</div>`
+   :'';
+  const acts=Array.isArray(act.actions)?act.actions:[];
+  return `<article class="studio-feed-ai-card is-${esc(st)}" data-studio-activity="${esc(act.id)}" data-activity-kind="${esc(act.kind||'generic')}">
+   <header class="studio-feed-ai-head">
+    <span class="studio-feed-ai-dot is-${esc(st)}" aria-hidden="true">${statusGlyph}</span>
+    <strong class="studio-feed-ai-title">${esc(act.title||'AI 运行')}</strong>
+    ${shownModel?`<em class="partner-msg-model">${esc(shownModel)}</em>`:''}
+    <span class="studio-feed-ai-time" ${timeAttr}>${esc(elapsedTxt)}</span>
+    ${st!=='running'&&act.dismissible!==false?`<button type="button" class="studio-feed-ai-close" data-activity-close="${esc(act.id)}" title="收起此运行卡片" aria-label="收起此运行卡片">×</button>`:''}
+   </header>
+   ${act.summary?`<p class="studio-feed-ai-summary">${esc(act.summary)}</p>`:''}
+   ${traceHtml}
+   ${act.html?`<div class="studio-feed-ai-body">${act.html}</div>`:''}
+   ${acts.length?`<div class="studio-feed-ai-actions">${acts.map((a,i)=>`<button type="button" class="${a.primary?'primary-btn':'ghost-btn'}${a.danger?' is-danger':''}" data-activity-act="${esc(act.id)}:${i}" ${a.disabled?'disabled':''}>${esc(a.label)}</button>`).join('')}</div>`:''}
+  </article>`;
+ }
  function renderMessages(force=false){
+  const liveChatTrace=running()?traceHub.getRunningChat():null;
+  const studioTraces=traceHub.getTraces().filter(t=>t.channel!=='chat');
+  const runningStudioTrace=(typeof view!=='undefined'&&view==='editor')
+   ?(studioTraces.find(t=>t.status==='running')||null)
+   :null;
+  const hasRunningActivity=studioActivities.some(a=>a.status==='running');
+  const untrackedStudioTrace=(!hasRunningActivity&&runningStudioTrace)?runningStudioTrace:null;
+  const msgTraceSigs=messages.map((m,i)=>{
+   const mt=traceForAssistantMessage(m,i);
+   return mt?[m.id,mt.id,mt.seq]:null;
+  }).filter(Boolean);
+  const actTraceSigs=studioActivities.map(a=>{
+   const tr=resolveActivityTrace(a,studioTraces);
+   return [a.id,a.status,a.updatedAt,tr?tr.id:null,tr?tr.seq:0];
+  });
+  const centerFocus=typeof authorGetCenterFocusInfo==='function'?authorGetCenterFocusInfo():null;
+  const visibleStudioActivities=studioActivities.filter(act=>!(act.kind==='prose'&&act.status!=='running'&&centerFocus&&centerFocus.kind!=='chapter'));
   const signature=JSON.stringify([messages,activeRun?.id,activeRun?.status,activeRun?.error,session?.restored_read_only,loadError,loading,
    [...writingTasks].map(([id,entry])=>[id,entry.row,entry.verified,entry.error,entry.uncertain,!!entry.pending]),
    [...actionErrors],actionOperation?.actionId,!!sendOperation,!!creating,backendOnline,
-   allActions().map(action=>[action.id,chapter(action.chapter_id)?.title])]);
+   allActions().map(action=>[action.id,chapter(action.chapter_id)?.title]),
+   liveChatTrace?[liveChatTrace.id,liveChatTrace.seq]:null,msgTraceSigs,
+   partnerProposals,partnerTurnMeta,
+   centerFocus?[centerFocus.kind,centerFocus.id]:null,
+   studioActivitySeq,actTraceSigs,untrackedStudioTrace?[untrackedStudioTrace.id,untrackedStudioTrace.seq]:null,
+   partnerStream?[partnerStream.turnId,partnerStream.reasoning.length,partnerStream.reply.length,partnerStream.toolEvents,partnerStream.proposals.length,partnerStream.thinkingOpen]:null]);
   if(!force&&signature===messageSignature){updateControls();return}
+  if(!force&&feed.querySelector('.studio-feed-ai-card:focus-within')){updateControls();return}
   messageSignature=signature;
   const nearBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<70,scroll=feed.scrollTop;
   const disclosureKey=node=>JSON.stringify([node.closest('[data-chat-action]')?.dataset.chatAction,node.dataset.chatDisclosure]);
   feed.querySelectorAll('[data-chat-disclosure]').forEach(node=>disclosureState.set(disclosureKey(node),
    {open:node.open,scroll:node.querySelector('.agent-chat-task-preview-body,.agent-chat-markdown')?.scrollTop||0}));
+  const thoughtScrolls=new Map();
+  feed.querySelectorAll('[data-trace-scroll]').forEach(el=>{
+   const atBottom=el.scrollHeight-el.scrollTop-el.clientHeight<24;
+   thoughtScrolls.set(el.dataset.traceScroll,{top:el.scrollTop,atBottom});
+  });
   const disclosures=disclosureState;
-  feed.innerHTML=messages.length?messages.map(message=>{
+  const turnProposalsByTurn=new Map();
+  for(const pr of partnerProposals){
+   const tk=pr.turn_id||'';
+   if(!turnProposalsByTurn.has(tk))turnProposalsByTurn.set(tk,[]);
+   turnProposalsByTurn.get(tk).push(pr);
+  }
+  const hasAnyRendered=messages.length>0||Boolean(partnerStream)||visibleStudioActivities.length>0||Boolean(untrackedStudioTrace);
+  feed.innerHTML=hasAnyRendered?messages.map((message,index)=>{
    const role=message.role==='user'?'user':message.role==='tool'?'tool':'assistant';
-   const label={user:'你',assistant:'灵感助手',tool:'执行记录'}[role];
-   return `<article class="agent-chat-message" data-chat-message="${esc(message.id)}" data-role="${role}"><div class="agent-chat-message-head"><strong>${label}</strong><time>${esc(relativeDate(message.created_at))}</time></div>
+   const label={user:'你',assistant:'AI 助手',tool:'执行记录'}[role];
+   const turnKey=String(message.id||'').replace(/_(user|assistant)$/,'');
+   const pMeta=role==='assistant'?partnerTurnMeta[turnKey]:null;
+   const boundTrace=role==='assistant'&&!pMeta?traceForAssistantMessage(message,index):null;
+   const thoughtHtml=pMeta?.reasoning
+    ?thoughtBlockMarkup(pMeta.reasoning,{open:false,streaming:false})
+    :(boundTrace&&(boundTrace.thinking_chars>0||boundTrace.reasoning_tokens>0||boundTrace.context_summary?.length)
+     ?`<div class="agent-chat-msg-thought">${traceHub.renderThoughtBlock(boundTrace,{compact:true})}</div>`:'');
+   const toolHtml=pMeta?.tool_events?.length?toolChipsMarkup(pMeta.tool_events):'';
+   const msgProposals=role==='assistant'?(turnProposalsByTurn.get(turnKey)||[]):[];
+   const propHtml=msgProposals.map(proposalMarkup).join('');
+   const canMutate=!session?.restored_read_only&&backendOnline&&!running();
+   const shownModel=friendlyModelName(pMeta?.model);
+   return `<article class="agent-chat-message" data-chat-message="${esc(message.id)}" data-role="${role}"><div class="agent-chat-message-head"><strong>${label}${shownModel?` <em class="partner-msg-model">${esc(shownModel)}</em>`:''}</strong><time>${esc(relativeDate(message.created_at))}</time></div>
+    ${thoughtHtml}
+    ${toolHtml}
     <div class="agent-chat-message-body ${role==='assistant'?'agent-chat-markdown':''}">${role==='assistant'?markdown(message.content):esc(message.content||'')}</div>
     ${message.references?.length?`<div class="agent-chat-message-refs">${message.references.map(ref=>`<span>${esc(chapter(ref.chapter_id)?.title||'正文引用')} · ${Array.from(ref.range?.quote||'').length} 字</span>`).join('')}</div>`:''}
     ${message.context_stale?'<p class="agent-chat-message-state">回复依据是发送时的资料；资料已更新，本轮操作建议已取消。</p>':message.response_recovered?'<p class="agent-chat-message-state">已恢复为文字，未执行任何操作</p>':message.status&&['failed','canceled','cancelled','interrupted','unknown'].includes(message.status)?`<p class="agent-chat-message-state">${esc({failed:'这条回复未完成',canceled:'已停止本次回复',cancelled:'已停止本次回复',interrupted:'回复中断，请查看连接状态',unknown:'本次回复结果尚未确认，请先查看任务记录'}[message.status])}</p>`:''}
-    ${(message.context_stale?[]:message.actions||[]).map(actionMarkup).join('')}${messageComplete(message)?`<div class="agent-chat-message-tools"><button type="button" data-chat-followup="${esc(message.id)}">继续追问</button><button type="button" data-chat-copy="${esc(message.id)}">复制回复</button></div>`:''}</article>`;
-  }).join(''):`<div class="agent-chat-empty">${icon('chat')}<strong>${loadError?'对话暂时没有读取':loading?'正在读取对话…':'故事从一个念头开始'}</strong><p>${esc(loadError||'')}</p>${loadError?'<button type="button" data-chat-retry>重新连接</button>':loading?'':`<div class="agent-chat-starters">${starters.map(item=>`<button type="button" data-chat-starter="${item.id}">${item.label}</button>`).join('')}</div>`}</div>`;
-  if(running())feed.insertAdjacentHTML('beforeend','<div class="agent-chat-running" role="status"><span></span><span>消息已保存，正在查阅资料并组织回复…</span></div>');
+    ${(message.context_stale?[]:message.actions||[]).map(actionMarkup).join('')}
+    ${propHtml}
+    ${messageComplete(message)?`<div class="agent-chat-message-tools"><button type="button" data-chat-followup="${esc(message.id)}">继续追问</button><button type="button" data-chat-copy="${esc(message.id)}">复制回复</button>${canMutate?`<button type="button" data-chat-regen="${esc(message.id)}">↻ 重新生成</button><button type="button" data-chat-del-turn="${esc(message.id)}">删除</button>`:''}</div>`:''}</article>`;
+  }).join(''):`<div class="agent-chat-empty">${icon('spark')}<strong>${loadError?'对话暂时没有读取':loading?'正在读取对话…':'这里是你的 AI 创作助手'}</strong><p>${esc(loadError||(loading?'':'聊灵感、改大纲、审现稿，以及所有 AI 执笔进度都会在这里显示'))}</p>${loadError?'<button type="button" data-chat-retry>重新连接</button>':loading?'':`<div class="agent-chat-starters">${starters.map(item=>`<button type="button" data-chat-starter="${item.id}">${item.label}</button>`).join('')}</div>`}</div>`;
+  if(partnerStream){
+   feed.insertAdjacentHTML('beforeend',`
+    <article class="agent-chat-message" data-role="user"><div class="agent-chat-message-head"><strong>你</strong><time>刚刚</time></div><div class="agent-chat-message-body">${esc(partnerStream.userText)}</div></article>
+    <article class="agent-chat-message is-streaming" data-role="assistant" aria-live="polite">
+     <div class="agent-chat-message-head"><strong>AI 助手${friendlyModelName(partnerStream.model)?` <em class="partner-msg-model">${esc(friendlyModelName(partnerStream.model))}</em>`:''}</strong><time>流式输出中…</time></div>
+     ${thoughtBlockMarkup(partnerStream.reasoning,{open:partnerStream.thinkingOpen,streaming:!partnerStream.reply})}
+     ${toolChipsMarkup(partnerStream.toolEvents)}
+     <div class="agent-chat-message-body agent-chat-markdown">${partnerStream.reply?markdown(partnerStream.reply):'<p class="partner-stream-wait">正在查阅资料并组织回复…</p>'}</div>
+     ${partnerStream.proposals.map(proposalMarkup).join('')}
+    </article>`);
+  }else if(running()){
+   if(liveChatTrace){
+    feed.insertAdjacentHTML('beforeend',`<div class="agent-chat-running is-rich" role="status">${traceHub.renderTraceCard(liveChatTrace,{compact:true})}</div>`);
+   }else{
+    feed.insertAdjacentHTML('beforeend','<div class="agent-chat-running" role="status"><span></span><span>消息已保存，正在查阅资料并组织回复…</span></div>');
+   }
+  }
   if(activeRun?.error&&!messages.filter(message=>message.role==='assistant').at(-1)?.response_recovered)feed.insertAdjacentHTML('beforeend',`<p class="agent-chat-message-state">${esc(activeRun.error)}</p>`);
+  if(visibleStudioActivities.length||untrackedStudioTrace){
+   const parts=visibleStudioActivities.map(act=>studioActivityMarkup(act,resolveActivityTrace(act,studioTraces)));
+   if(untrackedStudioTrace){
+    const cleanTitle=String(untrackedStudioTrace.title||untrackedStudioTrace.role_label||'AI 运行')
+     .replace(/\s*[（(]\s*editorial_audit\s*[)）]/gi,' · 审校')
+     .replace(/\s*[（(]\s*[a-z0-9_.-]+\s*[)）]/gi,'')
+     .trim()||'AI 运行';
+    parts.push(studioActivityMarkup({
+     id:`trace_${untrackedStudioTrace.id}`,kind:'trace',title:`⚡ ${cleanTitle}`,status:'running',
+     model:untrackedStudioTrace.returned_model||untrackedStudioTrace.model||'',dismissible:false
+    },untrackedStudioTrace));
+   }
+   feed.insertAdjacentHTML('beforeend',`<div class="studio-feed-activities" aria-label="AI 运行与结果">${parts.join('')}</div>`);
+  }
   feed.querySelector('[data-chat-retry]')?.addEventListener('click',()=>loadSessions(true));
   feed.querySelectorAll('[data-chat-starter]').forEach(element=>element.onclick=()=>fillDraft(starters.find(item=>item.id===element.dataset.chatStarter)?.prompt));
   feed.querySelectorAll('[data-chat-followup]').forEach(element=>element.onclick=()=>{
@@ -389,6 +1365,12 @@
    fillDraft('关于你提到的“'+excerpt+'”，我想继续讨论：');
   });
   feed.querySelectorAll('[data-chat-copy]').forEach(element=>element.onclick=()=>copyMessage(messages.find(item=>item.id===element.dataset.chatCopy)));
+  feed.querySelectorAll('[data-chat-regen]').forEach(element=>element.onclick=()=>void regenerateFromAssistantMessage(element.dataset.chatRegen));
+  feed.querySelectorAll('[data-chat-del-turn]').forEach(element=>element.onclick=()=>void deleteTurnByMessage(element.dataset.chatDelTurn));
+  feed.querySelectorAll('[data-partner-prop-apply]').forEach(el=>el.onclick=()=>void handlePartnerProposalAction(el.dataset.partnerPropApply,'apply'));
+  feed.querySelectorAll('[data-partner-prop-dismiss]').forEach(el=>el.onclick=()=>void handlePartnerProposalAction(el.dataset.partnerPropDismiss,'dismiss'));
+  feed.querySelectorAll('[data-partner-prop-review]').forEach(el=>el.onclick=()=>void handlePartnerProposalAction(el.dataset.partnerPropReview,'review'));
+  feed.querySelectorAll('[data-partner-jump]').forEach(el=>el.onclick=()=>{try{jumpToPartnerTarget(JSON.parse(el.dataset.partnerJump))}catch{}});
   feed.querySelectorAll('[data-chat-action]').forEach(element=>{
    const action=allActions().find(item=>item.id===element.dataset.chatAction);
    element.querySelector('[data-chat-confirm]')?.addEventListener('click',()=>performAction(action,'confirm'));
@@ -403,6 +1385,25 @@
   feed.querySelectorAll('[data-chat-disclosure]').forEach(node=>{
    const saved=disclosures.get(disclosureKey(node));if(!saved)return;
    node.open=saved.open;const body=node.querySelector('.agent-chat-task-preview-body,.agent-chat-markdown');if(body)body.scrollTop=saved.scroll;
+  });
+  feed.querySelectorAll('[data-activity-close]').forEach(btn=>btn.onclick=()=>removeActivity(btn.dataset.activityClose));
+  feed.querySelectorAll('[data-activity-act]').forEach(btn=>btn.onclick=()=>{
+   const [aid,idxStr]=String(btn.dataset.activityAct||'').split(':');
+   const act=studioActivities.find(a=>a.id===aid);
+   const fn=act?.actions?.[Number(idxStr)]?.onClick;
+   if(typeof fn==='function')fn(btn,act);
+  });
+  for(const act of studioActivities){
+   if(typeof act.onMount==='function'){
+    const cardEl=feed.querySelector(`[data-studio-activity="${CSS.escape(act.id)}"]`);
+    if(cardEl){try{act.onMount(cardEl,act)}catch{}}
+   }
+  }
+  traceHub.bindThoughtToggles(feed);
+  feed.querySelectorAll('[data-trace-scroll]').forEach(el=>{
+   const prev=thoughtScrolls.get(el.dataset.traceScroll);
+   if(prev&&!prev.atBottom)el.scrollTop=prev.top;
+   else el.scrollTop=el.scrollHeight;
   });
   if(nearBottom||force)feed.scrollTop=feed.scrollHeight;else feed.scrollTop=scroll;
   updateControls();
@@ -484,25 +1485,35 @@
   }catch(error){if(current(captured)){loadError=publicError(error);loading=false;renderMessages()}}
  }
  async function selectSession(id){
+  abortPartnerStream();
   pollFailures=0;
   rememberDraft();++sessionEpoch;clearTimeout(timer);session=sessions.find(item=>item.id===id)||{id};
   writingTasks.clear();actionErrors.clear();actionOperation=null;++bundleRevision;
   messages=[];activeRun=null;contextSummary=null;pendingSend=null;pendingCreation=null;loadError='';loading=true;notify('');historyOpen=false;
   $('.agent-chat-history').hidden=true;restoreDraft();renderMessages(true);
   const captured=capture();
-  try{applyBundle(await request('/sessions/'+encodeURIComponent(id),{},captured),captured)}
+  partnerProposals=[];partnerTurnMeta={};
+  try{
+   const bundle=await request('/sessions/'+encodeURIComponent(id),{},captured);
+   if(applyBundle(bundle,captured))void loadPartnerProposals(id);
+  }
   catch(error){if(current(captured)){loadError=publicError(error);loading=false;renderMessages()}}
  }
  async function refreshCurrentSession(){
   if(!session||!backendOnline||sendOperation||actionOperation)return;
   const captured=capture();
-  try{applyBundle(await request('/sessions/'+encodeURIComponent(session.id),{},captured),captured)}
+  try{
+   const bundle=await request('/sessions/'+encodeURIComponent(session.id),{},captured);
+   if(applyBundle(bundle,captured))void loadPartnerProposals(session.id);
+  }
   catch(error){if(current(captured)&&captured.bundleRevision===bundleRevision){loadError=publicError(error);notify(loadError);updateControls()}}
  }
  async function newSession(){
   if(creating||sendOperation)return;
+  abortPartnerStream();
   pollFailures=0;
   rememberDraft();++sessionEpoch;clearTimeout(timer);session=null;messages=[];activeRun=null;contextSummary=null;pendingSend=null;pendingCreation=null;
+  partnerProposals=[];partnerTurnMeta={};pendingAuditContext=null;
   writingTasks.clear();actionErrors.clear();actionOperation=null;++bundleRevision;
   loading=false;loadError='';historyOpen=false;$('.agent-chat-history').hidden=true;notify('');
   references=[];input.value='';++draftRevision;renderReferences();renderMessages(true);
@@ -536,11 +1547,13 @@
  }
  function showReference(ref){
   if(!ref)return;
+  document.querySelectorAll('[data-chat-reference-preview]').forEach(el=>el._close?el._close():el.remove());
   const wrap=document.createElement('div');wrap.className='modal-backdrop';wrap.dataset.chatReferencePreview='';
   wrap.innerHTML=`<div class="modal candidate-modal" role="dialog" aria-modal="true" aria-label="本次引用"><h3>本次引用</h3><p class="modal-help">${esc(chapter(ref.chapter_id)?.title||'原章节')} · ${Array.from(ref.range?.quote||'').length} 字</p>
    <blockquote class="reference-full-quote">${esc(ref.range?.quote||'')}</blockquote><div class="modal-actions"><button type="button" class="ghost-btn" data-close>关闭</button></div></div>`;
   const close=()=>{document.removeEventListener('keydown',onEsc);wrap.remove()};
   const onEsc=e=>{if(e.key==='Escape')close()};
+  wrap._close=close;
   document.addEventListener('keydown',onEsc);
   document.body.append(wrap);
   wrap.addEventListener('click',e=>{if(e.target===wrap)close()});
@@ -571,6 +1584,13 @@
   sendOperation=operation;captured.bundleRevision=++bundleRevision;notify('');renderMessages();
   try{
    if(!backendOnline)throw new Error('请先连接本机服务。');
+   if(usePartnerEngine()){
+    if(!await syncBackend())throw new Error('请先保存或合并当前稿件。');
+    if(!current(captured))return;
+    sendOperation=null;
+    await sendPartnerStream(content,captured,revision);
+    return;
+   }
    if(settings?.configured===false)throw new Error('请先连接灵感助手模型。');
    if(!await syncBackend())throw new Error('请先保存或合并当前稿件。');
    if(!current(captured))return;
@@ -591,6 +1611,10 @@
   finally{if(sendOperation===operation){sendOperation=null;renderMessages();schedule(0)}}
  }
  async function cancel(){
+  if(partnerStream){
+   try{partnerStream.controller.abort()}catch{}
+   return;
+  }
   if(!running()||sendOperation||actionOperation)return;
   const captured=capture(),operation={};sendOperation=operation;captured.bundleRevision=++bundleRevision;renderMessages();
   try{applyBundle(await request('/runs/'+encodeURIComponent(activeRun.id)+'/cancel',{method:'POST',body:'{}'},captured),captured)}
@@ -838,23 +1862,61 @@
   if(Object.hasOwn(views,target)){if(cid&&chapter(cid))activeChapter=cid;view=target;render()}
  }
  function renderHistory(){
-  $('.agent-chat-history-list').innerHTML=sessions.map(row=>`<button type="button" data-chat-session="${esc(row.id)}" aria-current="${row.id===session?.id}"><strong>${esc(row.title||'新对话')}</strong>
-   <small>${esc(relativeDate(row.updated_at||row.created_at))}${row.restored_read_only?' · 历史只读':''}</small></button>`).join('')||'<p>还没有保存的对话。</p>';
+  $('.agent-chat-history-list').innerHTML=sessions.map(row=>{
+   const isCur=row.id===session?.id;
+   return `<div class="agent-chat-history-row ${isCur?'is-current':''}"><button type="button" data-chat-session="${esc(row.id)}" aria-current="${isCur}"><span class="agent-chat-history-title-line"><strong>${esc(row.title||'新对话')}</strong>${isCur?'<em class="agent-chat-history-cur">当前</em>':''}</span><small>${esc(relativeDate(row.updated_at||row.created_at))}${row.restored_read_only?' · 历史只读':''}</small></button>${!row.restored_read_only?`<span class="agent-chat-history-ops"><button type="button" class="agent-chat-icon is-mini" data-chat-rename="${esc(row.id)}" title="重命名对话" aria-label="重命名对话">${icon('edit')}</button><button type="button" class="agent-chat-icon is-mini is-del" data-chat-delete-sess="${esc(row.id)}" title="删除对话" aria-label="删除对话">${icon('trash')}</button></span>`:''}</div>`;
+  }).join('')||'<p>还没有保存的对话。</p>';
   $('.agent-chat-history-list').querySelectorAll('[data-chat-session]').forEach(element=>element.onclick=()=>selectSession(element.dataset.chatSession));
+  $('.agent-chat-history-list').querySelectorAll('[data-chat-rename]').forEach(btn=>btn.onclick=async e=>{
+   e.stopPropagation();
+   const sid=btn.dataset.chatRename;
+   const row=sessions.find(r=>r.id===sid);
+   const nextTitle=window.prompt('输入新的对话标题：',row?.title||'新对话');
+   if(!nextTitle||!nextTitle.trim())return;
+   try{
+    const res=await partnerRequest(`/sessions/${encodeURIComponent(sid)}/rename`,{method:'POST',body:JSON.stringify({title:nextTitle.trim()})});
+    if(res.session){
+     sessions=sessions.map(r=>r.id===sid?res.session:r);
+     if(session?.id===sid){session=res.session;$('#agentChatTitle').textContent=session.title}
+     renderHistory();
+     toast('对话标题已更新');
+    }
+   }catch(err){notify(publicError(err))}
+  });
+  $('.agent-chat-history-list').querySelectorAll('[data-chat-delete-sess]').forEach(btn=>btn.onclick=async e=>{
+   e.stopPropagation();
+   const sid=btn.dataset.chatDeleteSess;
+   if(!window.confirm('确认删除这条历史对话及其未采纳提案？'))return;
+   try{
+    await partnerRequest(`/sessions/${encodeURIComponent(sid)}`,{method:'DELETE'});
+    sessions=sessions.filter(r=>r.id!==sid);
+    if(session?.id===sid){await newSession()}
+    renderHistory();
+    toast('已删除该条对话');
+   }catch(err){notify(publicError(err))}
+  });
  }
  function sync(){
   const next=scopeKey();
   if(next!==observed){
    if(observed)rememberDraft();
+   abortPartnerStream();
+   document.querySelectorAll('[data-chat-reference-preview]').forEach(el=>el._close?el._close():el.remove());
    observed=next;observedScope={...scope()};++epoch;++sessionEpoch;clearTimeout(timer);timer=null;session=null;sessions=[];sessionsLoadedForScope=false;messages=[];activeRun=null;settings=null;contextSummary=null;
-   writingTasks.clear();actionErrors.clear();++bundleRevision;
+   partnerProposals=[];partnerTurnMeta={};partnerModels=[];partnerHasNamedConnections=false;partnerModeExplicit=null;pendingAuditContext=null;ctxPreviewOpen=false;$('#partnerCtxPopover').hidden=true;
+   studioActivities=[];++studioActivitySeq;syncActivityTicker();
+   writingTasks.clear();actionErrors.clear();messageTraceLinks.clear();++bundleRevision;
    loading=backendOnline;loadError='';sendOperation=null;actionOperation=null;creating=false;references=[];mentionController?.clear();pendingSend=null;pendingCreation=null;
-   historyOpen=false;$('.agent-chat-history').hidden=true;notify('');restoreDraft();renderMessages(true);loadSessions(true);
-  }else if(backendOnline&&!sessionsLoadedForScope&&!loading){loading=true;loadSessions(true)}
+   historyOpen=false;$('.agent-chat-history').hidden=true;notify('');restoreDraft();renderMessages(true);loadSessions(true);void loadPartnerPrefs();
+  }else if(backendOnline&&!sessionsLoadedForScope&&!loading){loading=true;loadSessions(true);void loadPartnerPrefs()}
+  if(backendOnline)traceHub.connect(scope().project,scope().branch);
   $('#agentChatProject').textContent=state.project.title;
   $('#agentChatProject').title=state.project.title;
-  $('#agentChatBranch').textContent=scope().branch==='main'?'主线':scope().branch;
-  $('.agent-chat-results').hidden=view!=='editor';renderMessages();
+  const brId=scope().branch||'main';
+  const brMatched=(Array.isArray(state.branches)?state.branches:[]).find(b=>b?.id===brId||b?.branch_id===brId);
+  const brLabel=brId==='main'?'主线':(brMatched?.title||brMatched?.name||(/^branch_[0-9a-f]{8,}$/i.test(brId)?'分支草稿':brId));
+  $('#agentChatBranch').textContent=brLabel;
+  $('.agent-chat-results').hidden=view!=='editor';renderTraceDock();updateFocusPill();renderPartnerComposerControls();renderMessages();
  }
  const mentionController=globalThis.MoyuStudioMention?.attach({
   input,chipHost:$('#agentChatMentions'),triggerButton:$('[data-chat-mention]'),
@@ -878,14 +1940,41 @@
  $('[data-chat-configure]').onclick=openSettings;
  $('[data-chat-history]').onclick=()=>{historyOpen=!historyOpen;$('.agent-chat-history').hidden=!historyOpen;if(historyOpen){renderHistory();loadSessions(false)}};
  $('[data-chat-history-close]').onclick=()=>{historyOpen=false;$('.agent-chat-history').hidden=true};
+ $('[data-chat-history-new]')?.addEventListener('click',()=>{historyOpen=false;$('.agent-chat-history').hidden=true;void newSession()});
+ $('[data-chat-audit-chapter]')?.addEventListener('click',()=>{
+  if(typeof authorRunCurrentManuscriptEditorialAudit==='function')void authorRunCurrentManuscriptEditorialAudit();
+ });
+ $('[data-chat-ctx-preview]')?.addEventListener('click',()=>void toggleContextPreview());
+ $('[data-chat-finalize]')?.addEventListener('click',()=>void finalizeCurrentFocus());
+ $('#agentChatModelSelect')?.addEventListener('change',async e=>{
+  const prevId=partnerPrefs.model_connection_id||'';
+  partnerPrefs.model_connection_id=e.target.value||'';
+  if(partnerPrefs.model_connection_id)partnerModeExplicit='partner';
+  renderPartnerComposerControls();updateControls();
+  try{await partnerRequest('/prefs',{method:'POST',body:JSON.stringify({model_connection_id:partnerPrefs.model_connection_id})})}
+  catch(err){partnerPrefs.model_connection_id=prevId;renderPartnerComposerControls();updateControls();toast(`模型切换未能保存：${publicError(err)}`)}
+ });
+ $('#agentChatThinkingToggle')?.addEventListener('click',async()=>{
+  const prev=partnerPrefs.thinking_enabled!==false;
+  partnerPrefs.thinking_enabled=!prev;
+  renderPartnerComposerControls();
+  try{await partnerRequest('/prefs',{method:'POST',body:JSON.stringify({thinking_enabled:partnerPrefs.thinking_enabled})})}
+  catch(err){partnerPrefs.thinking_enabled=prev;renderPartnerComposerControls();toast(`思考模式设置未能保存：${publicError(err)}`)}
+ });
  host.querySelectorAll('[data-chat-result]').forEach(element=>element.onclick=()=>authorRevealWorkbenchSection(element.dataset.chatResult));
  document.addEventListener('pointerdown',event=>{
   if(historyOpen&&!$('.agent-chat-history').contains(event.target)&&!$('[data-chat-history]').contains(event.target)){historyOpen=false;$('.agent-chat-history').hidden=true}
+  if(ctxPreviewOpen&&!$('#partnerCtxPopover').contains(event.target)&&!$('[data-chat-ctx-preview]').contains(event.target)){ctxPreviewOpen=false;$('#partnerCtxPopover').hidden=true}
  });
- document.addEventListener('keydown',event=>{if(event.key==='Escape'&&historyOpen){historyOpen=false;$('.agent-chat-history').hidden=true;$('[data-chat-history]').focus()}});
- window.addEventListener('moyu:agent-settings-changed',()=>{notify('');loadSessions(false)});
- document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session&&backendOnline)schedule()});
- window.addEventListener('pagehide',rememberDraft);
- globalThis.MoyuAgentChat={sync,quoteSelection,selectionChanged:updateControls,focus:()=>input.focus(),refresh:()=>{loadSessions(false);refreshCurrentSession()},fillDraft};
+ document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&historyOpen){historyOpen=false;$('.agent-chat-history').hidden=true;$('[data-chat-history]').focus()}
+  if(event.key==='Escape'&&ctxPreviewOpen){ctxPreviewOpen=false;$('#partnerCtxPopover').hidden=true;$('[data-chat-ctx-preview]')?.focus()}
+ });
+ traceHub.subscribe(()=>{renderTraceDock();if(running()||messages.some(m=>m.role==='assistant')||studioActivities.length||traceHub.getTraces().some(t=>t.status==='running'&&t.channel!=='chat'))renderMessages()});
+ window.addEventListener('moyu:agent-settings-changed',()=>{notify('');loadSessions(false);void loadPartnerPrefs()});
+ window.addEventListener('moyu:center-focus-changed',()=>{updateFocusPill();renderMessages(true)});
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(session&&backendOnline)schedule();traceHub.onVisible()}});
+ window.addEventListener('pagehide',()=>{rememberDraft();traceHub.closeStream()});
+ globalThis.MoyuAgentChat={sync,quoteSelection,selectionChanged:updateControls,focus:()=>input.focus(),refresh:()=>{loadSessions(false);refreshCurrentSession();void loadPartnerPrefs()},fillDraft,openWithAudit,ensureVisible,upsertActivity,updateActivity,removeActivity,clearActivities};
  sync();
 })();

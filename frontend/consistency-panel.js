@@ -125,23 +125,34 @@
   function chapterButton(chapter) {
     const id = safeChapterId(chapter && chapter.id);
     if (!id) return '';
+    const rawTitle = String(chapter.title == null ? '' : chapter.title).trim();
+    const cleanedTitle = rawTitle.replace(/^第\s*\d+\s*章[\s·:：\-—]*/, '').trim();
+    const label = cleanedTitle
+      ? ('第' + chapter.ordinal + '章《' + cleanedTitle + '》')
+      : ('第' + chapter.ordinal + '章');
     return '<button type="button" class="consistency-chapter-link" data-chapter="' + esc(id) +
-      '" title="跳到该章节">第' + esc(chapter.ordinal) + '章《' + esc(chapter.title) + '》</button>';
+      '" title="跳到该章节">' + esc(label) + '</button>';
   }
 
-  /* 把正文里的「第N章《标题》」替换成可跳转按钮；先转义再按纯字符串替换，避免 XSS。 */
+  /* 把正文里的「第N章《标题》」一次性替换成可跳转按钮；先转义再用单次正则替换，避免嵌套标签或 XSS。 */
   function linkChapterRefs(rawText) {
-    let html = esc(rawText == null ? '' : rawText);
+    const html = esc(rawText == null ? '' : rawText);
     const index = chapterIndex();
     if (!index.byOrdinal.size) return html;
+    const replacements = new Map();
     index.byOrdinal.forEach(chapter => {
       const needle = '第' + chapter.ordinal + '章《' + esc(chapter.title) + '》';
       const replacement = chapterButton(chapter);
       if (needle && replacement && html.indexOf(needle) !== -1) {
-        html = html.split(needle).join(replacement);
+        replacements.set(needle, replacement);
       }
     });
-    return html;
+    if (!replacements.size) return html;
+    const pattern = Array.from(replacements.keys())
+      .sort((a, b) => b.length - a.length)
+      .map(key => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('|');
+    return html.replace(new RegExp(pattern, 'g'), match => replacements.get(match) || match);
   }
 
   function severityBadge(key) {
@@ -343,10 +354,14 @@
   }
 
   function filtersHtml() {
-    return FILTERS.map(item =>
-      '<button type="button" class="consistency-filter" data-consistency-filter="' + esc(item.key) +
-      '" aria-pressed="' + String(selectedFilter === item.key) + '" title="' + esc(item.title) + '">' +
-      esc(item.label) + '</button>').join('');
+    const counts = (currentReport && currentReport.counts) || {};
+    return FILTERS.map(item => {
+      const n = !currentReport ? null : (item.key === 'all' ? totalFindings(currentReport) : numberOrZero(counts[item.key]));
+      const badge = n !== null ? ' <small class="consistency-filter-num">' + esc(n) + '</small>' : '';
+      return '<button type="button" class="consistency-filter" data-consistency-filter="' + esc(item.key) +
+        '" aria-pressed="' + String(selectedFilter === item.key) + '" title="' + esc(item.title) + '">' +
+        esc(item.label) + badge + '</button>';
+    }).join('');
   }
 
   function findingsListHtml() {

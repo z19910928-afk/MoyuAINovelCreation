@@ -26,9 +26,9 @@
     // A shared start makes an insertion's placement against a deletion or replacement ambiguous.
     const sameStart = left.start === right.start;
     if (sameStart || !(left.end <= right.start || right.end <= left.start)) return {conflict: true};
-    const chars = Array.from(base);
+    let chars = Array.from(base);
     for (const change of [left, right].sort((a, b) => b.start - a.start)) {
-      chars.splice(change.start, change.end - change.start, ...change.replacement);
+      chars = chars.slice(0, change.start).concat(change.replacement, chars.slice(change.end));
     }
     return {value: chars.join('')};
   }
