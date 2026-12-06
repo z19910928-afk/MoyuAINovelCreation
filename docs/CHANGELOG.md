@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2026-12-06 · 墨屿 v0.1.12 桌面安装包发布（紧急稳定性修复）
+
+- 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.12`（同步 `backend/moyu_studio_ext.py` 与 `frontend/author-workspace.js` 默认版本回退值），新增 [v0.1.12 发布说明](releases/v0.1.12.md)，并同步更新 `README.md` 与 `docs/desktop-packaging.md` 的三平台下载入口。
+- 修复右侧「AI 助手」灵感搭档流式对话报错 `no such column: reply_text`（将 `backend/moyu_studio_partner.py` 幂等防重查询的错误列名 `reply_text` 修正为实际列名 `reply`），同步修复 `app_story_review` 章节审稿读取查询误写 `status, result_json` 导致无法载入历史审稿的问题（修正为 `payload_json`）。
+- 修复 `frontend/author-workspace.js` 分阶段规划空态按钮复用 `data-action="beginPlanning"` 引起的浏览器严格选择器冲突（改为 `data-planning-empty-start`），使云端全量浏览器回归稳定通过。
+- 在 `tests/studio_ext_fixtures.py` 永久新增两项防漏门禁：`test_v84_partner_stream_turn_idempotent_replay_and_full_lifecycle`（真 HTTP SSE 对话、重复 `request_id` 幂等回放、真 AI 工具提案、确认写入、定稿与会话删除）及 `test_v84_all_backend_sql_queries_explain_cleanly`（全仓 38 个后端文件 780 条静态 SQL 逐条 `EXPLAIN` 校验零拼写错误）。
+- 严格未修改 22 个核心清单锁定文件的当前字节，保持单人本机技术预览范围不变。
+
 ## 2026-12-06 · 墨屿 v0.1.11 桌面安装包发布
 
 - 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.11`（同步 `backend/moyu_studio_ext.py` 与 `frontend/author-workspace.js` 默认版本回退值），新增 [v0.1.11 发布说明](releases/v0.1.11.md)，并同步更新 `README.md` 与 `docs/desktop-packaging.md` 的三平台下载入口。

@@ -572,12 +572,12 @@ def _read_latest_review_for_chapter(
         return None
     try:
         row = conn.execute(
-            "SELECT id, status, result_json, updated_at FROM app_story_review "
+            "SELECT id, payload_json, updated_at FROM app_story_review "
             "WHERE project_id=? AND branch_id=? AND chapter_id=? ORDER BY rowid DESC LIMIT 1",
             (pid, bid, chapter_id),
         ).fetchone()
         if row:
-            parsed = _json_loads(row["result_json"], {})
+            parsed = _json_loads(row["payload_json"], {})
             if parsed:
                 return {"source": "story_review", "id": row["id"], "updated_at": row["updated_at"], "data": parsed}
     except sqlite3.DatabaseError:
@@ -2220,7 +2220,7 @@ def stream_partner_turn(
         session_id = sess["id"]
         if request_id:
             dup = conn.execute(
-                "SELECT id, reply_text, job_id FROM app_agent_chat_turn "
+                "SELECT id, reply, job_id FROM app_agent_chat_turn "
                 "WHERE project_id=? AND branch_id=? AND session_id=? AND request_id=?",
                 (pid, bid, session_id, request_id),
             ).fetchone()
@@ -2242,7 +2242,7 @@ def stream_partner_turn(
                     "turn_id": str(dup["id"]),
                     "session_id": session_id,
                     "session": sess,
-                    "reply": str(dup["reply_text"] or ""),
+                    "reply": str(dup["reply"] or ""),
                     "reasoning": str(job_res.get("reasoning") or ""),
                     "tool_events": job_res.get("tool_events") if isinstance(job_res.get("tool_events"), list) else [],
                     "proposals": dup_props,
@@ -2302,6 +2302,7 @@ def stream_partner_turn(
         emit("done", {
             "turn_id": turn_id,
             "session_id": session_id,
+            "session": sess,
             "reply": reply,
             "reasoning": reasoning,
             "tool_events": tool_events,

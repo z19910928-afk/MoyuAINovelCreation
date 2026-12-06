@@ -4045,7 +4045,8 @@ function authorRenderPlanning(){
  if(!workflow){
   host.innerHTML=authorPlanningMissing?
    '<div class="empty">这条任务对应的创作规划记录不在当前规划历史中，未自动打开其他规划。<button class="ghost-btn" data-planning-latest>查看当前最新规划</button></div>':
-   '<div class="studio-planning-empty-card"><div class="studio-planning-empty-copy"><strong>尚未开启分阶段规划流程</strong><p>分阶段规划可引导 AI 依次推进「总纲 → 分卷 → 章纲 → 场景」四步确认，也可以直接使用上方「AI 故事立项工坊」一步起书。</p></div><button type="button" class="ghost-btn" data-action="beginPlanning">＋ 开始分阶段规划</button></div>';
+   '<div class="studio-planning-empty-card"><div class="studio-planning-empty-copy"><strong>尚未开启分阶段规划流程</strong><p>分阶段规划可引导 AI 依次推进「总纲 → 分卷 → 章纲 → 场景」四步确认，也可以直接使用上方「AI 故事立项工坊」一步起书。</p></div><button type="button" class="ghost-btn" data-planning-empty-start>＋ 开始分阶段规划</button></div>';
+  host.querySelector('[data-planning-empty-start]')?.addEventListener('click',()=>actions.beginPlanning?.());
   host.querySelector('[data-planning-latest]')?.addEventListener('click',()=>{
    authorPlanningMissing=false;authorPlanningSelected=null;
    authorLoadPlanning().catch(error=>toast(error.message));
@@ -4310,7 +4311,7 @@ function authorRenderBlueprint(){
   [rows[i],rows[j]]=[rows[j],rows[i]];authorBlueprintDirty=true;authorCacheBlueprint();if(await authorSaveBlueprint())authorRenderBlueprint();
  });
  host.querySelector('[data-blueprint-merge]')?.addEventListener('click',authorMergeBlueprint);
- document.querySelectorAll('#blueprintHost input,#blueprintHost textarea,#blueprintHost button,#studioBlueprintPromptBar select,#studioBlueprintPromptBar textarea,#studioBlueprintPromptBar button,[data-action="addVolume"],[data-action="materializePlan"],[data-action="saveBlueprint"],[data-action="beginPlanning"]').forEach(control=>{
+ document.querySelectorAll('#blueprintHost input,#blueprintHost textarea,#blueprintHost button,#studioBlueprintPromptBar select,#studioBlueprintPromptBar textarea,#studioBlueprintPromptBar button,[data-action="addVolume"],[data-action="materializePlan"],[data-action="saveBlueprint"],[data-action="beginPlanning"],[data-planning-empty-start]').forEach(control=>{
   if(authorBlueprintLocked()){if(!authorBlueprintFrozen.has(control))authorBlueprintFrozen.set(control,control.disabled);control.disabled=true}
   else if(authorBlueprintFrozen.has(control)){control.disabled=authorBlueprintFrozen.get(control);authorBlueprintFrozen.delete(control)}
  });
@@ -20440,7 +20441,7 @@ var MoyuStudioAppUpdater=(()=>{
    if(!status){
     status={
      desktop:isDesktop,supported:true,packaged:false,can_self_update:false,
-     current_version:'0.1.11',state:'error',release_url:'https://github.com/z19910928-afk/MoyuAINovelCreation/releases',
+     current_version:'0.1.12',state:'error',release_url:'https://github.com/z19910928-afk/MoyuAINovelCreation/releases',
      error:'暂时无法读取当前更新状态，请点击「立即检查更新」重试。',checked_at:''
     };
    }
@@ -20459,7 +20460,7 @@ var MoyuStudioAppUpdater=(()=>{
    status=await req(url,'POST',{});
    renderAll();
    schedulePoll();
-   if(status.state==='up-to-date')toast(`当前已是最新版本（v${status.current_version||'0.1.11'}）`);
+   if(status.state==='up-to-date')toast(`当前已是最新版本（v${status.current_version||'0.1.12'}）`);
    else if(status.state==='available')toast(`发现墨屿新版本 ${status.latest_tag||('v'+status.latest_version)}`);
    else if(status.state==='downloaded')toast(`新版本 ${status.latest_tag} 已就绪，可点击立即更新并重启`);
    else if(status.state==='error'&&status.error)toast(status.error);
@@ -20644,7 +20645,7 @@ var MoyuStudioAppUpdater=(()=>{
     <div>
      <div class="studio-upd-title-row">
       <h3 id="studioAppUpdateHeading">🔄 软件版本与自动更新</h3>
-      <span class="studio-upd-ver-pill">当前 v${esc(st.current_version||'0.1.11')}</span>
+      <span class="studio-upd-ver-pill">当前 v${esc(st.current_version||'0.1.12')}</span>
       <span class="studio-upd-state-pill ${badgeCls}">${esc(badgeText)}</span>
      </div>
      <p class="studio-upd-desc">${esc(modeHint)}</p>

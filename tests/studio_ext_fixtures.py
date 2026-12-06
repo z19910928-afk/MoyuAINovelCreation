@@ -3992,6 +3992,292 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             mock_srv.server_close()
             mock_thread.join(timeout=3)
 
+    def test_v84_partner_stream_turn_idempotent_replay_and_full_lifecycle(self):
+        """v84 回归：/api/studio/partner/stream-turn 真 HTTP SSE 对话、重复 request_id 幂等回放、真 AI 工具提案、审稿上下文读取与会话管理。"""
+        import urllib.request as _ureq
+        from backend import moyu_studio_partner
+
+        def _post_sse(path: str, payload: dict, headers: dict | None = None) -> tuple[int, list[tuple[str, dict]]]:
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            req_headers = {"Content-Type": "application/json", **(headers or {})}
+            req = _ureq.Request(self.base + path, data=raw, method="POST", headers=req_headers)
+            events: list[tuple[str, dict]] = []
+            with _ureq.urlopen(req, timeout=15) as resp:
+                status_code = resp.status
+                cur_ev = ""
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="ignore").strip()
+                    if not line or line.startswith(":"):
+                        continue
+                    if line.startswith("event:"):
+                        cur_ev = line.split(":", 1)[1].strip()
+                    elif line.startswith("data:"):
+                        data_obj = json.loads(line.split(":", 1)[1].strip() or "{}")
+                        events.append((cur_ev, data_obj))
+            return status_code, events
+
+        st_s, state = self.api("GET", "/api/state")
+        self.assertEqual(st_s, 200)
+        pid = state["project"]["id"]
+        bid = state.get("branch_id") or "main"
+        ch0 = state["chapters"][0]
+        ch_id = ch0["id"]
+
+        # 0. 验证 _read_latest_review_for_chapter 能正常读取 app_story_review.payload_json（不再报 no such column: status/result_json）
+        with server.connect() as conn:
+            now_iso = server.now()
+            conn.execute(
+                "INSERT INTO app_story_review("
+                "id, project_id, branch_id, chapter_id, source_revision_id, chapter_hash, run_id, review_key, payload_json, created_at, updated_at"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    "rev_v84_1", pid, bid, ch_id, ch0.get("revision_id") or "rev_0",
+                    "hash_v84", None, "rk_v84_1",
+                    json.dumps({"summary": "开篇气氛紧凑，建议加重主角反击力度。", "score": 82}, ensure_ascii=False),
+                    now_iso, now_iso,
+                ),
+            )
+            conn.commit()
+            loaded_rev = moyu_studio_partner._read_latest_review_for_chapter(conn, pid, bid, ch_id)
+            self.assertIsNotNone(loaded_rev)
+            self.assertEqual(loaded_rev["source"], "story_review")
+            self.assertEqual(loaded_rev["data"]["score"], 82)
+
+        # 1. 离线模式真实 HTTP SSE 首轮对话（确保不出现 event: error / no such column: reply_text）
+        req_id = "req_v84_idem_001"
+        st1, ev1 = _post_sse("/api/studio/partner/stream-turn", {
+            "content": "帮我梳理这一章主角的核心冲突和下一步行动",
+            "chapter_id": ch_id,
+            "request_id": req_id,
+            "force_offline": True,
+        })
+        self.assertEqual(st1, 200)
+        ev1_names = [name for name, _ in ev1]
+        self.assertNotIn("error", ev1_names, f"首轮对话不应返回 error 事件: {ev1!r}")
+        self.assertIn("session", ev1_names)
+        self.assertIn("meta", ev1_names)
+        self.assertIn("done", ev1_names)
+        done1 = next(data for name, data in ev1 if name == "done")
+        session_id = done1["session_id"]
+        turn_id_1 = done1["turn_id"]
+        self.assertTrue(bool(session_id))
+        self.assertTrue(bool(done1.get("reply")))
+        self.assertEqual(done1["source"], "offline")
+
+        # 2. 相同 session_id + request_id 幂等重放（专门锁定 reply 字段读取，防止 reply_text 回归）
+        st2, ev2 = _post_sse("/api/studio/partner/stream-turn", {
+            "session_id": session_id,
+            "content": "帮我梳理这一章主角的核心冲突和下一步行动",
+            "chapter_id": ch_id,
+            "request_id": req_id,
+            "force_offline": True,
+        })
+        self.assertEqual(st2, 200)
+        ev2_names = [name for name, _ in ev2]
+        self.assertNotIn("error", ev2_names, f"幂等重放不应返回 error 事件: {ev2!r}")
+        self.assertIn("done", ev2_names)
+        done2 = next(data for name, data in ev2 if name == "done")
+        self.assertEqual(done2["source"], "idempotent_replay")
+        self.assertEqual(done2["turn_id"], turn_id_1)
+        self.assertEqual(done2["reply"], done1["reply"])
+
+        # 3. 真实流式 AI 模型多步工具提案 + 确认写入 + 幂等重复确认
+        class FakePartnerStreamProvider(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                req_obj = json.loads(raw or b"{}")
+                if not req_obj.get("stream"):
+                    body = json.dumps({
+                        "id": "probe-v84",
+                        "object": "chat.completion",
+                        "model": str(req_obj.get("model") or "partner-v84"),
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": "连接正常"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+                    }, ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.end_headers()
+                tool_block = (
+                    "<tool_call>"
+                    + json.dumps({
+                        "name": "propose_record_patch",
+                        "arguments": {
+                            "mode": "create",
+                            "type": "人物",
+                            "name": "白鸦客",
+                            "summary": "新增关键线人白鸦客档案",
+                            "description": "常驻码头茶楼的情报贩子，手握半枚铜符。",
+                        },
+                    }, ensure_ascii=False)
+                    + "</tool_call>"
+                )
+                frames = [
+                    {"id": "p1", "model": "partner-v84", "choices": [{"delta": {"role": "assistant", "reasoning_content": "先检查主角当前困局，补充一名掌握铜符线索的情报人物。"}}]},
+                    {"id": "p1", "model": "partner-v84", "choices": [{"delta": {"content": "建议在渡口线加入情报贩子「白鸦客」，推动线索落地。"}}]},
+                    {"id": "p1", "model": "partner-v84", "choices": [{"delta": {"content": tool_block}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 80, "completion_tokens": 50, "total_tokens": 130}},
+                ]
+                for frame in frames:
+                    self.wfile.write(("data: " + json.dumps(frame, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                    self.wfile.flush()
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakePartnerStreamProvider)
+        mock_srv.daemon_threads = True
+        mock_thread = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+        mock_thread.start()
+        try:
+            mock_base = f"http://127.0.0.1:{mock_srv.server_port}/v1"
+            st_p, probe = self.api("POST", "/api/ai/connections/probe", {
+                "name": "v84 搭档实测连接",
+                "base_url": mock_base,
+                "model": "partner-v84",
+                "api_key": "sk-v84-partner-test",
+            })
+            self.assertEqual(st_p, 200, probe)
+            self.assertTrue(probe.get("probe", {}).get("success"), probe)
+            st_c, conn_res = self.api("POST", "/api/ai/connections", {
+                "verification_token": probe["verification_token"],
+                "name": "v84 搭档实测连接",
+            })
+            self.assertEqual(st_c, 200, conn_res)
+            conn_id = str(conn_res["connection"]["id"])
+
+            req_ai = "req_v84_ai_001"
+            st_ai, ev_ai = _post_sse("/api/studio/partner/stream-turn", {
+                "session_id": session_id,
+                "content": "帮我加一个掌握线索的情报人物",
+                "chapter_id": ch_id,
+                "request_id": req_ai,
+                "model_connection_id": conn_id,
+                "thinking_enabled": True,
+            })
+            self.assertEqual(st_ai, 200)
+            ev_ai_names = [name for name, _ in ev_ai]
+            self.assertNotIn("error", ev_ai_names, f"真实流式对话报错: {ev_ai!r}")
+            self.assertIn("reasoning", ev_ai_names)
+            self.assertIn("token", ev_ai_names)
+            self.assertIn("proposal", ev_ai_names)
+            self.assertIn("done", ev_ai_names)
+            done_ai = next(data for name, data in ev_ai if name == "done")
+            self.assertEqual(done_ai["source"], "ai")
+            self.assertIn("白鸦客", done_ai["reply"])
+            self.assertTrue(len(done_ai["proposals"]) == 1)
+            prop_id = done_ai["proposals"][0]["id"]
+
+            # 真 AI 轮次的幂等重放也必须带回 reasoning / tool_events / proposals
+            st_ai_rep, ev_ai_rep = _post_sse("/api/studio/partner/stream-turn", {
+                "session_id": session_id,
+                "content": "帮我加一个掌握线索的情报人物",
+                "chapter_id": ch_id,
+                "request_id": req_ai,
+                "model_connection_id": conn_id,
+            })
+            self.assertEqual(st_ai_rep, 200)
+            done_ai_rep = next(data for name, data in ev_ai_rep if name == "done")
+            self.assertEqual(done_ai_rep["source"], "idempotent_replay")
+            self.assertEqual(done_ai_rep["reply"], done_ai["reply"])
+            self.assertIn("情报人物", done_ai_rep["reasoning"])
+            self.assertEqual(len(done_ai_rep["proposals"]), 1)
+
+            # 4. 查询提案、确认写入、重复确认幂等
+            st_ls, ls_res = self.api("GET", f"/api/studio/partner/proposals?session_id={session_id}")
+            self.assertEqual(st_ls, 200)
+            self.assertTrue(any(p["id"] == prop_id for p in ls_res["proposals"]))
+
+            st_ap1, ap1 = self.api("POST", f"/api/studio/partner/proposals/{prop_id}/apply", {})
+            self.assertEqual(st_ap1, 200, ap1)
+            self.assertTrue(ap1["ok"])
+            st_ap2, ap2 = self.api("POST", f"/api/studio/partner/proposals/{prop_id}/apply", {})
+            self.assertEqual(st_ap2, 200, ap2)
+            self.assertTrue(ap2.get("already_applied"))
+
+            # 5. 一键定稿（离线）、会话重命名、单轮删除、会话删除
+            st_fin, fin_res = self.api("POST", "/api/studio/partner/finalize", {
+                "session_id": session_id,
+                "focus": {"kind": "book_master"},
+                "chapter_id": ch_id,
+                "force_offline": True,
+            })
+            self.assertEqual(st_fin, 200, fin_res)
+            self.assertTrue(fin_res["ok"])
+
+            st_rn, rn_res = self.api("POST", f"/api/studio/partner/sessions/{session_id}/rename", {"title": "v84重命名会话"})
+            self.assertEqual(st_rn, 200, rn_res)
+            self.assertEqual(rn_res["session"]["title"], "v84重命名会话")
+
+            st_dt, dt_res = self.api("DELETE", f"/api/studio/partner/turns/{turn_id_1}")
+            self.assertEqual(st_dt, 200, dt_res)
+            self.assertEqual(dt_res["deleted_turn_id"], turn_id_1)
+
+            st_ds, ds_res = self.api("DELETE", f"/api/studio/partner/sessions/{session_id}")
+            self.assertEqual(st_ds, 200, ds_res)
+            self.assertEqual(ds_res["deleted"], session_id)
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+            mock_thread.join(timeout=3)
+
+    def test_v84_all_backend_sql_queries_explain_cleanly(self):
+        """v84 永久防漏门禁：扫描全仓 backend/*.py 与 server.py 全部静态 SQL，逐条用 SQLite EXPLAIN 校验表名与字段名零拼写错误。"""
+        import ast
+        import re
+        from backend import moyu_studio_outline, moyu_studio_partner
+
+        with server.connect() as conn:
+            server.ensure_seed(conn)
+            moyu_studio_ext._ensure_studio_db_ready(server, conn)
+            moyu_studio_partner.ensure_partner_schema(conn)
+            moyu_studio_outline.ensure_outline_schema(conn)
+            conn.commit()
+
+            def _extract_sql_literal(node: ast.AST) -> str | None:
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    return node.value
+                if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+                    left = _extract_sql_literal(node.left)
+                    right = _extract_sql_literal(node.right)
+                    return left + right if left is not None and right is not None else None
+                return None
+
+            checked = 0
+            errors: list[tuple[str, int, str, str]] = []
+            target_files = sorted(ROOT.joinpath("backend").glob("*.py")) + [ROOT / "server.py"]
+            for fpath in target_files:
+                tree = ast.parse(fpath.read_text(encoding="utf-8"), filename=str(fpath))
+                for node in ast.walk(tree):
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr in ("execute", "executemany")
+                        and node.args
+                    ):
+                        sql = _extract_sql_literal(node.args[0])
+                        if not sql:
+                            continue
+                        s = sql.strip()
+                        if not re.match(r"^(SELECT|INSERT|UPDATE|DELETE|WITH)\b", s, re.I):
+                            continue
+                        if re.search(r":[a-zA-Z_]", s):
+                            continue
+                        checked += 1
+                        try:
+                            conn.execute("EXPLAIN " + s, tuple([None] * s.count("?")))
+                        except Exception as exc:
+                            errors.append((fpath.name, node.lineno, str(exc), " ".join(s.split())[:160]))
+
+        self.assertGreaterEqual(checked, 700, f"扫描到的后端 SQL 数量异常偏低: {checked}")
+        self.assertEqual(errors, [], f"后端存在失效表名或字段名 SQL: {errors!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
