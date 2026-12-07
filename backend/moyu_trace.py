@@ -30,6 +30,7 @@ _ACTIVE_META: contextvars.ContextVar[dict[str, Any] | None] = contextvars.Contex
 _TASK_DEFAULTS: dict[str, tuple[str, str, str]] = {
     # task: (channel, title, role_label)
     "assistant_chat": ("chat", "灵感助手回复", "灵感助手"),
+    "agent_chat": ("chat", "AI 助手回复", "AI 助手"),
     "continue": ("studio", "续写正文", "AI 作家"),
     "polish": ("studio", "润色修订", "AI 作家"),
     "outline": ("studio", "大纲规划", "故事策划"),

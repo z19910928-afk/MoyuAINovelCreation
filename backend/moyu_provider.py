@@ -211,6 +211,16 @@ def recommended_retrieval_profile(context_window: int | None) -> dict[str, Any]:
     }
 
 
+def _model_forbids_temperature(model: str) -> bool:
+    """判定模型是否属于禁用 temperature 采样参数的纯推理/无温控系列（含服务商前缀）。"""
+    m = str(model or "").strip().lower()
+    if not m:
+        return False
+    if "deepseek-reasoner" in m or "deepseek-r1" in m or "qwq" in m:
+        return True
+    return bool(re.search(r"(^|[/:_-])(o1|o3|o4|gpt-5|r1)([/:_.-]|$)", m))
+
+
 def _infer_catalog_capabilities(model: str) -> dict[str, Any] | None:
     raw = str(model or "").strip().lower()
     if not raw:
@@ -455,7 +465,8 @@ class ProviderError(ValueError):
 
     def __init__(self, message: str, *, code: str = "provider_error",
                  status: str = "failed", partial_result: dict[str, Any] | None = None,
-                 request_dispatched: bool = False, http_status: int | None = None) -> None:
+                 request_dispatched: bool = False, http_status: int | None = None,
+                 provider_detail: str = "") -> None:
         super().__init__(message)
         self.code = code
         self.status = status
@@ -463,6 +474,7 @@ class ProviderError(ValueError):
         self.request_dispatched = request_dispatched
         self.billing_state = "unknown" if request_dispatched else "not_dispatched"
         self.http_status = http_status
+        self.provider_detail = str(provider_detail or "")[:1200]
 
     def public(self) -> dict[str, Any]:
         return {"error": str(self), "error_code": self.code, "status": self.status,
@@ -931,11 +943,156 @@ def _returned_model(data: Mapping[str, Any], choice: Mapping[str, Any] | None = 
     return observed[0] if observed else None
 
 
+def _normalize_tools(tools: Any) -> list[dict[str, Any]]:
+    if not isinstance(tools, list) or len(tools) > 64:
+        raise ProviderError("工具定义列表无效。", code="invalid_request")
+    normalized: list[dict[str, Any]] = []
+    for item in tools:
+        if not isinstance(item, Mapping):
+            raise ProviderError("工具定义项必须为对象。", code="invalid_request")
+        spec = item.get("function") if item.get("type") == "function" and isinstance(item.get("function"), Mapping) else item
+        name = spec.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 100:
+            raise ProviderError("工具名称无效。", code="invalid_request")
+        desc = spec.get("description", "")
+        if not isinstance(desc, str):
+            raise ProviderError("工具描述必须为文字。", code="invalid_request")
+        params = spec.get("parameters") or spec.get("input_schema") or {"type": "object", "properties": {}}
+        if not isinstance(params, Mapping):
+            raise ProviderError("工具参数 Schema 必须为对象。", code="invalid_request")
+        normalized.append({
+            "name": name.strip(),
+            "description": desc,
+            "parameters": dict(params),
+        })
+    return normalized
+
+
+def _normalize_tool_call_entry(raw: Any, fallback_idx: int) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise ProviderError("助手工具调用项无效。", code="invalid_request")
+    fn = raw.get("function") if isinstance(raw.get("function"), Mapping) else raw
+    name = str(fn.get("name") or "").strip()
+    if not name or len(name) > 100:
+        raise ProviderError("助手工具调用缺少有效名称。", code="invalid_request")
+    call_id = str(raw.get("id") or raw.get("call_id") or f"call_{fallback_idx}").strip()[:128]
+    raw_args = fn.get("arguments")
+    if isinstance(raw_args, Mapping):
+        args_dict = dict(raw_args)
+        args_json = json.dumps(args_dict, ensure_ascii=False)
+    elif isinstance(raw_args, str):
+        args_json = raw_args
+        try:
+            parsed = json.loads(raw_args) if raw_args.strip() else {}
+            args_dict = parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            args_dict = {}
+    else:
+        args_dict = {}
+        args_json = "{}"
+    return {"id": call_id, "name": name, "arguments_json": args_json, "arguments_dict": args_dict}
+
+
+def _validate_and_format_tool_messages(
+    messages: list[dict[str, Any]], protocol: str,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Validate and translate tool-capable message lists for each wire protocol."""
+    if not isinstance(messages, list) or not 1 <= len(messages) <= 200:
+        raise ProviderError("模型输入消息无效。", code="invalid_request")
+    system_parts: list[str] = []
+    out: list[dict[str, Any]] = []
+    for msg_idx, message in enumerate(messages):
+        if not isinstance(message, dict) or not isinstance(message.get("role"), str):
+            raise ProviderError("模型消息必须含有角色和文字。", code="invalid_request")
+        role = message["role"]
+        if role not in {"system", "developer", "user", "assistant", "tool"}:
+            raise ProviderError("模型消息角色无效。", code="invalid_request")
+        if role == "tool":
+            call_id = str(message.get("tool_call_id") or "").strip()
+            content = message.get("content")
+            if not call_id or not isinstance(content, str):
+                raise ProviderError("工具返回消息必须包含 tool_call_id 和文字内容。", code="invalid_request")
+            if protocol == "chat_completions":
+                item: dict[str, Any] = {"role": "tool", "tool_call_id": call_id, "content": content}
+                if isinstance(message.get("name"), str) and message["name"].strip():
+                    item["name"] = message["name"].strip()[:100]
+                out.append(item)
+            elif protocol == "responses":
+                out.append({"type": "function_call_output", "call_id": call_id, "output": content})
+            elif protocol == "anthropic_messages":
+                block = {"type": "tool_result", "tool_use_id": call_id, "content": content}
+                if out and out[-1].get("role") == "user" and isinstance(out[-1].get("content"), list):
+                    out[-1]["content"].append(block)
+                else:
+                    out.append({"role": "user", "content": [block]})
+            continue
+
+        raw_tcs = message.get("tool_calls")
+        if role == "assistant" and isinstance(raw_tcs, list) and raw_tcs:
+            content_text = message.get("content")
+            if content_text is None:
+                content_text = ""
+            if not isinstance(content_text, str):
+                raise ProviderError("模型消息正文必须为文字。", code="invalid_request")
+            norm_tcs = [_normalize_tool_call_entry(tc, msg_idx * 10 + i) for i, tc in enumerate(raw_tcs)]
+            if protocol == "chat_completions":
+                out.append({
+                    "role": "assistant",
+                    "content": content_text,
+                    "tool_calls": [
+                        {
+                            "id": tc["id"],
+                            "type": "function",
+                            "function": {"name": tc["name"], "arguments": tc["arguments_json"]},
+                        }
+                        for tc in norm_tcs
+                    ],
+                })
+            elif protocol == "responses":
+                if content_text:
+                    out.append({"role": "assistant", "content": content_text})
+                for tc in norm_tcs:
+                    out.append({
+                        "type": "function_call",
+                        "call_id": tc["id"],
+                        "name": tc["name"],
+                        "arguments": tc["arguments_json"],
+                    })
+            elif protocol == "anthropic_messages":
+                blocks: list[dict[str, Any]] = []
+                if content_text:
+                    blocks.append({"type": "text", "text": content_text})
+                for tc in norm_tcs:
+                    blocks.append({
+                        "type": "tool_use",
+                        "id": tc["id"],
+                        "name": tc["name"],
+                        "input": tc["arguments_dict"],
+                    })
+                out.append({"role": "assistant", "content": blocks})
+            continue
+
+        content_val = message.get("content")
+        if not isinstance(content_val, str):
+            raise ProviderError("模型消息必须含有角色和文字。", code="invalid_request")
+        if protocol == "anthropic_messages" and role in {"system", "developer"}:
+            if content_val:
+                system_parts.append(content_val)
+            continue
+        out.append({"role": role, "content": content_val})
+    system_text = "\n\n".join(system_parts) if system_parts else None
+    if protocol == "anthropic_messages" and not out:
+        raise ProviderError("Anthropic 原生接口至少需要一条用户消息。", code="invalid_request")
+    return out, system_text
+
+
 def prepare_chat_request(
-    config: Mapping[str, Any], messages: list[dict[str, str]], *,
+    config: Mapping[str, Any], messages: list[dict[str, Any]], *,
     task: str = "continue", response_format: str = "text", max_tokens: int = 3000,
     stream: bool = False, parameters: Mapping[str, Any] | None = None,
     request_id: str | None = None,
+    tools: list[dict[str, Any]] | None = None,
+    tool_choice: Any = None,
 ) -> dict[str, Any]:
     """Return the exact safe payload and audit fields used for preview and send."""
     if not isinstance(config, Mapping) or response_format not in {"text", "json"}:
@@ -949,23 +1106,29 @@ def prepare_chat_request(
     model = task_models.get(task, config.get("model", ""))
     if not isinstance(model, str) or not model.strip() or len(model) > 200 or any(ord(char) < 32 for char in model):
         raise ProviderError("请配置有效的模型名称。", code="invalid_configuration")
-    if not isinstance(messages, list) or not 1 <= len(messages) <= 100:
-        raise ProviderError("模型输入消息无效。", code="invalid_request")
-    for message in messages:
-        if (not isinstance(message, dict) or not isinstance(message.get("role"), str)
-                or message["role"] not in {"system", "developer", "user", "assistant"}
-                or not isinstance(message.get("content"), str)):
-            raise ProviderError("模型消息必须含有角色和文字。", code="invalid_request")
-        if set(message) - {"role", "content", "name"}:
-            raise ProviderError("模型消息包含未允许的字段。", code="invalid_request")
-        if "name" in message and (not isinstance(message["name"], str) or len(message["name"]) > 100):
-            raise ProviderError("模型消息名称无效。", code="invalid_request")
-        if protocol == "responses" and "name" in message:
-            raise ProviderError("Responses 接口不支持消息名称，请移除消息中的 name 字段。",
-                                code="invalid_request")
-        if protocol == "anthropic_messages" and "name" in message:
-            raise ProviderError("Anthropic 接口不支持消息名称，请移除消息中的 name 字段。",
-                                code="invalid_request")
+    norm_tools = _normalize_tools(tools) if tools is not None else None
+    formatted_messages: list[dict[str, Any]] | None = None
+    anthropic_system_text: str | None = None
+    if norm_tools is not None:
+        formatted_messages, anthropic_system_text = _validate_and_format_tool_messages(messages, protocol)
+    else:
+        if not isinstance(messages, list) or not 1 <= len(messages) <= 100:
+            raise ProviderError("模型输入消息无效。", code="invalid_request")
+        for message in messages:
+            if (not isinstance(message, dict) or not isinstance(message.get("role"), str)
+                    or message["role"] not in {"system", "developer", "user", "assistant"}
+                    or not isinstance(message.get("content"), str)):
+                raise ProviderError("模型消息必须含有角色和文字。", code="invalid_request")
+            if set(message) - {"role", "content", "name"}:
+                raise ProviderError("模型消息包含未允许的字段。", code="invalid_request")
+            if "name" in message and (not isinstance(message["name"], str) or len(message["name"]) > 100):
+                raise ProviderError("模型消息名称无效。", code="invalid_request")
+            if protocol == "responses" and "name" in message:
+                raise ProviderError("Responses 接口不支持消息名称，请移除消息中的 name 字段。",
+                                    code="invalid_request")
+            if protocol == "anthropic_messages" and "name" in message:
+                raise ProviderError("Anthropic 接口不支持消息名称，请移除消息中的 name 字段。",
+                                    code="invalid_request")
     if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= 128_000:
         raise ProviderError("生成长度必须为 1 至 128000 的整数。", code="invalid_request")
     if protocol == "responses" and max_tokens < 16:
@@ -979,10 +1142,27 @@ def prepare_chat_request(
         raise ProviderError("模型参数设置无效。", code="invalid_configuration")
     if parameters is not None and not isinstance(parameters, Mapping):
         raise ProviderError("模型参数必须为对象。", code="invalid_request")
-    effective = {
-        "temperature": config.get(
-            "temperature", 0.65 if task in {"continue", "brainstorm", "scene"} else 0.35),
-    }
+    explicit_temp = (
+        "temperature" in config
+        or any("temperature" in layer for layer in (defaults, by_task.get(task, {}), parameters or {}))
+    )
+    has_top_p = any(
+        "top_p" in layer and layer.get("top_p") is not None
+        for layer in (defaults, by_task.get(task, {}), parameters or {})
+    )
+    omit_default_temp = (
+        bool(config.get("_omit_default_temperature"))
+        or _model_forbids_temperature(model)
+        or ((protocol == "anthropic_messages" or "claude" in model.lower()) and has_top_p and not explicit_temp)
+    )
+    effective: dict[str, Any] = (
+        {}
+        if omit_default_temp
+        else {
+            "temperature": config.get(
+                "temperature", 0.65 if task in {"continue", "brainstorm", "scene"} else 0.35),
+        }
+    )
     for layer in (defaults, by_task.get(task, {}), parameters or {}):
         # These are two representations of one setting. A more specific layer
         # replaces both so an inherited switch cannot contradict its new effort.
@@ -1039,8 +1219,20 @@ def prepare_chat_request(
                        if key != "reasoning_effort"}
         if "reasoning_effort" in effective:
             transmitted["reasoning"] = {"effort": effective["reasoning_effort"]}
-        payload = {"model": model, "input": messages, token_parameter: max_tokens,
-                   **transmitted, "stream": stream, "store": False}
+        payload = {"model": model, "input": formatted_messages if formatted_messages is not None else messages,
+                   token_parameter: max_tokens, **transmitted, "stream": stream, "store": False}
+        if norm_tools:
+            payload["tools"] = [
+                {
+                    "type": "function",
+                    "name": t["name"],
+                    "description": t["description"],
+                    "parameters": t["parameters"],
+                }
+                for t in norm_tools
+            ]
+            if tool_choice is not None:
+                payload["tool_choice"] = tool_choice
     elif protocol == "anthropic_messages":
         unsupported = set(effective) & {
             "presence_penalty", "frequency_penalty", "seed", "stop", "thinking", "reasoning_effort",
@@ -1052,22 +1244,56 @@ def prepare_chat_request(
                 code="invalid_request")
         token_parameter = "max_tokens"
         transmitted = dict(effective)
-        system_text = None
-        chat_messages = list(messages)
-        if chat_messages and chat_messages[0]["role"] in {"system", "developer"}:
-            system_text = chat_messages[0]["content"]
-            chat_messages = chat_messages[1:]
-        if not chat_messages or any(item["role"] not in {"user", "assistant"} for item in chat_messages):
-            raise ProviderError("Anthropic 原生接口仅支持首条系统提示与用户/助手对话消息。",
-                                code="invalid_request")
+        if formatted_messages is not None:
+            system_text = anthropic_system_text
+            chat_messages = formatted_messages
+        else:
+            system_text = None
+            chat_messages = list(messages)
+            if chat_messages and chat_messages[0]["role"] in {"system", "developer"}:
+                system_text = chat_messages[0]["content"]
+                chat_messages = chat_messages[1:]
+            if not chat_messages or any(item["role"] not in {"user", "assistant"} for item in chat_messages):
+                raise ProviderError("Anthropic 原生接口仅支持首条系统提示与用户/助手对话消息。",
+                                    code="invalid_request")
         payload = {"model": model, "max_tokens": max_tokens, "messages": chat_messages,
                    **transmitted, "stream": stream}
         if system_text:
             payload["system"] = system_text
+        if norm_tools:
+            payload["tools"] = [
+                {
+                    "name": t["name"],
+                    "description": t["description"],
+                    "input_schema": t["parameters"],
+                }
+                for t in norm_tools
+            ]
+            if isinstance(tool_choice, str):
+                if tool_choice == "auto":
+                    payload["tool_choice"] = {"type": "auto"}
+                elif tool_choice == "required":
+                    payload["tool_choice"] = {"type": "any"}
+            elif isinstance(tool_choice, Mapping):
+                payload["tool_choice"] = dict(tool_choice)
     else:
         transmitted = effective
-        payload = {"model": model, "messages": messages, token_parameter: max_tokens,
-                   **transmitted, "stream": stream}
+        payload = {"model": model, "messages": formatted_messages if formatted_messages is not None else messages,
+                   token_parameter: max_tokens, **transmitted, "stream": stream}
+        if norm_tools:
+            payload["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": t["name"],
+                        "description": t["description"],
+                        "parameters": t["parameters"],
+                    },
+                }
+                for t in norm_tools
+            ]
+            if tool_choice is not None:
+                payload["tool_choice"] = tool_choice
     if stream:
         include_usage = config.get("include_usage", False)
         if not isinstance(include_usage, bool):
@@ -1357,6 +1583,85 @@ class _Accumulator:
         self.reasoning_nonempty_events = 0
         self.reasoning_invalid_events = 0
         self.reasoning_characters = 0
+        self._tool_calls_by_index: dict[int, dict[str, Any]] = {}
+        self._tool_calls_order: list[int] = []
+
+    def _record_tool_call(
+        self, index: int, *, call_id: str = "", name: str = "",
+        arguments_piece: str = "", arguments_full: str | None = None,
+    ) -> None:
+        if index not in self._tool_calls_by_index:
+            self._tool_calls_by_index[index] = {
+                "id": "",
+                "name": "",
+                "raw_arguments": "",
+            }
+            self._tool_calls_order.append(index)
+        entry = self._tool_calls_by_index[index]
+        if call_id:
+            entry["id"] = str(call_id)[:128]
+        if name:
+            entry["name"] = str(name)[:128]
+        if arguments_full is not None:
+            entry["raw_arguments"] = str(arguments_full)
+        elif arguments_piece:
+            entry["raw_arguments"] += str(arguments_piece)
+
+    def extracted_tool_calls(self) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for pos, idx in enumerate(self._tool_calls_order):
+            entry = self._tool_calls_by_index.get(idx)
+            if not entry:
+                continue
+            name = str(entry.get("name") or "").strip()
+            if not name:
+                continue
+            raw_args = _redact(str(entry.get("raw_arguments") or ""), self.secret)
+            parsed_args: dict[str, Any] = {}
+            parse_error = ""
+            stripped_raw = raw_args.strip()
+            if stripped_raw:
+                loaded = None
+                last_exc: Exception | None = None
+                candidates = [stripped_raw]
+                unfenced = re.sub(r"^```(?:json)?\s*", "", stripped_raw, flags=re.IGNORECASE)
+                unfenced = re.sub(r"\s*```$", "", unfenced).strip()
+                if unfenced != stripped_raw:
+                    candidates.append(unfenced)
+                lb = unfenced.find("{")
+                rb = unfenced.rfind("}")
+                if lb >= 0 and rb > lb:
+                    sub = unfenced[lb:rb + 1]
+                    if sub not in candidates:
+                        candidates.append(sub)
+                for cand in list(candidates):
+                    cleaned = re.sub(r",\s*([}\]])", r"\1", cand)
+                    if cleaned not in candidates:
+                        candidates.append(cleaned)
+                for cand in candidates:
+                    try:
+                        obj = json.loads(cand)
+                        if isinstance(obj, dict):
+                            loaded = obj
+                            break
+                        last_exc = ValueError("tool arguments must be a JSON object")
+                    except Exception as exc:
+                        last_exc = exc
+                if isinstance(loaded, dict):
+                    parsed_args = _redact(loaded, self.secret)
+                else:
+                    parse_error = _redact(str(last_exc or "invalid_json"), self.secret)[:200]
+            call_id = _redact(str(entry.get("id") or f"call_{pos + 1}"), self.secret)
+            item: dict[str, Any] = {
+                "id": call_id,
+                "name": _redact(name, self.secret),
+                "arguments": parsed_args,
+                "raw_arguments": raw_args,
+            }
+            if parse_error:
+                item["arguments_parse_error"] = parse_error
+            results.append(item)
+        return results
 
     def append(self, piece: str, *, event: str = "message", provider_id: str = "") -> None:
         if not piece:
@@ -1515,6 +1820,34 @@ class _Accumulator:
         piece = _content(message.get("content", message.get("text")))
         if piece:
             self.feed(piece, event=event, provider_id=provider_id or self.provider_id)
+        raw_tool_calls = message.get("tool_calls")
+        if isinstance(raw_tool_calls, list):
+            for pos, tc in enumerate(raw_tool_calls):
+                if not isinstance(tc, dict):
+                    continue
+                tc_idx = tc.get("index")
+                if isinstance(tc_idx, bool) or not isinstance(tc_idx, int) or tc_idx < 0:
+                    tc_idx = pos
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                tc_id = tc.get("id") if isinstance(tc.get("id"), str) else ""
+                tc_name = fn.get("name") if isinstance(fn.get("name"), str) else ""
+                tc_args = fn.get("arguments")
+                if isinstance(tc_args, str):
+                    if sse:
+                        self._record_tool_call(tc_idx, call_id=tc_id, name=tc_name, arguments_piece=tc_args)
+                    else:
+                        self._record_tool_call(tc_idx, call_id=tc_id, name=tc_name, arguments_full=tc_args)
+                elif tc_id or tc_name:
+                    self._record_tool_call(tc_idx, call_id=tc_id, name=tc_name)
+        elif isinstance(message.get("function_call"), dict):
+            fn = message["function_call"]
+            tc_name = fn.get("name") if isinstance(fn.get("name"), str) else ""
+            tc_args = fn.get("arguments") if isinstance(fn.get("arguments"), str) else ""
+            if tc_name or tc_args:
+                if sse:
+                    self._record_tool_call(0, call_id="call_0", name=tc_name, arguments_piece=tc_args)
+                else:
+                    self._record_tool_call(0, call_id="call_0", name=tc_name, arguments_full=tc_args)
 
     def result(self, *, sse: bool, state: str | None = None,
                finalize: bool = False) -> dict[str, Any]:
@@ -1530,11 +1863,14 @@ class _Accumulator:
                         self._trace.append_thinking(tail_think, mode="streaming", cumulative=False)
                     except Exception:
                         pass
+        tool_calls = self.extracted_tool_calls()
         finish = self.finish_reason or "unknown"
         if state is None:
             state = {"stop": "complete", "length": "truncated",
                      "content_filter": "filtered", "tool_calls": "tool_call",
                      "function_call": "tool_call"}.get(finish, "unknown")
+            if tool_calls and state == "complete":
+                state = "tool_call"
             if self.refused:
                 state = "refused"
             if sse and not self.saw_done:
@@ -1550,6 +1886,7 @@ class _Accumulator:
         accounting = self.current_usage_accounting()
         return {"text": self.text, "structured": structured, "response_format": self.response_format,
                 "api_protocol": self.api_protocol,
+                "tool_calls": tool_calls,
                 "truncated": state != "complete", "finish_reason": finish,
                 "completion_state": state, "safe_to_apply": state == "complete",
                 "usage": self.usage, "usage_state": accounting["state"],
@@ -1758,6 +2095,16 @@ class _ResponsesAccumulator(_Accumulator):
                     self._reasoning(part.get("text"), cumulative=True)
             return "", set()
         if kind != "message":
+            if kind == "function_call":
+                self.saw_tool_call = True
+                call_id = str(item.get("call_id") or item.get("id") or f"call_{index}")
+                fn_name = str(item.get("name") or "")
+                fn_args = item.get("arguments")
+                if isinstance(fn_args, str) and fn_args:
+                    self._record_tool_call(index, call_id=call_id, name=fn_name, arguments_full=fn_args)
+                else:
+                    self._record_tool_call(index, call_id=call_id, name=fn_name)
+                return "", set()
             if kind.endswith("_call") or kind in {
                     "function_call_output", "computer_call_output",
                     "local_shell_call_output", "shell_call_output", "mcp_list_tools",
@@ -1943,11 +2290,16 @@ class _ResponsesAccumulator(_Accumulator):
                                     code="invalid_response")
             return
         if kind in {"response.function_call_arguments.delta", "response.function_call_arguments.done"}:
-            self._item_identity(self._index(data.get("output_index")),
-                                data.get("item_id"), "function_call")
-            if not isinstance(data.get("arguments" if kind.endswith(".done") else "delta"), str):
+            out_idx = self._index(data.get("output_index"))
+            self._item_identity(out_idx, data.get("item_id"), "function_call")
+            arg_val = data.get("arguments" if kind.endswith(".done") else "delta")
+            if not isinstance(arg_val, str):
                 raise ProviderError("Responses 工具调用参数格式无效。",
                                     code="invalid_response")
+            if kind.endswith(".done"):
+                self._record_tool_call(out_idx, arguments_full=arg_val)
+            else:
+                self._record_tool_call(out_idx, arguments_piece=arg_val)
             self.saw_tool_call = True
             return
         if kind.startswith("response.") and "_call." in kind:
@@ -2050,12 +2402,18 @@ class _AnthropicAccumulator(_Accumulator):
             blocks = data.get("content")
             if not isinstance(blocks, list):
                 raise ProviderError("Anthropic 回复缺少 content 列表。", code="invalid_response")
-            for block in blocks:
+            for pos, block in enumerate(blocks):
                 if not isinstance(block, dict):
                     continue
                 btype = block.get("type")
                 if btype == "text" and isinstance(block.get("text"), str):
                     self.feed(block["text"], event=event, provider_id=provider_id or self.provider_id)
+                elif btype == "tool_use":
+                    tc_id = str(block.get("id") or f"toolu_{pos}")
+                    tc_name = str(block.get("name") or "")
+                    tc_input = block.get("input")
+                    args_str = json.dumps(tc_input, ensure_ascii=False) if isinstance(tc_input, dict) else "{}"
+                    self._record_tool_call(pos, call_id=tc_id, name=tc_name, arguments_full=args_str)
                 elif btype in {"thinking", "redacted_thinking"}:
                     self.reasoning_field_events += 1
                     thinking_val = block.get("thinking")
@@ -2084,6 +2442,20 @@ class _AnthropicAccumulator(_Accumulator):
                 btype = block.get("type")
                 if btype == "text" and isinstance(block.get("text"), str) and block["text"]:
                     self.feed(block["text"], event=kind, provider_id=provider_id or self.provider_id)
+                elif btype == "tool_use":
+                    blk_idx = data.get("index")
+                    if isinstance(blk_idx, bool) or not isinstance(blk_idx, int) or blk_idx < 0:
+                        blk_idx = len(self._tool_calls_order)
+                    tc_id = str(block.get("id") or f"toolu_{blk_idx}")
+                    tc_name = str(block.get("name") or "")
+                    tc_input = block.get("input")
+                    if isinstance(tc_input, dict) and tc_input:
+                        self._record_tool_call(
+                            blk_idx, call_id=tc_id, name=tc_name,
+                            arguments_full=json.dumps(tc_input, ensure_ascii=False),
+                        )
+                    else:
+                        self._record_tool_call(blk_idx, call_id=tc_id, name=tc_name)
                 elif btype in {"thinking", "redacted_thinking"}:
                     self.reasoning_field_events += 1
             return
@@ -2093,6 +2465,13 @@ class _AnthropicAccumulator(_Accumulator):
                 dtype = delta.get("type")
                 if dtype == "text_delta" and isinstance(delta.get("text"), str) and delta["text"]:
                     self.feed(delta["text"], event=kind, provider_id=provider_id or self.provider_id)
+                elif dtype == "input_json_delta":
+                    blk_idx = data.get("index")
+                    if isinstance(blk_idx, bool) or not isinstance(blk_idx, int) or blk_idx < 0:
+                        blk_idx = self._tool_calls_order[-1] if self._tool_calls_order else 0
+                    piece = delta.get("partial_json")
+                    if isinstance(piece, str) and piece:
+                        self._record_tool_call(blk_idx, arguments_piece=piece)
                 elif dtype == "thinking_delta":
                     self.reasoning_field_events += 1
                     piece = delta.get("thinking")
@@ -2221,12 +2600,13 @@ def _abort_connection(connection: http.client.HTTPConnection,
 
 
 def call_chat_completion(
-    config: Mapping[str, Any], messages: list[dict[str, str]], *,
+    config: Mapping[str, Any], messages: list[dict[str, Any]], *,
     task: str = "continue", response_format: str = "text", max_tokens: int = 3000,
     stream: bool = False, parameters: Mapping[str, Any] | None = None,
     on_chunk: ChunkCallback | None = None, cancel_event: threading.Event | None = None,
     on_dispatch: DispatchCallback | None = None,
     request_id: str | None = None, schema: Mapping[str, Any] | None = None,
+    tools: list[dict[str, Any]] | None = None, tool_choice: Any = None,
     _clamped_retry: bool = False, _trace_session: Any = None,
 ) -> dict[str, Any]:
     """Send once, emit safe chunks immediately, and close on cancel/deadline.
@@ -2237,7 +2617,8 @@ def call_chat_completion(
     """
     prepared = prepare_chat_request(config, messages, task=task,
                                     response_format=response_format, max_tokens=max_tokens,
-                                    stream=stream, parameters=parameters, request_id=request_id)
+                                    stream=stream, parameters=parameters, request_id=request_id,
+                                    tools=tools, tool_choice=tool_choice)
     cancel = cancel_event or threading.Event()
     if cancel.is_set():
         raise ProviderCanceled()
@@ -2377,9 +2758,11 @@ def call_chat_completion(
         prepared["request_audit"]["provider_request_id"] = _redact(header_id, secret)[:512]
         if response.status != 200:
             clamped_hint: int | None = None
-            if response.status == 400:
+            error_detail = ""
+            if response.status in {400, 422}:
                 detail = _read_http_error_detail(response, secret)
-                if detail:
+                error_detail = detail or ""
+                if response.status == 400 and detail:
                     clamped = _parse_max_tokens_ceiling(detail, max_tokens)
                     if clamped is not None:
                         clamped_hint = clamped
@@ -2393,7 +2776,10 @@ def call_chat_completion(
                     f"模型服务返回 HTTP 400（max_tokens 超出该接口有效范围，最高允许 {clamped_hint}）。"
                     if clamped_hint is not None else f"模型服务返回 HTTP {response.status}。"
                 )
-                raise ProviderError(message, code="provider_http_error", http_status=response.status)
+                raise ProviderError(
+                    message, code="provider_http_error", http_status=response.status,
+                    provider_detail=error_detail,
+                )
         if retry_clamped_tokens is None:
             content_type = (response.getheader("Content-Type", "").partition(";")[0]).strip().lower()
             native_sse = content_type == "text/event-stream"
@@ -2416,7 +2802,7 @@ def call_chat_completion(
                                     event="json-fallback" if stream else "json")
             assert_running()
             result = accumulator.result(sse=native_sse, finalize=True)
-            if not result["text"].strip() and result["completion_state"] == "complete":
+            if not result["text"].strip() and not result.get("tool_calls") and result["completion_state"] == "complete":
                 raise ProviderError("模型没有返回正文。", code="empty_response")
             if stream and not native_sse:
                 result["stream_transport"] = "provider_json_fallback"
@@ -2472,7 +2858,8 @@ def call_chat_completion(
         config, messages, task=task, response_format=response_format,
         max_tokens=retry_clamped_tokens, stream=stream, parameters=parameters,
         on_chunk=on_chunk, cancel_event=cancel_event, on_dispatch=None,
-        request_id=request_id, schema=schema, _clamped_retry=True, _trace_session=trace_session,
+        request_id=request_id, schema=schema, tools=tools, tool_choice=tool_choice,
+        _clamped_retry=True, _trace_session=trace_session,
     )
     retried["request_audit"] = {
         **prepared["request_audit"],

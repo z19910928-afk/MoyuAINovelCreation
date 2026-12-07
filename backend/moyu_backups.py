@@ -40,6 +40,8 @@ STUDIO_TABLES = {
     "app_studio_chapter_plan_ext",
     "app_studio_partner_proposal",
     "app_studio_partner_prefs",
+    "app_studio_partner_tx",
+    "app_studio_partner_op",
 }
 STUDIO_TABLE_DDL = {
     "app_studio_project_profile": """
@@ -48,6 +50,8 @@ STUDIO_TABLE_DDL = {
           channel TEXT NOT NULL DEFAULT '',
           pov TEXT NOT NULL DEFAULT '',
           target_chapters INTEGER NOT NULL DEFAULT 0,
+          total_volumes INTEGER NOT NULL DEFAULT 0,
+          words_per_chapter INTEGER NOT NULL DEFAULT 0,
           protagonist TEXT NOT NULL DEFAULT '',
           tags_json TEXT NOT NULL DEFAULT '[]',
           cover_theme TEXT NOT NULL DEFAULT 'ink',
@@ -64,7 +68,7 @@ STUDIO_TABLE_DDL = {
           junior_editor_connection_id TEXT NOT NULL DEFAULT '',
           chief_editor_connection_id TEXT NOT NULL DEFAULT '',
           ai_audit_enabled INTEGER NOT NULL DEFAULT 1,
-          harshness TEXT NOT NULL DEFAULT 'savage',
+          harshness TEXT NOT NULL DEFAULT 'strict',
           updated_at TEXT NOT NULL DEFAULT ''
         )
     """,
@@ -83,6 +87,12 @@ STUDIO_TABLE_DDL = {
           sample_text TEXT NOT NULL DEFAULT '',
           banned_words_json TEXT NOT NULL DEFAULT '[]',
           style_preset TEXT NOT NULL DEFAULT '',
+          preset_id TEXT NOT NULL DEFAULT '',
+          platform_override TEXT NOT NULL DEFAULT '',
+          renwei_enabled INTEGER NOT NULL DEFAULT 1,
+          auto_temp_enabled INTEGER NOT NULL DEFAULT 1,
+          anti_ai_enabled INTEGER NOT NULL DEFAULT 1,
+          style_note TEXT NOT NULL DEFAULT '',
           updated_at TEXT NOT NULL DEFAULT ''
         )
     """,
@@ -185,8 +195,43 @@ STUDIO_TABLE_DDL = {
           branch_id TEXT NOT NULL,
           model_connection_id TEXT NOT NULL DEFAULT '',
           thinking_enabled INTEGER NOT NULL DEFAULT 1,
+          execution_mode TEXT NOT NULL DEFAULT 'propose',
           updated_at TEXT NOT NULL DEFAULT '',
           PRIMARY KEY (project_id, branch_id)
+        )
+    """,
+    "app_studio_partner_tx": """
+        CREATE TABLE IF NOT EXISTS app_studio_partner_tx(
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          branch_id TEXT NOT NULL,
+          session_id TEXT NOT NULL DEFAULT '',
+          turn_id TEXT NOT NULL DEFAULT '',
+          mode TEXT NOT NULL DEFAULT 'propose',
+          summary TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'committed',
+          op_count INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT '',
+          rolled_back_at TEXT NOT NULL DEFAULT ''
+        )
+    """,
+    "app_studio_partner_op": """
+        CREATE TABLE IF NOT EXISTS app_studio_partner_op(
+          id TEXT PRIMARY KEY,
+          tx_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          branch_id TEXT NOT NULL,
+          seq INTEGER NOT NULL DEFAULT 0,
+          tool_name TEXT NOT NULL DEFAULT '',
+          target_kind TEXT NOT NULL DEFAULT '',
+          target_id TEXT NOT NULL DEFAULT '',
+          action TEXT NOT NULL DEFAULT '',
+          risk_level TEXT NOT NULL DEFAULT 'L1',
+          title TEXT NOT NULL DEFAULT '',
+          before_snapshot_json TEXT NOT NULL DEFAULT '{}',
+          after_snapshot_json TEXT NOT NULL DEFAULT '{}',
+          status TEXT NOT NULL DEFAULT 'applied',
+          created_at TEXT NOT NULL DEFAULT ''
         )
     """,
 }
@@ -260,6 +305,8 @@ EXTRA_REFERENCES = {
     "app_studio_chapter_plan_ext": {"project_id": "project", "branch_id": "branch"},
     "app_studio_partner_proposal": {"project_id": "project", "branch_id": "branch"},
     "app_studio_partner_prefs": {"project_id": "project", "branch_id": "branch"},
+    "app_studio_partner_tx": {"project_id": "project", "branch_id": "branch"},
+    "app_studio_partner_op": {"project_id": "project", "branch_id": "branch"},
 }
 PROVENANCE_TYPES = {
     "entity": "entity", "document_node": "document_node", "revision": "document_revision",
@@ -345,6 +392,8 @@ UNCHANGED_JSON = {
     ("app_studio_chapter_plan_ext", "featured_entities_json"),
     ("app_studio_partner_proposal", "payload_json"),
     ("app_studio_partner_proposal", "result_json"),
+    ("app_studio_partner_op", "before_snapshot_json"),
+    ("app_studio_partner_op", "after_snapshot_json"),
 }
 
 
@@ -1432,6 +1481,16 @@ def transplant(conn, payload, new_project, title=None):
                         row[col] = mapping.get(val, val)
             if table == "app_studio_partner_proposal":
                 for col in ("session_id", "turn_id", "target_id"):
+                    val = row.get(col)
+                    if isinstance(val, str) and val:
+                        row[col] = mapping.get(val, val)
+            if table == "app_studio_partner_tx":
+                for col in ("session_id", "turn_id"):
+                    val = row.get(col)
+                    if isinstance(val, str) and val:
+                        row[col] = mapping.get(val, val)
+            if table == "app_studio_partner_op":
+                for col in ("tx_id", "target_id"):
                     val = row.get(col)
                     if isinstance(val, str) and val:
                         row[col] = mapping.get(val, val)

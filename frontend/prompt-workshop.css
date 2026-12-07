@@ -35,7 +35,7 @@
 
 /* 左右两栏：列表 + 编辑 */
 .prompt-layout{display:grid;grid-template-columns:minmax(220px,305px) minmax(0,1fr);gap:14px;align-items:start;min-width:0}
-.prompt-list{display:grid;gap:10px;padding:10px;background:var(--studio-surface,var(--card));border:1px solid var(--studio-border,var(--line));border-radius:9px;max-height:min(76vh,780px);overflow:auto;min-width:0}
+.prompt-list{display:grid;gap:10px;padding:10px;background:var(--studio-surface,var(--card));border:1px solid var(--studio-border,var(--line));border-radius:9px;max-height:min(76vh,780px);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;min-width:0}
 .prompt-group{display:grid;gap:3px;min-width:0}
 .prompt-group-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 6px 3px;color:var(--muted);font-size:10px;letter-spacing:.06em}
 .prompt-group-head small{font-size:10px;font-variant-numeric:tabular-nums}
@@ -47,7 +47,7 @@
 .prompt-row-name{font-size:13px;line-height:1.5;overflow-wrap:anywhere}
 .prompt-row-action{justify-self:start;font-size:10px;color:var(--muted);background:none;padding:0}
 .prompt-row-side{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end;flex:0 0 auto;padding-top:1px}
-.prompt-row-note{font-size:10px;line-height:1.6;color:#9a6f1d;overflow-wrap:anywhere}
+.prompt-row-note{font-size:10px;line-height:1.6;color:#7a5310;overflow-wrap:anywhere}
 
 /* 徽章 */
 .prompt-badge{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:600;line-height:1.6;white-space:nowrap}
@@ -63,7 +63,7 @@
 .prompt-editor-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
 .prompt-editor-head h3{margin:0;font-size:16px;font-weight:600;line-height:1.5;overflow-wrap:anywhere;color:var(--ink)}
 .prompt-subtitle{margin:4px 0 0;font-size:11px;line-height:1.7;color:var(--muted);overflow-wrap:anywhere}
-.prompt-effective{margin:6px 0 0;font-size:11.5px;line-height:1.7;color:#9a6f1d;overflow-wrap:anywhere}
+.prompt-effective{margin:6px 0 0;font-size:11.5px;line-height:1.7;color:#7c5612;overflow-wrap:anywhere}
 .prompt-effective--active{color:#1c6b3d}
 .prompt-protect{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0;padding:10px 12px;border:1px solid #e4d3b3;border-radius:7px;background:color-mix(in oklab,#fffaf0 82%,var(--studio-surface,#fff));font-size:12px;line-height:1.7;color:#7a6224;overflow-wrap:anywhere}
 .prompt-protect p{margin:0;flex:1 1 260px}
@@ -103,7 +103,7 @@
 
 /* 底部操作 */
 .prompt-editor-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--studio-border,var(--line))}
-.prompt-dirty{font-size:11.5px;line-height:1.7;color:#9a6f1d;min-height:1em}
+.prompt-dirty{font-size:11.5px;line-height:1.7;color:#7c5612;min-height:1em}
 .prompt-actions{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
 
 /* 弹窗：套装预览 / 出厂对比 / 实测预览 / 导入 */
@@ -141,6 +141,10 @@
  .prompt-layout,.prompt-compare-grid{grid-template-columns:minmax(0,1fr)}
  .prompt-list{max-height:320px}
 }
+@container (max-width:720px){
+ .prompt-packs-head,.prompt-editor-head{flex-direction:column;align-items:stretch}
+ .prompt-packs-tools,.prompt-toolbar-actions,.prompt-actions{margin-left:0}
+}
 @media(max-width:900px){
  .prompt-layout,.prompt-compare-grid{grid-template-columns:minmax(0,1fr)}
  .prompt-list{max-height:340px}
@@ -153,3 +157,87 @@
 @media(prefers-reduced-motion:reduce){
  .prompt-spinner{animation:none}
 }
+
+/* ========== v97: 单书立项宪章状态条与浅白/宣纸/暗夜三主题对比度适配 ========== */
+.prompt-workshop-charter-strip{
+ display:flex;
+ align-items:center;
+ gap:8px;
+ flex-wrap:wrap;
+ padding:7px 11px;
+ border-radius:8px;
+ border:1px solid #cce3d9;
+ background:#f0f8f4;
+ color:#0f5c4d;
+ font-size:12px;
+ line-height:1.5;
+ font-variant-numeric:tabular-nums;
+}
+.prompt-charter-dot{
+ width:7px;
+ height:7px;
+ flex:0 0 auto;
+ border-radius:50%;
+ background:#15803d;
+}
+html[data-theme="paper"] .prompt-workshop-charter-strip{
+ background:#ece5d2;
+ border-color:#c9bca2;
+ color:#134e44;
+}
+html[data-theme="paper"] .prompt-charter-dot{background:#15803d}
+html[data-theme="paper"] .prompt-pack-active-tag,
+html[data-theme="paper"] .prompt-badge--effective,
+html[data-theme="paper"] .prompt-quality-pill.is-pass{
+ background:#dce8dc;
+ border-color:#adc8b1;
+ color:#14532d;
+}
+html[data-theme="paper"] .prompt-badge--override,
+html[data-theme="paper"] .prompt-row-note,
+html[data-theme="paper"] .prompt-effective,
+html[data-theme="paper"] .prompt-dirty{color:#7c4d0f}
+html[data-theme="paper"] .prompt-var-chip{color:#7f3620;border-color:#9a4429}
+html[data-theme="paper"] .prompt-badge--override{background:#f1e3c4}
+html[data-theme="paper"] .prompt-protect{background:#f5edd9;border-color:#d6c096;color:#664714}
+html[data-theme="paper"] .prompt-var-warn{background:#f6e7c9;border-color:#d6b16a;color:#6e3d00}
+html[data-theme="paper"] .prompt-state--error{background:#f9ebe6;border-color:#d6a399}
+html[data-theme="paper"] .prompt-state--error strong{color:#8e252f}
+
+html[data-theme="dark"] .prompt-workshop-charter-strip{
+ background:rgba(20,184,166,.12);
+ border-color:rgba(94,234,212,.34);
+ color:#5eead4;
+}
+html[data-theme="dark"] .prompt-charter-dot{background:#34d399}
+html[data-theme="dark"] .prompt-pack-active-tag,
+html[data-theme="dark"] .prompt-badge--effective,
+html[data-theme="dark"] .prompt-quality-pill.is-pass{
+ background:rgba(34,197,94,.16);
+ border-color:rgba(74,222,128,.4);
+ color:#86efac;
+}
+html[data-theme="dark"] .prompt-badge--effective::before{background:#4ade80}
+html[data-theme="dark"] .prompt-badge--override{
+ background:rgba(245,158,11,.18);
+ color:#fcd34d;
+}
+html[data-theme="dark"] .prompt-row-note,
+html[data-theme="dark"] .prompt-dirty{color:#fbbf24}
+html[data-theme="dark"] .prompt-effective{color:#fbbf24}
+html[data-theme="dark"] .prompt-effective--active{color:#86efac}
+html[data-theme="dark"] .prompt-protect{
+ background:rgba(245,158,11,.12);
+ border-color:rgba(251,191,36,.35);
+ color:#fde68a;
+}
+html[data-theme="dark"] .prompt-var-warn{
+ background:rgba(245,158,11,.15);
+ border-color:rgba(251,191,36,.42);
+ color:#fde68a;
+}
+html[data-theme="dark"] .prompt-state--error{
+ background:rgba(239,68,68,.12);
+ border-color:rgba(248,113,113,.38);
+}
+html[data-theme="dark"] .prompt-state--error strong{color:#fca5a5}

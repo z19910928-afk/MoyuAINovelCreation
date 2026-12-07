@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sqlite3
@@ -102,7 +103,9 @@ def _loads_list(raw: Any, limit: int = 30) -> list[Any]:
 
 def _clean_str_list(raw: Any, *, max_items: int = 20, max_len: int = 240) -> list[str]:
     if isinstance(raw, str):
-        items = [line.strip(" \t•-·") for line in re.split(r"[\n；;]+", raw) if line.strip()]
+        # 多行文本只按换行切分，避免把单条说明内部的中文分号「；」截断成两段碎句
+        parts = re.split(r"\r?\n+", raw) if ("\n" in raw or "\r" in raw) else re.split(r"[；;]+", raw)
+        items = [line.strip(" \t•-·") for line in parts if line.strip()]
     elif isinstance(raw, list):
         items = [str(x).strip() for x in raw if str(x or "").strip()]
     else:
@@ -120,12 +123,38 @@ def _clean_str_list(raw: Any, *, max_items: int = 20, max_len: int = 240) -> lis
 
 
 def _clean_branch_lines(raw: Any) -> list[dict[str, str]]:
-    items = _loads_list(raw, limit=8)
+    items: list[Any]
+    if isinstance(raw, list):
+        items = raw[:8]
+    elif isinstance(raw, Mapping):
+        items = [{"name": str(k), "overview": str(v)} for k, v in list(raw.items())[:8]]
+    elif isinstance(raw, str) and raw.strip():
+        s_raw = raw.strip()
+        try:
+            parsed = json.loads(s_raw)
+        except json.JSONDecodeError:
+            parsed = None
+            if s_raw.startswith(("[", "{")):
+                try:
+                    lit = ast.literal_eval(s_raw)
+                    if isinstance(lit, (list, dict)):
+                        parsed = lit
+                except (ValueError, SyntaxError):
+                    parsed = None
+        if isinstance(parsed, list):
+            items = parsed[:8]
+        elif isinstance(parsed, Mapping):
+            items = [{"name": str(k), "overview": str(v)} for k, v in list(parsed.items())[:8]]
+        else:
+            splitter = r"\r?\n+" if ("\n" in s_raw or "\r" in s_raw) else r"[;；]+"
+            items = [line.strip(" \t•-·") for line in re.split(splitter, s_raw) if line.strip()][:8]
+    else:
+        items = []
     out: list[dict[str, str]] = []
     for idx, it in enumerate(items, start=1):
         if isinstance(it, Mapping):
-            name = str(it.get("name") or f"支线 {idx}").strip()[:120]
-            overview = str(it.get("overview") or "").strip()[:1200]
+            name = str(it.get("name") or it.get("title") or it.get("line") or it.get("branch") or f"支线 {idx}").strip()[:120]
+            overview = str(it.get("overview") or it.get("summary") or it.get("description") or it.get("content") or it.get("detail") or "").strip()[:1200]
             if name or overview:
                 out.append({"name": name or f"支线 {idx}", "overview": overview})
         elif isinstance(it, str) and it.strip():
@@ -138,31 +167,47 @@ def _clean_branch_lines(raw: Any) -> list[dict[str, str]]:
 
 
 def compile_volume_guide_text(guide: Mapping[str, Any]) -> str:
-    """将结构化写作指南槽位编译为 ≤1000 字的高信噪比单卷写作指南。"""
+    """将结构化写作指南槽位编译为 ≤1300 字的高信噪比单卷写作指南，优先保留负向文风禁令与核心支线。"""
     explicit = str(guide.get("compiled_guide_text") or "").strip()
     parts: list[str] = []
     core_conflict = str(guide.get("core_conflict") or "").strip()
     emotional_rhythm = str(guide.get("emotional_rhythm") or "").strip()
-    common_sense = _clean_str_list(guide.get("common_sense"), max_items=4, max_len=100)
-    taboos = _clean_str_list(guide.get("cognitive_taboos"), max_items=4, max_len=100)
-    rules = _clean_str_list(guide.get("volume_rules"), max_items=6, max_len=120)
-    bans = _clean_str_list(guide.get("negative_style_bans"), max_items=4, max_len=120)
+    branch_lines = _clean_branch_lines(guide.get("branch_lines"))
+    common_sense = _clean_str_list(guide.get("common_sense"), max_items=4, max_len=140)
+    taboos = _clean_str_list(guide.get("cognitive_taboos"), max_items=4, max_len=140)
+    rules = _clean_str_list(guide.get("volume_rules"), max_items=8, max_len=240)
+    bans = _clean_str_list(guide.get("negative_style_bans"), max_items=6, max_len=200)
     if core_conflict:
         parts.append(f"【本卷核心矛盾】{core_conflict}")
     if emotional_rhythm:
         parts.append(f"【节奏与爽点定位】{emotional_rhythm}")
+    if branch_lines:
+        bl_text = "；".join(
+            f"{b['name']}（{b['overview'][:90]}）" if b.get("overview") else b["name"]
+            for b in branch_lines[:4]
+        )
+        if bl_text:
+            parts.append(f"【本卷核心支线】{bl_text}")
     if common_sense:
         parts.append("【世界常识】" + "；".join(common_sense))
     if taboos:
         parts.append("【土著认知禁区（严禁穿帮）】" + "；".join(taboos))
     if rules:
         parts.append("【本卷动作铁律】" + "；".join(f"{i+1}.{r}" for i, r in enumerate(rules)))
-    if bans:
-        parts.append("【负向文风禁令】" + "；".join(bans))
+    bans_line = ("【负向文风禁令】" + "；".join(bans)) if bans else ""
+    if bans_line:
+        parts.append(bans_line)
     compiled = "\n".join(parts).strip()
     if not compiled:
         compiled = explicit
-    return compiled[:1000]
+    if len(compiled) > 1300:
+        if bans_line and bans_line in compiled:
+            prefix = compiled.replace("\n" + bans_line, "").replace(bans_line, "").strip()
+            keep_len = max(200, 1300 - len(bans_line) - 1)
+            compiled = (prefix[:keep_len].rstrip() + "\n" + bans_line)[:1300]
+        else:
+            compiled = compiled[:1300]
+    return compiled
 
 
 def _serialize_guide_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -182,9 +227,9 @@ def _serialize_guide_row(row: sqlite3.Row) -> dict[str, Any]:
         ),
         "core_conflict": str(row["core_conflict"] or ""),
         "emotional_rhythm": str(row["emotional_rhythm"] or ""),
-        "volume_rules": _clean_str_list(_loads_list(row["volume_rules_json"], limit=10), max_items=10, max_len=160),
+        "volume_rules": _clean_str_list(_loads_list(row["volume_rules_json"], limit=10), max_items=10, max_len=260),
         "negative_style_bans": _clean_str_list(
-            _loads_list(row["negative_style_bans_json"], limit=8), max_items=8, max_len=160
+            _loads_list(row["negative_style_bans_json"], limit=8), max_items=8, max_len=240
         ),
         "compiled_guide_text": str(row["compiled_guide_text"] or ""),
         "updated_at": str(row["updated_at"] or ""),
@@ -319,11 +364,11 @@ def save_volume_guide(
     if "emotional_rhythm" in payload:
         base["emotional_rhythm"] = str(payload.get("emotional_rhythm") or "").strip()[:600]
     if "volume_rules" in payload:
-        base["volume_rules"] = _clean_str_list(payload.get("volume_rules"), max_items=10, max_len=160)
+        base["volume_rules"] = _clean_str_list(payload.get("volume_rules"), max_items=10, max_len=260)
     if "negative_style_bans" in payload:
-        base["negative_style_bans"] = _clean_str_list(payload.get("negative_style_bans"), max_items=8, max_len=160)
+        base["negative_style_bans"] = _clean_str_list(payload.get("negative_style_bans"), max_items=8, max_len=240)
     if "compiled_guide_text" in payload and str(payload.get("compiled_guide_text") or "").strip():
-        base["compiled_guide_text"] = str(payload.get("compiled_guide_text") or "").strip()[:1000]
+        base["compiled_guide_text"] = str(payload.get("compiled_guide_text") or "").strip()[:1300]
     else:
         base["compiled_guide_text"] = compile_volume_guide_text(base)
 
@@ -390,8 +435,8 @@ def save_volume_stages(
     vid = str(volume_id or "").strip()
     if not vid:
         raise ValueError("缺少分卷编号 volume_id")
-    if not isinstance(stages, list) or len(stages) > 24:
-        raise ValueError("阶段列表格式无效或超出上限（最多 24 个阶段）")
+    if not isinstance(stages, list) or len(stages) > 50:
+        raise ValueError("阶段列表格式无效或超出上限（最多 50 个阶段）")
 
     normalized: list[dict[str, Any]] = []
     for idx, raw in enumerate(stages, start=1):
@@ -607,12 +652,51 @@ def save_chapter_plan_exts(
     return saved
 
 
-def _parse_range_from_stage_label(label: str, default_start: int, default_span: int = 10) -> tuple[int, int]:
-    m = re.search(r"第?\s*(\d+)\s*[-~—至到]\s*(\d+)\s*章?", str(label or ""))
-    if m:
-        s, e = int(m.group(1)), int(m.group(2))
+def _extract_raw_stage_range(label: str, words_per_chapter: int = 3000) -> tuple[int, int] | None:
+    """提取阶段标题中原始的「第X-Y章」或「X-Y万字」数值区间（尚未做跨卷全局偏移）。"""
+    txt = str(label or "")
+    m_ch = re.search(r"第?\s*(\d+)\s*[-~—至到]\s*(\d+)\s*章", txt)
+    if m_ch:
+        s, e = int(m_ch.group(1)), int(m_ch.group(2))
         if 1 <= s <= e:
             return s, e
+    m_wan = re.search(r"(\d+(?:\.\d+)?)\s*[-~—至到]\s*(\d+(?:\.\d+)?)\s*万字?", txt)
+    if m_wan:
+        wpc = max(1000, int(words_per_chapter or 3000))
+        start_wan = float(m_wan.group(1))
+        raw_s = max(1, int(round(start_wan * 10000 / wpc)))
+        # 首阶段如「1. 开局起势（1-3万字）」从第 1 章起步，不因 1 万字换算为 3/5 而吞掉第 1~4 章
+        if raw_s > 1 and (start_wan <= 1.0 or any(k in txt for k in ("开局", "起势", "黄金三章"))):
+            raw_s = 1
+        raw_e = max(raw_s, int(round(float(m_wan.group(2)) * 10000 / wpc)))
+        return raw_s, raw_e
+    return None
+
+
+def _parse_range_from_stage_label(
+    label: str,
+    default_start: int,
+    default_span: int = 10,
+    words_per_chapter: int = 3000,
+    relative_base: int | None = None,
+    force_relative_offset: int | None = None,
+) -> tuple[int, int]:
+    """精准解析阶段标题中的章节区间：强制区分「第X-Y章」与「X-Y万字」，避免把起点/晋江万字节点误当成章号或漏移后段。"""
+    parsed = _extract_raw_stage_range(label, words_per_chapter=words_per_chapter)
+    if parsed is not None:
+        raw_s, raw_e = parsed
+        if force_relative_offset is not None:
+            s_adj = max(default_start, raw_s + force_relative_offset)
+            e_adj = max(s_adj, raw_e + force_relative_offset)
+            return s_adj, e_adj
+        base_ref = relative_base if relative_base is not None else default_start
+        if base_ref > 1 and raw_s < base_ref:
+            offset = base_ref - 1
+            s_adj = max(default_start, raw_s + offset)
+            e_adj = max(s_adj, raw_e + offset)
+            return s_adj, e_adj
+        s_adj = max(default_start, raw_s)
+        return s_adj, max(s_adj, raw_e)
     return default_start, default_start + max(1, default_span) - 1
 
 
@@ -631,6 +715,33 @@ def import_wizard_outline_ext(
     guide_in = payload.get("volume_guide") if isinstance(payload.get("volume_guide"), Mapping) else {}
     beats_raw = payload.get("beats") if isinstance(payload.get("beats"), list) else []
     chapter_exts_raw = payload.get("chapter_exts") if isinstance(payload.get("chapter_exts"), list) else []
+    wpc = int(payload.get("words_per_chapter") or 3000)
+
+    # 自动计算本卷全书起始章号（兼容第 2 卷+ extend 续规划，优先采用前卷已保存阶段末章 +1，避免因仅生成开局几章导致章号错乱）
+    cursor = int(payload.get("volume_start_ordinal") or 0)
+    if cursor <= 0:
+        cursor = 1
+        try:
+            meta_now = read_outline_meta(conn, project_id, branch_id)
+            bp_row = conn.execute(
+                "SELECT payload_json FROM app_blueprint WHERE project_id = ? AND branch_id = ?",
+                (project_id, branch_id),
+            ).fetchone()
+            if bp_row and bp_row["payload_json"]:
+                bp_obj = json.loads(bp_row["payload_json"])
+                for v in (bp_obj.get("volumes") or []):
+                    if not isinstance(v, Mapping):
+                        continue
+                    vid_prev = str(v.get("id") or "")
+                    if vid_prev == volume_id:
+                        break
+                    prev_stages = meta_now["stages_by_volume"].get(vid_prev) or []
+                    if prev_stages:
+                        cursor = max(cursor + max(1, len(v.get("chapters") or [])), int(prev_stages[-1].get("end_chapter") or 0) + 1)
+                    else:
+                        cursor += max(1, len(v.get("chapters") or []))
+        except Exception:
+            cursor = 1
 
     saved_guide = save_volume_guide(
         conn,
@@ -644,15 +755,43 @@ def import_wizard_outline_ext(
         now_ts,
     )
 
+    vol_start = cursor
+    vol_offset = 0
+    if vol_start > 1:
+        for beat in beats_raw:
+            if not isinstance(beat, Mapping):
+                continue
+            r_probe = _extract_raw_stage_range(
+                str(beat.get("stage") or beat.get("stage_name") or ""),
+                words_per_chapter=wpc,
+            )
+            if r_probe is not None:
+                if 1 <= r_probe[0] < vol_start:
+                    vol_offset = vol_start - 1
+                break
+    total_beats = max(1, len([b for b in beats_raw if isinstance(b, Mapping)]))
+    vol_est_chs = int(payload.get("volume_expected_chapters") or 0)
+    dyn_span = max(10, round(vol_est_chs / total_beats)) if vol_est_chs > 0 else 10
     stages_to_save: list[dict[str, Any]] = []
-    cursor = 1
     for idx, beat in enumerate(beats_raw, start=1):
         if not isinstance(beat, Mapping):
             continue
         raw_stage = str(beat.get("stage") or beat.get("stage_name") or f"阶段 {idx}").strip()
         goal = str(beat.get("goal") or beat.get("overview") or "").strip()
-        start_ch, end_ch = _parse_range_from_stage_label(raw_stage, cursor, 10)
+        start_ch, end_ch = _parse_range_from_stage_label(
+            raw_stage, cursor, dyn_span, words_per_chapter=wpc, force_relative_offset=vol_offset
+        )
         cursor = end_ch + 1
+        if total_beats == 1:
+            p_role = "全卷单幕·收束高潮"
+        elif idx == 1:
+            p_role = "开篇起势"
+        elif idx >= total_beats:
+            p_role = "卷末收束"
+        elif idx * 2 <= total_beats:
+            p_role = "阻力爬坡"
+        else:
+            p_role = "中段反转"
         stages_to_save.append(
             {
                 "id": f"stg_{uuid.uuid4().hex[:12]}",
@@ -660,7 +799,7 @@ def import_wizard_outline_ext(
                 "stage_name": raw_stage,
                 "start_chapter": start_ch,
                 "end_chapter": end_ch,
-                "pacing_role": ["开篇起势", "阻力爬坡", "中段反转", "卷末收束"][min(idx - 1, 3)],
+                "pacing_role": p_role,
                 "overview": goal,
                 "analysis_thinking": str(beat.get("analysis_thinking") or "").strip(),
                 "target_entity_snapshot": _clean_str_list(beat.get("target_entity_snapshot"), max_items=10),
@@ -673,11 +812,25 @@ def import_wizard_outline_ext(
     )
 
     first_stage_id = saved_stages[0]["id"] if saved_stages else ""
+    start_ord = int(saved_stages[0].get("start_chapter") or 1) if saved_stages else 1
+    raw_ords = [
+        int(ext.get("chapter_ordinal") or ext.get("ordinal"))
+        for ext in chapter_exts_raw
+        if isinstance(ext, Mapping) and str(ext.get("chapter_ordinal") or ext.get("ordinal") or "").strip().isdigit()
+    ]
+    relative_chapter_ords = bool(raw_ords and start_ord > 1 and max(raw_ords) < start_ord)
     enriched_exts: list[dict[str, Any]] = []
     for idx, ext in enumerate(chapter_exts_raw, start=1):
         if not isinstance(ext, Mapping):
             continue
-        matched_stage = resolve_stage_for_ordinal(saved_stages, idx)
+        raw_ord = ext.get("chapter_ordinal") or ext.get("ordinal")
+        if str(raw_ord or "").strip().isdigit():
+            ord_i = int(raw_ord)
+            if relative_chapter_ords:
+                ord_i = start_ord + ord_i - 1
+        else:
+            ord_i = start_ord + idx - 1
+        matched_stage = resolve_stage_for_ordinal(saved_stages, ord_i)
         enriched_exts.append(
             {
                 **dict(ext),
@@ -817,14 +970,41 @@ def build_chapter_anti_spoiler_and_guide(
             if vol_obj is not None:
                 break
 
-    out: dict[str, Any] = {}
     cur_ordinal = 0
     for idx, ch in enumerate(all_chapters, start=1):
         if str(ch.get("id") or "") == cid:
             cur_ordinal = idx
             break
+    if vol_obj is None and volumes and cur_ordinal > 0:
+        # 兜底：优先按已保存阶段范围定位所在卷，否则按累计章节序号定位
+        meta_loc = read_outline_meta(conn, project_id, branch_id)
+        for v in volumes:
+            if not isinstance(v, Mapping):
+                continue
+            vid_loc = str(v.get("id") or "")
+            st_list_loc = meta_loc["stages_by_volume"].get(vid_loc) or []
+            if st_list_loc and int(st_list_loc[0].get("start_chapter") or 0) <= cur_ordinal <= int(st_list_loc[-1].get("end_chapter") or 0):
+                vol_obj = v
+                vol_id = vid_loc
+                break
+        if vol_obj is None:
+            acc = 0
+            for v in volumes:
+                if not isinstance(v, Mapping):
+                    continue
+                v_len = max(1, len(v.get("chapters") or []))
+                if cur_ordinal <= acc + v_len:
+                    vol_obj = v
+                    vol_id = str(v.get("id") or "")
+                    break
+                acc += v_len
+        if vol_obj is None and volumes and isinstance(volumes[-1], Mapping):
+            vol_obj = volumes[-1]
+            vol_id = str(vol_obj.get("id") or "")
 
-    # 1. 下一章大纲防剧透红线（优先从所属卷的规划章纲中查找下一章，次选正文目录的下一章目标）
+    out: dict[str, Any] = {}
+
+    # 1. 下一章大纲防剧透红线（支持卷内下一章与本卷末章跨卷衔接下一卷第 1 章）
     next_boundary: dict[str, str] | None = None
     if isinstance(vol_obj, Mapping):
         planned_list = [pc for pc in (vol_obj.get("chapters") or []) if isinstance(pc, Mapping)]
@@ -844,6 +1024,18 @@ def build_chapter_anti_spoiler_and_guide(
                     "goal": str(nxt.get("goal") or "").strip()[:500],
                     "hook": str(nxt.get("hook") or "").strip()[:240],
                 }
+        elif cur_p_idx == len(planned_list) - 1 and volumes:
+            vol_idx = next((vi for vi, vv in enumerate(volumes) if isinstance(vv, Mapping) and str(vv.get("id") or "") == vol_id), -1)
+            if 0 <= vol_idx < len(volumes) - 1 and isinstance(volumes[vol_idx + 1], Mapping):
+                nxt_vol_chs = [pc for pc in (volumes[vol_idx + 1].get("chapters") or []) if isinstance(pc, Mapping)]
+                if nxt_vol_chs:
+                    nxt = nxt_vol_chs[0]
+                    if str(nxt.get("title") or "").strip() or str(nxt.get("goal") or "").strip():
+                        next_boundary = {
+                            "title": str(nxt.get("title") or "").strip()[:140],
+                            "goal": str(nxt.get("goal") or "").strip()[:500],
+                            "hook": str(nxt.get("hook") or "").strip()[:240],
+                        }
     if next_boundary is None and 0 < cur_ordinal < len(all_chapters):
         nxt_ch = all_chapters[cur_ordinal]
         if str(nxt_ch.get("chapter_goal") or "").strip():
@@ -867,7 +1059,7 @@ def build_chapter_anti_spoiler_and_guide(
         if guide:
             compiled = str(guide.get("compiled_guide_text") or "").strip()
             if compiled:
-                out["volume_writing_guide"] = compiled[:1000]
+                out["volume_writing_guide"] = compiled[:1300]
             if guide.get("main_target") or guide.get("climax_goal") or guide.get("target_entity_snapshot"):
                 out["volume_target_anchor"] = {
                     "main_target": str(guide.get("main_target") or "")[:400],
@@ -883,9 +1075,12 @@ def build_chapter_anti_spoiler_and_guide(
             if st is None and cur_ordinal > 0:
                 st = resolve_stage_for_ordinal(stages, cur_ordinal)
             if st:
+                st_idx = int(st.get("stage_index") or 1)
+                tot_st = len(stages)
                 out["current_stage_guidance"] = {
-                    "stage_index": st["stage_index"],
-                    "total_stages": len(stages),
+                    "stage_index": st_idx,
+                    "total_stages": tot_st,
+                    "is_final_stage": bool(tot_st <= 1 or st_idx >= tot_st),
                     "stage_name": st["stage_name"],
                     "chapter_range": [st["start_chapter"], st["end_chapter"]],
                     "pacing_role": st["pacing_role"],
@@ -1136,6 +1331,94 @@ def _offline_generate_volume_stages(
     return out
 
 
+def _read_outline_book_context(conn: sqlite3.Connection, pid: str, bid: str) -> str:
+    """只读聚合本书立项宪章、核心设定卡、当前活跃人物状态与未回收伏笔，终结卷纲/阶段/审稿盲飞。"""
+    parts: list[str] = []
+    try:
+        crow = conn.execute(
+            "SELECT properties_json FROM app_studio_wiki_note "
+            "WHERE project_id = ? AND branch_id = ? AND slug IN ('__charter__', '__conception_charter__') "
+            "ORDER BY CASE WHEN slug = '__charter__' THEN 0 ELSE 1 END, rowid DESC LIMIT 1",
+            (pid, bid),
+        ).fetchone()
+        if crow and crow["properties_json"]:
+            ch = json.loads(crow["properties_json"])
+            if isinstance(ch, Mapping) and (ch.get("is_conception_charter") or ch.get("genre") or ch.get("golden_finger")):
+                ch_line = (
+                    f"【立项红线宪章】{ch.get('channel_label') or ''} × {ch.get('platform_label') or ''} · {ch.get('genre') or ''}"
+                    + (f"（{' + '.join(ch.get('tropes') or [])}）" if ch.get("tropes") else "")
+                )
+                if ch.get("golden_finger_name") or ch.get("golden_finger"):
+                    ch_line += f"｜金手指：{ch.get('golden_finger_name') or ''} {str(ch.get('golden_finger') or '')[:140]}"
+                if ch.get("narrative_iron_rules"):
+                    ch_line += f"｜叙事铁律：{str(ch.get('narrative_iron_rules'))[:180]}"
+                if ch.get("forbidden_tropes"):
+                    ch_line += f"｜严禁串频：{'、'.join(str(x) for x in (ch.get('forbidden_tropes') or [])[:10])}"
+                parts.append(ch_line)
+    except Exception:
+        pass
+    try:
+        ents = conn.execute(
+            "SELECT e.kind, e.canonical_name, COALESCE(m.description, '') AS description "
+            "FROM entity e LEFT JOIN app_entity_meta m ON m.entity_id = e.id "
+            "WHERE e.project_id = ? AND e.status != 'archived' ORDER BY e.rowid ASC LIMIT 18",
+            (pid,),
+        ).fetchall()
+        if ents:
+            parts.append("【已确认核心设定卡】\n" + "\n".join(
+                f"- [{r['kind']}] {r['canonical_name']}：{str(r['description'] or '')[:240]}" for r in ents
+            ))
+    except Exception:
+        pass
+    try:
+        states = conn.execute(
+            "SELECT e.canonical_name, cs.attribute, cs.value_json "
+            "FROM character_state cs JOIN entity e ON e.id = cs.entity_id "
+            "WHERE cs.project_id = ? AND cs.branch_id = ? AND (cs.valid_end IS NULL OR cs.valid_end = '') "
+            "ORDER BY cs.rowid DESC LIMIT 12",
+            (pid, bid),
+        ).fetchall()
+        if states:
+            st_lines = []
+            seen_s: set[tuple[str, str]] = set()
+            for r in states:
+                k = (str(r["canonical_name"]), str(r["attribute"]))
+                if k in seen_s:
+                    continue
+                seen_s.add(k)
+                try:
+                    val = json.loads(r["value_json"])
+                except Exception:
+                    val = r["value_json"]
+                st_lines.append(f"- {k[0]}·{k[1]}：{str(val)[:80]}")
+            parts.append("【当前活跃人物状态】\n" + "\n".join(st_lines))
+    except Exception:
+        pass
+    try:
+        plots = conn.execute(
+            "SELECT stage, text FROM app_plot_item "
+            "WHERE project_id = ? AND branch_id = ? AND archived = 0 AND stage IN ('setup', 'develop') "
+            "ORDER BY rowid DESC LIMIT 8",
+            (pid, bid),
+        ).fetchall()
+        if plots:
+            parts.append("【全书未回收伏笔】\n" + "\n".join(f"- [{r['stage']}] {str(r['text'] or '')[:100]}" for r in plots))
+    except Exception:
+        pass
+    try:
+        recaps = conn.execute(
+            "SELECT dn.title, m.recap FROM document_node dn JOIN app_chapter_meta m ON m.chapter_id = dn.id "
+            "WHERE dn.project_id = ? AND dn.branch_id = ? AND dn.kind = 'chapter' AND COALESCE(m.recap, '') != '' "
+            "ORDER BY dn.ordinal DESC LIMIT 3",
+            (pid, bid),
+        ).fetchall()
+        if recaps:
+            parts.append("【前文最新进度】\n" + "\n".join(f"- 《{r['title']}》：{str(r['recap'] or '')[:120]}" for r in reversed(recaps)))
+    except Exception:
+        pass
+    return "\n\n".join(parts)
+
+
 def generate_volume_guide_with_llm(
     *,
     conn: sqlite3.Connection,
@@ -1183,39 +1466,72 @@ def generate_volume_guide_with_llm(
         saved = save_volume_guide(conn, pid, bid, volume_id, fallback, service.now())
         return {"ok": True, "source": "offline", "model_used": "", "volume_guide": saved}
 
+    book_ctx = _read_outline_book_context(conn, pid, bid)
+    needs_taboos = any(k in f"{genre} {bp.get('premise') or ''} {vol_summary}" for k in ("穿越", "历史", "架空", "古代", "诸天", "穿书", "民国", "年代"))
+    taboo_rule = (
+        "4. common_sense（≤3条本卷世界常识）、cognitive_taboos（≤3条土著绝对不知道的认知禁区，专治穿越/历史穿帮）；\n"
+        if needs_taboos
+        else "4. common_sense（≤3条本卷世界常识与规则边界）、cognitive_taboos（≤3条当前角色在信息差上绝不可提前知道的秘密，无则留空数组 []）；\n"
+    )
     sys_prompt = (
-        "你是资深百万字商业网文总策划。请为当前分卷输出一份高密度、防写崩、防穿帮的《结构化卷纲与单卷写作指南》JSON。\n"
+        "你是资深百万字商业网文总策划。请严格结合下方已锁定宪章、核心设定卡与前文进度，为当前分卷输出一份高密度、防写崩、防穿帮的《结构化卷纲与单卷写作指南》JSON。\n"
         "严格要求：\n"
         "1. main_target 必须写清主角本卷主线目标及可量化数据变化；\n"
         "2. branch_lines 给 1~3 条支线（每条含 name 和 overview）；\n"
         "3. target_entity_snapshot 给 2~5 条卷末必须收束的实体精确状态快照（境界/实力/资产/势力归属）；\n"
-        "4. common_sense（≤3条本卷世界常识）、cognitive_taboos（≤3条土著绝对不知道的认知禁区，专治穿越穿帮）；\n"
+        f"{taboo_rule}"
         "5. volume_rules（3~5条具体可执行动作抓手）、negative_style_bans（2~3条纯负向文风禁令，只写禁止做什么）；\n"
-        "6. 仅输出合法 JSON 对象，字段名严格为：main_target, branch_lines, climax_goal, target_entity_snapshot, "
+        "6. 【长篇控盘与网文语境铁律】当前分卷仅占全书一卷，严禁在单卷或 10 万字内把全书大结局写死，卷末须留出推开下一卷更大舞台的硬钩子；涉及「蓝星」（即现代地球/平行现代中国）及「熟悉的剧本」（国内经典电视剧、电影与武侠/仙侠/历史小说原著）时，必须直呼真实经典作品名并给出具体时间节点、原著人物/秘籍与量化数据，严禁自我审查模糊成虚构空壳；\n"
+        "7. 仅输出合法 JSON 对象，字段名严格为：main_target, branch_lines, climax_goal, target_entity_snapshot, "
         "stage_count_hint, common_sense, cognitive_taboos, core_conflict, emotional_rhythm, volume_rules, negative_style_bans。"
     )
+    all_vols_brief = "\n".join(
+        f"  · {str(vv.get('title') or f'第{vi+1}卷')}{' [当前]' if str(vv.get('id') or '') == volume_id else ''}：{str(vv.get('summary') or '')[:140]}"
+        for vi, vv in enumerate(vols[:12]) if isinstance(vv, Mapping)
+    )
+    master_outline_txt = str(bp.get("outline") or "").strip()[:1600]
     user_prompt = (
         f"作品：《{project_title}》（题材：{genre or '长篇网文'}）\n"
-        f"全书核心梗概：{str(bp.get('premise') or '')[:600]}\n"
-        f"全书创作约定：{str(bp.get('contract') or '')[:800]}\n"
+        f"全书核心梗概：{str(bp.get('premise') or '')[:800]}\n"
+        + (f"全书总纲与分卷路线图：\n{master_outline_txt}\n" if master_outline_txt else "")
+        + (f"全书已有分卷目录：\n{all_vols_brief}\n" if all_vols_brief else "")
+        + f"全书创作约定：{str(bp.get('contract') or '')[:800]}\n"
         f"当前分卷：{vol_title}\n"
         f"当前卷摘要：{vol_summary[:1800]}\n"
-        + (f"作者本次补充要求：{user_hint[:600]}\n" if user_hint else "")
+        + (f"\n{book_ctx}\n" if book_ctx else "")
+        + (f"\n作者本次补充要求：{user_hint[:600]}\n" if user_hint else "")
     )
+
     conn.commit()
     parsed, _raw = call_conception_llm(
         moyu_provider, cfg, sys_prompt, user_prompt,
         preferred_max_tokens=4096, temperature=0.55, idle_timeout=90, total_timeout=180,
         stage_label="volume_guide", task="outline", service=service, pid=pid, bid=bid,
     )
-    merged = dict(fallback)
-    if isinstance(parsed, Mapping):
-        for k in (
-            "main_target", "branch_lines", "climax_goal", "target_entity_snapshot", "stage_count_hint",
-            "common_sense", "cognitive_taboos", "core_conflict", "emotional_rhythm", "volume_rules", "negative_style_bans",
-        ):
-            if parsed.get(k):
-                merged[k] = parsed[k]
+    if not isinstance(parsed, Mapping) or not any(
+        parsed.get(k) for k in ("main_target", "branch_lines", "climax_goal", "target_entity_snapshot", "core_conflict", "volume_rules")
+    ):
+        raise ValueError("模型未返回有效的结构化卷指南 JSON，已中止写入（原有数据未被覆盖），请点重试")
+    merged = {
+        "main_target": str(existing.get("main_target") or ""),
+        "branch_lines": existing.get("branch_lines") if isinstance(existing.get("branch_lines"), list) else [],
+        "climax_goal": str(existing.get("climax_goal") or ""),
+        "target_entity_snapshot": existing.get("target_entity_snapshot") if isinstance(existing.get("target_entity_snapshot"), list) else [],
+        "rolling_recap_text": str(existing.get("rolling_recap_text") or ""),
+        "stage_count_hint": int(existing.get("stage_count_hint") or fallback.get("stage_count_hint") or 4),
+        "common_sense": existing.get("common_sense") if isinstance(existing.get("common_sense"), list) else [],
+        "cognitive_taboos": [],
+        "core_conflict": str(existing.get("core_conflict") or ""),
+        "emotional_rhythm": str(existing.get("emotional_rhythm") or ""),
+        "volume_rules": existing.get("volume_rules") if isinstance(existing.get("volume_rules"), list) else [],
+        "negative_style_bans": existing.get("negative_style_bans") if isinstance(existing.get("negative_style_bans"), list) else [],
+    }
+    for k in (
+        "main_target", "branch_lines", "climax_goal", "target_entity_snapshot", "stage_count_hint",
+        "common_sense", "cognitive_taboos", "core_conflict", "emotional_rhythm", "volume_rules", "negative_style_bans",
+    ):
+        if k in parsed and parsed[k] is not None:
+            merged[k] = parsed[k]
     merged["compiled_guide_text"] = compile_volume_guide_text(merged)
     saved = save_volume_guide(conn, pid, bid, volume_id, merged, service.now())
     return {"ok": True, "source": "ai", "model_used": str(cfg.get("model") or ""), "volume_guide": saved}
@@ -1247,14 +1563,19 @@ def generate_volume_stages_with_llm(
     vol_summary = str((vol or {}).get("summary") or "")
     meta = read_outline_meta(conn, pid, bid)
     guide = meta["volume_guides"].get(volume_id) or {}
-    # 计算本卷起始章号（前序分卷已规划章数 + 1）
+    # 计算本卷起始章号（优先参考前序分卷已保存阶段末章 +1 与已规划章数取较大值）
     start_chapter = 1
     for v in vols:
         if not isinstance(v, Mapping):
             continue
-        if str(v.get("id") or "") == volume_id:
+        vid_p = str(v.get("id") or "")
+        if vid_p == volume_id:
             break
-        start_chapter += max(1, len(v.get("chapters") or []))
+        prev_sts = meta["stages_by_volume"].get(vid_p) or []
+        if prev_sts:
+            start_chapter = max(start_chapter + max(1, len(v.get("chapters") or [])), int(prev_sts[-1].get("end_chapter") or 0) + 1)
+        else:
+            start_chapter += max(1, len(v.get("chapters") or []))
     cnt = max(1, min(50, int(stage_count or guide.get("stage_count_hint") or 4)))
     span = max(1, min(500, int(chapters_per_stage or 10)))
     fallback = _offline_generate_volume_stages(
@@ -1276,17 +1597,28 @@ def generate_volume_stages_with_llm(
         f"1. 一共拆为 {cnt} 个连续阶段，每阶段约 {span} 章，start_chapter 与 end_chapter 严格首尾连续无跳章、无重叠；\n"
         "2. 前半阶段严禁提前打穿卷末终极高潮；中段主线达成度控制在 50% 以内并设置强反转；最后一阶段才收束到本卷末实体状态快照；\n"
         "3. 每个阶段必须写作者第一人称 analysis_thinking（交代布局思路、爽点与阶段末钩子）和具体可量化 target_entity_snapshot；\n"
-        "4. 仅输出 JSON 对象：{\"stages\": [{\"stage_name\", \"start_chapter\", \"end_chapter\", \"pacing_role\", "
+        "4. 本卷仅占全书一卷而非全书大结局，末阶段须留出迈向下一卷更高维舞台的硬钩子；涉及「蓝星」（现代地球）及国内经典影视/小说「熟悉剧本」世界时直呼原著真名并给足具体时间线与量化数据，严禁虚构空壳；\n"
+        "5. 仅输出 JSON 对象：{\"stages\": [{\"stage_name\", \"start_chapter\", \"end_chapter\", \"pacing_role\", "
         "\"analysis_thinking\", \"overview\", \"target_entity_snapshot\": [\"...\"]}]}"
     )
+    book_ctx_stg = _read_outline_book_context(conn, pid, bid)
+    master_outline_stg = str(bp.get("outline") or "").strip()[:1600]
+    all_vols_stg = "\n".join(
+        f"  · {str(vv.get('title') or f'第{vi+1}卷')}{' [当前]' if str(vv.get('id') or '') == volume_id else ''}：{str(vv.get('summary') or '')[:120]}"
+        for vi, vv in enumerate(vols[:12]) if isinstance(vv, Mapping)
+    )
     user_prompt = (
-        f"当前分卷：{vol_title}（起始建议第 {start_chapter} 章）\n"
+        (f"全书核心梗概：{str(bp.get('premise') or '')[:600]}\n" if bp.get("premise") else "")
+        + (f"全书总纲与分卷路线图：\n{master_outline_stg}\n" if master_outline_stg else "")
+        + (f"全书分卷概览：\n{all_vols_stg}\n" if all_vols_stg else "")
+        + f"当前分卷：{vol_title}（起始建议第 {start_chapter} 章）\n"
         f"卷摘要：{vol_summary[:1800]}\n"
         f"本卷主线目标：{str(guide.get('main_target') or '')[:600]}\n"
         f"本卷终极高潮：{str(guide.get('climax_goal') or '')[:500]}\n"
         f"本卷末状态快照：{json.dumps(guide.get('target_entity_snapshot') or [], ensure_ascii=False)}\n"
-        f"本卷写作指南：{str(guide.get('compiled_guide_text') or '')[:800]}\n"
-        + (f"作者本次要求：{user_hint[:600]}\n" if user_hint else "")
+        f"本卷写作指南：{str(guide.get('compiled_guide_text') or '')[:1100]}\n"
+        + (f"\n{book_ctx_stg}\n" if book_ctx_stg else "")
+        + (f"\n作者本次要求：{user_hint[:600]}\n" if user_hint else "")
     )
     conn.commit()
     parsed, _raw = call_conception_llm(
@@ -1297,18 +1629,31 @@ def generate_volume_stages_with_llm(
     raw_list = parsed.get("stages") if isinstance(parsed, Mapping) and isinstance(parsed.get("stages"), list) else None
     final_stages: list[dict[str, Any]] = []
     if raw_list:
+        ai_offset = 0
+        if start_chapter > 1:
+            for item in raw_list[:50]:
+                if isinstance(item, Mapping) and item.get("start_chapter") is not None:
+                    try:
+                        first_sc = int(item.get("start_chapter"))
+                        if 1 <= first_sc < start_chapter:
+                            ai_offset = start_chapter - 1
+                    except (TypeError, ValueError):
+                        pass
+                    break
         cursor = start_chapter
         for idx, item in enumerate(raw_list[:50], start=1):
             if not isinstance(item, Mapping):
                 continue
             try:
-                sc = max(cursor, int(item.get("start_chapter") or cursor))
+                sc_raw = int(item.get("start_chapter") or cursor)
             except (TypeError, ValueError):
-                sc = cursor
+                sc_raw = cursor
             try:
-                ec = max(sc, int(item.get("end_chapter") or (sc + span - 1)))
+                ec_raw = int(item.get("end_chapter") or (sc_raw + span - 1))
             except (TypeError, ValueError):
-                ec = sc + span - 1
+                ec_raw = sc_raw + span - 1
+            sc = max(cursor, sc_raw + ai_offset)
+            ec = max(sc, ec_raw + ai_offset)
             final_stages.append(
                 {
                     "id": f"stg_{uuid.uuid4().hex[:10]}",
@@ -1324,7 +1669,7 @@ def generate_volume_stages_with_llm(
             )
             cursor = ec + 1
     if not final_stages:
-        final_stages = fallback
+        raise ValueError("模型未返回有效的阶段故事线 JSON（stages），已中止写入以保护原有数据，请重试")
     saved = save_volume_stages(conn, pid, bid, volume_id, final_stages, service.now(), replace_all=True)
     save_volume_guide(conn, pid, bid, volume_id, {"stage_count_hint": len(saved)}, service.now())
     return {"ok": True, "source": "ai", "model_used": str(cfg.get("model") or ""), "stages": saved}
@@ -1406,6 +1751,20 @@ def audit_volume_stage(
             "④ 阶段跨度与配速是否合理；⑤ 阶段末实体快照是否可量化收束；⑥ 与下一阶段接口是否有硬钩子。\n"
             "仅输出 JSON：{\"quality_gate\": \"pass\"|\"revise\"|\"block\", \"review_markdown\": \"中文Markdown审稿意见\"}"
         )
+        prev_stg = siblings[idx_in_list - 1] if idx_in_list > 0 else None
+        next_stg = siblings[idx_in_list + 1] if 0 <= idx_in_list < len(siblings) - 1 else None
+        adj_lines: list[str] = []
+        if prev_stg:
+            adj_lines.append(
+                f"上一阶段《{prev_stg['stage_name']}》（第 {prev_stg['start_chapter']}-{prev_stg['end_chapter']} 章）："
+                f"{str(prev_stg['overview'])[:260]}｜末态：{json.dumps(prev_stg.get('target_entity_snapshot') or [], ensure_ascii=False)[:180]}"
+            )
+        if next_stg:
+            adj_lines.append(
+                f"下一阶段《{next_stg['stage_name']}》（第 {next_stg['start_chapter']}-{next_stg['end_chapter']} 章）："
+                f"{str(next_stg['overview'])[:260]}"
+            )
+        book_ctx_aud = _read_outline_book_context(conn, pid, bid)
         user_prompt = (
             f"当前阶段：第 {stage['stage_index']}/{len(siblings)} 阶段《{stage['stage_name']}》（第 {stage['start_chapter']}-{stage['end_chapter']} 章）\n"
             f"定位：{stage['pacing_role']}\n"
@@ -1414,7 +1773,9 @@ def audit_volume_stage(
             f"阶段末快照：{json.dumps(stage['target_entity_snapshot'], ensure_ascii=False)}\n"
             f"所属分卷主线：{guide.get('main_target', '')}\n"
             f"所属分卷高潮：{guide.get('climax_goal', '')}\n"
-            f"本机规则初检提示：{'；'.join(issues) if issues else '无硬伤'}\n"
+            + ("【相邻阶段接口（必查衔接与防写穿）】\n" + "\n".join(adj_lines) + "\n" if adj_lines else "")
+            + (f"\n{book_ctx_aud}\n" if book_ctx_aud else "")
+            + f"本机规则初检提示：{'；'.join(issues) if issues else '无硬伤'}\n"
         )
         conn.commit()
         parsed, _raw = call_conception_llm(
@@ -1428,6 +1789,8 @@ def audit_volume_stage(
                 final_gate = g_in
             final_md = str(parsed["review_markdown"]).strip()[:12000]
             model_used = str(cfg.get("model") or "")
+        else:
+            raise ValueError("模型未返回有效的阶段审稿意见，已中止写入（原有审稿记录未被覆盖），请点重试")
 
     now_ts = service.now()
     conn.execute(

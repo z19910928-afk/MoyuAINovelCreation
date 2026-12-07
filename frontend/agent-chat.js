@@ -47,45 +47,84 @@
   spark:'<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>',
   edit:'<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>',
   trash:'<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
-  check:'<path d="M20 6 9 17l-5-5"/>'
+  check:'<path d="M20 6 9 17l-5-5"/>',
+  more:'<circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="5" cy="12" r="1.5"/>',
+  collapse:'<path d="M15 18l6-6-6-6"/><path d="M3 4v16"/>',
+  undo:'<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>'
  };
  const icon=name=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]||icons.chat}</svg>`;
  const button=(name,label,attr='')=>`<button type="button" class="agent-chat-icon" title="${label}" aria-label="${label}" ${attr}>${icon(name)}</button>`;
- host.innerHTML=`<header class="agent-chat-head"><div class="agent-chat-heading">${icon('spark')}<div><strong>AI 助手</strong><small id="agentChatTitle">新对话</small></div></div>
-  <div class="agent-chat-head-actions">${button('plus','新对话','data-chat-new')}${button('history','历史对话','data-chat-history')}${button('settings','AI 模型设置','data-chat-settings')}</div></header>
-  <div class="agent-chat-scope"><span id="agentChatProject"></span><span class="agent-chat-branch" id="agentChatBranch"></span></div>
-  <div class="partner-focus-wrap">
-   <div class="partner-focus-bar" id="partnerFocusBar" aria-label="当前创作焦点与快捷操作">
-    <span class="partner-focus-pill" id="partnerFocusPill" title="AI 助手实时感知中栏当前正在编辑的对象">当前：正文</span>
-    <div class="partner-focus-tools">
-     <button type="button" class="partner-mini-btn is-audit" data-chat-audit-chapter hidden title="审校当前章节正文或已划选段落，总编打分与修改建议将直接显示在此窗口"><span>审本章</span></button>
-     <button type="button" class="partner-mini-btn" data-chat-ctx-preview title="查看本轮发给 AI 助手的 7 层上下文与字数构成"><span>上下文</span></button>
-     <button type="button" class="partner-mini-btn is-accent" data-chat-finalize hidden title="将本轮讨论整理为当前焦点的可视化修改提案"><span>转提案</span></button>
-    </div>
+ host.innerHTML=`<header class="agent-chat-head">
+   <button type="button" class="agent-chat-title-trigger" data-chat-history title="切换或管理历史对话" aria-label="历史对话">
+    <span class="agent-chat-brand-ico" aria-hidden="true">${icon('spark')}</span>
+    <span id="agentChatTitle" class="agent-chat-title-text">新对话</span>
+    <span class="agent-chat-caret" aria-hidden="true">▾</span>
+   </button>
+   <div class="agent-chat-head-actions">
+    ${button('plus','新对话','data-chat-new')}
+    ${button('more','更多操作与设置','data-chat-more aria-expanded="false"')}
    </div>
-   <section class="partner-ctx-popover" id="partnerCtxPopover" aria-label="本轮上下文构成预览" hidden></section>
+  </header>
+  <div class="partner-more-menu" id="partnerMoreMenu" role="menu" hidden>
+   <button type="button" class="partner-menu-item" role="menuitem" data-chat-audit-chapter hidden>审校当前章节</button>
+   <button type="button" class="partner-menu-item" role="menuitem" data-chat-finalize hidden>把本轮讨论转为修改提案</button>
+   <button type="button" class="partner-menu-item" role="menuitem" data-chat-ctx-preview>查看 7 层上下文与全项目权限</button>
+   <div class="partner-menu-sep" role="separator"></div>
+   <button type="button" class="partner-menu-item" role="menuitem" data-chat-settings>AI 模型与风格设置</button>
   </div>
+  <section class="partner-ctx-popover" id="partnerCtxPopover" aria-label="本轮上下文与全项目权限" hidden></section>
+  <div class="agent-chat-scope" hidden><span id="agentChatProject"></span><span class="agent-chat-branch" id="agentChatBranch"></span></div>
   <div class="agent-chat-connection" role="status" hidden><span>AI 助手还没有连接模型</span><button type="button" data-chat-configure>连接模型</button></div>
   <div id="agentChatContextSummary" class="agent-chat-context-summary" aria-label="上一轮参考范围" hidden></div>
+  <div id="partnerAntiSpoilerBadge" class="partner-anti-spoiler-badge" role="status" aria-live="polite" hidden></div>
   <nav class="agent-chat-results" aria-label="当前章节结果" hidden><button type="button" data-chat-result="workbenchAgentSection">任务记录</button><button type="button" data-chat-result="workbenchCandidateSection">审校报告</button><button type="button" data-chat-result="workbenchContextSection">本章依据</button></nav>
   <section id="agentChatLiveTrace" class="agent-chat-trace-dock" aria-label="AI 运行与思考实况" hidden></section>
+  <section id="agentChatActivityStrip" class="partner-activity-strip" aria-label="写作与审校后台进度" hidden></section>
   <div id="agentChatFeed" class="agent-chat-feed" role="log" aria-label="AI 创作对话与运行记录" aria-live="polite" aria-relevant="additions text"></div>
   <section class="agent-chat-history" aria-label="历史对话" hidden><div class="agent-chat-history-head"><strong>历史对话</strong><div class="agent-chat-history-head-ops"><button type="button" class="partner-mini-btn" data-chat-history-new>+ 新建</button>${button('close','关闭历史对话','data-chat-history-close')}</div></div><div class="agent-chat-history-list"></div></section>
-  <form id="agentChatForm" class="agent-chat-composer"><div class="agent-chat-materials"><span>参考范围</span><strong>作品资料</strong><span id="agentChatReferenceCount"></span></div><div class="agent-chat-context"><label title="可额外带入当前章节正文"><input id="agentChatIncludeChapter" type="checkbox" checked><span id="agentChatChapter">当前章节</span></label><div class="agent-chat-context-btns"><button type="button" class="studio-mention-btn" data-chat-mention title="输入 @ 引用人物、设定、伏笔或章节">@ 引用</button><button type="button" class="studio-mention-btn" data-chat-presets title="打开多题材快捷写作指令库">指令</button><button type="button" class="studio-mention-btn" data-chat-quote title="引用所选正文">${icon('quote')}<span>选区</span></button></div></div>
-  <div id="agentChatReferences" class="agent-chat-references"></div><div id="agentChatMentions" class="studio-mention-chips" aria-label="已提及的作品资料"></div><p id="agentChatNotice" class="agent-chat-notice" role="status"></p>
-  <textarea id="agentChatInput" aria-label="给 AI 助手的消息" maxlength="6000" placeholder="聊灵感、改大纲、问人物，或直接交代 AI 修改本章…" rows="3"></textarea>
-  <div class="partner-composer-bar" id="partnerComposerBar">
-   <select id="agentChatModelSelect" class="partner-model-select" aria-label="切换 AI 助手模型" title="快捷切换 AI 助手模型"><option value="">默认模型</option></select>
-   <button type="button" class="partner-chip-toggle" id="agentChatThinkingToggle" aria-pressed="true" title="开启或关闭深度思考过程">深度思考</button>
-   <button class="agent-chat-send" id="agentChatSend" type="submit" title="发送消息" aria-label="发送消息">${icon('send')}</button>
-  </div>
-  <div class="agent-chat-send-row is-compact-status"><span id="agentChatSaveState" class="agent-chat-save-state">正在连接本机…</span></div></form>`;
- const $=selector=>host.querySelector(selector),feed=$('#agentChatFeed'),input=$('#agentChatInput'),traceDock=$('#agentChatLiveTrace');
+  <form id="agentChatForm" class="agent-chat-composer">
+   <div class="agent-chat-materials" hidden><span>参考范围</span><strong>作品资料</strong><span id="agentChatReferenceCount"></span></div>
+   <div id="agentChatReferences" class="agent-chat-references"></div>
+   <div id="agentChatMentions" class="studio-mention-chips" aria-label="已提及的作品资料"></div>
+   <p id="agentChatNotice" class="agent-chat-notice" role="status"></p>
+   <div class="partner-composer-capsule">
+    <div class="partner-capsule-top agent-chat-context">
+     <div class="partner-capsule-chips">
+      <label class="partner-ctx-chip" id="partnerChapterChip" title="可额外带入当前章节正文"><input id="agentChatIncludeChapter" type="checkbox" checked><span id="agentChatChapter">当前章节</span></label>
+      <span class="partner-ctx-chip is-sel" id="agentChatLiveSelChip" hidden><button type="button" class="partner-sel-label" data-chat-sel-lock title="已检测到正文划选，发送时自动只改此段"></button><button type="button" class="partner-sel-dismiss" data-chat-sel-dismiss title="本次不附带当前选区" aria-label="忽略选区">×</button></span>
+     </div>
+     <div class="partner-mode-seg" id="agentChatModeSegment" role="group" aria-label="AI 助手执行模式">
+      <button type="button" data-partner-exec-mode="consult" aria-pressed="false" title="问：只读全书检索与分析，绝不改动任何稿件">问</button>
+      <button type="button" data-partner-exec-mode="propose" aria-pressed="true" title="改（默认）：全项目权限，先出修改前后对比卡片供你确认">改</button>
+      <button type="button" data-partner-exec-mode="agent" aria-pressed="false" title="执行：低中风险自动落盘（支持一键撤销），高风险仍需确认">执行</button>
+     </div>
+    </div>
+    <textarea id="agentChatInput" aria-label="给 AI 助手的消息" maxlength="6000" placeholder="交代任务：改正文、调大纲、建设定卡（先出对比卡片确认）…" rows="2"></textarea>
+    <div class="partner-composer-bar" id="partnerComposerBar">
+     <div class="partner-composer-left">
+      <select id="agentChatModelSelect" class="partner-model-select" aria-label="切换 AI 助手模型" title="快捷切换 AI 助手模型"><option value="">默认模型</option></select>
+      <button type="button" class="partner-chip-toggle" id="agentChatThinkingToggle" aria-pressed="true" title="开启或关闭深度思考过程">思考</button>
+      <div class="partner-capsule-tools">
+       <button type="button" class="partner-ctx-tool" data-chat-mention title="输入 @ 引用人物、设定、伏笔或章节">@</button>
+       <button type="button" class="partner-ctx-tool" data-chat-presets title="打开快捷写作指令库">指令</button>
+       <button type="button" class="partner-ctx-tool" data-chat-quote title="引用所选正文">${icon('quote')}</button>
+       <button type="button" class="partner-ctx-tool" data-chat-ctx-chip title="查看 7 层上下文与全项目权限">${icon('eye')}</button>
+      </div>
+     </div>
+     <div class="partner-composer-right">
+      <button class="agent-chat-send" id="agentChatSend" type="submit" title="发送消息" aria-label="发送消息">${icon('send')}</button>
+     </div>
+    </div>
+   </div>
+   <div class="partner-status-micro"><span id="agentChatSaveState" class="agent-chat-save-state">正在连接本机…</span></div>
+  </form>`;
+ const $=selector=>host.querySelector(selector),feed=$('#agentChatFeed'),input=$('#agentChatInput'),traceDock=$('#agentChatLiveTrace'),activityStrip=$('#agentChatActivityStrip');
  let observed='',observedScope=null,epoch=0,sessionEpoch=0,session=null,sessions=[],messages=[],activeRun=null,settings=null,contextSummary=null;
  let timer=null,loading=false,sessionsLoadedForScope=false,sendOperation=null,actionOperation=null,creating=false,polling=false,bundleRevision=0;
  let references=[],draftRevision=0,pendingSend=null,pendingCreation=null,historyOpen=false,messageSignature='',notice='',loadError='',disclosureState=new Map();
- let partnerPrefs={model_connection_id:'',thinking_enabled:true},partnerModels=[],partnerHasNamedConnections=false,partnerModeExplicit=null,partnerStream=null;
- let partnerProposals=[],partnerTurnMeta={},pendingAuditContext=null,ctxPreviewOpen=false,finalizing=false;
+ let partnerPrefs={model_connection_id:'',thinking_enabled:true,execution_mode:'propose'},partnerModels=[],partnerCapabilities=[],partnerHasNamedConnections=false,partnerModeExplicit=null,partnerStream=null;
+ let partnerProposals=[],partnerTransactions=[],partnerTurnMeta={},partnerAntiSpoiler={active:false,label:''},pendingAuditContext=null,ctxPreviewOpen=false,moreMenuOpen=false,activityStripExpanded=false,finalizing=false;
+ let expandedProposalDiffs=new Set(),expandedBatchGroups=new Set(),autoSelDismissedKey='',lastFocusChapterId='',feedHadVisibleHeight=false;
  let studioActivities=[],studioActivitySeq=0,studioActivityTimer=null;
  const writingTasks=new Map(),actionErrors=new Map(),messageTraceLinks=new Map();
 
@@ -436,16 +475,28 @@
  const stepLabels={pending:'尚未开始',queued:'排队中',running:'正在生成',success:'生成完成',complete:'候选待确认',
   confirmed:'作者已确认',failed:'执行未完成',canceled:'已停止',cancelled:'已停止',interrupted:'执行中断',unknown:'结果待核对'};
  const terminal=new Set(['success','failed','canceled','cancelled','interrupted','unknown','complete','completed']);
- const running=()=>Boolean(partnerStream)||(activeRun&&!terminal.has(activeRun.status));
- const usePartnerEngine=()=>partnerModeExplicit==='partner'||(partnerModeExplicit===null&&(partnerHasNamedConnections||Boolean(partnerPrefs.model_connection_id)))||Boolean(pendingAuditContext);
+ const legacyRunActive=()=>Boolean(activeRun&&!terminal.has(activeRun.status));
+ const running=()=>Boolean(partnerStream)||legacyRunActive();
+ const currentExecMode=()=>['consult','propose','agent'].includes(partnerPrefs.execution_mode)?partnerPrefs.execution_mode:'propose';
+ const usePartnerEngine=()=>partnerModeExplicit==='partner'||(partnerModeExplicit===null&&(partnerHasNamedConnections||partnerModels.length>0||Boolean(partnerPrefs.model_connection_id)))||Boolean(pendingAuditContext);
  const getCenterFocus=()=>{
   try{
    const info=globalThis.MoyuStudioCenter?.getFocusInfo?.();
    if(info&&info.kind)return info;
   }catch{}
+  if(typeof view!=='undefined'&&view!=='editor'){
+   const viewMap={world:{kind:'world',id:'',title:'设定库',label:'世界观与设定库'},blueprint:{kind:'book_master',id:'master',title:'创作规划',label:'全书总纲与规划'},plot:{kind:'plot',id:'',title:'伏笔时间线',label:'伏笔与时间线'},dashboard:{kind:'dashboard',id:'',title:'作品总览',label:'作品总览'}};
+   if(viewMap[view])return viewMap[view];
+  }
   const c=chapter();
   return {kind:'chapter',id:c?.id||'',title:c?.title||'当前章节',label:c?`正文 · ${c.title}`:'正文'};
  };
+ function autoGrowInput(){
+  if(!input)return;
+  input.style.height='auto';
+  const next=Math.max(42,Math.min(128,input.scrollHeight||42));
+  input.style.height=next+'px';
+ }
  async function partnerRequest(path,options={},captured=capture()){
   const response=await fetch('/api/studio/partner'+path,{...options,headers:{'Content-Type':'application/json',
    'X-Moyu-Project':captured.project,'X-Moyu-Branch':captured.branch,...options.headers}});
@@ -453,25 +504,53 @@
   if(!response.ok)throw new Error(data.error||`请求失败（${response.status}）`);
   return data;
  }
+ function renderAntiSpoilerBadge(){
+  const badge=$('#partnerAntiSpoilerBadge');
+  if(!badge)return;
+  const focus=getCenterFocus();
+  const active=Boolean(usePartnerEngine()&&partnerAntiSpoiler.active&&focus.kind==='chapter');
+  badge.hidden=!active;
+  if(!active){badge.textContent='';badge.removeAttribute('title');return}
+  const msg=String(partnerAntiSpoiler.label||'').trim()||'已开防剧透：护航下章边界与已封存卷末高潮';
+  badge.textContent=`🛡️ ${msg}`;
+  badge.title=msg;
+ }
  function updateFocusPill(){
-  const pill=$('#partnerFocusPill');
   const f=getCenterFocus();
-  if(pill){
-   const shortLabel=f.kind==='chapter'?(f.title||'当前章节'):(f.label||'正文');
-   pill.textContent='当前：'+shortLabel;
-   pill.title=`AI 助手已自动感知当前焦点：${f.label||shortLabel}`;
-  }
   const auditBtn=$('[data-chat-audit-chapter]');
   if(auditBtn){
    const canAudit=typeof view!=='undefined'&&view==='editor'&&f.kind==='chapter'&&Boolean(chapter());
    auditBtn.hidden=!canAudit;
    auditBtn.disabled=!backendOnline||!canAudit;
   }
+  const chip=$('#partnerChapterChip');
+  const labelSpan=$('#agentChatChapter');
+  const chk=$('#agentChatIncludeChapter');
+  if(chip&&labelSpan&&chk){
+   const c=chapter();
+   chk.hidden=false;
+   if(f.kind==='chapter'){
+    const shown=c?(globalThis.MoyuStudioCenter?.displayChapterTitle?.(c)||c.title):'';
+    labelSpan.textContent=shown?(shown.length>12?shown.slice(0,12)+'…':shown):'无章节';
+    chip.title=shown?`勾选后对话附带《${shown}》正文`:'当前没有章节';
+   }else{
+    const short=f.title||f.label||'全书';
+    labelSpan.textContent=short.length>10?short.slice(0,10)+'…':short;
+    chip.title=`当前焦点：${f.label||short}（勾选可同时附带当前章节正文）`;
+   }
+  }
+  renderAntiSpoilerBadge();
  }
  function renderPartnerComposerControls(){
   const sel=$('#agentChatModelSelect');
   if(sel){
-   const opts=[`<option value="">默认模型</option>`,...partnerModels.map(m=>`<option value="${esc(m.id)}">${esc(m.label||m.model||m.id)}</option>`)].join('');
+   const defaultLabel=(()=>{
+    const firstNamed=partnerModels.find(m=>m.id==='__agent_chat__')||partnerModels[0];
+    if(firstNamed?.model)return firstNamed.model;
+    if(settings?.model)return settings.model;
+    return '默认模型';
+   })();
+   const opts=[`<option value="">${esc(defaultLabel)}</option>`,...partnerModels.map(m=>`<option value="${esc(m.id)}">${esc(m.label||m.model||m.id)}</option>`)].join('');
    if(sel.innerHTML!==opts)sel.innerHTML=opts;
    sel.value=partnerPrefs.model_connection_id||'';
    sel.disabled=!backendOnline||!!session?.restored_read_only;
@@ -481,13 +560,13 @@
    thinkBtn.setAttribute('aria-pressed',String(partnerPrefs.thinking_enabled!==false));
    thinkBtn.disabled=!backendOnline||!!session?.restored_read_only;
   }
-  const modeBtn=$('#agentChatModePill');
-  if(modeBtn){
-   const isP=usePartnerEngine();
-   modeBtn.setAttribute('aria-pressed',String(isP));
-   modeBtn.textContent=isP?'流式搭档':'任务总管';
-   modeBtn.title=isP?'当前为流式搭档模式（真流式思考、自动查资料、可视化安全提案）；点击可切回任务总管':'当前为任务总管模式；点击切换为流式搭档（实时思考、改稿提案）';
-  }
+  const mode=currentExecMode();
+  host.querySelectorAll('[data-partner-exec-mode]').forEach(btn=>{
+   const active=btn.dataset.partnerExecMode===mode;
+   btn.setAttribute('aria-pressed',String(active));
+   btn.classList.toggle('is-active',active);
+   btn.disabled=!backendOnline||!!session?.restored_read_only;
+  });
   const finBtn=$('[data-chat-finalize]');
   if(finBtn){
    finBtn.hidden=!messages.length||!!session?.restored_read_only;
@@ -495,28 +574,43 @@
   }
   const ctxBtn=$('[data-chat-ctx-preview]');
   if(ctxBtn)ctxBtn.disabled=!backendOnline;
+  const ctxChip=$('[data-chat-ctx-chip]');
+  if(ctxChip)ctxChip.disabled=!backendOnline;
  }
  async function loadPartnerPrefs(){
-  if(!backendOnline)return;
+  if(!backendOnline||!scope().project)return;
   const captured=capture();
   try{
    const data=await partnerRequest('/prefs',{},captured);
    if(scopeKey(captured)!==observed)return;
-   if(data.prefs)partnerPrefs=data.prefs;
+   if(data.prefs)partnerPrefs={model_connection_id:'',thinking_enabled:true,execution_mode:'propose',...data.prefs};
    partnerModels=Array.isArray(data.models)?data.models:[];
+   partnerCapabilities=Array.isArray(data.capabilities)?data.capabilities:[];
    partnerHasNamedConnections=Boolean(data.has_named_connections);
    renderPartnerComposerControls();
    updateControls();
   }catch{}
  }
- async function loadPartnerProposals(sid){
-  if(!backendOnline||!sid){partnerProposals=[];partnerTurnMeta={};return}
+ async function loadPartnerProposals(sid,{preserveTurnId=''}={}){
+  if(!backendOnline||!sid){partnerProposals=[];partnerTransactions=[];partnerTurnMeta={};partnerAntiSpoiler={active:false,label:''};renderAntiSpoilerBadge();return}
   const captured=capture();
   try{
    const data=await partnerRequest('/proposals?session_id='+encodeURIComponent(sid),{},captured);
    if(scopeKey(captured)!==observed||(session?.id||null)!==sid)return;
-   partnerProposals=Array.isArray(data.proposals)?data.proposals:[];
-   partnerTurnMeta=data.turn_meta&&typeof data.turn_meta==='object'?data.turn_meta:{};
+   const remoteProps=Array.isArray(data.proposals)?data.proposals:[];
+   if(preserveTurnId&&!remoteProps.some(p=>p.turn_id===preserveTurnId)){
+    const localKeep=partnerProposals.filter(p=>p.turn_id===preserveTurnId);
+    partnerProposals=[...remoteProps,...localKeep];
+   }else{
+    partnerProposals=remoteProps;
+   }
+   partnerTransactions=Array.isArray(data.transactions)?data.transactions:[];
+   const remoteMeta=data.turn_meta&&typeof data.turn_meta==='object'?data.turn_meta:{};
+   if(preserveTurnId&&!remoteMeta[preserveTurnId]&&partnerTurnMeta[preserveTurnId]){
+    partnerTurnMeta={...remoteMeta,[preserveTurnId]:partnerTurnMeta[preserveTurnId]};
+   }else{
+    partnerTurnMeta=remoteMeta;
+   }
    renderMessages();
   }catch{}
  }
@@ -528,54 +622,184 @@
   if(jump.kind==='chapter_plan'&&jump.planId){void globalThis.MoyuStudioCenter?.openTarget?.({kind:'chapter_plan',volumeId:jump.volumeId||'',planId:jump.planId});return}
   if(jump.kind==='record'&&jump.recordId){void globalThis.MoyuStudioCenter?.openTarget?.({kind:'record',recordId:jump.recordId});return}
  }
- function proposalMarkup(prop){
+ function processBarMarkup(reasoning,events,{streaming=false,open=false}={}){
+  const list=Array.isArray(events)?events:[];
+  const hasThought=Boolean(reasoning&&String(reasoning).trim());
+  if(!hasThought&&!list.length)return '';
+  const runningEv=list.find(e=>e.running);
+  const okCnt=list.filter(e=>!e.running&&e.ok!==false).length;
+  const errCnt=list.filter(e=>!e.running&&e.ok===false).length;
+  const thoughtChars=hasThought?Array.from(String(reasoning)).length:0;
+  let headText='';
+  if(streaming){
+   if(runningEv)headText=`正在${runningEv.label||runningEv.name}…`;
+   else if(hasThought)headText=`思考中（${thoughtChars.toLocaleString()} 字）…`;
+   else headText=`已调用 ${list.length} 项工具…`;
+  }else{
+   const bits=[];
+   if(list.length){
+    const execCnt=list.filter(e=>e.executed).length;
+    if(execCnt)bits.push(`已执行 ${execCnt} 项操作`);
+    else bits.push(`已查阅 ${okCnt||list.length} 项资料`);
+    if(errCnt)bits.push(`${errCnt} 项重试`);
+   }
+   if(thoughtChars)bits.push(`思考 ${thoughtChars.toLocaleString()} 字`);
+   headText=bits.join(' · ')||'思考与工具过程';
+  }
+  const stepsHtml=list.length?`<ul class="partner-process-steps">${list.map(ev=>{
+   const stCls=ev.running?'is-running':ev.ok===false?'is-err':'is-ok';
+   const glyph=ev.running?'<span class="partner-tool-dot" aria-hidden="true"></span>':(ev.ok===false?'✕':'✓');
+   return `<li class="${stCls}"><span class="partner-step-ico">${glyph}</span><strong>${esc(ev.label||ev.name)}</strong><span>${esc(ev.summary||ev.args_preview||'处理中…')}</span>${ev.jump?`<button type="button" class="partner-tool-jump" data-partner-jump='${esc(JSON.stringify(ev.jump))}'>↗</button>`:''}</li>`;
+  }).join('')}</ul>`:'';
+  const thoughtHtml=hasThought?`<div class="partner-thought-body">${esc(reasoning)}</div>`:'';
+  return `<details class="partner-process-bar ${streaming?'is-live':''}" ${open?'open':''}>
+   <summary><span class="partner-process-dot ${streaming?'is-live':''}" aria-hidden="true">${streaming?'':'✓'}</span><span class="partner-process-title">${esc(headText)}</span><span class="partner-process-caret" aria-hidden="true">▾</span></summary>
+   <div class="partner-process-body">${stepsHtml}${thoughtHtml}</div>
+  </details>`;
+ }
+ function txBarMarkup(tx){
+  if(!tx||!tx.id)return '';
+  const rolled=tx.status==='rolled_back';
+  const ops=Array.isArray(tx.ops)?tx.ops:[];
+  const titles=ops.slice(0,3).map(o=>o.title||o.tool_name).filter(Boolean).join('、');
+  const disabled=!!actionOperation||!!sendOperation||!!running()||!backendOnline||!!session?.restored_read_only;
+  return `<section class="partner-tx-bar ${rolled?'is-rolled':''}" data-partner-tx="${esc(tx.id)}">
+   <div class="partner-tx-info">
+    <span class="partner-tx-badge">${rolled?'已撤销':'✓ 已执行'}</span>
+    <span class="partner-tx-text">${rolled?`已恢复原状（共 ${tx.op_count||ops.length} 项）`:`${esc(titles||tx.summary||'自动写入')}（共 ${tx.op_count||ops.length} 项）`}</span>
+   </div>
+   ${rolled?'':`<button type="button" class="partner-undo-btn" data-partner-tx-rollback="${esc(tx.id)}" ${disabled?'disabled':''}>${icon('undo')}<span>撤销</span></button>`}
+  </section>`;
+ }
+ function proposalMarkup(prop,{hasBatchBar=false}={}){
   if(!prop||!prop.id)return '';
   const st=prop.status||'pending';
   const payload=prop.payload||{};
   const isProse=prop.kind==='prose_edits';
   const diffs=Array.isArray(payload.diffs)?payload.diffs:[];
   const edits=Array.isArray(payload.edits)?payload.edits:[];
-  const stLabel=st==='applied'?'✓ 已写入':st==='dismissed'?'已放弃':'待确认';
-  const stCls=st==='applied'?'is-applied':st==='dismissed'?'is-dismissed':'is-pending';
+  const isHighRisk=(prop.risk_level||payload._risk_level)==='L3';
+  const stLabel=st==='applied'?'✓ 已写入':st==='rolled_back'?'已撤销':st==='dismissed'?'已放弃':(isHighRisk?'高风险 · 待确认':'待确认');
+  const stCls=st==='applied'?'is-applied':st==='rolled_back'?'is-rolled':st==='dismissed'?'is-dismissed':(isHighRisk?'is-risk':'is-pending');
   const disabled=!!actionOperation||!!sendOperation||!!running()||!backendOnline||!!session?.restored_read_only;
+  const expanded=expandedProposalDiffs.has(prop.id);
+  const clip=(s,n)=>expanded||String(s||'').length<=n?String(s||''):String(s||'').slice(0,n)+'…';
+  const hasLong=isProse
+   ?(edits.length>3||edits.some(e=>String(e.old_text||'').length>110||String(e.new_text||'').length>130))
+   :diffs.some(d=>String(d.before||'').length>120||String(d.after||'').length>160);
+  const showEdits=expanded?edits:edits.slice(0,3);
   const bodyHtml=isProse
-   ?`<ol class="partner-prose-preview-list">${edits.slice(0,4).map((ed,i)=>`<li><div class="partner-prose-preview-reason"><strong>#${i+1}</strong><span>${esc(ed.reason||'局部精修')}</span></div><div class="partner-diff-before">${esc(String(ed.old_text||'').slice(0,90))}</div><div class="partner-diff-after">${esc(String(ed.new_text||'').slice(0,110))}</div></li>`).join('')}${edits.length>4?`<li class="partner-prose-more">共 ${edits.length} 处修改，进入正文审阅查看全部</li>`:''}</ol>`
-   :`<div class="partner-diff-list">${diffs.map(d=>`<div class="partner-diff-row"><span class="partner-diff-field">${esc(d.label||d.field)}</span>${d.before?`<div class="partner-diff-before">${esc(d.before)}</div>`:''}<div class="partner-diff-after">${esc(d.after)}</div></div>`).join('')}</div>`;
+   ?`<ol class="partner-prose-preview-list">${showEdits.map((ed,i)=>`<li><div class="partner-prose-preview-reason"><strong>#${i+1}</strong><span>${esc(ed.reason||'局部精修')}</span></div><div class="partner-diff-before">${esc(clip(ed.old_text,110))}</div><div class="partner-diff-after">${esc(clip(ed.new_text,130))}</div></li>`).join('')}${!expanded&&edits.length>3?`<li class="partner-prose-more">另有 ${edits.length-3} 处改稿</li>`:''}</ol>`
+   :`<div class="partner-diff-list">${diffs.map(d=>`<div class="partner-diff-row"><span class="partner-diff-field">${esc(d.label||d.field)}</span>${d.before?`<div class="partner-diff-before">${esc(clip(d.before,120))}</div>`:''}<div class="partner-diff-after">${esc(clip(d.after,160))}</div></div>`).join('')}</div>`;
+  const expandBtn=hasLong?`<button type="button" class="partner-expand-link" data-partner-prop-expand="${esc(prop.id)}">${expanded?'收起详情':'展开全文对比'}</button>`:'';
+  const txId=prop.tx_id||prop.result?.tx_id||'';
+  const riskActionLabel=payload.action==='soft_delete'?'确认移入回收站':payload.action==='replace_body'?'确认覆盖整章':payload.action==='delete'?'确认删除':payload.action==='archive'?'确认归档':'确认高风险操作';
+  const cardBtnCls=isHighRisk?'primary-btn is-risk-btn':(hasBatchBar?'ghost-btn':'primary-btn');
   const actionsHtml=st==='pending'
    ?(isProse
-    ?`<div class="partner-prop-actions"><button type="button" class="primary-btn" data-partner-prop-review="${esc(prop.id)}" ${disabled?'disabled':''}>逐条审阅</button><button type="button" class="ghost-btn" data-partner-prop-apply="${esc(prop.id)}" ${disabled?'disabled':''}>全部写入</button><button type="button" class="ghost-btn is-quiet" data-partner-prop-dismiss="${esc(prop.id)}" ${disabled?'disabled':''}>放弃</button></div>`
-    :`<div class="partner-prop-actions"><button type="button" class="primary-btn" data-partner-prop-apply="${esc(prop.id)}" ${disabled?'disabled':''}>✓ 确认写入</button><button type="button" class="ghost-btn is-quiet" data-partner-prop-dismiss="${esc(prop.id)}" ${disabled?'disabled':''}>放弃</button></div>`)
-   :'';
+    ?`<div class="partner-prop-actions"><button type="button" class="${hasBatchBar?'ghost-btn':'primary-btn'}" data-partner-prop-review="${esc(prop.id)}" ${disabled?'disabled':''}>逐条审阅</button><button type="button" class="ghost-btn" data-partner-prop-apply="${esc(prop.id)}" ${disabled?'disabled':''}>写入本卡</button><button type="button" class="ghost-btn is-quiet" data-partner-prop-dismiss="${esc(prop.id)}" ${disabled?'disabled':''}>放弃</button></div>`
+    :`<div class="partner-prop-actions"><button type="button" class="${cardBtnCls}" data-partner-prop-apply="${esc(prop.id)}" ${disabled?'disabled':''}>${isHighRisk?riskActionLabel:'✓ 确认写入'}</button><button type="button" class="ghost-btn is-quiet" data-partner-prop-dismiss="${esc(prop.id)}" ${disabled?'disabled':''}>放弃</button></div>`)
+   :(st==='applied'&&txId
+    ?`<div class="partner-prop-actions is-done-bar"><span class="partner-prop-done-hint">已写入项目</span><button type="button" class="partner-undo-btn" data-partner-prop-rollback="${esc(prop.id)}" ${disabled?'disabled':''}>${icon('undo')}<span>撤销</span></button></div>`
+    :'');
   return `<section class="partner-proposal-card ${stCls}" data-partner-proposal="${esc(prop.id)}">
    <div class="partner-prop-head"><strong>${esc(prop.title||'修改提案')}</strong><span class="partner-prop-status ${stCls}">${stLabel}</span></div>
    ${prop.summary?`<p class="partner-prop-summary">${esc(prop.summary)}</p>`:''}
    ${bodyHtml}
+   ${expandBtn}
    ${actionsHtml}
   </section>`;
+ }
+ function compactProposalRowMarkup(prop){
+  const status=prop.status||'pending';
+  const diffs=Array.isArray(prop?.payload?.diffs)?prop.payload.diffs:[];
+  const firstDiff=diffs[0]||null;
+  const beforeShort=firstDiff?.before?String(firstDiff.before).trim().slice(0,22):'';
+  const afterShort=firstDiff?.after?String(firstDiff.after).trim().slice(0,26):'';
+  const label=afterShort
+   ?(beforeShort&&beforeShort!==afterShort?`${beforeShort} → ${afterShort}`:afterShort)
+   :String(prop.title||prop.summary||'修改提案').slice(0,36);
+  const stBadge={pending:'待确认',applied:'已写入',dismissed:'已放弃',rolled_back:'已撤销'}[status]||status;
+  const canAct=!session?.restored_read_only&&backendOnline&&!actionOperation;
+  const busy=actionOperation?.actionId===prop.id;
+  const ops=status==='pending'
+   ?`<button type="button" class="partner-compact-btn is-ok" data-partner-prop-apply="${esc(prop.id)}" ${!canAct?'disabled':''}>${busy?'…':'写入'}</button><button type="button" class="partner-compact-btn" data-partner-prop-dismiss="${esc(prop.id)}" ${!canAct?'disabled':''}>放弃</button>`
+   :(status==='applied'
+    ?`<button type="button" class="partner-compact-btn" data-partner-prop-rollback="${esc(prop.id)}" ${!canAct?'disabled':''}>撤销</button>`
+    :`<span class="partner-compact-st is-${esc(status)}">${esc(stBadge)}</span>`);
+  return `<div class="partner-compact-prop-row is-${esc(status)}" data-partner-proposal="${esc(prop.id)}">
+   <span class="partner-compact-prop-main" title="${esc(prop.title||'')}${prop.summary?` · ${esc(prop.summary)}`:''}">${esc(label)}</span>
+   <span class="partner-compact-prop-ops">${ops}</span>
+  </div>`;
+ }
+ function proposalsGroupMarkup(turnKey,msgProposals,{streaming=false}={}){
+  if(!Array.isArray(msgProposals)||!msgProposals.length)return '';
+  const pendingIds=msgProposals.filter(p=>p.status==='pending').map(p=>p.id);
+  const batchableIds=msgProposals.filter(p=>p.status==='pending'&&p.risk_level!=='L3').map(p=>p.id);
+  const hasBatch=batchableIds.length>=2;
+  const canAct=!session?.restored_read_only&&backendOnline&&!actionOperation;
+  // 4 项及以上批量提案默认折叠为紧凑汇总盒（顶置一键全部确认 + 每项单行速览），高风险 L3 提案强制单独确认不混入一键批量
+  if(msgProposals.length>=4){
+   const isExpanded=!streaming&&expandedBatchGroups.has(turnKey);
+   const appliedCnt=msgProposals.filter(p=>p.status==='applied').length;
+   const statusTxt=streaming
+    ?`正在准备批量修改提案（已就绪 ${msgProposals.length} 项）…`
+    :(pendingIds.length
+     ?`共 ${msgProposals.length} 项修改提案（${pendingIds.length} 项待确认${appliedCnt?` · ${appliedCnt} 项已写入`:''}）`
+     :`共 ${msgProposals.length} 项修改提案（已全部处理）`);
+   const batchBtn=(!streaming&&hasBatch)
+    ?`<button type="button" class="primary-btn" data-partner-batch-apply='${esc(JSON.stringify(batchableIds))}' ${!canAct?'disabled':''}>✓ 全部确认写入（${batchableIds.length} 项）</button>`
+    :'';
+   const toggleBtn=!streaming
+    ?`<button type="button" class="ghost-btn partner-batch-toggle" data-partner-batch-toggle="${esc(turnKey)}">${isExpanded?'收起为紧凑列表':`展开逐条对比（${msgProposals.length}）`}</button>`
+    :'';
+   const bodyHtml=isExpanded
+    ?`<div class="partner-batch-cards">${msgProposals.map(p=>proposalMarkup(p,{hasBatchBar:hasBatch})).join('')}</div>`
+    :`<div class="partner-compact-prop-list">${msgProposals.map(compactProposalRowMarkup).join('')}</div>`;
+   return `<section class="partner-batch-box" data-partner-batch-group="${esc(turnKey)}">
+    <header class="partner-batch-head">
+     <strong>${esc(statusTxt)}</strong>
+     <div class="partner-batch-head-ops">${batchBtn}${toggleBtn}</div>
+    </header>
+    ${bodyHtml}
+   </section>`;
+  }
+  const batchBarHtml=(!streaming&&hasBatch)
+   ?`<div class="partner-batch-bar"><button type="button" class="primary-btn" data-partner-batch-apply='${esc(JSON.stringify(batchableIds))}' ${!canAct?'disabled':''}>✓ 全部确认写入（${batchableIds.length} 项）</button></div>`
+   :'';
+  return msgProposals.map(p=>proposalMarkup(p,{hasBatchBar:hasBatch})).join('')+batchBarHtml;
+ }
+ function scrollToSettledTurn(turnId){
+  if(!feed)return;
+  if(turnId){
+   const assistantEl=feed.querySelector(`[data-chat-message="${CSS.escape(turnId+'_assistant')}"]`);
+   const userEl=feed.querySelector(`[data-chat-message="${CSS.escape(turnId+'_user')}"]`);
+   if(assistantEl&&feed.clientHeight>0&&assistantEl.offsetHeight>feed.clientHeight*0.82){
+    const anchor=userEl||assistantEl;
+    feed.scrollTop=Math.max(0,anchor.offsetTop-8);
+    return;
+   }
+  }
+  feed.scrollTop=feed.scrollHeight;
  }
  function friendlyModelName(raw){
   const s=String(raw||'').trim();
   if(!s)return '';
   const hit=partnerModels.find(m=>m.model===s||m.id===s||m.label===s);
   if(hit&&hit.label&&!/-stub|-mock|fixture/i.test(hit.label))return hit.label;
-  if(/-stub|-mock|_stub|_mock|fixture|synthetic/i.test(s))return '深度搭档模型';
+  if(/-stub|-mock|_stub|_mock|fixture|synthetic/i.test(s))return 'AI 助手模型';
   return s;
  }
- function toolChipsMarkup(events){
-  if(!Array.isArray(events)||!events.length)return '';
-  return `<div class="partner-tool-strip">${events.map(ev=>{
-   const glyph=ev.running
-    ?'<span class="partner-tool-dot" aria-hidden="true"></span>'
-    :(ev.ok===false
-     ?'<span class="partner-tool-ico is-err" aria-hidden="true">✕</span>'
-     :`<span class="partner-tool-ico is-ok" aria-hidden="true">${icon('check')}</span>`);
-   return `<div class="partner-tool-chip ${ev.running?'is-running':ev.ok===false?'is-err':'is-ok'}">${glyph}<strong class="partner-tool-name">${esc(ev.label||ev.name)}</strong><span class="partner-tool-text">${esc(ev.summary||ev.args_preview||'执行中…')}</span>${ev.jump?`<button type="button" class="partner-tool-jump" data-partner-jump='${esc(JSON.stringify(ev.jump))}'>跳转 →</button>`:''}</div>`;
-  }).join('')}</div>`;
- }
- function thoughtBlockMarkup(reasoning,{open=false,streaming=false}={}){
-  if(!reasoning)return '';
-  const chars=Array.from(reasoning).length;
-  return `<details class="partner-thought-box" ${open?'open':''}><summary><span>${streaming?'深度思考中…':'深度思考过程'}</span><small>${chars.toLocaleString()} 字</small></summary><div class="partner-thought-body">${esc(reasoning)}</div></details>`;
+ async function flushBeforePartnerWrite(){
+  if(typeof syncTimer!=='undefined')clearTimeout(syncTimer);
+  if(backendOnline&&typeof syncBackend==='function'){
+   const ok=await syncBackend();
+   if(!ok)throw new Error('当前正文草稿有未解决的同步提示，请先保存或合并后再确认写入');
+  }
+  if(typeof authorBlueprintDirty!=='undefined'&&authorBlueprintDirty&&typeof authorSaveBlueprint==='function'){
+   const okBp=await authorSaveBlueprint();
+   if(!okBp)throw new Error('当前创作规划存在未保存改动，请先保存后再确认写入');
+  }
  }
  async function handlePartnerProposalAction(propId,kind){
   const prop=partnerProposals.find(p=>p.id===propId)||partnerStream?.proposals?.find(p=>p.id===propId);
@@ -587,6 +811,7 @@
   const captured=capture(),op={actionId:propId};
   actionOperation=op;renderMessages();
   try{
+   if(kind==='apply'||kind==='rollback')await flushBeforePartnerWrite();
    const res=await partnerRequest(`/proposals/${encodeURIComponent(propId)}/${kind}`,{method:'POST',body:'{}'},captured);
    if(res.proposal){
     partnerProposals=partnerProposals.map(p=>p.id===propId?res.proposal:p);
@@ -596,9 +821,53 @@
     notify('');
     toast(`已确认写入：${prop.title}`);
     await globalThis.MoyuStudioCenter?.reloadAll?.();
+    if(session?.id)void loadPartnerProposals(session.id);
+   }else if(kind==='rollback'){
+    notify('');
+    toast(`已撤销写入：${prop.title}`);
+    await globalThis.MoyuStudioCenter?.reloadAll?.();
+    if(session?.id)void loadPartnerProposals(session.id);
    }else{
     toast('已放弃该修改提案');
    }
+  }catch(err){notify(publicError(err))}
+  finally{if(actionOperation===op){actionOperation=null;renderMessages()}}
+ }
+ async function handlePartnerBatchApply(propIds){
+  if(!Array.isArray(propIds)||!propIds.length)return;
+  const safeIds=propIds.filter(id=>{
+   const p=partnerProposals.find(x=>x.id===id);
+   return !p||p.risk_level!=='L3';
+  });
+  if(!safeIds.length){notify('高风险改动（L3）需逐条单独核对确认');return}
+  const captured=capture(),op={actionId:'batch_'+safeIds[0]};
+  actionOperation=op;renderMessages();
+  try{
+   await flushBeforePartnerWrite();
+   const res=await partnerRequest('/proposals/batch-apply',{method:'POST',body:JSON.stringify({proposal_ids:safeIds})},captured);
+   if(Array.isArray(res.proposals)){
+    const byId=new Map(res.proposals.map(p=>[p.id,p]));
+    partnerProposals=partnerProposals.map(p=>byId.get(p.id)||p);
+   }
+   notify('');
+   toast(`已批量确认写入 ${res.applied_count||safeIds.length} 项改动（支持一键撤销）`);
+   await globalThis.MoyuStudioCenter?.reloadAll?.();
+   if(session?.id)void loadPartnerProposals(session.id);
+  }catch(err){notify(publicError(err))}
+  finally{if(actionOperation===op){actionOperation=null;renderMessages()}}
+ }
+ async function handlePartnerTxRollback(txId){
+  if(!txId)return;
+  const captured=capture(),op={actionId:'tx_'+txId};
+  actionOperation=op;renderMessages();
+  try{
+   await flushBeforePartnerWrite();
+   const res=await partnerRequest(`/tx/${encodeURIComponent(txId)}/rollback`,{method:'POST',body:'{}'},captured);
+   partnerTransactions=partnerTransactions.map(t=>t.id===txId?{...t,status:'rolled_back'}:t);
+   notify('');
+   toast(`已撤销本轮 ${res.rolled_back_ops||1} 项改动并恢复原状`);
+   await globalThis.MoyuStudioCenter?.reloadAll?.();
+   if(session?.id)void loadPartnerProposals(session.id);
   }catch(err){notify(publicError(err))}
   finally{if(actionOperation===op){actionOperation=null;renderMessages()}}
  }
@@ -618,14 +887,17 @@
   const captured=capture();
   pop.innerHTML='<div class="partner-ctx-loading">正在统计本轮 7 层上下文构成…</div>';
   try{
+   const focus=getCenterFocus();
+   const isChapterFocus=focus.kind==='chapter';
    const mentionRefs=(mentionController?.getMentions?.()||[]).map(m=>({kind:m.kind,id:m.id||'',name:m.title,snippet:m.snippet}));
    const data=await partnerRequest('/context-preview',{
     method:'POST',
     body:JSON.stringify({
      session_id:session?.id||'',
-     focus:getCenterFocus(),
-     chapter_id:chapter()?.id||'',
-     include_chapter:$('#agentChatIncludeChapter').checked,
+     focus,
+     chapter_id:isChapterFocus?(chapter()?.id||''):'',
+     include_chapter:isChapterFocus?$('#agentChatIncludeChapter').checked:false,
+     execution_mode:currentExecMode(),
      mention_refs:mentionRefs,
      references,
      audit_context:pendingAuditContext||undefined
@@ -633,13 +905,21 @@
    },captured);
    if(!ctxPreviewOpen||seq!==ctxPreviewSeq||!current(captured))return;
    const items=Array.isArray(data.summary_items)?data.summary_items:[];
+   partnerAntiSpoiler={active:Boolean(data.anti_spoiler_active),label:String(data.anti_spoiler_label||'')};
+   renderAntiSpoilerBadge();
+   const spoilerNote=partnerAntiSpoiler.active
+    ?`<div class="partner-ctx-spoiler" role="status">🛡️ ${esc(partnerAntiSpoiler.label||'已开防剧透护航')}</div>`
+    :'';
+   const caps=Array.isArray(data.capabilities)?data.capabilities:partnerCapabilities;
    const activeCnt=items.filter(it=>it.active!==false&&Number(it.chars||0)>0).length;
-   pop.innerHTML=`<div class="partner-ctx-head"><strong>7 层上下文构成（共 ${Number(data.total_chars||0).toLocaleString()} 字 · ${activeCnt}/${items.length} 层已注入）</strong><button type="button" class="agent-chat-icon is-mini" data-close-ctx aria-label="关闭上下文预览">${icon('close')}</button></div>
+   const capsHtml=caps.length?`<div class="partner-ctx-caps"><strong>全项目读写权限说明</strong>${caps.map(g=>`<div class="partner-cap-group ${/高风险/.test(g.group)?'is-risk-cap':''}"><em>${esc(g.group)} · ${esc(g.scope)}</em><p>${esc((g.items||[]).join('、'))}</p></div>`).join('')}</div>`:'';
+   pop.innerHTML=`<div class="partner-ctx-head"><strong>7 层上下文（${Number(data.total_chars||0).toLocaleString()} 字 · ${activeCnt}/${items.length} 层）</strong><button type="button" class="agent-chat-icon is-mini" data-close-ctx aria-label="关闭上下文预览">${icon('close')}</button></div>
+    ${spoilerNote}
     <ul class="partner-ctx-list">${items.map(it=>{
      const isEmpty=it.active===false||Number(it.chars||0)<=0;
      return `<li class="${isEmpty?'is-empty':'is-active'}"><span class="partner-ctx-layer">${esc(it.layer)}</span><strong>${esc(it.label)}</strong><em>${Number(it.chars||0).toLocaleString()} 字</em></li>`;
     }).join('')}</ul>
-    <p class="partner-ctx-foot">系统自动按当前焦点裁剪预算，超出部分自动摘要。</p>`;
+    ${capsHtml}`;
    pop.querySelector('[data-close-ctx]')?.addEventListener('click',()=>{ctxPreviewOpen=false;pop.hidden=true});
   }catch(err){
    if(ctxPreviewOpen)pop.innerHTML=`<div class="partner-ctx-head"><strong>上下文预览失败</strong><button type="button" class="agent-chat-icon" data-close-ctx>${icon('close')}</button></div><p class="form-error">${esc(publicError(err))}</p>`;
@@ -679,16 +959,61 @@
   finally{finalizing=false;renderPartnerComposerControls();renderMessages()}
  }
  async function sendPartnerStream(content,captured,revision,{overrideAudit=null}={}){
+  if(typeof authorBlueprintDirty!=='undefined'&&authorBlueprintDirty&&typeof authorSaveBlueprint==='function'){
+   try{await authorSaveBlueprint()}catch{}
+  }
   const controller=new AbortController();
   const focus=getCenterFocus();
-  const cid=chapter()?.id||'';
-  const include=$('#agentChatIncludeChapter').checked;
+  const isChapterFocus=focus.kind==='chapter';
+  const cid=isChapterFocus?(chapter()?.id||''):'';
+  const include=isChapterFocus?$('#agentChatIncludeChapter').checked:false;
   const refs=references.map(ref=>MoyuSync.copy(ref));
+  // 若用户未手动点“引用选区”，但在正文中正划选着句子且未主动关闭选区芯片，自动随本轮发送精准带入
+  if(!refs.length&&isChapterFocus&&validSelection()){
+   const sel=savedSelection,c=chapter();
+   const selKey=`${c?.id}:${sel.start}:${sel.end}`;
+   if(selKey!==autoSelDismissedKey&&c){
+    refs.push({
+     project_id:captured.project,branch_id:captured.branch,chapter_id:c.id,
+     range:{start:MoyuSync.codepointOffset(sel.body,sel.start),end:MoyuSync.codepointOffset(sel.body,sel.end),quote:sel.body.slice(sel.start,sel.end)},
+     mode:'replace'
+    });
+   }
+  }
   const mentionRefs=(mentionController?.getMentions?.()||[]).map(m=>({kind:m.kind,id:m.id||'',name:m.title,snippet:m.snippet}));
   const auditCtx=overrideAudit||pendingAuditContext||null;
+  const execMode=currentExecMode();
   partnerStream={
-   controller,turnId:'',userText:content,reasoning:'',reply:'',toolEvents:[],proposals:[],
-   model:'',focusLabel:focus.label||'正文',thinkingOpen:true
+   controller,turnId:'',userText:content,reasoning:'',reply:'',toolEvents:[],proposals:[],txOps:[],txId:'',
+   model:'',focusLabel:focus.label||'正文',executionMode:execMode,thinkingOpen:false
+  };
+  let donePayload=null;
+  const commitStreamMessages=(streamObj,{fallbackText='',status='success'}={})=>{
+   const tid=donePayload?.turn_id||streamObj.turnId||`local_${Date.now()}`;
+   const uTxt=streamObj.userText||'';
+   const rawRep=String(donePayload?.reply||streamObj.reply||'').trim();
+   const hasSideOut=(streamObj.proposals?.length||0)>0||(streamObj.txOps?.length||0)>0;
+   const aTxt=rawRep||(hasSideOut?(fallbackText||'已为你生成下方修改提案，请核对后确认写入。'):fallbackText);
+   if(!uTxt&&!aTxt)return '';
+   const nowIso=new Date().toISOString();
+   const uId=`${tid}_user`,aId=`${tid}_assistant`;
+   if(uTxt&&!messages.some(m=>m.id===uId)){
+    messages=[...messages,{id:uId,role:'user',content:uTxt,references:refs,created_at:nowIso}];
+   }
+   if(aTxt&&!messages.some(m=>m.id===aId)){
+    messages=[...messages,{id:aId,role:'assistant',content:aTxt,status,created_at:nowIso}];
+   }
+   if(tid&&!partnerTurnMeta[tid]&&(streamObj.reasoning||streamObj.toolEvents?.length)){
+    partnerTurnMeta[tid]={
+     reasoning:streamObj.reasoning||'',
+     tool_events:streamObj.toolEvents||[],
+     model:streamObj.model||'',
+     execution_mode:streamObj.executionMode||execMode,
+     tx_id:streamObj.txId||'',
+     focus_label:streamObj.focusLabel||''
+    };
+   }
+   return tid;
   };
   renderMessages(true);
   try{
@@ -703,9 +1028,10 @@
      focus,
      chapter_id:cid,
      include_chapter:include,
+     execution_mode:execMode,
      mention_refs:mentionRefs,
      references:refs,
-     audit_context:auditCtx||undefined,
+     audit_context:(auditCtx&&(!auditCtx.chapter_id||auditCtx.chapter_id===cid))?auditCtx:undefined,
      model_connection_id:partnerPrefs.model_connection_id||'',
      thinking_enabled:partnerPrefs.thinking_enabled!==false
     })
@@ -715,7 +1041,7 @@
     throw new Error(errJson.error||`流式连接失败（${response.status}）`);
    }
    if(draftRevision===revision&&input.value.trim()===content){
-    input.value='';references=[];mentionController?.clear();pendingAuditContext=null;++draftRevision;renderReferences();rememberDraft();
+    input.value='';autoGrowInput();references=[];mentionController?.clear();pendingAuditContext=null;++draftRevision;renderReferences();rememberDraft();
    }
    const reader=response.body.getReader();
    const dec=new TextDecoder('utf-8');
@@ -726,89 +1052,166 @@
     if(force||nowMs-lastPaint>=45){lastPaint=nowMs;renderMessages()}
    };
    const myStream=partnerStream;
+   const processBlock=block=>{
+    let evName='message',dataLines=[];
+    for(const line of block.split('\n')){
+     if(line.startsWith('event:'))evName=line.slice(6).trim();
+     else if(line.startsWith('data:'))dataLines.push(line.slice(5).trim());
+    }
+    if(!dataLines.length)return true;
+    let payload={};
+    try{payload=JSON.parse(dataLines.join('\n'))}catch{return true}
+    if(!partnerStream||partnerStream!==myStream||!current(captured)){try{controller.abort()}catch{};return false}
+    if(evName==='session'&&payload.session){
+     const wasNew=!session;
+     session=payload.session;captured.sessionId=session.id;storage.set(lastKey(),session.id);
+     sessions=[session,...sessions.filter(r=>r.id!==session.id)];
+     $('#agentChatTitle').textContent=session.title||'新对话';
+     if(wasNew)rememberDraft();
+    }else if(evName==='meta'){
+     partnerStream.turnId=payload.turn_id||'';
+     partnerStream.model=payload.model||'';
+     partnerStream.focusLabel=payload.focus_label||partnerStream.focusLabel;
+     if('anti_spoiler_active' in payload){
+      partnerAntiSpoiler={active:Boolean(payload.anti_spoiler_active),label:String(payload.anti_spoiler_label||'')};
+     }
+     renderAntiSpoilerBadge();
+     paint(true);
+    }else if(evName==='reasoning'){
+     partnerStream.reasoning+=String(payload.delta||'');
+     paint(false);
+    }else if(evName==='tool_start'){
+     partnerStream.toolEvents.push({...payload,running:true});
+     paint(true);
+    }else if(evName==='tool_end'){
+     const idx=partnerStream.toolEvents.findIndex(e=>e.call_id===payload.call_id);
+     if(idx>=0)partnerStream.toolEvents[idx]={...payload,running:false};
+     else partnerStream.toolEvents.push({...payload,running:false});
+     paint(true);
+    }else if(evName==='token'){
+     partnerStream.thinkingOpen=false;
+     partnerStream.reply+=String(payload.delta||'');
+     paint(false);
+    }else if(evName==='proposal'&&payload.proposal){
+     partnerStream.proposals.push(payload.proposal);
+     partnerProposals=[...partnerProposals.filter(p=>p.id!==payload.proposal.id),payload.proposal];
+     paint(true);
+    }else if(evName==='tx_op'&&payload.op){
+     partnerStream.txId=payload.tx_id||partnerStream.txId;
+     partnerStream.txOps.push(payload.op);
+     paint(true);
+    }else if(evName==='error'){
+     const errObj=new Error(payload.error||'流式生成发生错误');
+     if(payload.turn_id&&!partnerStream.turnId)partnerStream.turnId=payload.turn_id;
+     throw errObj;
+    }else if(evName==='done'){
+     donePayload=payload;
+     partnerStream.thinkingOpen=false;
+     if(payload.session){session=payload.session;captured.sessionId=session.id;storage.set(lastKey(),session.id);$('#agentChatTitle').textContent=session.title||'新对话'}
+     if(Array.isArray(payload.proposals)){
+      for(const pr of payload.proposals){
+       partnerProposals=[...partnerProposals.filter(p=>p.id!==pr.id),pr];
+      }
+     }
+     if(payload.transaction){
+      partnerTransactions=[...partnerTransactions.filter(t=>t.id!==payload.transaction.id),payload.transaction];
+     }
+     if(payload.turn_id){
+      partnerTurnMeta[payload.turn_id]={
+       reasoning:payload.reasoning||partnerStream.reasoning,
+       tool_events:payload.tool_events||partnerStream.toolEvents,
+       model:payload.model||partnerStream.model,
+       execution_mode:payload.execution_mode||partnerStream.executionMode,
+       tx_id:payload.tx_id||partnerStream.txId||'',
+       focus_label:partnerStream.focusLabel
+      };
+     }
+    }
+    return true;
+   };
    while(true){
     const {done,value}=await reader.read();
-    if(done||!current(captured)||partnerStream!==myStream){
+    if(!current(captured)||partnerStream!==myStream){
      if(!done)try{controller.abort()}catch{}
+     break;
+    }
+    if(done){
+     buf+=dec.decode();
+     const tail=buf.trim();
+     if(tail){processBlock(tail)}
      break;
     }
     buf+=dec.decode(value,{stream:true});
     const parts=buf.split('\n\n');
     buf=parts.pop()||'';
+    let keepGoing=true;
     for(const block of parts){
-     let evName='message',dataLines=[];
-     for(const line of block.split('\n')){
-      if(line.startsWith('event:'))evName=line.slice(6).trim();
-      else if(line.startsWith('data:'))dataLines.push(line.slice(5).trim());
-     }
-     if(!dataLines.length)continue;
-     let payload={};
-     try{payload=JSON.parse(dataLines.join('\n'))}catch{continue}
-     if(!partnerStream||partnerStream!==myStream||!current(captured)){try{controller.abort()}catch{};break}
-     if(evName==='session'&&payload.session){
-      session=payload.session;captured.sessionId=session.id;storage.set(lastKey(),session.id);
-      sessions=[session,...sessions.filter(r=>r.id!==session.id)];
-      $('#agentChatTitle').textContent=session.title||'新对话';
-     }else if(evName==='meta'){
-      partnerStream.turnId=payload.turn_id||'';
-      partnerStream.model=payload.model||'';
-      partnerStream.focusLabel=payload.focus_label||partnerStream.focusLabel;
-      paint(true);
-     }else if(evName==='reasoning'){
-      partnerStream.reasoning+=String(payload.delta||'');
-      paint(false);
-     }else if(evName==='tool_start'){
-      partnerStream.toolEvents.push({...payload,running:true});
-      paint(true);
-     }else if(evName==='tool_end'){
-      const idx=partnerStream.toolEvents.findIndex(e=>e.call_id===payload.call_id);
-      if(idx>=0)partnerStream.toolEvents[idx]={...payload,running:false};
-      else partnerStream.toolEvents.push({...payload,running:false});
-      paint(true);
-     }else if(evName==='token'){
-      partnerStream.thinkingOpen=false;
-      partnerStream.reply+=String(payload.delta||'');
-      paint(false);
-     }else if(evName==='proposal'&&payload.proposal){
-      partnerStream.proposals.push(payload.proposal);
-      partnerProposals=[...partnerProposals.filter(p=>p.id!==payload.proposal.id),payload.proposal];
-      paint(true);
-     }else if(evName==='error'){
-      throw new Error(payload.error||'流式生成发生错误');
-     }else if(evName==='done'){
-      partnerStream.thinkingOpen=false;
-      if(payload.session){session=payload.session;captured.sessionId=session.id;$('#agentChatTitle').textContent=session.title||'新对话'}
-      if(Array.isArray(payload.proposals)){
-       for(const pr of payload.proposals){
-        partnerProposals=[...partnerProposals.filter(p=>p.id!==pr.id),pr];
-       }
-      }
-      if(payload.turn_id){
-       partnerTurnMeta[payload.turn_id]={
-        reasoning:payload.reasoning||partnerStream.reasoning,
-        tool_events:payload.tool_events||partnerStream.toolEvents,
-        model:payload.model||partnerStream.model,
-        focus_label:partnerStream.focusLabel
-       };
-      }
-     }
+     if(!processBlock(block)){keepGoing=false;break}
     }
+    if(!keepGoing)break;
    }
    if(!current(captured)||partnerStream!==myStream)return;
+   const hadAutoExec=Boolean(myStream.txId||myStream.txOps?.length);
    const finishedSessionId=session?.id||null;
+   const eofWithoutDone=!donePayload;
+   const settledTurnId=commitStreamMessages(myStream,{
+    fallbackText:eofWithoutDone?'连接提前结束，已保留目前已收到的内容与提案（如未完整可点重试）。':'',
+    status:eofWithoutDone?'interrupted':'success'
+   });
+   if(eofWithoutDone)notify('流式连接提前结束，已尽量保留已收到内容并正在与本机对账。');
    partnerStream=null;
+   renderMessages(true);
+   scrollToSettledTurn(settledTurnId);
+   if(hadAutoExec){
+    void globalThis.MoyuStudioCenter?.reloadAll?.();
+   }
    if(finishedSessionId){
-    await loadSessions(false);
+    const [fresh]=await Promise.all([
+     request('/sessions/'+encodeURIComponent(finishedSessionId),{},captured).catch(()=>null),
+     loadPartnerProposals(finishedSessionId,{preserveTurnId:settledTurnId})
+    ]);
     if(!current(captured))return;
-    const fresh=await request('/sessions/'+encodeURIComponent(finishedSessionId),{},captured);
-    if(!current(captured))return;
-    applyBundle(fresh,captured);
-    await loadPartnerProposals(finishedSessionId);
+    // 防止服务端尚未落盘或旧快照覆盖刚提交的本轮消息与提案
+    const freshHasTurn=!settledTurnId||settledTurnId.startsWith('local_')||(Array.isArray(fresh?.messages)&&fresh.messages.some(m=>m.id===`${settledTurnId}_user`));
+    if(fresh&&freshHasTurn){
+     applyBundle(fresh,captured,{forceScroll:false});
+     scrollToSettledTurn(settledTurnId);
+    }else{
+     renderMessages(true);
+     scrollToSettledTurn(settledTurnId);
+    }
+    void loadSessions(false);
    }
   }catch(err){
    if(!current(captured))return;
-   if(err?.name==='AbortError'){notify('已停止本次流式回复')}
-   else{notify(publicError(err))}
+   const aborted=err?.name==='AbortError';
+   const errMsg=aborted?'已停止本次流式回复':publicError(err);
+   notify(errMsg);
+   // 断流或报错时绝不静默蒸发已经收到的内容和提案：立刻落成可见轮次并与本机对账
+   if(partnerStream&&partnerStream.controller===controller){
+    const snap=partnerStream;
+    const hadAny=Boolean(snap.reply?.trim()||snap.proposals?.length||snap.txOps?.length);
+    const partialTurnId=hadAny?commitStreamMessages(snap,{
+     fallbackText:aborted?'已停止本次生成，以下已产生的修改提案仍为你保留。':`生成过程中断（${errMsg}），已为你保留前序收到的内容与提案。`,
+     status:aborted?'canceled':'failed'
+    }):'';
+    partnerStream=null;
+    renderMessages(true);
+    if(partialTurnId)scrollToSettledTurn(partialTurnId);
+    if(snap.txId||snap.txOps?.length){
+     void globalThis.MoyuStudioCenter?.reloadAll?.();
+    }
+    const sid=session?.id||null;
+    if(sid&&hadAny){
+     const [fresh]=await Promise.all([
+      request('/sessions/'+encodeURIComponent(sid),{},captured).catch(()=>null),
+      loadPartnerProposals(sid,{preserveTurnId:partialTurnId})
+     ]);
+     if(current(captured)&&fresh&&Array.isArray(fresh.messages)&&(!partialTurnId||fresh.messages.some(m=>m.id===`${partialTurnId}_user`))){
+      applyBundle(fresh,captured,{forceScroll:false});
+     }
+    }
+   }
   }finally{
    if(partnerStream&&partnerStream.controller===controller){partnerStream=null;renderMessages(true)}
   }
@@ -833,7 +1236,16 @@
   await send();
  }
  function openWithAudit(audit,ch){
+  ensureVisible({forceChat:true});
   partnerModeExplicit='partner';
+  if(currentExecMode()==='consult'){
+   partnerPrefs.execution_mode='propose';
+   void partnerRequest('/prefs',{method:'POST',body:JSON.stringify({execution_mode:'propose'})}).catch(()=>{});
+  }
+  if(session?.restored_read_only){
+   session=null;messages=[];partnerProposals=[];partnerTransactions=[];partnerTurnMeta={};
+   $('#agentChatTitle').textContent='新对话';
+  }
   const eic=audit?.executive_editor||{};
   const orders=Array.isArray(eic.must_fix_orders)?eic.must_fix_orders:[];
   pendingAuditContext={
@@ -846,7 +1258,7 @@
    must_fix_orders:orders.slice(0,5)
   };
   const topHints=orders.slice(0,3).map((o,i)=>`${i+1}. ${o.order}${o.target_quote?`（原句：「${o.target_quote}」）`:''}`).join('\n');
-  const prompt=`请结合总编审校意见（当前 ${audit?.total_score??'-'} 分），用 propose_prose_edits 为《${ch?.title||'本章'}》生成逐条局部改稿提案，优先解决以下必改项：\n${topHints||'强化开篇冲突与章末钩子。'}`;
+  const prompt=`请结合总编审校意见（当前 ${audit?.total_score??'-'} 分），为《${ch?.title||'本章'}》生成逐条局部改稿提案卡片，优先解决以下必改项：\n${topHints||'强化开篇冲突与章末钩子。'}`;
   renderPartnerComposerControls();
   updateFocusPill();
   fillDraft(prompt,{replace:true});
@@ -891,16 +1303,35 @@
   }).join('');
  }
  function markdown(text){
-  const lines=String(text||'').replace(/\r\n?/g,'\n').split('\n'),blocks=[];
+  const sanitized=String(text||'')
+   .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi,'')
+   .replace(/<tool_call>[\s\S]*$/gi,'');
+  const lines=sanitized.replace(/\r\n?/g,'\n').split('\n'),blocks=[];
   let paragraph=[],list=[],listTag='',quote=[],code=null;
+  const splitTableRow=row=>row.trim().replace(/^\|/,'').replace(/\|$/,'').split('|').map(c=>c.trim());
+  const isTableSep=row=>/^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(row);
   const flushParagraph=()=>{if(paragraph.length){blocks.push('<p>'+paragraph.map(inlineMarkdown).join('<br>')+'</p>');paragraph=[]}};
   const flushList=()=>{if(list.length){blocks.push('<'+listTag+'>'+list.map(line=>'<li>'+inlineMarkdown(line)+'</li>').join('')+'</'+listTag+'>');list=[];listTag=''}};
   const flushQuote=()=>{if(quote.length){blocks.push('<blockquote>'+quote.map(inlineMarkdown).join('<br>')+'</blockquote>');quote=[]}};
   const flush=()=>{flushParagraph();flushList();flushQuote()};
-  for(const line of lines){
+  for(let i=0;i<lines.length;i++){
+   const line=lines[i];
    if(code!==null){if(/^\s*```/.test(line)){blocks.push('<pre><code>'+esc(code.join('\n'))+'</code></pre>');code=null}else code.push(line);continue}
    if(/^\s*```/.test(line)){flush();code=[];continue}
    if(!line.trim()){flush();continue}
+   if(line.includes('|')&&i+1<lines.length&&isTableSep(lines[i+1])){
+    flush();
+    const heads=splitTableRow(line);
+    const bodyRows=[];
+    i+=2;
+    while(i<lines.length&&lines[i].trim()&&lines[i].includes('|')){
+     bodyRows.push(splitTableRow(lines[i]));
+     i++;
+    }
+    i--;
+    blocks.push(`<div class="agent-chat-table-wrap"><table class="agent-chat-table"><thead><tr>${heads.map(h=>`<th>${inlineMarkdown(h)}</th>`).join('')}</tr></thead><tbody>${bodyRows.map(cols=>`<tr>${heads.map((_,ci)=>`<td>${inlineMarkdown(cols[ci]||'')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+    continue;
+   }
    const heading=line.match(/^#{1,6}\s+(.+)$/),item=line.match(/^\s*(?:[-+*]|\d+[.)])\s+(.+)$/),quoted=line.match(/^\s*>\s?(.*)$/);
    if(heading){flush();blocks.push('<h4>'+inlineMarkdown(heading[1])+'</h4>');continue}
    if(item){flushParagraph();flushQuote();const tag=/^\s*\d/.test(line)?'ol':'ul';if(listTag&&tag!==listTag)flushList();listTag=tag;list.push(item[1]);continue}
@@ -968,8 +1399,18 @@
   send.dataset.stopping=String(active);send.title=active?'停止本次回复':'发送消息';send.setAttribute('aria-label',send.title);
   send.disabled=!backendOnline||!!sendOperation||!!actionOperation||creating||readOnly||(!active&&((settings?.configured===false&&!canSendUnconfigured)||!input.value.trim()));
   input.disabled=readOnly;
-  input.placeholder=readOnly?'这是恢复的历史对话，请新建对话继续。':'聊灵感、改大纲、问人物，或直接交代 AI 修改本章…';
-  $('#agentChatSaveState').textContent=savedState();
+  const mode=currentExecMode();
+  const modeHints={
+   consult:'只读咨询：问剧情、查设定、找漏洞（不会改动任何稿件）…',
+   propose:'交代任务：改正文、调大纲、建设定卡（先出对比卡片确认）…',
+   agent:'自动执行：直接修改全书并保留一键撤销（高风险操作仍会确认）…'
+  };
+  input.placeholder=readOnly?'这是恢复的历史对话，请新建对话继续。':(modeHints[mode]||modeHints.propose);
+  autoGrowInput();
+  const saveEl=$('#agentChatSaveState');
+  const stTxt=savedState();
+  saveEl.textContent=stTxt;
+  saveEl.dataset.stateKind=(loadError||!backendOnline||pendingSend||activeRun?.status==='unknown')?'warn':(running()||sendOperation||creating)?'busy':'quiet';
   $('.agent-chat-connection').hidden=(settings?.configured!==false||partnerModels.length>0)||!backendOnline;
   renderPartnerComposerControls();
   updateFocusPill();
@@ -988,8 +1429,19 @@
   $('[data-chat-new]').disabled=creating||!!sendOperation;
   const c=chapter(),included=$('#agentChatIncludeChapter');
   included.disabled=!c||readOnly;
-  $('#agentChatChapter').textContent=c?'带入本章正文':'当前没有章节';
-  $('.agent-chat-context label').title=c?`勾选后对话自动附带《${c.title}》正文`:'当前没有章节';
+  // 自动同步正文选区胶囊
+  const selChip=$('#agentChatLiveSelChip');
+  if(selChip){
+   const hasLiveSel=validSelection()&&!readOnly&&!references.length;
+   const selKey=hasLiveSel?`${c?.id}:${savedSelection.start}:${savedSelection.end}`:'';
+   const showLive=hasLiveSel&&selKey!==autoSelDismissedKey;
+   selChip.hidden=!showLive;
+   if(showLive){
+    const selLen=Array.from(savedSelection.body.slice(savedSelection.start,savedSelection.end)).length;
+    const lbl=selChip.querySelector('.partner-sel-label');
+    if(lbl)lbl.textContent=`✂ ${selLen}字`;
+   }
+  }
   $('[data-chat-quote]').disabled=!validSelection()||readOnly||references.length>=3;
   const mentionBtn=$('[data-chat-mention]');if(mentionBtn)mentionBtn.disabled=readOnly;
   const presetsBtn=$('[data-chat-presets]');if(presetsBtn)presetsBtn.disabled=readOnly;
@@ -1149,7 +1601,7 @@
   if(hasRun&&!studioActivityTimer){
    studioActivityTimer=setInterval(()=>{
     if(!studioActivities.some(a=>a.status==='running')){clearInterval(studioActivityTimer);studioActivityTimer=null;return}
-    feed.querySelectorAll('[data-activity-elapsed]').forEach(el=>{
+    host.querySelectorAll('[data-activity-elapsed]').forEach(el=>{
      const act=studioActivities.find(a=>a.id===el.dataset.activityElapsed);
      if(act&&act.status==='running'){
       el.textContent=traceHub.fmtSec(Math.max(0,Date.now()-(act.startedAt||Date.now())));
@@ -1180,6 +1632,7 @@
     studioActivities.splice(dropIdx>=0?dropIdx:0,1);
    }
   }
+  if(entry.autoExpand)activityStripExpanded=true;
   ++studioActivitySeq;
   syncActivityTicker();
   renderMessages(true);
@@ -1253,6 +1706,59 @@
    ${acts.length?`<div class="studio-feed-ai-actions">${acts.map((a,i)=>`<button type="button" class="${a.primary?'primary-btn':'ghost-btn'}${a.danger?' is-danger':''}" data-activity-act="${esc(act.id)}:${i}" ${a.disabled?'disabled':''}>${esc(a.label)}</button>`).join('')}</div>`:''}
   </article>`;
  }
+ function renderActivityStrip(visibleActs,untrackedTrace,studioTraces){
+  if(!activityStrip)return;
+  const allItems=[...visibleActs];
+  if(untrackedTrace){
+   const cleanTitle=String(untrackedTrace.title||untrackedTrace.role_label||'AI 运行')
+    .replace(/\s*[（(]\s*editorial_audit\s*[)）]/gi,' · 审校')
+    .replace(/\s*[（(]\s*[a-z0-9_.-]+\s*[)）]/gi,'')
+    .trim()||'AI 运行';
+   allItems.push({
+    id:`trace_${untrackedTrace.id}`,kind:'trace',title:cleanTitle,status:'running',
+    model:untrackedTrace.returned_model||untrackedTrace.model||'',dismissible:false,_trace:untrackedTrace
+   });
+  }
+  if(!allItems.length){
+   activityStrip.hidden=true;activityStrip.innerHTML='';activityStripExpanded=false;return;
+  }
+  activityStrip.hidden=false;
+  const primary=allItems.find(a=>a.status==='running')||allItems[allItems.length-1];
+  const isRun=primary.status==='running';
+  const linkedPrimary=primary._trace||resolveActivityTrace(primary,studioTraces);
+  const elapsedTxt=linkedPrimary
+   ?traceHub.fmtSec(traceHub.liveElapsed(linkedPrimary))
+   :traceHub.fmtSec(isRun?Math.max(0,Date.now()-(primary.startedAt||Date.now())):(primary.elapsedMs||0));
+  const timeAttr=linkedPrimary?`data-trace-elapsed="${esc(linkedPrimary.id)}"`:(isRun?`data-activity-elapsed="${esc(primary.id)}"`:'');
+  const cardsHtml=activityStripExpanded
+   ?`<div class="partner-activity-drawer">${allItems.map(act=>studioActivityMarkup(act,act._trace||resolveActivityTrace(act,studioTraces))).join('')}</div>`
+   :'';
+  activityStrip.innerHTML=`<div class="partner-activity-bar ${isRun?'is-running':''}">
+   <button type="button" class="partner-activity-toggle" data-activity-strip-toggle aria-expanded="${activityStripExpanded}">
+    <span class="studio-feed-ai-dot is-${esc(primary.status||'running')}" aria-hidden="true">${isRun?'':'✓'}</span>
+    <strong class="partner-activity-title">${esc(primary.title||'AI 任务')}${allItems.length>1?`（+${allItems.length-1}）`:''}</strong>
+    <span class="partner-activity-time" ${timeAttr}>${esc(elapsedTxt)}</span>
+    <span class="partner-activity-caret" aria-hidden="true">${activityStripExpanded?'▴':'▾'}</span>
+   </button>
+   ${!isRun?`<button type="button" class="partner-activity-clear" data-activity-strip-clear title="收起完成记录" aria-label="收起完成记录">×</button>`:''}
+  </div>${cardsHtml}`;
+  activityStrip.querySelector('[data-activity-strip-toggle]')?.addEventListener('click',()=>{activityStripExpanded=!activityStripExpanded;renderMessages(true)});
+  activityStrip.querySelector('[data-activity-strip-clear]')?.addEventListener('click',()=>{clearActivities()});
+  activityStrip.querySelectorAll('[data-activity-close]').forEach(btn=>btn.onclick=()=>removeActivity(btn.dataset.activityClose));
+  activityStrip.querySelectorAll('[data-activity-act]').forEach(btn=>btn.onclick=()=>{
+   const [aid,idxStr]=String(btn.dataset.activityAct||'').split(':');
+   const act=studioActivities.find(a=>a.id===aid);
+   const fn=act?.actions?.[Number(idxStr)]?.onClick;
+   if(typeof fn==='function')fn(btn,act);
+  });
+  for(const act of allItems){
+   if(typeof act.onMount==='function'){
+    const cardEl=activityStrip.querySelector(`[data-studio-activity="${CSS.escape(act.id)}"]`);
+    if(cardEl){try{act.onMount(cardEl,act)}catch{}}
+   }
+  }
+  traceHub.bindThoughtToggles(activityStrip);
+ }
  function renderMessages(force=false){
   const liveChatTrace=running()?traceHub.getRunningChat():null;
   const studioTraces=traceHub.getTraces().filter(t=>t.channel!=='chat');
@@ -1271,19 +1777,27 @@
   });
   const centerFocus=typeof authorGetCenterFocusInfo==='function'?authorGetCenterFocusInfo():null;
   const visibleStudioActivities=studioActivities.filter(act=>!(act.kind==='prose'&&act.status!=='running'&&centerFocus&&centerFocus.kind!=='chapter'));
+  // 始终独立更新顶部活动胶囊，不因卡片内输入聚焦阻塞对话流渲染
+  if(!activityStrip?.querySelector('.studio-feed-ai-card:focus-within')){
+   renderActivityStrip(visibleStudioActivities,untrackedStudioTrace,studioTraces);
+  }
   const signature=JSON.stringify([messages,activeRun?.id,activeRun?.status,activeRun?.error,session?.restored_read_only,loadError,loading,
    [...writingTasks].map(([id,entry])=>[id,entry.row,entry.verified,entry.error,entry.uncertain,!!entry.pending]),
    [...actionErrors],actionOperation?.actionId,!!sendOperation,!!creating,backendOnline,
    allActions().map(action=>[action.id,chapter(action.chapter_id)?.title]),
    liveChatTrace?[liveChatTrace.id,liveChatTrace.seq]:null,msgTraceSigs,
-   partnerProposals,partnerTurnMeta,
+   partnerProposals,partnerTransactions,partnerTurnMeta,[...expandedProposalDiffs],[...expandedBatchGroups],
    centerFocus?[centerFocus.kind,centerFocus.id]:null,
-   studioActivitySeq,actTraceSigs,untrackedStudioTrace?[untrackedStudioTrace.id,untrackedStudioTrace.seq]:null,
-   partnerStream?[partnerStream.turnId,partnerStream.reasoning.length,partnerStream.reply.length,partnerStream.toolEvents,partnerStream.proposals.length,partnerStream.thinkingOpen]:null]);
-  if(!force&&signature===messageSignature){updateControls();return}
-  if(!force&&feed.querySelector('.studio-feed-ai-card:focus-within')){updateControls();return}
+   partnerStream?[partnerStream.turnId,partnerStream.reasoning.length,partnerStream.reply.length,partnerStream.toolEvents,partnerStream.proposals.length,partnerStream.txOps?.length||0,partnerStream.thinkingOpen]:null]);
+  if(feed.clientHeight<=0){feedHadVisibleHeight=false}
+  const justBecameVisible=feed.clientHeight>0&&!feedHadVisibleHeight;
+  if(justBecameVisible)feedHadVisibleHeight=true;
+  if(!force&&signature===messageSignature){
+   if(justBecameVisible)feed.scrollTop=feed.scrollHeight;
+   updateControls();return;
+  }
   messageSignature=signature;
-  const nearBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<70,scroll=feed.scrollTop;
+  const nearBottom=justBecameVisible||(feed.scrollHeight-feed.scrollTop-feed.clientHeight<70),scroll=feed.scrollTop;
   const disclosureKey=node=>JSON.stringify([node.closest('[data-chat-action]')?.dataset.chatAction,node.dataset.chatDisclosure]);
   feed.querySelectorAll('[data-chat-disclosure]').forEach(node=>disclosureState.set(disclosureKey(node),
    {open:node.open,scroll:node.querySelector('.agent-chat-task-preview-body,.agent-chat-markdown')?.scrollTop||0}));
@@ -1299,41 +1813,50 @@
    if(!turnProposalsByTurn.has(tk))turnProposalsByTurn.set(tk,[]);
    turnProposalsByTurn.get(tk).push(pr);
   }
-  const hasAnyRendered=messages.length>0||Boolean(partnerStream)||visibleStudioActivities.length>0||Boolean(untrackedStudioTrace);
+  const txByTurn=new Map();
+  for(const tx of partnerTransactions){
+   if(tx.mode==='agent'&&tx.turn_id){
+    if(!txByTurn.has(tx.turn_id))txByTurn.set(tx.turn_id,[]);
+    txByTurn.get(tx.turn_id).push(tx);
+   }
+  }
+  const hasAnyRendered=messages.length>0||Boolean(partnerStream);
   feed.innerHTML=hasAnyRendered?messages.map((message,index)=>{
    const role=message.role==='user'?'user':message.role==='tool'?'tool':'assistant';
-   const label={user:'你',assistant:'AI 助手',tool:'执行记录'}[role];
    const turnKey=String(message.id||'').replace(/_(user|assistant)$/,'');
    const pMeta=role==='assistant'?partnerTurnMeta[turnKey]:null;
    const boundTrace=role==='assistant'&&!pMeta?traceForAssistantMessage(message,index):null;
-   const thoughtHtml=pMeta?.reasoning
-    ?thoughtBlockMarkup(pMeta.reasoning,{open:false,streaming:false})
-    :(boundTrace&&(boundTrace.thinking_chars>0||boundTrace.reasoning_tokens>0||boundTrace.context_summary?.length)
+   const processHtml=pMeta
+    ?processBarMarkup(pMeta.reasoning,pMeta.tool_events,{streaming:false,open:false})
+    :(boundTrace&&(boundTrace.thinking_chars>0||boundTrace.reasoning_tokens>0)
      ?`<div class="agent-chat-msg-thought">${traceHub.renderThoughtBlock(boundTrace,{compact:true})}</div>`:'');
-   const toolHtml=pMeta?.tool_events?.length?toolChipsMarkup(pMeta.tool_events):'';
    const msgProposals=role==='assistant'?(turnProposalsByTurn.get(turnKey)||[]):[];
-   const propHtml=msgProposals.map(proposalMarkup).join('');
+   const propHtml=proposalsGroupMarkup(turnKey,msgProposals,{streaming:false});
+   const msgTxs=role==='assistant'?(txByTurn.get(turnKey)||[]):[];
+   const txHtml=msgTxs.map(txBarMarkup).join('');
    const canMutate=!session?.restored_read_only&&backendOnline&&!running();
    const shownModel=friendlyModelName(pMeta?.model);
-   return `<article class="agent-chat-message" data-chat-message="${esc(message.id)}" data-role="${role}"><div class="agent-chat-message-head"><strong>${label}${shownModel?` <em class="partner-msg-model">${esc(shownModel)}</em>`:''}</strong><time>${esc(relativeDate(message.created_at))}</time></div>
-    ${thoughtHtml}
-    ${toolHtml}
+   const timeTxt=relativeDate(message.created_at);
+   const isLast=index===messages.length-1;
+   return `<article class="agent-chat-message ${isLast?'is-last':''}" data-chat-message="${esc(message.id)}" data-role="${role}">
+    ${processHtml}
     <div class="agent-chat-message-body ${role==='assistant'?'agent-chat-markdown':''}">${role==='assistant'?markdown(message.content):esc(message.content||'')}</div>
-    ${message.references?.length?`<div class="agent-chat-message-refs">${message.references.map(ref=>`<span>${esc(chapter(ref.chapter_id)?.title||'正文引用')} · ${Array.from(ref.range?.quote||'').length} 字</span>`).join('')}</div>`:''}
+    ${message.references?.length?`<div class="agent-chat-message-refs">${message.references.map(ref=>`<span>✂ ${esc(chapter(ref.chapter_id)?.title||'正文选区')} · ${Array.from(ref.range?.quote||'').length} 字</span>`).join('')}</div>`:''}
     ${message.context_stale?'<p class="agent-chat-message-state">回复依据是发送时的资料；资料已更新，本轮操作建议已取消。</p>':message.response_recovered?'<p class="agent-chat-message-state">已恢复为文字，未执行任何操作</p>':message.status&&['failed','canceled','cancelled','interrupted','unknown'].includes(message.status)?`<p class="agent-chat-message-state">${esc({failed:'这条回复未完成',canceled:'已停止本次回复',cancelled:'已停止本次回复',interrupted:'回复中断，请查看连接状态',unknown:'本次回复结果尚未确认，请先查看任务记录'}[message.status])}</p>`:''}
     ${(message.context_stale?[]:message.actions||[]).map(actionMarkup).join('')}
+    ${txHtml}
     ${propHtml}
-    ${messageComplete(message)?`<div class="agent-chat-message-tools"><button type="button" data-chat-followup="${esc(message.id)}">继续追问</button><button type="button" data-chat-copy="${esc(message.id)}">复制回复</button>${canMutate?`<button type="button" data-chat-regen="${esc(message.id)}">↻ 重新生成</button><button type="button" data-chat-del-turn="${esc(message.id)}">删除</button>`:''}</div>`:''}</article>`;
-  }).join(''):`<div class="agent-chat-empty">${icon('spark')}<strong>${loadError?'对话暂时没有读取':loading?'正在读取对话…':'这里是你的 AI 创作助手'}</strong><p>${esc(loadError||(loading?'':'聊灵感、改大纲、审现稿，以及所有 AI 执笔进度都会在这里显示'))}</p>${loadError?'<button type="button" data-chat-retry>重新连接</button>':loading?'':`<div class="agent-chat-starters">${starters.map(item=>`<button type="button" data-chat-starter="${item.id}">${item.label}</button>`).join('')}</div>`}</div>`;
+    ${messageComplete(message)?`<div class="agent-chat-message-tools"><span class="partner-msg-meta-hover">${shownModel?esc(shownModel):''}${shownModel&&timeTxt?' · ':''}${esc(timeTxt)}</span><div class="partner-msg-tool-btns"><button type="button" data-chat-followup="${esc(message.id)}">追问</button><button type="button" data-chat-copy="${esc(message.id)}">复制</button>${canMutate?`<button type="button" data-chat-regen="${esc(message.id)}">重试</button><button type="button" data-chat-del-turn="${esc(message.id)}">删除</button>`:''}</div></div>`:''}</article>`;
+  }).join(''):`<div class="agent-chat-empty">${icon('spark')}<strong>${loadError?'对话暂时没有读取':loading?'正在读取对话…':'全项目 AI 创作助手'}</strong><p>${esc(loadError||(loading?'':'支持「问」只读分析、「改」对比提案、「执行」自动落盘与一键撤销'))}</p>${loadError?'<button type="button" data-chat-retry>重新连接</button>':loading?'':`<div class="agent-chat-starters">${starters.map(item=>`<button type="button" data-chat-starter="${item.id}">${item.label}</button>`).join('')}</div>`}</div>`;
   if(partnerStream){
+   const liveTxHtml=partnerStream.txOps?.length?txBarMarkup({id:partnerStream.txId||'live',status:'committed',op_count:partnerStream.txOps.length,ops:partnerStream.txOps}):'';
    feed.insertAdjacentHTML('beforeend',`
-    <article class="agent-chat-message" data-role="user"><div class="agent-chat-message-head"><strong>你</strong><time>刚刚</time></div><div class="agent-chat-message-body">${esc(partnerStream.userText)}</div></article>
-    <article class="agent-chat-message is-streaming" data-role="assistant" aria-live="polite">
-     <div class="agent-chat-message-head"><strong>AI 助手${friendlyModelName(partnerStream.model)?` <em class="partner-msg-model">${esc(friendlyModelName(partnerStream.model))}</em>`:''}</strong><time>流式输出中…</time></div>
-     ${thoughtBlockMarkup(partnerStream.reasoning,{open:partnerStream.thinkingOpen,streaming:!partnerStream.reply})}
-     ${toolChipsMarkup(partnerStream.toolEvents)}
+    <article class="agent-chat-message" data-role="user"><div class="agent-chat-message-body">${esc(partnerStream.userText)}</div></article>
+    <article class="agent-chat-message is-streaming is-last" data-role="assistant" aria-live="polite">
+     ${processBarMarkup(partnerStream.reasoning,partnerStream.toolEvents,{streaming:true,open:partnerStream.thinkingOpen})}
      <div class="agent-chat-message-body agent-chat-markdown">${partnerStream.reply?markdown(partnerStream.reply):'<p class="partner-stream-wait">正在查阅资料并组织回复…</p>'}</div>
-     ${partnerStream.proposals.map(proposalMarkup).join('')}
+     ${liveTxHtml}
+     ${proposalsGroupMarkup(partnerStream.turnId||'live',partnerStream.proposals,{streaming:true})}
     </article>`);
   }else if(running()){
    if(liveChatTrace){
@@ -1343,20 +1866,6 @@
    }
   }
   if(activeRun?.error&&!messages.filter(message=>message.role==='assistant').at(-1)?.response_recovered)feed.insertAdjacentHTML('beforeend',`<p class="agent-chat-message-state">${esc(activeRun.error)}</p>`);
-  if(visibleStudioActivities.length||untrackedStudioTrace){
-   const parts=visibleStudioActivities.map(act=>studioActivityMarkup(act,resolveActivityTrace(act,studioTraces)));
-   if(untrackedStudioTrace){
-    const cleanTitle=String(untrackedStudioTrace.title||untrackedStudioTrace.role_label||'AI 运行')
-     .replace(/\s*[（(]\s*editorial_audit\s*[)）]/gi,' · 审校')
-     .replace(/\s*[（(]\s*[a-z0-9_.-]+\s*[)）]/gi,'')
-     .trim()||'AI 运行';
-    parts.push(studioActivityMarkup({
-     id:`trace_${untrackedStudioTrace.id}`,kind:'trace',title:`⚡ ${cleanTitle}`,status:'running',
-     model:untrackedStudioTrace.returned_model||untrackedStudioTrace.model||'',dismissible:false
-    },untrackedStudioTrace));
-   }
-   feed.insertAdjacentHTML('beforeend',`<div class="studio-feed-activities" aria-label="AI 运行与结果">${parts.join('')}</div>`);
-  }
   feed.querySelector('[data-chat-retry]')?.addEventListener('click',()=>loadSessions(true));
   feed.querySelectorAll('[data-chat-starter]').forEach(element=>element.onclick=()=>fillDraft(starters.find(item=>item.id===element.dataset.chatStarter)?.prompt));
   feed.querySelectorAll('[data-chat-followup]').forEach(element=>element.onclick=()=>{
@@ -1370,6 +1879,21 @@
   feed.querySelectorAll('[data-partner-prop-apply]').forEach(el=>el.onclick=()=>void handlePartnerProposalAction(el.dataset.partnerPropApply,'apply'));
   feed.querySelectorAll('[data-partner-prop-dismiss]').forEach(el=>el.onclick=()=>void handlePartnerProposalAction(el.dataset.partnerPropDismiss,'dismiss'));
   feed.querySelectorAll('[data-partner-prop-review]').forEach(el=>el.onclick=()=>void handlePartnerProposalAction(el.dataset.partnerPropReview,'review'));
+  feed.querySelectorAll('[data-partner-prop-rollback]').forEach(el=>el.onclick=()=>void handlePartnerProposalAction(el.dataset.partnerPropRollback,'rollback'));
+  feed.querySelectorAll('[data-partner-prop-expand]').forEach(el=>el.onclick=()=>{
+   const id=el.dataset.partnerPropExpand;
+   if(expandedProposalDiffs.has(id))expandedProposalDiffs.delete(id);else expandedProposalDiffs.add(id);
+   renderMessages(true);
+  });
+  feed.querySelectorAll('[data-partner-batch-apply]').forEach(el=>el.onclick=()=>{
+   try{const ids=JSON.parse(el.dataset.partnerBatchApply);if(Array.isArray(ids))void handlePartnerBatchApply(ids)}catch{}
+  });
+  feed.querySelectorAll('[data-partner-batch-toggle]').forEach(el=>el.onclick=()=>{
+   const tk=el.dataset.partnerBatchToggle;
+   if(expandedBatchGroups.has(tk))expandedBatchGroups.delete(tk);else expandedBatchGroups.add(tk);
+   renderMessages(true);
+  });
+  feed.querySelectorAll('[data-partner-tx-rollback]').forEach(el=>el.onclick=()=>void handlePartnerTxRollback(el.dataset.partnerTxRollback));
   feed.querySelectorAll('[data-partner-jump]').forEach(el=>el.onclick=()=>{try{jumpToPartnerTarget(JSON.parse(el.dataset.partnerJump))}catch{}});
   feed.querySelectorAll('[data-chat-action]').forEach(element=>{
    const action=allActions().find(item=>item.id===element.dataset.chatAction);
@@ -1408,7 +1932,7 @@
   if(nearBottom||force)feed.scrollTop=feed.scrollHeight;else feed.scrollTop=scroll;
   updateControls();
  }
- function applyBundle(data,captured){
+ function applyBundle(data,captured,{forceScroll=false}={}){
   if(!current(captured)||captured.bundleRevision!==bundleRevision)return false;
   if(data.session&&(data.session.project_id!==captured.project||data.session.branch_id!==captured.branch))return false;
   if(data.session&&data.session.id!==captured.sessionId)return false;
@@ -1417,13 +1941,13 @@
   for(const action of allActions())if(action.status==='confirmed'&&actionErrors.get(action.id)?.kind==='confirm')actionErrors.delete(action.id);
   activeRun=data.active_run||null;settings=data.settings||settings;contextSummary=data.context_summary||null;loadError='';loading=false;
   $('#agentChatTitle').textContent=session?.title||'新对话';
-  renderMessages();schedule();return true;
+  renderMessages(forceScroll);schedule();return true;
  }
  function schedule(delay){
   clearTimeout(timer);timer=null;
-  if(!session||!backendOnline||document.hidden)return;
+  if(!session||!backendOnline||document.hidden||partnerStream)return;
   if(delay===undefined){
-   let nextDelay=running()?850:Infinity;
+   let nextDelay=legacyRunActive()?850:Infinity;
    for(const action of allActions()){
     const entry=taskEntry(action);
     if(entry&&!entry.pending&&Number.isFinite(entry.nextRead)){
@@ -1437,15 +1961,15 @@
  }
  let pollFailures=0;
  async function poll(){
-  if(polling||!session||!backendOnline||document.hidden)return;
+  if(polling||!session||!backendOnline||document.hidden||partnerStream)return;
   if(sendOperation||actionOperation)return schedule(850);
   const captured=capture(),previous=activeRun?.id;polling=true;
   let hadError=false;
   try{
-   if(running()){
+   if(legacyRunActive()&&activeRun?.id){
     const path='/runs/'+encodeURIComponent(activeRun.id);
     const data=await request(path,{},captured);
-    if(applyBundle(data,captured)&&previous&&!running())loadSessions(false);
+    if(applyBundle(data,captured)&&previous&&!legacyRunActive())loadSessions(false);
    }
    if(current(captured)&&captured.bundleRevision===bundleRevision&&!actionOperation){
     const due=new Map();
@@ -1470,14 +1994,14 @@
   }
  }
  async function loadSessions(selectLast=false){
-  if(!backendOnline){loading=false;renderMessages();return}
+  if(!backendOnline||!scope().project){loading=false;renderMessages();return}
   const captured=capture();
   try{
    const data=await request('/sessions',{},captured);if(!current(captured))return;
    sessionsLoadedForScope=true;
    sessions=Array.isArray(data.sessions)?data.sessions:[];settings=data.settings||settings;loadError='';
    renderHistory();
-   if(selectLast&&!session){
+   if(selectLast&&!session&&!partnerStream&&!sendOperation&&!creating){
     const wanted=storage.get(lastKey()),row=wanted==='__new__'?null:sessions.find(item=>item.id===wanted)||sessions[0];
     if(row)return selectSession(row.id);
    }
@@ -1488,11 +2012,11 @@
   abortPartnerStream();
   pollFailures=0;
   rememberDraft();++sessionEpoch;clearTimeout(timer);session=sessions.find(item=>item.id===id)||{id};
-  writingTasks.clear();actionErrors.clear();actionOperation=null;++bundleRevision;
+  writingTasks.clear();actionErrors.clear();actionOperation=null;++bundleRevision;feedHadVisibleHeight=false;
   messages=[];activeRun=null;contextSummary=null;pendingSend=null;pendingCreation=null;loadError='';loading=true;notify('');historyOpen=false;
   $('.agent-chat-history').hidden=true;restoreDraft();renderMessages(true);
   const captured=capture();
-  partnerProposals=[];partnerTurnMeta={};
+  partnerProposals=[];partnerTransactions=[];partnerTurnMeta={};partnerAntiSpoiler={active:false,label:''};renderAntiSpoilerBadge();expandedProposalDiffs.clear();expandedBatchGroups.clear();
   try{
    const bundle=await request('/sessions/'+encodeURIComponent(id),{},captured);
    if(applyBundle(bundle,captured))void loadPartnerProposals(id);
@@ -1500,7 +2024,7 @@
   catch(error){if(current(captured)){loadError=publicError(error);loading=false;renderMessages()}}
  }
  async function refreshCurrentSession(){
-  if(!session||!backendOnline||sendOperation||actionOperation)return;
+  if(!session||!backendOnline||partnerStream||sendOperation||actionOperation)return;
   const captured=capture();
   try{
    const bundle=await request('/sessions/'+encodeURIComponent(session.id),{},captured);
@@ -1513,9 +2037,10 @@
   abortPartnerStream();
   pollFailures=0;
   rememberDraft();++sessionEpoch;clearTimeout(timer);session=null;messages=[];activeRun=null;contextSummary=null;pendingSend=null;pendingCreation=null;
-  partnerProposals=[];partnerTurnMeta={};pendingAuditContext=null;
-  writingTasks.clear();actionErrors.clear();actionOperation=null;++bundleRevision;
+  partnerProposals=[];partnerTransactions=[];partnerTurnMeta={};partnerAntiSpoiler={active:false,label:''};renderAntiSpoilerBadge();pendingAuditContext=null;expandedProposalDiffs.clear();expandedBatchGroups.clear();
+  writingTasks.clear();actionErrors.clear();actionOperation=null;++bundleRevision;feedHadVisibleHeight=false;
   loading=false;loadError='';historyOpen=false;$('.agent-chat-history').hidden=true;notify('');
+  const titleEl=$('#agentChatTitle');if(titleEl)titleEl.textContent='新对话';
   references=[];input.value='';++draftRevision;renderReferences();renderMessages(true);
   storage.set(lastKey(),'__new__');rememberDraft();input.focus();
  }
@@ -1898,18 +2423,36 @@
  }
  function sync(){
   const next=scopeKey();
+  const hasProj=Boolean(scope().project);
   if(next!==observed){
    if(observed)rememberDraft();
    abortPartnerStream();
+   feedHadVisibleHeight=false;
    document.querySelectorAll('[data-chat-reference-preview]').forEach(el=>el._close?el._close():el.remove());
    observed=next;observedScope={...scope()};++epoch;++sessionEpoch;clearTimeout(timer);timer=null;session=null;sessions=[];sessionsLoadedForScope=false;messages=[];activeRun=null;settings=null;contextSummary=null;
-   partnerProposals=[];partnerTurnMeta={};partnerModels=[];partnerHasNamedConnections=false;partnerModeExplicit=null;pendingAuditContext=null;ctxPreviewOpen=false;$('#partnerCtxPopover').hidden=true;
+   partnerProposals=[];partnerTransactions=[];partnerTurnMeta={};partnerAntiSpoiler={active:false,label:''};renderAntiSpoilerBadge();partnerModels=[];partnerCapabilities=[];partnerHasNamedConnections=false;partnerModeExplicit=null;pendingAuditContext=null;ctxPreviewOpen=false;moreMenuOpen=false;activityStripExpanded=false;expandedProposalDiffs.clear();autoSelDismissedKey='';
+   $('#partnerCtxPopover').hidden=true;if($('#partnerMoreMenu'))$('#partnerMoreMenu').hidden=true;
    studioActivities=[];++studioActivitySeq;syncActivityTicker();
    writingTasks.clear();actionErrors.clear();messageTraceLinks.clear();++bundleRevision;
    loading=backendOnline;loadError='';sendOperation=null;actionOperation=null;creating=false;references=[];mentionController?.clear();pendingSend=null;pendingCreation=null;
-   historyOpen=false;$('.agent-chat-history').hidden=true;notify('');restoreDraft();renderMessages(true);loadSessions(true);void loadPartnerPrefs();
-  }else if(backendOnline&&!sessionsLoadedForScope&&!loading){loading=true;loadSessions(true);void loadPartnerPrefs()}
-  if(backendOnline)traceHub.connect(scope().project,scope().branch);
+   historyOpen=false;$('.agent-chat-history').hidden=true;notify('');restoreDraft();lastFocusChapterId=chapter()?.id||'';renderMessages(true);if(hasProj){loadSessions(true);void loadPartnerPrefs()}else{loading=false;sessionsLoadedForScope=true;renderMessages()}
+  }else{
+   if(backendOnline&&hasProj&&!sessionsLoadedForScope&&!loading){loading=true;loadSessions(true);void loadPartnerPrefs()}
+   const curCid=chapter()?.id||'';
+   const curFocus=getCenterFocus();
+   if(curCid!==lastFocusChapterId||curFocus.kind!=='chapter'){
+    partnerAntiSpoiler={active:false,label:''};
+    renderAntiSpoilerBadge();
+    if(curCid!==lastFocusChapterId){
+     if(pendingAuditContext&&pendingAuditContext.chapter_id&&pendingAuditContext.chapter_id!==curCid)pendingAuditContext=null;
+     if(references.length&&references.every(r=>r.chapter_id&&r.chapter_id!==curCid)){references=[];renderReferences()}
+     autoSelDismissedKey='';
+    }
+    lastFocusChapterId=curCid;
+   }
+  }
+  if(backendOnline&&hasProj)traceHub.connect(scope().project,scope().branch);
+  else traceHub.closeStream();
   $('#agentChatProject').textContent=state.project.title;
   $('#agentChatProject').title=state.project.title;
   const brId=scope().branch||'main';
@@ -1924,28 +2467,55 @@
  })||null;
  $('#agentChatForm').addEventListener('submit',send);
  $('#agentChatSend').addEventListener('click',event=>{if(running()){event.preventDefault();cancel()}});
- input.addEventListener('input',()=>{++draftRevision;pendingSend=null;rememberDraft();updateControls()});
+ input.addEventListener('input',()=>{++draftRevision;pendingSend=null;autoGrowInput();rememberDraft();updateControls()});
  input.addEventListener('keydown',event=>{
-  if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)&&!event.isComposing){event.preventDefault();if(!running())send()}
+  if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)&&!event.isComposing&&event.keyCode!==229){event.preventDefault();if(!running())send()}
  });
  $('#agentChatIncludeChapter').addEventListener('change',()=>{pendingSend=null;++draftRevision;rememberDraft();updateControls()});
  $('[data-chat-quote]').onclick=quoteSelection;
+ $('[data-chat-sel-lock]')?.addEventListener('click',()=>{void quoteSelection()});
+ $('[data-chat-sel-dismiss]')?.addEventListener('click',()=>{
+  const c=chapter();
+  if(validSelection()&&c)autoSelDismissedKey=`${c.id}:${savedSelection.start}:${savedSelection.end}`;
+  updateControls();
+ });
  $('[data-chat-presets]')?.addEventListener('click',()=>{
   globalThis.MoyuStudioPromptPresets?.openModal((promptText,item)=>{
-   if(fillDraft(promptText,{replace:false}))toast(item?`已将「${item.title}」填入灵感助手`:'已填入灵感助手');
-  },{targetLabel:'灵感助手'});
+   if(fillDraft(promptText,{replace:false}))toast(item?`已将「${item.title}」填入助手输入框`:'已填入助手输入框');
+  },{targetLabel:'AI 助手'});
  });
  $('[data-chat-new]').onclick=newSession;
- $('[data-chat-settings]').onclick=openSettings;
+ const closeMoreMenu=()=>{moreMenuOpen=false;const m=$('#partnerMoreMenu');if(m)m.hidden=true;$('[data-chat-more]')?.setAttribute('aria-expanded','false')};
+ $('[data-chat-more]')?.addEventListener('click',()=>{
+  moreMenuOpen=!moreMenuOpen;
+  const m=$('#partnerMoreMenu');if(m)m.hidden=!moreMenuOpen;
+  $('[data-chat-more]')?.setAttribute('aria-expanded',String(moreMenuOpen));
+  if(moreMenuOpen){historyOpen=false;$('.agent-chat-history').hidden=true;ctxPreviewOpen=false;$('#partnerCtxPopover').hidden=true}
+ });
+ $('[data-chat-settings]').onclick=()=>{closeMoreMenu();openSettings()};
  $('[data-chat-configure]').onclick=openSettings;
- $('[data-chat-history]').onclick=()=>{historyOpen=!historyOpen;$('.agent-chat-history').hidden=!historyOpen;if(historyOpen){renderHistory();loadSessions(false)}};
+ $('[data-chat-history]').onclick=()=>{closeMoreMenu();historyOpen=!historyOpen;$('.agent-chat-history').hidden=!historyOpen;if(historyOpen){renderHistory();loadSessions(false)}};
  $('[data-chat-history-close]').onclick=()=>{historyOpen=false;$('.agent-chat-history').hidden=true};
  $('[data-chat-history-new]')?.addEventListener('click',()=>{historyOpen=false;$('.agent-chat-history').hidden=true;void newSession()});
  $('[data-chat-audit-chapter]')?.addEventListener('click',()=>{
+  closeMoreMenu();
   if(typeof authorRunCurrentManuscriptEditorialAudit==='function')void authorRunCurrentManuscriptEditorialAudit();
  });
- $('[data-chat-ctx-preview]')?.addEventListener('click',()=>void toggleContextPreview());
- $('[data-chat-finalize]')?.addEventListener('click',()=>void finalizeCurrentFocus());
+ $('[data-chat-ctx-preview]')?.addEventListener('click',()=>{closeMoreMenu();void toggleContextPreview()});
+ $('[data-chat-ctx-chip]')?.addEventListener('click',()=>{closeMoreMenu();void toggleContextPreview()});
+ $('[data-chat-finalize]')?.addEventListener('click',()=>{closeMoreMenu();void finalizeCurrentFocus()});
+ host.querySelectorAll('[data-partner-exec-mode]').forEach(btn=>btn.addEventListener('click',async()=>{
+  const nextMode=btn.dataset.partnerExecMode;
+  if(!['consult','propose','agent'].includes(nextMode))return;
+  const prevMode=currentExecMode();
+  partnerPrefs.execution_mode=nextMode;
+  partnerModeExplicit='partner';
+  renderPartnerComposerControls();updateControls();
+  const modeToast={consult:'已切至「问」只读咨询模式（绝不修改稿件）',propose:'已切至「改」提案审阅模式（先出对比卡片确认）',agent:'已切至「执行」自动落盘模式（支持一键撤销）'}[nextMode];
+  toast(modeToast);
+  try{await partnerRequest('/prefs',{method:'POST',body:JSON.stringify({execution_mode:nextMode})})}
+  catch(err){partnerPrefs.execution_mode=prevMode;renderPartnerComposerControls();updateControls();toast(`模式切换未能保存：${publicError(err)}`)}
+ }));
  $('#agentChatModelSelect')?.addEventListener('change',async e=>{
   const prevId=partnerPrefs.model_connection_id||'';
   partnerPrefs.model_connection_id=e.target.value||'';
@@ -1964,17 +2534,33 @@
  host.querySelectorAll('[data-chat-result]').forEach(element=>element.onclick=()=>authorRevealWorkbenchSection(element.dataset.chatResult));
  document.addEventListener('pointerdown',event=>{
   if(historyOpen&&!$('.agent-chat-history').contains(event.target)&&!$('[data-chat-history]').contains(event.target)){historyOpen=false;$('.agent-chat-history').hidden=true}
-  if(ctxPreviewOpen&&!$('#partnerCtxPopover').contains(event.target)&&!$('[data-chat-ctx-preview]').contains(event.target)){ctxPreviewOpen=false;$('#partnerCtxPopover').hidden=true}
+  if(ctxPreviewOpen&&!$('#partnerCtxPopover').contains(event.target)&&!$('[data-chat-ctx-preview]')?.contains(event.target)&&!$('[data-chat-ctx-chip]')?.contains(event.target)){ctxPreviewOpen=false;$('#partnerCtxPopover').hidden=true}
+  if(moreMenuOpen&&!$('#partnerMoreMenu')?.contains(event.target)&&!$('[data-chat-more]')?.contains(event.target)){closeMoreMenu()}
  });
  document.addEventListener('keydown',event=>{
   if(event.key==='Escape'&&historyOpen){historyOpen=false;$('.agent-chat-history').hidden=true;$('[data-chat-history]').focus()}
-  if(event.key==='Escape'&&ctxPreviewOpen){ctxPreviewOpen=false;$('#partnerCtxPopover').hidden=true;$('[data-chat-ctx-preview]')?.focus()}
+  if(event.key==='Escape'&&ctxPreviewOpen){ctxPreviewOpen=false;$('#partnerCtxPopover').hidden=true}
+  if(event.key==='Escape'&&moreMenuOpen){closeMoreMenu();$('[data-chat-more]')?.focus()}
  });
  traceHub.subscribe(()=>{renderTraceDock();if(running()||messages.some(m=>m.role==='assistant')||studioActivities.length||traceHub.getTraces().some(t=>t.status==='running'&&t.channel!=='chat'))renderMessages()});
  window.addEventListener('moyu:agent-settings-changed',()=>{notify('');loadSessions(false);void loadPartnerPrefs()});
- window.addEventListener('moyu:center-focus-changed',()=>{updateFocusPill();renderMessages(true)});
+ window.addEventListener('moyu:center-focus-changed',()=>{
+  const curCid=chapter()?.id||'';
+  const curFocus=getCenterFocus();
+  if(curCid!==lastFocusChapterId||curFocus.kind!=='chapter'){
+   partnerAntiSpoiler={active:false,label:''};
+   renderAntiSpoilerBadge();
+  }
+  if(curCid!==lastFocusChapterId){
+   if(pendingAuditContext&&pendingAuditContext.chapter_id&&pendingAuditContext.chapter_id!==curCid)pendingAuditContext=null;
+   if(references.length&&references.every(r=>r.chapter_id&&r.chapter_id!==curCid)){references=[];renderReferences()}
+   autoSelDismissedKey='';
+  }
+  lastFocusChapterId=curCid;
+  updateFocusPill();renderMessages(true);
+ });
  document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(session&&backendOnline)schedule();traceHub.onVisible()}});
  window.addEventListener('pagehide',()=>{rememberDraft();traceHub.closeStream()});
- globalThis.MoyuAgentChat={sync,quoteSelection,selectionChanged:updateControls,focus:()=>input.focus(),refresh:()=>{loadSessions(false);refreshCurrentSession();void loadPartnerPrefs()},fillDraft,openWithAudit,ensureVisible,upsertActivity,updateActivity,removeActivity,clearActivities};
+ globalThis.MoyuAgentChat={sync,quoteSelection,selectionChanged:updateControls,focus:()=>input.focus(),refresh:()=>{loadSessions(false);refreshCurrentSession();void loadPartnerPrefs()},fillDraft,openWithAudit,ensureVisible,upsertActivity,updateActivity,removeActivity,clearActivities,isBusy:()=>Boolean(partnerStream||sendOperation||creating||legacyRunActive()),onRevealed:()=>{if(feed&&feed.clientHeight>0){feedHadVisibleHeight=true;const lastA=feed.querySelector('.agent-chat-message[data-role="assistant"].is-last');if(lastA&&lastA.offsetHeight>feed.clientHeight*0.82){const anchor=lastA.previousElementSibling||lastA;feed.scrollTop=Math.max(0,anchor.offsetTop-8)}else{feed.scrollTop=feed.scrollHeight}}}};
  sync();
 })();

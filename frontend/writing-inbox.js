@@ -14,6 +14,9 @@ function writingInboxScope(){
  return {project:requestedProject||state.project?.id||'default-project',
   branch:state.branch_id||state.project?.branch_id||'main'};
 }
+function writingInboxHasProject(){
+ return state?.empty_workspace!==true&&Boolean(String(requestedProject||state?.project?.id||'').trim());
+}
 function writingInboxScopeCurrent(scope){
  const current=writingInboxScope();return current.project===scope.project&&current.branch===scope.branch;
 }
@@ -47,6 +50,7 @@ function showWritingInboxCount(value,error=false){
 async function refreshWritingInboxCount(){
  clearTimeout(writingInboxSummaryTimer);
  if(view==='inbox')return;
+ if(!writingInboxHasProject()){showWritingInboxCount(0);return;}
  const scope=writingInboxScope(),sequence=++writingInboxSummarySequence;
  if(!backendOnline){showWritingInboxCount(null,true);return}
  try{
@@ -87,6 +91,18 @@ async function loadWritingInbox(){
   host===document.querySelector('#writingInboxItems');
  const stateHost=document.querySelector('#writingInboxPageState'),pagination=document.querySelector('#writingInboxPagination');
  host.innerHTML='<p class="empty" role="status">正在核对全书待办…</p>';pagination.innerHTML='';stateHost.textContent='';
+ if(!writingInboxHasProject()){
+  showWritingInboxCount(0);
+  const totalEl=document.querySelector('#writingInboxTotal');
+  if(totalEl)totalEl.textContent='共 0 项';
+  for(const [key] of Object.entries(writingInboxKinds)){
+   const badge=document.querySelector(`[data-inbox-kind-count="${key}"]`);
+   if(badge)badge.textContent='0';
+  }
+  host.innerHTML='<p class="empty">当前尚无写作项目，创建或导入作品后会在此汇总全书待办。</p>';
+  pagination.innerHTML='<span>0 项</span>';
+  return;
+ }
  try{
   if(!backendOnline)throw new Error('本机连接尚未恢复');
   const data=await authorJSON('/api/writing-inbox?'+new URLSearchParams({kind,limit:'25',offset:String(offset)}),

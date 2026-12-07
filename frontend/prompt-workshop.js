@@ -356,7 +356,8 @@
       ? '当前已激活全链路大师套装：' + active.name + '（随时可一键切换其他流派或微调任意单条）'
       : customCount > 0
         ? '当前正在使用你自定义的 ' + customCount + ' 条提示词覆盖（也可以随时一键切换为下方任一大师创作套装）'
-        : '当前运行在出厂单句精简模板——强烈建议一键启用下方「墨屿旗舰大师套」，立刻激活十维去 AI 味、Deep POV 与强钩子写作能力！';
+        : '纯净出厂默认模板生效中：全书红线由单书「📌 开书确诊立项宪章」独立注入绝不跨书串味（也可随时一键启用下方大师套装）。';
+    const builtinSlotCount = templates.filter(t => t.is_builtin).length;
     return '<section class="prompt-packs-shelf" data-prompt-packs-shelf>' +
       '<div class="prompt-packs-head">' +
         '<div class="prompt-packs-title">' +
@@ -370,6 +371,7 @@
           '<button type="button" class="ghost-btn" data-prompt-toggle-packs>' + (packsExpanded ? '收起套装库 ▴' : '展开 8 套大师套装 ▾') + '</button>' +
         '</div>' +
       '</div>' +
+      '<div class="prompt-workshop-charter-strip" role="status"><span class="prompt-charter-dot" aria-hidden="true"></span><span>单书立项宪章独立隔离生效 · 覆盖 <strong>' + builtinSlotCount + '</strong> 个标准提示词槽位（自定义 <strong>' + customCount + '</strong> 条）</span></div>' +
       (packsExpanded ? '<div class="prompt-packs-grid">' + suites.map(suite => {
         const isCurrent = catalog.active_suite_id === suite.id;
         return '<article class="prompt-pack-card' + (isCurrent ? ' is-applied' : '') + '" data-pack-id="' + esc(suite.id) + '">' +

@@ -3776,15 +3776,22 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             self.assertIn("沈三爷", card_names)
             self.assertIn("青瓦盐仓", card_names)
 
-            # === 5. P1-4: 跨协议参数清洗与用户温度尊重 ===
+            # === 5. P1-4: 跨协议参数清洗与用户温度尊重（gpt-4.1 保留用户温度，gpt-5/o3-mini/deepseek-reasoner 全面剥离温控） ===
             san_resp, p_resp = moyu_studio_ext._sanitize_studio_runtime_cfg(
-                {"api_protocol": "responses", "model": "gpt-5", "parameters": {"thinking": {"type": "enabled"}, "seed": 42, "temperature": 0.45}},
+                {"api_protocol": "responses", "model": "gpt-4.1", "parameters": {"thinking": {"type": "enabled"}, "seed": 42, "temperature": 0.45}},
                 task="outline", default_temperature=0.72,
             )
             self.assertNotIn("thinking", san_resp["parameters"])
             self.assertNotIn("seed", san_resp["parameters"])
             self.assertEqual(san_resp["parameters"]["temperature"], 0.45)
             self.assertEqual(p_resp, {}, "用户已配置温度时不得被硬编码温度覆盖")
+            san_gpt5, p_gpt5 = moyu_studio_ext._sanitize_studio_runtime_cfg(
+                {"api_protocol": "responses", "model": "gpt-5", "parameters": {"thinking": {"type": "enabled"}, "seed": 42, "temperature": 0.45}},
+                task="outline", default_temperature=0.72,
+            )
+            self.assertNotIn("temperature", san_gpt5["parameters"])
+            self.assertTrue(san_gpt5.get("_omit_default_temperature"))
+            self.assertEqual(p_gpt5, {})
 
             san_anth, _ = moyu_studio_ext._sanitize_studio_runtime_cfg(
                 {"api_protocol": "anthropic_messages", "model": "claude-sonnet-4-5", "parameters": {"thinking": {"type": "enabled"}, "reasoning_effort": "high", "temperature": 1.6}},
@@ -4202,6 +4209,25 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             self.assertTrue(ap2.get("already_applied"))
 
             # 5. 一键定稿（离线）、会话重命名、单轮删除、会话删除
+            # 5a. 验证带划选原文片段（references）的局部改稿只锁定所选句子，不改整章
+            cur_body_text = str(ch0.get("body") or "")
+            quote_target = next((p.strip() for p in cur_body_text.splitlines() if len(p.strip()) >= 8), "")
+            if quote_target:
+                st_q, ev_q = _post_sse("/api/studio/partner/stream-turn", {
+                    "session_id": session_id,
+                    "content": "把这句话改得更紧凑",
+                    "chapter_id": ch_id,
+                    "request_id": "req_v84_quote_001",
+                    "force_offline": True,
+                    "references": [{"chapter_id": ch_id, "range": {"quote": quote_target}}],
+                })
+                self.assertEqual(st_q, 200)
+                done_q = next(data for name, data in ev_q if name == "done")
+                self.assertEqual(len(done_q.get("proposals") or []), 1)
+                q_edits = (done_q["proposals"][0].get("payload") or {}).get("edits") or []
+                self.assertEqual(len(q_edits), 1)
+                self.assertEqual(q_edits[0]["old_text"], quote_target)
+
             st_fin, fin_res = self.api("POST", "/api/studio/partner/finalize", {
                 "session_id": session_id,
                 "focus": {"kind": "book_master"},
@@ -4277,6 +4303,2617 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
 
         self.assertGreaterEqual(checked, 700, f"扫描到的后端 SQL 数量异常偏低: {checked}")
         self.assertEqual(errors, [], f"后端存在失效表名或字段名 SQL: {errors!r}")
+
+    def test_v85_partner_three_modes_native_tools_and_rollback(self):
+        """v85 回归：三协议原生 Function Calling、问/改/执行三模式、12 全项目工具、自愈重试、批量应用与一键回滚。"""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from urllib import request as urllib_request
+        from backend import moyu_provider, moyu_studio_partner_tools
+
+        # 1. 验证三协议（Chat / Responses / Anthropic）原生 tools 请求构造与流式解析
+        sample_tools = moyu_studio_partner_tools.READ_TOOL_SCHEMAS[:2]
+        sample_msgs = [
+            {"role": "system", "content": "你是墨屿助手"},
+            {"role": "user", "content": "查一下设定"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "call_1", "name": "search_project", "arguments": {"query": "青玉"}}]},
+            {"role": "tool", "tool_call_id": "call_1", "name": "search_project", "content": '{"hits":[]}'},
+        ]
+        for proto, expected_tool_key in (
+            ("chat_completions", "function"),
+            ("responses", "name"),
+            ("anthropic_messages", "input_schema"),
+        ):
+            prep = moyu_provider.prepare_chat_request(
+                {"base_url": "http://127.0.0.1:18080/v1", "model": "gpt-4o", "api_protocol": proto},
+                sample_msgs,
+                task="assistant_chat",
+                stream=True,
+                tools=sample_tools,
+                tool_choice="auto",
+            )
+            payload = prep["payload"]
+            self.assertIn("tools", payload)
+            self.assertEqual(len(payload["tools"]), 2)
+            self.assertIn(expected_tool_key, payload["tools"][0])
+
+        # 验证三协议 Accumulator 均能从流式与非流式还原标准 tool_calls
+        acc_chat = moyu_provider._Accumulator("assistant_chat", "text", "", None, None)
+        acc_chat.payload({"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "tc1", "type": "function", "function": {"name": "search_project", "arguments": '{"que'}}]}}]}, sse=True)
+        acc_chat.payload({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": 'ry":"玉佩"}'}}]}, "finish_reason": "tool_calls"}]}, sse=True)
+        acc_chat.saw_done = True
+        res_chat = acc_chat.result(sse=True, finalize=True)
+        self.assertEqual(res_chat["completion_state"], "tool_call")
+        self.assertEqual(res_chat["tool_calls"][0]["name"], "search_project")
+        self.assertEqual(res_chat["tool_calls"][0]["arguments"], {"query": "玉佩"})
+
+        acc_anth = moyu_provider._AnthropicAccumulator("assistant_chat", "text", "", None, None)
+        acc_anth.payload({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "tu_1", "name": "read_entity", "input": {}}}, sse=True)
+        acc_anth.payload({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": '{"kind":"book_master"}'}}, sse=True)
+        acc_anth.payload({"type": "message_delta", "delta": {"stop_reason": "tool_use"}}, sse=True)
+        acc_anth.payload({"type": "message_stop"}, sse=True)
+        res_anth = acc_anth.result(sse=True, finalize=True)
+        self.assertEqual(res_anth["tool_calls"][0]["name"], "read_entity")
+        self.assertEqual(res_anth["tool_calls"][0]["arguments"], {"kind": "book_master"})
+
+        # 2. 准备测试章节与三模式 Mock Provider（使用原生 OpenAI tool_calls）
+        st_state, state_data = self.api("GET", "/api/state")
+        self.assertEqual(st_state, 200)
+        ch0 = state_data["chapters"][0]
+        ch_id = ch0["id"]
+        orig_body = "老槐树下的灯笼忽明忽暗，沈砚握紧了腰间的断刃。\n窗外雨点砸在青石板上，脚步声由远及近。"
+        with server.connect() as conn:
+            self.assertTrue(server.update_chapter(conn, ch_id, {"body": orig_body}))
+            conn.commit()
+
+        def _post_sse(path: str, payload: dict):
+            req = urllib_request.Request(
+                f"{self.base}{path}",
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            events = []
+            with urllib_request.urlopen(req, timeout=25) as resp:
+                status = resp.status
+                raw = resp.read().decode("utf-8", errors="replace")
+            for block in raw.split("\n\n"):
+                if not block.strip():
+                    continue
+                ev_name = "message"
+                data_lines = []
+                for line in block.splitlines():
+                    if line.startswith("event:"):
+                        ev_name = line[6:].strip()
+                    elif line.startswith("data:"):
+                        data_lines.append(line[5:].strip())
+                if data_lines:
+                    events.append((ev_name, json.loads("\n".join(data_lines))))
+            return status, events
+
+        observed_requests = []
+
+        class NativeToolsMockProvider(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def _send_sse(self, frames):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.end_headers()
+                for fr in frames:
+                    self.wfile.write(("data: " + json.dumps(fr, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                    self.wfile.flush()
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                req_obj = json.loads(raw or b"{}")
+                observed_requests.append(req_obj)
+                if not req_obj.get("stream"):
+                    body = json.dumps({
+                        "id": "probe-v85", "object": "chat.completion", "model": "v85-native",
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": "连接正常"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+                    }, ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
+                msgs = req_obj.get("messages") or []
+                last_msg = msgs[-1] if msgs else {}
+                user_texts = [str(m.get("content") or "") for m in msgs if m.get("role") == "user"]
+                prompt_text = user_texts[-1] if user_texts else ""
+
+                # 场景 A: consult 模式尝试偷调写工具 -> 必须被拦截
+                if "SCENARIO_CONSULT" in prompt_text:
+                    if last_msg.get("role") == "tool":
+                        self._send_sse([{"id": "c2", "model": "v85-native", "choices": [{"delta": {"content": "当前为只读咨询模式，建议切换为改模式再落盘。"}, "finish_reason": "stop"}]}])
+                        return
+                    self._send_sse([{"id": "c1", "model": "v85-native", "choices": [{"delta": {"content": "<tool_call>{\"name\":\"manage_record_and_state\",\"arguments\":{\"action\":\"create\",\"name\":\"禁止落盘卡\",\"type\":\"人物\"}}</tool_call>"}, "finish_reason": "stop"}]}])
+                    return
+
+                # 场景 B: propose 模式故意传错原句触发自愈重试，随后传带 L1: 前缀原句 + 新建设定卡，产出 2 张提案
+                if "SCENARIO_PROPOSE_RETRY" in prompt_text:
+                    tool_msgs = [m for m in msgs if m.get("role") == "tool"]
+                    if not tool_msgs:
+                        self._send_sse([{"id": "p1", "model": "v85-native", "choices": [{"delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "call_bad", "type": "function", "function": {"name": "edit_chapter_prose", "arguments": json.dumps({"chapter_id": ch_id, "summary": "测试自愈", "edits": [{"old_text": "一段完全不存在的错句子", "new_text": "替换"}]}, ensure_ascii=False)}}]}, "finish_reason": "tool_calls"}]}])
+                        return
+                    if len(tool_msgs) == 1:
+                        self._send_sse([{"id": "p2", "model": "v85-native", "choices": [{"delta": {"role": "assistant", "tool_calls": [
+                            {"index": 0, "id": "call_fix", "type": "function", "function": {"name": "edit_chapter_prose", "arguments": json.dumps({"chapter_id": ch_id, "summary": "收紧第一句画面", "edits": [{"old_text": "L1: 老槐树下的灯笼忽明忽暗，沈砚握紧了腰间的断刃。", "new_text": "老槐树下的灯笼摇曳欲灭，沈砚反手扣紧腰间断刃。"}]}, ensure_ascii=False)}},
+                            {"index": 1, "id": "call_rec", "type": "function", "function": {"name": "manage_record_and_state", "arguments": json.dumps({"action": "create", "name": "青石渡口", "type": "地点", "description": "暴雨夜藏有伏兵的渡口。"}, ensure_ascii=False)}},
+                        ]}, "finish_reason": "tool_calls"}]}])
+                        return
+                    self._send_sse([{"id": "p3", "model": "v85-native", "choices": [{"delta": {"content": "已自愈定位并生成 2 份修改提案卡片，请核对后批量写入。"}, "finish_reason": "stop"}]}])
+                    return
+
+                # 场景 C: agent 模式同时调用 L1(设禁词+登记伏笔+Wiki笔记) + L2(局部改稿) + L3(软删章强制退回提案)
+                if "SCENARIO_AGENT" in prompt_text:
+                    tool_msgs = [m for m in msgs if m.get("role") == "tool"]
+                    if not tool_msgs:
+                        self._send_sse([{"id": "a1", "model": "v85-native", "choices": [{"delta": {"role": "assistant", "tool_calls": [
+                            {"index": 0, "id": "ag_1", "type": "function", "function": {"name": "manage_project_settings", "arguments": json.dumps({"section": "voice_profile", "changes": {"banned_words": ["微微一笑", "瞳孔骤缩"]}}, ensure_ascii=False)}},
+                            {"index": 1, "id": "ag_2", "type": "function", "function": {"name": "manage_world_ledger", "arguments": json.dumps({"target": "foreshadow", "action": "create", "plot_text": "断刃缺口刻有旧朝徽记", "stage": "setup", "chapter_id": ch_id}, ensure_ascii=False)}},
+                            {"index": 2, "id": "ag_3", "type": "function", "function": {"name": "edit_chapter_prose", "arguments": json.dumps({"chapter_id": ch_id, "summary": "强化雨夜压迫感", "edits": [{"old_text": "窗外雨点砸在青石板上，脚步声由远及近。", "new_text": "窗外暴雨如鞭抽打青石板，杂沓脚步声已逼至檐下。"}]}, ensure_ascii=False)}},
+                            {"index": 3, "id": "ag_l3", "type": "function", "function": {"name": "manage_chapter", "arguments": json.dumps({"action": "soft_delete", "chapter_id": ch_id, "reason": "测试高风险拦截"}, ensure_ascii=False)}},
+                        ]}, "finish_reason": "tool_calls"}]}])
+                        return
+                    self._send_sse([{"id": "a2", "model": "v85-native", "choices": [{"delta": {"content": "已自动执行 3 项低中风险改动，高风险删除章节已退回待确认卡片。"}, "finish_reason": "stop"}]}])
+                    return
+
+                # 场景 D: 原生工具分两步产出提案（第一步同时输出说明文字 + 写工具），验证不会提前截断，且自动去重重复写工具
+                if "SCENARIO_MULTI_STEP_BATCH" in prompt_text:
+                    tool_msgs = [m for m in msgs if m.get("role") == "tool"]
+                    if not tool_msgs:
+                        self._send_sse([{"id": "m1", "model": "v85-native", "choices": [{"delta": {"role": "assistant", "content": "先提交第一批修改提案：", "tool_calls": [
+                            {"index": 0, "id": "mb_1", "type": "function", "function": {"name": "manage_chapter", "arguments": json.dumps({"action": "update_meta", "chapter_id": ch_id, "title": "第 1 章 槐灯压刃"}, ensure_ascii=False)}},
+                        ]}, "finish_reason": "tool_calls"}]}])
+                        return
+                    if len(tool_msgs) == 1:
+                        self._send_sse([{"id": "m2", "model": "v85-native", "choices": [{"delta": {"role": "assistant", "tool_calls": [
+                            {"index": 0, "id": "mb_dup", "type": "function", "function": {"name": "manage_chapter", "arguments": json.dumps({"action": "update_meta", "chapter_id": ch_id, "title": "第 1 章 槐灯压刃"}, ensure_ascii=False)}},
+                            {"index": 1, "id": "mb_2", "type": "function", "function": {"name": "manage_record_and_state", "arguments": json.dumps({"action": "create", "name": "旧朝徽记", "type": "物品", "description": "刻于断刃缺口的秘纹。"}, ensure_ascii=False)}},
+                        ]}, "finish_reason": "tool_calls"}]}])
+                        return
+                    self._send_sse([{"id": "m3", "model": "v85-native", "choices": [{"delta": {"content": "全部 2 份提案已分批提交完成。"}, "finish_reason": "stop"}]}])
+                    return
+
+                self._send_sse([{"id": "d1", "model": "v85-native", "choices": [{"delta": {"content": "收到。"}, "finish_reason": "stop"}]}])
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), NativeToolsMockProvider)
+        mock_srv.daemon_threads = True
+        mock_thread = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+        mock_thread.start()
+        try:
+            mock_base = f"http://127.0.0.1:{mock_srv.server_port}/v1"
+            st_p, probe = self.api("POST", "/api/ai/connections/probe", {
+                "name": "v85 原生工具连接", "base_url": mock_base, "model": "v85-native", "api_key": "sk-v85-test",
+            })
+            self.assertEqual(st_p, 200, probe)
+            self.assertTrue(probe.get("probe", {}).get("success"), probe)
+            st_c, conn_res = self.api("POST", "/api/ai/connections", {
+                "verification_token": probe["verification_token"], "name": "v85 原生工具连接",
+            })
+            self.assertEqual(st_c, 200, conn_res)
+            conn_id = str(conn_res["connection"]["id"])
+
+            # 偏好接口支持读写 execution_mode 并返回 capabilities
+            st_pr, pr_res = self.api("POST", "/api/studio/partner/prefs", {"execution_mode": "consult", "model_connection_id": conn_id})
+            self.assertEqual(st_pr, 200, pr_res)
+            self.assertEqual(pr_res["prefs"]["execution_mode"], "consult")
+            self.assertTrue(len(pr_res.get("capabilities") or []) >= 4)
+
+            # A. consult 模式：只传 5 个只读工具且物理拦截偷写
+            observed_requests.clear()
+            st_a, ev_a = _post_sse("/api/studio/partner/stream-turn", {
+                "content": "SCENARIO_CONSULT 分析一下", "chapter_id": ch_id, "execution_mode": "consult", "model_connection_id": conn_id,
+            })
+            self.assertEqual(st_a, 200)
+            done_a = next(d for n, d in ev_a if n == "done")
+            self.assertEqual(done_a["execution_mode"], "consult")
+            self.assertEqual(len(done_a.get("proposals") or []), 0)
+            # 校验传给模型的 tools 只有 5 个只读工具
+            sent_tools_consult = [t["function"]["name"] for t in (observed_requests[0].get("tools") or [])]
+            self.assertEqual(len(sent_tools_consult), 5)
+            self.assertNotIn("manage_chapter", sent_tools_consult)
+
+            # B. propose 模式：首步原文错位 -> 自动喂回错误自愈重试 -> 成功清洗 L1: 前缀产出 2 张提案 -> 批量应用 -> 撤销
+            st_b, ev_b = _post_sse("/api/studio/partner/stream-turn", {
+                "session_id": done_a["session_id"],
+                "content": "SCENARIO_PROPOSE_RETRY 帮我修第一句并新建渡口地点卡",
+                "chapter_id": ch_id, "execution_mode": "propose", "model_connection_id": conn_id,
+            })
+            self.assertEqual(st_b, 200)
+            done_b = next(d for n, d in ev_b if n == "done")
+            props_b = done_b.get("proposals") or []
+            self.assertEqual(len(props_b), 2, done_b)
+            st_ba, ba_res = self.api("POST", "/api/studio/partner/proposals/batch-apply", {"proposal_ids": [p["id"] for p in props_b]})
+            self.assertEqual(st_ba, 200, ba_res)
+            self.assertEqual(ba_res["applied_count"], 2)
+            batch_tx_id = ba_res["tx_id"]
+            self.assertTrue(bool(batch_tx_id))
+            # 确认正文和设定卡均已生效
+            _, st_after_b = self.api("GET", "/api/state")
+            body_after_b = next(c["body"] for c in st_after_b["chapters"] if c["id"] == ch_id)
+            self.assertIn("反手扣紧腰间断刃", body_after_b)
+            self.assertTrue(any(r["name"] == "青石渡口" for r in st_after_b["records"]))
+            # 整批撤销回滚
+            st_rb_b, rb_b = self.api("POST", f"/api/studio/partner/tx/{batch_tx_id}/rollback", {})
+            self.assertEqual(st_rb_b, 200, rb_b)
+            _, st_after_rb_b = self.api("GET", "/api/state")
+            body_after_rb_b = next(c["body"] for c in st_after_rb_b["chapters"] if c["id"] == ch_id)
+            self.assertEqual(body_after_rb_b, orig_body)
+            self.assertFalse(any(r["name"] == "青石渡口" for r in st_after_rb_b["records"]))
+
+            # C. agent 模式：L1+L2 自动执行入库并生成 tx_id，L3 软删章强制退回待确认提案卡，随后一键撤销整笔事务
+            st_c_sse, ev_c = _post_sse("/api/studio/partner/stream-turn", {
+                "session_id": done_a["session_id"],
+                "content": "SCENARIO_AGENT 自动执行设置禁词、记伏笔、改第二句并删除本章",
+                "chapter_id": ch_id, "execution_mode": "agent", "model_connection_id": conn_id,
+            })
+            self.assertEqual(st_c_sse, 200)
+            done_c = next(d for n, d in ev_c if n == "done")
+            self.assertTrue(bool(done_c.get("tx_id")), done_c)
+            self.assertEqual(len((done_c.get("transaction") or {}).get("ops") or []), 3)
+            # L3 高风险操作绝不自动删除章节，必须退回 1 张 pending 提案卡
+            self.assertEqual(len(done_c.get("proposals") or []), 1)
+            self.assertEqual(done_c["proposals"][0]["risk_level"], "L3")
+            _, st_after_c = self.api("GET", "/api/state")
+            ch_after_c = next((c for c in st_after_c["chapters"] if c["id"] == ch_id), None)
+            self.assertIsNotNone(ch_after_c, "L3 软删章在 agent 模式下绝不可自动执行")
+            self.assertIn("暴雨如鞭抽打青石板", ch_after_c["body"])
+
+            # 测试只读工具 query_world_ledger / run_quality_check 看到刚写入的伏笔与禁词
+            with server.connect() as conn:
+                ledger_res = moyu_studio_partner_tools.execute_read_tool(conn, server, server.project_id(), server.branch_id(), "query_world_ledger", {"kind": "foreshadowing"}, ch_id)
+                self.assertTrue(any("断刃缺口刻有旧朝徽记" in f["text"] for f in ledger_res["result"]["foreshadowing"]))
+                q_res = moyu_studio_partner_tools.execute_read_tool(conn, server, server.project_id(), server.branch_id(), "read_chapter_text", {"chapter_id": ch_id}, ch_id)
+                self.assertTrue(q_res["ok"])
+                self.assertNotIn("L1:", q_res["result"]["excerpt"])
+
+            # 一键撤销 agent 自动执行事务 -> 正文/伏笔/禁词全恢复
+            st_rb_c, rb_c = self.api("POST", f"/api/studio/partner/tx/{done_c['tx_id']}/rollback", {})
+            self.assertEqual(st_rb_c, 200, rb_c)
+            self.assertEqual(rb_c["rolled_back_ops"], 3)
+            _, st_after_rb_c = self.api("GET", "/api/state")
+            self.assertEqual(next(c["body"] for c in st_after_rb_c["chapters"] if c["id"] == ch_id), orig_body)
+
+            # D. 原生 Function Calling 分批写入不提前截断 + 重复写工具自动去重 + include_chapter=False 准确持久化
+            st_d, ev_d = _post_sse("/api/studio/partner/stream-turn", {
+                "session_id": done_a["session_id"],
+                "content": "SCENARIO_MULTI_STEP_BATCH 分批处理章节和物品卡",
+                "chapter_id": ch_id,
+                "include_chapter": False,
+                "execution_mode": "propose",
+                "model_connection_id": conn_id,
+            })
+            self.assertEqual(st_d, 200)
+            done_d = next(d for n, d in ev_d if n == "done")
+            self.assertEqual(len(done_d.get("proposals") or []), 2, done_d)
+            self.assertIn("分批提交完成", done_d.get("reply") or "")
+            with server.connect() as conn:
+                trow = conn.execute("SELECT context_json FROM app_agent_chat_turn WHERE id=?", (done_d["turn_id"],)).fetchone()
+                self.assertIsNotNone(trow)
+                ctx_saved = json.loads(trow["context_json"] or "{}")
+                self.assertFalse(ctx_saved.get("chapter_context_included"), ctx_saved)
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+            mock_thread.join(timeout=3)
+
+    def test_v89_tool_contract_alignment_and_zero_fake_write(self):
+        """v89 回归：全工具别名归一化、未知字段严拒、防空写拦截、卷纲多行文本无损入库、JSON容错与完整回滚。"""
+        from backend import moyu_provider, moyu_studio_outline, moyu_studio_partner_tools as ptools
+
+        pid = server.project_id()
+        bid = server.branch_id()
+
+        # 0. 验证 _clean_branch_lines 对空 JSON 数组 '[]' / '{}' 保持空列表、对多行中文正常拆条
+        self.assertEqual(moyu_studio_outline._clean_branch_lines("[]"), [])
+        self.assertEqual(moyu_studio_outline._clean_branch_lines("{}"), [])
+        self.assertEqual(len(moyu_studio_outline._clean_branch_lines("暗线A：说明1\n暗线B：说明2")), 2)
+
+        # 1. 验证 Provider 工具参数 JSON 容错（代码块/尾逗号恢复）与截断 JSON 明确报错（不再静默变 {}）
+        acc_ok = moyu_provider._Accumulator("assistant_chat", "text", "", None, None)
+        acc_ok.payload({
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "index": 0, "id": "tc_rec", "type": "function",
+                        "function": {"name": "manage_outline", "arguments": '```json\n{"target_kind":"volume","changes":{"main_target":"突破",},}\n```'},
+                    }],
+                },
+                "finish_reason": "tool_calls",
+            }],
+        }, sse=True)
+        acc_ok.saw_done = True
+        tc_rec = acc_ok.result(sse=True, finalize=True)["tool_calls"][0]
+        self.assertEqual(tc_rec["arguments"], {"target_kind": "volume", "changes": {"main_target": "突破"}})
+        self.assertNotIn("arguments_parse_error", tc_rec)
+
+        acc_bad = moyu_provider._Accumulator("assistant_chat", "text", "", None, None)
+        acc_bad.payload({
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "index": 0, "id": "tc_bad", "type": "function",
+                        "function": {"name": "manage_outline", "arguments": '{"target_kind":"volume","changes":{"main_target":"被截断了'},
+                    }],
+                },
+                "finish_reason": "tool_calls",
+            }],
+        }, sse=True)
+        acc_bad.saw_done = True
+        tc_bad = acc_bad.result(sse=True, finalize=True)["tool_calls"][0]
+        self.assertEqual(tc_bad["arguments"], {})
+        self.assertTrue(tc_bad.get("arguments_parse_error"))
+
+        with server.connect() as conn:
+            now_iso = server.now()
+            moyu_studio_outline.ensure_outline_schema(conn)
+            # 准备一个干净分卷（无既有 guide 行）
+            bp_row = server.workspace.blueprint_row(conn, pid, bid)
+            bp_obj = dict(bp_row.get("blueprint") or {})
+            vols = list(bp_obj.get("volumes") or [])
+            vid = "vol_v89_test"
+            vols.append({"id": vid, "title": "第 1 卷 华山后厨四十年", "summary": "", "chapters": []})
+            bp_obj["volumes"] = vols
+            server.workspace.put_blueprint(conn, pid, bid, {"blueprint": bp_obj, "expected_version": bp_row.get("version")})
+
+            # 2. 验证 read_entity(kind='volume') 即使卷指南为空也暴露完整规范字段模板
+            rv = ptools.execute_read_tool(conn, server, pid, bid, "read_entity", {"kind": "volume", "id": vid}, "")
+            self.assertTrue(rv["ok"])
+            for req_key in ("main_target", "climax_goal", "branch_lines", "target_entity_snapshot", "core_conflict", "volume_rules", "negative_style_bans"):
+                self.assertIn(req_key, rv["result"]["guide"])
+
+            # 3. 完整复现用户线上真实 6 字段别名载荷（main_goal/subplots/volume_end_snapshot/writing_guide/main_theme/climax）
+            user_real_changes = {
+                "main_goal": "【本卷主线目标】无门无派→内力总量抵得上一流好手；脑中记住整面思过崖石壁。",
+                "subplots": "身份暗线：隐瞒真身四十年；岳不群的疑心是唯一逼近真相的线。\n长生暗线：隔夜无痕、整夜手不抖、越打越沉。\n崔大勺线：后厨管事，成为下山采买合法通道。",
+                "volume_end_snapshot": "主角：无门派身份，内力抵一流；右臂留寒冰凉意伏笔。\n战力红线：能硬顶左冷禅一掌不退，严禁主动击杀一流高手。\n资源：灶膛夹墙布包、竹酒壶夹层残页。",
+                "writing_guide": "1. 节奏配比：每章一个实利落袋；每 3 章至少一次装怂反差爽点。\n2. 金手指写法：只写现象不写原理，永不出现系统面板字样。",
+                "main_theme": "秦长庚在华山派后厨烧火四十年，表面烧火佬，暗中拓尽思过崖失传剑法与破法。",
+                "climax": "左冷禅率嵩山高手与剑宗逼宫，秦长庚当众拆破剑宗绝学并硬吃寒冰真气一掌逼退嵩山。",
+            }
+            prep = ptools.prepare_write_operation(
+                conn, server, pid, bid, "manage_outline",
+                {"target_kind": "volume", "action": "update", "target_id": vid, "changes": user_real_changes},
+                "", "volume", vid, vid,
+            )
+            self.assertTrue(prep["ok"], prep)
+            norm_ch = prep["payload"]["changes"]
+            self.assertEqual(set(norm_ch.keys()), {"main_target", "branch_lines", "target_entity_snapshot", "volume_rules", "summary", "climax_goal"})
+            self.assertEqual(len(norm_ch["branch_lines"]), 3)
+            self.assertEqual(norm_ch["branch_lines"][0]["name"], "身份暗线")
+            self.assertIn("岳不群的疑心", norm_ch["branch_lines"][0]["overview"])
+            self.assertEqual(len(norm_ch["target_entity_snapshot"]), 3)
+            self.assertIn("右臂留寒冰凉意伏笔", norm_ch["target_entity_snapshot"][0])
+            self.assertEqual(len(norm_ch["volume_rules"]), 2)
+
+            res_info, before_snap, _ = ptools.execute_structured_operation(
+                conn, server, pid, bid, prep["kind"], prep["payload"], now_iso
+            )
+            self.assertEqual(len(res_info.get("written_fields") or []), 6, res_info)
+
+            # 核查真实 SQLite 落盘字节（非空且无分号误截断）
+            meta_after = moyu_studio_outline.read_outline_meta(conn, pid, bid)
+            g_saved = meta_after["volume_guides"].get(vid)
+            self.assertIsNotNone(g_saved)
+            self.assertIn("内力总量抵得上一流好手", g_saved["main_target"])
+            self.assertIn("硬吃寒冰真气一掌", g_saved["climax_goal"])
+            self.assertEqual(len(g_saved["branch_lines"]), 3)
+            self.assertEqual(len(g_saved["target_entity_snapshot"]), 3)
+            self.assertEqual(len(g_saved["volume_rules"]), 2)
+            self.assertTrue(len(g_saved["compiled_guide_text"]) > 20)
+            bp_after = server.workspace.blueprint_row(conn, pid, bid)["blueprint"]
+            v_saved = next(v for v in bp_after["volumes"] if v["id"] == vid)
+            self.assertIn("华山派后厨烧火四十年", v_saved["summary"])
+
+            # 验证完整回滚：原本没有 guide 行，回滚后应彻底删除该卷 guide 行并恢复空 summary
+            ptools.rollback_single_snapshot(conn, server, pid, bid, before_snap, now_iso)
+            meta_rb = moyu_studio_outline.read_outline_meta(conn, pid, bid)
+            self.assertNotIn(vid, meta_rb["volume_guides"])
+            bp_rb = server.workspace.blueprint_row(conn, pid, bid)["blueprint"]
+            v_rb = next(v for v in bp_rb["volumes"] if v["id"] == vid)
+            self.assertEqual(v_rb["summary"], "")
+
+            # 4. 严格拦截未知字段（绝不生成假 diff 提案卡）
+            bad_vol = ptools.prepare_write_operation(
+                conn, server, pid, bid, "manage_outline",
+                {"target_kind": "volume", "action": "update", "target_id": vid, "changes": {"invented_field_xyz": "不会落盘"}},
+                "", "volume", vid, vid,
+            )
+            self.assertFalse(bad_vol["ok"])
+            self.assertIn("invented_field_xyz", bad_vol.get("rejected_fields") or [])
+            self.assertIn("main_target", bad_vol.get("allowed_fields") or [])
+
+            bad_prof = ptools.prepare_write_operation(
+                conn, server, pid, bid, "manage_project_settings",
+                {"section": "voice_profile", "changes": {"nonexistent_voice_key": "abc"}},
+                "", "book_master", "master", "",
+            )
+            self.assertFalse(bad_prof["ok"])
+            self.assertIn("banned_words", bad_prof.get("allowed_fields") or [])
+
+            bad_ch_meta = ptools.prepare_write_operation(
+                conn, server, pid, bid, "manage_chapter",
+                {"action": "update_meta", "chapter_id": server.chapter_rows(conn)[0]["id"], "changes": {"bogus_col": "x"}},
+                server.chapter_rows(conn)[0]["id"], "chapter", server.chapter_rows(conn)[0]["id"], "",
+            )
+            self.assertFalse(bad_ch_meta["ok"])
+
+            # 5. 执行器底线防空写：绕过 prepare 直接传无有效键载荷必须抛 ValueError，绝不假装成功
+            with self.assertRaises(ValueError):
+                ptools.execute_structured_operation(
+                    conn, server, pid, bid, "outline_patch",
+                    {"action": "update", "target_kind": "volume", "target_id": vid, "volume_id": vid, "changes": {"totally_unknown": "123"}},
+                    now_iso,
+                )
+            with self.assertRaises(ValueError):
+                ptools.execute_structured_operation(
+                    conn, server, pid, bid, "world_ledger_op",
+                    {"target": "batch_commit", "batch": {"character_states": [{"bad_k": "x"}]}},
+                    now_iso,
+                )
+
+            # 6. 验证其余工具别名归一化 + 真写入 + 回滚（book_master audience / stage / chapter_plan / batch_commit / wiki / relation）
+            bm_prep = ptools.prepare_write_operation(
+                conn, server, pid, bid, "manage_outline",
+                {"target_kind": "book_master", "action": "update", "changes": {"readers": "武侠慢热读者", "logline": "烧火四十年熬走三代反派"}},
+                "", "book_master", "master", "",
+            )
+            self.assertTrue(bm_prep["ok"], bm_prep)
+            _, bm_snap, _ = ptools.execute_structured_operation(conn, server, pid, bid, bm_prep["kind"], bm_prep["payload"], now_iso)
+            bm_read = ptools.execute_read_tool(conn, server, pid, bid, "read_entity", {"kind": "book_master"}, "")
+            self.assertEqual(bm_read["result"]["audience"], "武侠慢热读者")
+            self.assertEqual(bm_read["result"]["premise"], "烧火四十年熬走三代反派")
+            ptools.rollback_single_snapshot(conn, server, pid, bid, bm_snap, now_iso)
+
+            stg_prep = ptools.prepare_write_operation(
+                conn, server, pid, bid, "manage_outline",
+                {"target_kind": "stage", "action": "create", "volume_id": vid, "changes": {"name": "潜伏蓄力段", "summary": "后厨苟住摸石壁", "snapshot": "主角：记住五岳破法\n岳不群：起疑未证实"}},
+                "", "volume", vid, vid,
+            )
+            self.assertTrue(stg_prep["ok"], stg_prep)
+            stg_res, stg_snap, _ = ptools.execute_structured_operation(conn, server, pid, bid, stg_prep["kind"], stg_prep["payload"], now_iso)
+            stgs_now = moyu_studio_outline.read_outline_meta(conn, pid, bid)["stages_by_volume"].get(vid) or []
+            self.assertEqual(len(stgs_now), 1)
+            self.assertEqual(len(stgs_now[0]["target_entity_snapshot"]), 2)
+            ptools.rollback_single_snapshot(conn, server, pid, bid, stg_snap, now_iso)
+
+            bc_prep = ptools.prepare_write_operation(
+                conn, server, pid, bid, "manage_world_ledger",
+                {
+                    "target": "batch_commit",
+                    "batch": {
+                        "character_states": [{"name": "秦长庚", "attribute": "右臂状态", "value": "寒冰真气暗伤"}],
+                        "relationships": [{"from_name": "秦长庚", "to_name": "崔大勺", "relation_type": "同僚互助", "note": "后厨照应"}],
+                        "timeline_events": [{"title": "正气堂对峙", "time": "第四十年秋", "event_summary": "硬接左冷禅一掌"}],
+                        "foreshadow_updates": [{"text": "灶膛夹墙第二份拓本", "stage": "setup"}],
+                    },
+                },
+                "", "volume", vid, vid,
+            )
+            self.assertTrue(bc_prep["ok"], bc_prep)
+            bc_res, bc_snap, _ = ptools.execute_structured_operation(conn, server, pid, bid, bc_prep["kind"], bc_prep["payload"], now_iso)
+            self.assertEqual(bc_res["counts"], {"character_states": 1, "relationships": 1, "timeline_events": 1, "foreshadow_updates": 1})
+            ptools.rollback_single_snapshot(conn, server, pid, bid, bc_snap, now_iso)
+            conn.rollback()
+
+    def test_v90_platform_style_library_renwei_and_smart_temp(self):
+        """v90 回归：网站×题材×流派自动推荐、12套文风持久化、续写/润色人味儿注入、分场景智能温度与AI味量化体检。"""
+        from backend import moyu_studio_partner, moyu_studio_style
+
+        # 1. 验证按平台×题材×关键词精准自动推荐，绝不跨频乱配
+        rec_wuxia = moyu_studio_style.recommend_style_preset(
+            platform="fanqie", genre="诸天无限", channel="男频连载", summary="华山派后厨烧火四十年，拓尽石壁剑法"
+        )
+        self.assertEqual(rec_wuxia["id"], "qidian_yan_huo_jianghu")
+        rec_guimi = moyu_studio_style.recommend_style_preset(
+            platform="qidian", genre="奇幻", channel="男频", summary="蒸汽与序列仪式世界"
+        )
+        self.assertEqual(rec_guimi["id"], "qidian_guimi_world")
+        rec_jj = moyu_studio_style.recommend_style_preset(
+            platform="jinjiang", genre="古言", channel="女频", summary="世子与医女宿命拉扯"
+        )
+        self.assertEqual(rec_jj["id"], "jinjiang_subtext")
+        rec_fq_fun = moyu_studio_style.recommend_style_preset(
+            platform="fanqie", genre="都市脑洞", channel="男频", summary="搞笑迪化日常"
+        )
+        self.assertEqual(rec_fq_fun["id"], "fanqie_naodong_fun")
+
+        # 2. 验证采样参数协议安全边界（Anthropic 温度 ≤1.0 且不含 frequency_penalty；outline 不抬温）
+        anth_p = moyu_studio_style.resolve_task_sampling_overrides(
+            task="continue", api_protocol="anthropic_messages",
+            voice_profile={"preset_id": "fanqie_naodong_fun", "auto_temp_enabled": True},
+        )
+        self.assertLessEqual(anth_p["temperature"], 1.0)
+        self.assertNotIn("frequency_penalty", anth_p)
+        chat_p = moyu_studio_style.resolve_task_sampling_overrides(
+            task="continue", api_protocol="chat_completions", model="deepseek-chat",
+            voice_profile={"preset_id": "qidian_yan_huo_jianghu", "auto_temp_enabled": True},
+        )
+        self.assertGreaterEqual(chat_p["temperature"], 1.15)
+        self.assertIn("frequency_penalty", chat_p)
+        self.assertEqual(
+            moyu_studio_style.resolve_task_sampling_overrides(
+                task="outline", api_protocol="chat_completions",
+                voice_profile={"preset_id": "qidian_yan_huo_jianghu", "auto_temp_enabled": True},
+            ),
+            {},
+        )
+
+        # 3. 验证 GET/POST /api/studio/voice-profile 完整流派目录、持久化及 /scan 体检
+        st_get0, res_get0 = self.api("GET", "/api/studio/voice-profile")
+        self.assertEqual(st_get0, 200, res_get0)
+        self.assertGreaterEqual(len((res_get0.get("catalog") or {}).get("presets") or []), 12)
+
+        st_post, res_post = self.api("POST", "/api/studio/voice-profile", {
+            "preset_id": "qidian_yan_huo_jianghu",
+            "platform_override": "qidian",
+            "renwei_enabled": True,
+            "auto_temp_enabled": True,
+            "style_note": "主角话少手狠，多写烟火细节",
+            "banned_words": ["不是快，是刁", "半晌"],
+            "sample_text": "",
+        })
+        self.assertEqual(st_post, 200, res_post)
+        self.assertEqual(res_post["voice_profile"]["preset_id"], "qidian_yan_huo_jianghu")
+        self.assertTrue(res_post["voice_profile"]["renwei_enabled"])
+        self.assertTrue(res_post["voice_profile"]["auto_temp_enabled"])
+
+        # 扫一段典型 DeepSeek 拍电报+否定排比+报幕体稿 -> 应低分报警；扫一段白描自然稿 -> 应高分无警报
+        slop_text = (
+            "他动了。\n不是快，是刁。\n掌到了。\n第一掌拍下。\n第二掌劈开。\n第三掌落下。\n"
+            "全场静了。\n他没说话。\n空气仿佛凝固。\n瞳孔骤缩。\n他嘴角勾起一抹冷笑。\n不是怕，是等。\n"
+        )
+        st_sc1, sc1 = self.api("POST", "/api/studio/voice-profile/scan", {"text": slop_text})
+        self.assertEqual(st_sc1, 200)
+        self.assertLess(sc1["scan"]["score"], 60, sc1)
+        self.assertGreaterEqual(sc1["scan"]["telegraph_ratio"], 70)
+        self.assertGreaterEqual(sc1["scan"]["neg_parallel_count"], 2)
+        self.assertGreaterEqual(sc1["scan"]["play_by_play_count"], 3)
+
+        human_text = moyu_studio_style.STYLE_PRESET_BY_ID["qidian_yan_huo_jianghu"]["mini_sample"]
+        st_sc2, sc2 = self.api("POST", "/api/studio/voice-profile/scan", {"text": human_text})
+        self.assertEqual(st_sc2, 200)
+        self.assertGreaterEqual(sc2["scan"]["score"], 90, sc2)
+        self.assertEqual(sc2["scan"]["issues"], [])
+
+        # 4. 验证 prompt-preview：continue 自动注入流派样片+人味儿+高发散温度(1.22)，polish 自动注入克制改稿六维扫雷，outline 维持低温
+        _, st_data = self.api("GET", "/api/state")
+        ch0_id = st_data["chapters"][0]["id"]
+        st_pc, prev_cont = self.api("POST", "/api/ai/prompt-preview", {
+            "task": "continue", "chapter_id": ch0_id, "instruction": "接着写灶房对峙",
+        })
+        self.assertEqual(st_pc, 200, prev_cont)
+        self.assertIn("烟火写实江湖派", prev_cont["system"])
+        self.assertIn("戒掉 DeepSeek 碎句拍电报", prev_cont["system"])
+        self.assertIn("本流派人味儿节奏示范", prev_cont["system"])
+        # 未配置 DeepSeek 时按保守 openai_standard 护栏将续写发散温度稳妥钳制在 0.95–1.00，避免未知模型过温发飘
+        self.assertGreaterEqual(float(prev_cont["request"]["temperature"]), 0.95)
+        self.assertLessEqual(float(prev_cont["request"]["temperature"]), 1.05)
+
+        st_pp, prev_pol = self.api("POST", "/api/ai/prompt-preview", {
+            "task": "polish", "chapter_id": ch0_id, "instruction": "微调这一段",
+        })
+        self.assertEqual(st_pp, 200, prev_pol)
+        self.assertIn("网文人味儿克制改稿铁律", prev_pol["system"])
+        self.assertIn("少动做减法", prev_pol["system"])
+        self.assertGreaterEqual(float(prev_pol["request"]["temperature"]), 0.72)
+        self.assertLessEqual(float(prev_pol["request"]["temperature"]), 0.92)
+
+        st_po, prev_out = self.api("POST", "/api/ai/prompt-preview", {
+            "task": "outline", "chapter_id": ch0_id, "instruction": "规划下一章",
+        })
+        self.assertEqual(st_po, 200, prev_out)
+        self.assertLessEqual(float(prev_out["request"]["temperature"]), 0.70)
+
+        # 5. 验证右侧 AI 助手上下文自动同步本书流派与克制改稿铁律
+        with server.connect() as conn:
+            pctx = moyu_studio_partner.build_partner_context(
+                conn, server, server.project_id(), server.branch_id(), chapter_id=ch0_id
+            )
+            self.assertIn("烟火写实江湖派", pctx["system_prompt"])
+            self.assertIn("网文人味儿克制改稿铁律", pctx["system_prompt"])
+
+        # 6. 防回归：旧 5 列未迁移表结构下直接调用 prompt-preview，读路径绝不触发 DDL 自死锁
+        import time as _time
+        with server.connect() as conn:
+            conn.execute("DROP TABLE app_studio_voice_profile")
+            conn.execute(
+                "CREATE TABLE app_studio_voice_profile("
+                "project_id TEXT PRIMARY KEY, sample_text TEXT NOT NULL DEFAULT '', "
+                "banned_words_json TEXT NOT NULL DEFAULT '[]', style_preset TEXT NOT NULL DEFAULT '', "
+                "updated_at TEXT NOT NULL DEFAULT '')"
+            )
+            conn.execute(
+                "INSERT INTO app_studio_voice_profile(project_id, sample_text, banned_words_json, style_preset, updated_at) "
+                "VALUES(?, '', '[\"冷笑\"]', '主角克制写实', '')",
+                (server.project_id(),),
+            )
+            conn.commit()
+        t_start = _time.monotonic()
+        st_leg, prev_leg = self.api("POST", "/api/ai/prompt-preview", {
+            "task": "continue", "chapter_id": ch0_id, "instruction": "旧表零死锁校验",
+        })
+        self.assertEqual(st_leg, 200, prev_leg)
+        self.assertLess(_time.monotonic() - t_start, 5.0, "旧表读路径不应触发 SQLite 锁等待")
+        self.assertIn("主角克制写实", prev_leg["system"])
+
+    def test_v91_full_prompt_pipeline_remediation(self):
+        """v91 全链路提示词整改回归：跨模型安全采样、样片净化、上下文防断茬、全局套装防串味、递稿纸投影、万字转换、记忆去噪与助手纪律。"""
+        from backend import (
+            moyu_context,
+            moyu_prompt_templates,
+            moyu_studio_ext,
+            moyu_studio_outline,
+            moyu_studio_partner,
+            moyu_studio_partner_tools,
+            moyu_studio_style,
+        )
+
+        # 1. 文风库样片净化 + 新增题材路由 + 跨模型安全采样矩阵
+        forbidden_sample_tokens = (
+            "陈平安", "——", "陆辞", "林砚", "沈知微", "谢砚舟", "姜晚", "顾景明",
+            "隐约夹着一丝", "过了片刻",
+        )
+        for preset in moyu_studio_style.STYLE_PRESETS:
+            sample = str(preset.get("mini_sample") or "")
+            for tok in forbidden_sample_tokens:
+                self.assertNotIn(tok, sample, f"预设 {preset['id']} 样片残留污染词: {tok}")
+
+        self.assertEqual(
+            moyu_studio_style.recommend_style_preset(platform="fanqie", genre="轻小说二次元")["id"],
+            "fanqie_naodong_fun",
+        )
+        self.assertEqual(
+            moyu_studio_style.recommend_style_preset(platform="qidian", genre="末世高武")["id"],
+            "qidian_rexue_combat",
+        )
+        # 推理模型空 dict
+        for rmodel in ("o1-preview", "o3-mini", "gpt-5", "deepseek-reasoner"):
+            self.assertEqual(
+                moyu_studio_style.resolve_safe_sampling_params(
+                    task="continue", raw_temp=1.22, raw_fp=0.2, model=rmodel
+                ),
+                {},
+                f"推理模型 {rmodel} 不得下发采样参数",
+            )
+        # Claude（原生与代理）<= 0.95 且无 frequency_penalty 且不与已有 top_p 冲突
+        c_native = moyu_studio_style.resolve_safe_sampling_params(
+            task="continue", raw_temp=1.22, raw_fp=0.2, model="claude-sonnet-4-5",
+            api_protocol="anthropic_messages", existing_params={"top_p": 0.9},
+        )
+        self.assertNotIn("frequency_penalty", c_native)
+        self.assertNotIn("temperature", c_native, "已有 top_p 时 Claude 不应同时注入 temperature")
+        c_proxy = moyu_studio_style.resolve_safe_sampling_params(
+            task="continue", raw_temp=1.22, raw_fp=0.2, model="claude-sonnet-4-5",
+            api_protocol="chat_completions",
+        )
+        self.assertLessEqual(float(c_proxy.get("temperature", 0)), 0.95)
+        self.assertNotIn("frequency_penalty", c_proxy)
+        # Gemini <= 1.0 且无 frequency_penalty
+        g_params = moyu_studio_style.resolve_safe_sampling_params(
+            task="continue", raw_temp=1.22, raw_fp=0.2, model="gemini-2.5-pro",
+        )
+        self.assertLessEqual(float(g_params.get("temperature", 0)), 1.0)
+        self.assertNotIn("frequency_penalty", g_params)
+        # DeepSeek 允许高发散温度与频率惩罚
+        ds_params = moyu_studio_style.resolve_safe_sampling_params(
+            task="continue", raw_temp=1.22, raw_fp=0.2, model="deepseek-chat",
+        )
+        self.assertGreaterEqual(float(ds_params.get("temperature", 0)), 1.15)
+        self.assertIn("frequency_penalty", ds_params)
+
+        # 2. moyu_context: ISO valid_end 过期清理 + 跳过0字占位章 + 尾部多段拼接 + 墓碑封顶
+        expired_rec = {
+            "id": "rec_exp_1", "type": "人物状态", "name": "秦长庚 · 伤势",
+            "knowledge_scope": {"valid_end": "2020-01-01T00:00:00Z"},
+            "epistemic_mode": "world_truth",
+        }
+        pol = moyu_context.ScopePolicy(project_id="p_v91", branch_id="main", chapter_upper=2)
+        decision = moyu_context.scope_decision(expired_rec, pol, kind="character_state")
+        self.assertFalse(decision["allowed"], f"过期 ISO valid_end 应拦截: {decision}")
+
+        long_prev_body = "\n\n".join([f"第{i}段：灶膛柴火噼啪作响，秦长庚压住肩伤把铁锅翻了一面，盯着窗外青衫客的靴尖。" for i in range(1, 14)])
+        ctx_state = {
+            "project": {"id": "p_v91", "title": "长生测试书", "summary": "测试"},
+            "blueprint": {"premise": "", "genre": "武侠", "audience": "", "tone": "", "contract": "", "outline": "", "volumes": []},
+            "chapters": [
+                {"id": "c1", "ord": 1, "title": "第1章 真实前章", "body": long_prev_body, "pov": "秦长庚", "status": "完成"},
+                {"id": "c2", "ord": 2, "title": "第2章 空占位草稿", "body": "", "pov": "秦长庚", "status": "草稿"},
+                {"id": "c3", "ord": 3, "title": "第3章 当前待写", "body": "", "pov": "秦长庚", "status": "草稿"},
+            ],
+            "records": [
+                {"id": f"r_{i}", "type": "设定", "name": f"厚设定卡{i}", "description": "设定详情" * 80}
+                for i in range(25)
+            ],
+            "relations": [],
+            "events": [],
+            "timeline": [],
+            "notes": [],
+        }
+        pkg, cur_ch = moyu_context.assemble_context(
+            ctx_state, "c3", task="continue", project_id="p_v91", branch_id="main",
+            profile={"max_tokens": 12000, "recent_window": 2, "record_top_k": 25},
+        )
+        self.assertEqual((cur_ch or {}).get("id"), "c3")
+        prev_list = pkg.get("previous_chapters") or []
+        self.assertTrue(prev_list, "应跳过0字占位章并带入真实上一章")
+        self.assertEqual(prev_list[-1]["id"], "c1")
+        self.assertGreater(len(prev_list[-1]["excerpt"]), 450, "上一章尾部应合并多段而非单段截断")
+        trunc = (pkg.get("context_budget") or {}).get("truncation") or {}
+        self.assertTrue(trunc.get("applied"), "超预算时应触发裁剪")
+        self.assertLessEqual(len(trunc.get("removed") or []), 8, "墓碑清单不得无上限膨胀")
+        self.assertGreater(int(trunc.get("removed_count") or 0), 8, "应记录真实淘汰总数")
+
+        # 3. 开书章节“3-10万字”换算 + 跨卷边界
+        s_start, s_end = moyu_studio_outline._parse_range_from_stage_label(
+            "中期展开（3-10万字）", default_start=1, default_span=30, words_per_chapter=2000
+        )
+        self.assertEqual((s_start, s_end), (15, 50))
+
+        # 4. 现代规则抽状态防对白/假设误判 + 邻近主语 + 停用词过滤
+        draft_text = (
+            "侯人英冷笑：「秦长庚，你已经断了一臂！」如果秦长庚身受重伤就糟了。\n"
+            "侯人英一掌劈下，陆大有重伤吐血。陆大有握紧拳头。陆大有获得了玄铁令牌。"
+        )
+        states_out = moyu_studio_ext._extract_modern_draft_states(
+            draft_text,
+            {"秦长庚": ("e1", "人物"), "侯人英": ("e2", "人物"), "陆大有": ("e3", "人物")},
+        )
+        inj_names = [s.get("entity_name") for s in states_out if s.get("attribute") == "伤势状态"]
+        self.assertIn("陆大有", inj_names, f"应命中真实受伤的邻近主语陆大有: {states_out}")
+        self.assertNotIn("秦长庚", inj_names, f"对白和假设句中的秦长庚不应误判为受伤: {states_out}")
+        self.assertNotIn("侯人英", inj_names, f"长名字/施暴者侯人英不应被误判为受伤者: {states_out}")
+        item_vals = [s.get("value", "") for s in states_out if s.get("attribute") == "持有物品/能力"]
+        self.assertIn("玄铁令牌", item_vals, f"应捕获真实物品玄铁令牌: {states_out}")
+        self.assertNotIn("拳头", item_vals, f"停用词拳头不得被抽成持有物品: {states_out}")
+
+        # 5. 全局套装防串味 + 递稿纸投影 + 扩写模式解锁 + anti_ai_enabled=False + world-ledger 归一化
+        st_np, res_np = self.api("POST", "/api/projects", {"title": "v91全链路验证书", "genre": "传统武侠"})
+        self.assertEqual(st_np, 201, res_np)
+        pid = res_np["project"]["id"]
+        bid = str(res_np.get("branch_id") or (res_np.get("state") or {}).get("branch_id") or (res_np.get("project") or {}).get("branch_id") or "main")
+        hdr = {"X-Moyu-Project": pid, "X-Moyu-Branch": bid}
+        # 保存起点武侠宪章
+        st_prof, prof_res = self.api("POST", f"/api/studio/projects/{pid}/profile", {
+            "platform": "qidian", "channel": "男频连载", "pov": "第三人称限知",
+            "charter": {"platform": "qidian", "channel": "male", "genre": "传统武侠", "pov": "第三人称限知", "words_per_chapter": 2500},
+        }, headers=hdr)
+        self.assertEqual(st_prof, 200, prof_res)
+        # 故意写入一条全局番茄套装覆盖 ai.task.continue 模板，验证对起点书自动隔离
+        with server.connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO app_prompt_template(id, action, name, body, is_builtin, version, created_at, updated_at) "
+                "VALUES('pt_suite_fanqie_fast_hook_continue', 'ai.task.continue', '番茄快节奏', '强制每段≤80字，必须弹出系统面板提示', 0, 1, '2026-12-07', '2026-12-07')"
+            )
+            conn.commit()
+            server.prompt_templates._refresh(conn)
+        _, st_book = self.api("GET", "/api/state", headers=hdr)
+        ch_id = st_book["chapters"][0]["id"]
+        # 写入测试正文
+        st_book["chapters"][0]["body"] = "灶火舔着锅底，秦长庚没抬头，手里的铁勺稳稳翻过半块腌肉。"
+        self.api("PUT", "/api/state", st_book, headers=hdr)
+
+        try:
+            # 5a. continue: 番茄全局套装不得串味 + 递稿纸零 JSON 垃圾字段
+            st_pc, prev_c = self.api("POST", "/api/ai/prompt-preview", {
+                "task": "continue", "chapter_id": ch_id, "instruction": "接着写青城弟子闯进后厨",
+            }, headers=hdr)
+            self.assertEqual(st_pc, 200, prev_c)
+            self.assertNotIn("每段≤80字", prev_c["system"])
+            self.assertNotIn("系统面板", prev_c["system"])
+            self.assertNotIn("context_budget", prev_c["user"])
+            self.assertNotIn("material_controls", prev_c["user"])
+            self.assertNotIn("source_body_hash", prev_c["user"])
+            self.assertIn("当前章已写正文", prev_c["user"])
+            self.assertIn("灶火舔着锅底", prev_c["user"])
+            self.assertGreater(prev_c["user"].index("当前章已写正文"), prev_c["user"].index("相关设定卡"))
+
+            # 5b. polish 扩写模式不得带入“少动做减法”
+            st_pe, prev_e = self.api("POST", "/api/ai/prompt-preview", {
+                "task": "polish", "chapter_id": ch_id, "instruction": "请对这一段做五感沉浸扩写，增加环境氛围细节",
+            }, headers=hdr)
+            self.assertEqual(st_pe, 200, prev_e)
+            self.assertIn("保真扩写", prev_e["system"])
+            self.assertNotIn("少动做减法", prev_e["system"])
+
+            # 5c. 关闭 anti_ai_enabled 后生效
+            st_vp, vp_res = self.api("POST", "/api/studio/voice-profile", {
+                "preset_id": "qidian_yan_huo_jianghu", "renwei_enabled": True,
+                "anti_ai_enabled": False, "auto_temp_enabled": True,
+            }, headers=hdr)
+            self.assertEqual(st_vp, 200, vp_res)
+            self.assertFalse(vp_res["voice_profile"]["anti_ai_enabled"])
+            st_pna, prev_na = self.api("POST", "/api/ai/prompt-preview", {
+                "task": "continue", "chapter_id": ch_id, "instruction": "继续写",
+            }, headers=hdr)
+            self.assertEqual(st_pna, 200)
+            self.assertNotIn("核心禁词红线", prev_na["system"])
+            self.assertNotIn("眸色一沉", prev_na["system"])
+
+            # 5d. world-ledger 同义属性归一化 + 对立关系归档
+            st_wl1, wl1_res = self.api("POST", "/api/studio/world-ledger/commit", {
+                "chapter_id": ch_id,
+                "character_states": [{"entity_name": "秦长庚", "attribute": "受伤", "value": "右肩轻微擦伤"}],
+                "relationships": [{"from": "秦长庚", "to": "费彬", "relation_type": "盟友", "note": "暂且合作"}],
+            }, headers=hdr)
+            self.assertEqual(st_wl1, 200, wl1_res)
+            st_wl2, wl2_res = self.api("POST", "/api/studio/world-ledger/commit", {
+                "chapter_id": ch_id,
+                "character_states": [{"entity_name": "秦长庚", "attribute": "伤势", "value": "已自愈"}],
+                "relationships": [{"from": "秦长庚", "to": "费彬", "relation_type": "死敌", "note": "彻底翻脸"}],
+            }, headers=hdr)
+            self.assertEqual(st_wl2, 200, wl2_res)
+            with server.connect() as conn:
+                active_injury = conn.execute(
+                    "SELECT cs.attribute, cs.value_json, cs.valid_end FROM character_state cs "
+                    "JOIN entity e ON e.id = cs.entity_id "
+                    "WHERE cs.project_id = ? AND cs.branch_id = ? AND e.canonical_name = '秦长庚' AND (cs.valid_end IS NULL OR cs.valid_end = '')",
+                    (pid, bid),
+                ).fetchall()
+                self.assertEqual(len(active_injury), 1, f"同义属性受伤/伤势应归一化并只留1条现行状态: {[dict(r) for r in active_injury]}")
+                self.assertEqual(active_injury[0]["attribute"], "伤势状态")
+                self.assertIn("已自愈", str(active_injury[0]["value_json"]))
+                active_rels = conn.execute(
+                    "SELECT r.relation_type, r.status FROM app_story_relation r "
+                    "JOIN entity e1 ON e1.id = r.from_entity_id "
+                    "JOIN entity e2 ON e2.id = r.to_entity_id "
+                    "WHERE r.project_id = ? AND r.branch_id = ? AND e1.canonical_name = '秦长庚' AND e2.canonical_name = '费彬' "
+                    "AND r.status != 'archived'",
+                    (pid, bid),
+                ).fetchall()
+                self.assertEqual(len(active_rels), 1, f"对立关系应自动归档旧盟友只留死敌: {[dict(r) for r in active_rels]}")
+                self.assertEqual(active_rels[0]["relation_type"], "死敌")
+
+            # 5e. 右侧 AI 助手意图护栏、模式解耦与工具批量/漏匹配回报
+            self.assertFalse(moyu_studio_partner._looks_like_explicit_write_intent("先讨论一下，别改正文"))
+            self.assertTrue(moyu_studio_partner._looks_like_explicit_write_intent("直接帮我改一下正文"))
+            with server.workspace.use_scope(pid, bid, "author"), server.connect() as conn:
+                ctx_consult = moyu_studio_partner.build_partner_context(
+                    conn, server, pid, bid, chapter_id=ch_id, execution_mode="consult"
+                )
+                ctx_propose = moyu_studio_partner.build_partner_context(
+                    conn, server, pid, bid, chapter_id=ch_id, execution_mode="propose"
+                )
+                self.assertNotIn("网文人味儿克制改稿铁律", ctx_consult["system_prompt"])
+                self.assertIn("严禁在回复中对作者说「已写入」", ctx_propose["system_prompt"])
+                ov = moyu_studio_partner_tools.execute_read_tool(
+                    conn, server, pid, bid, "read_entity", {"kind": "chapters_overview"}, ch_id
+                )
+                self.assertTrue(ov["ok"], ov)
+                self.assertGreaterEqual(len((ov.get("result") or {}).get("chapters") or []), 1)
+                ep = moyu_studio_partner_tools.prepare_write_operation(
+                    conn, server, pid, bid, "edit_chapter_prose",
+                    {
+                        "chapter_id": ch_id,
+                        "edits": [
+                            {"old_text": "灶火舔着锅底", "new_text": "灶膛暗火舔着锅底"},
+                            {"old_text": "完全不存在的一句原文", "new_text": "替换文本"},
+                        ],
+                    },
+                    ch_id, "chapter", ch_id, "",
+                )
+                self.assertTrue(ep["ok"], ep)
+                self.assertEqual(ep["payload"]["skipped_unlocated"], 1)
+                self.assertEqual(ep["payload"]["missed_samples"], ["完全不存在的一句原文"])
+                self.assertIn("未精确匹配已跳过", ep["summary"])
+        finally:
+            with server.connect() as conn:
+                conn.execute("DELETE FROM app_prompt_template WHERE id = 'pt_suite_fanqie_fast_hook_continue'")
+                conn.commit()
+                server.prompt_templates._refresh(conn)
+
+    def test_v92_conception_workshop_overhaul(self):
+        """v92 回归：开书工坊防新旧金手指缝合、专属流派文风直通四站、反八股铁律、第2站人物性格保留、第3站首卷7字段完整落盘。"""
+        from backend import moyu_studio_ext
+
+        # 1. catalog 暴露 11 套专属流派文风
+        st_cat, cat = self.api("GET", "/api/studio/conception/catalog?platform=fanqie")
+        self.assertEqual(st_cat, 200, cat)
+        sp_list = cat.get("style_presets") or []
+        self.assertGreaterEqual(len(sp_list), 11)
+        self.assertFalse(any(p.get("id") == "custom_sample_only" for p in sp_list))
+
+        # 2. 防缝合校验：上方换新金手指「人生模拟器保留神级天赋」后点 from_edits，必须剥离旧方案里的「叛逆三选一框」并宣示覆盖权
+        stale_base_dir = {
+            "suggested_title": "钦天监抄档小吏改天象",
+            "title": "钦天监抄档吏",
+            "tag": "系统脑洞·叛逆流",
+            "high_concept": "天象只报吉，他偏添一行凶兆",
+            "premise": "石满仓在钦天监抄录旧档，靠系统翻身。",
+            "protagonist": {"name": "石满仓", "identity": "钦天监最末等抄档小吏"},
+            "golden_finger": {"name": "叛逆三选一框", "mechanism": "选最不听话的叛逆选项就给双倍奖励"},
+        }
+        new_spec = {
+            "platform": "fanqie",
+            "channel": "male",
+            "genre": "系统脑洞",
+            "tropes": ["反套路叛逆三选一"],
+            "goldenFinger": "人生模拟器保留神级天赋",
+            "archetype": "反套路乐子整活",
+            "stylePresetId": "fanqie_naodong_fun",
+            "pov": "third_limited",
+            "povLabel": "第三人称限知",
+            "wordsPerChapter": 2000,
+        }
+        fq_preset = moyu_studio_ext._get_conception_preset("fanqie-golden3-hook")
+        d_sys, d_user = moyu_studio_ext._build_conception_directions_messages(
+            title="", seed_idea="", spec=new_spec, preset=fq_preset,
+            base_direction=stale_base_dir, regenerate_mode="from_edits",
+        )
+        self.assertIn("上方核心设定变更覆盖声明", d_user)
+        self.assertIn("严禁新旧杂交缝合", d_user)
+        self.assertNotIn("叛逆三选一框", d_user, "冲突的旧金手指必须从基准方案参考中剥离")
+        self.assertIn("本书专属流派文风锚定", d_user)
+        self.assertIn("番茄脑洞", d_user)
+        self.assertIn("严禁偷懒套烂俗开局", d_user)
+
+        # 3. 第 2 站保留人物 personality
+        norm_f = moyu_studio_ext._normalize_foundation(
+            {
+                "title": "抄档小吏的人生模拟器",
+                "one_line_hook": "抄一行旧档模拟一世人生",
+                "golden_finger": {"name": "史官人生模拟器", "mechanism": "每次推演带回一样神级天赋", "hard_cost": "每日限三次", "growth_path": "解锁高阶天赋"},
+                "worldview": {"era_and_stage": "大乾钦天监", "core_rules": "天象气运", "factions_and_conflict": "朝堂党争", "narrative_iron_rules": "全程第三人称限知"},
+                "characters": [
+                    {"role": "主角", "name": "石满仓", "identity": "抄档小吏", "personality": "嘴甜心黑，见招拆招绝不吃暗亏", "desire": "掀翻贪官站稳朝堂", "flaw": "爱较真记仇"}
+                ],
+            },
+            title="抄档小吏的人生模拟器", seed_idea="", spec=new_spec, direction=stale_base_dir,
+        )
+        self.assertEqual(norm_f["characters"][0]["personality"], "嘴甜心黑，见招拆招绝不吃暗亏")
+
+        # 4. 第 3 站总纲与首卷返回全部 7 个卷纲字段
+        st_o, res_o = self.api("POST", "/api/studio/conception/outline", {
+            "title": norm_f["title"], "seed_idea": "钦天监小吏开人生模拟器",
+            "spec": new_spec, "foundation": norm_f, "direction": stale_base_dir,
+            "preset_id": "fanqie-golden3-hook", "force_offline": True,
+        })
+        self.assertEqual(st_o, 200, res_o)
+        vol = res_o["outline"]["volume"]
+        for req_vf in ("title", "summary", "climax_goal", "branch_lines", "volume_rules", "negative_style_bans", "target_entity_snapshot"):
+            self.assertTrue(str(vol.get(req_vf) or "").strip(), f"首卷大纲缺少字段 {req_vf}: {vol}")
+
+    def test_v93_redteam_queue_and_partner_fixes(self):
+        """v93 红队终极回归：三大协议真实队列冻结校验(P0-1)、多轮续写previous_text透传(P0-2)、宪章与卷纲7字段(P0-5/6)、L6历史压缩与anti_ai回滚(P0-8)、采样与max_tokens安全钳制(P1)。"""
+        from backend import (
+            moyu_context,
+            moyu_studio_ext,
+            moyu_studio_outline,
+            moyu_studio_partner,
+            moyu_studio_partner_tools,
+            moyu_studio_style,
+        )
+
+        # 1. 创建带立项宪章与文风档案的真实 Studio 书目
+        st_np, res_np = self.api("POST", "/api/projects", {"title": "v93红队发包核验书", "genre": "传统武侠"})
+        self.assertEqual(st_np, 201, res_np)
+        pid = res_np["project"]["id"]
+        bid = str(res_np.get("branch_id") or (res_np.get("state") or {}).get("branch_id") or "main")
+        hdr = {"X-Moyu-Project": pid, "X-Moyu-Branch": bid}
+
+        st_prof, _ = self.api("POST", f"/api/studio/projects/{pid}/profile", {
+            "platform": "qidian", "channel": "男频连载", "pov": "第三人称限知",
+            "charter": {
+                "platform": "qidian", "channel": "male", "genre": "传统武侠",
+                "golden_finger_name": "长生不老体", "golden_finger": "隔夜无痕、越打越沉",
+                "pov": "第三人称限知", "words_per_chapter": 2500,
+            },
+        }, headers=hdr)
+        self.assertEqual(st_prof, 200)
+        st_vp, _ = self.api("POST", "/api/studio/voice-profile", {
+            "preset_id": "qidian_yan_huo_jianghu", "platform_override": "qidian",
+            "renwei_enabled": True, "auto_temp_enabled": True, "anti_ai_enabled": True,
+        }, headers=hdr)
+        self.assertEqual(st_vp, 200)
+
+        _, st_book = self.api("GET", "/api/state", headers=hdr)
+        ch_id = st_book["chapters"][0]["id"]
+        st_book["chapters"][0]["body"] = "夜雨打在青石板上，秦长庚提着菜刀蹲在灶膛边削萝卜。"
+        self.api("PUT", "/api/state", st_book, headers=hdr)
+
+        # 2. P0-1 核验：真实 create_ai_job -> prepare_frozen_ai_request -> validate_frozen_request_audit 横跨全部三大协议！
+        protocol_cases = [
+            ("chat_completions", "deepseek-chat", "http://127.0.0.1:9/v1"),
+            ("responses", "gpt-4.1", "http://127.0.0.1:9/v1"),
+            ("anthropic_messages", "claude-sonnet-4-5", "http://127.0.0.1:9/v1"),
+        ]
+        with server.workspace.use_scope(pid, bid, "author"), server.connect() as conn:
+            for proto, model_nm, base_url in protocol_cases:
+                prov_cfg = {
+                    **server.ai_settings(conn),
+                    "base_url": base_url,
+                    "api_key": "test-key",
+                    "model": model_nm,
+                    "api_protocol": proto,
+                    "max_tokens": 64000,
+                    "parameters": {},
+                    "task_parameters": {},
+                    "task_models": {},
+                    "task_max_tokens": {},
+                }
+                # 验证 P1 max_tokens 自动钳制：deepseek-chat 不得保留 64000
+                resolved_cfg = server.ai_task_settings(prov_cfg, "continue")
+                if model_nm == "deepseek-chat":
+                    self.assertLessEqual(int(resolved_cfg["max_tokens"]), 8192, f"deepseek-chat max_tokens 必须被钳制 <=8192: {resolved_cfg}")
+
+                ctx, _ = server.ai_context(conn, ch_id, instruction="继续写门外脚步声逼近", task="continue")
+                queued = server.create_ai_job(
+                    conn, "continue", ctx, "继续写门外脚步声逼近", "text",
+                    max_tokens=server._UNSET, provider_config=prov_cfg,
+                )
+                conn.commit()
+                job_row = conn.execute("SELECT * FROM app_ai_job WHERE id=?", (queued["id"],)).fetchone()
+                run_row = conn.execute("SELECT consent_json, prompt_hash FROM ai_run WHERE id=?", (queued["ai_run_id"],)).fetchone()
+                consent = json.loads(run_row["consent_json"])
+                audit = consent["request_audit"]
+                if proto == "responses":
+                    self.assertNotIn("instructions", audit["payload"], "responses 协议严禁伪造 instructions 键")
+                    self.assertIn("input", audit["payload"])
+                from backend.moyu_settings import frozen_provider_settings as _frozen_prov
+                frozen_cfg = _frozen_prov(conn, pid, consent["provider_config"])
+                prepared = server.prepare_frozen_ai_request(
+                    job_row["task"], job_row["response_format"], int(job_row["max_tokens"]),
+                    frozen_cfg, audit["payload"], job_row["ai_run_id"],
+                )
+                # 核心红队回归断言：绝对不能抛出「原任务完整请求校验失败」！
+                server.validate_frozen_request_audit(audit, prepared, run_row["prompt_hash"])
+
+        # 3. P0-2 核验：多轮长章续写 previous_text 与额度提示 100% 透传至编辑递稿纸
+        rendered_cont = moyu_studio_ext._render_editor_manuscript_prompt(
+            {
+                "project": {"title": "v93红队发包核验书", "genre": "传统武侠"},
+                "current_chapter": {"title": "第 1 章 灶膛夜雨", "body": "原有开头段落。"},
+                "previous_text": "第一轮已经生成的两千字草稿末尾：门栓咔哒一声滑开。",
+                "continuation_round": 2,
+                "remaining_characters": 1200,
+                "max_characters": 1500,
+                "closing_hint": "请在本轮顺着悬念自然收束。",
+                "author_guidance": {"previous_handoff": {"text": "上章遗留：黑衣人留在墙角的半截断刃"}},
+            },
+            "继续推进",
+            task="continue",
+        )
+        self.assertIn("第一轮已经生成的两千字草稿末尾：门栓咔哒一声滑开", rendered_cont)
+        self.assertIn("第 2 轮接续", rendered_cont)
+        self.assertIn("剩余目标约 1200 字", rendered_cont)
+        self.assertIn("请在本轮顺着悬念自然收束", rendered_cont)
+        self.assertIn("黑衣人留在墙角的半截断刃", rendered_cont)
+
+        # 4. P0-5 核验：_read_outline_book_context 读取 __charter__ + compile_volume_guide_text 含支线且优先保全负向禁令
+        with server.connect() as conn:
+            ctx_txt = moyu_studio_outline._read_outline_book_context(conn, pid, bid)
+            self.assertIn("长生不老体", ctx_txt, f"应命中 slug='__charter__' 立项宪章: {ctx_txt}")
+        long_guide = moyu_studio_outline.compile_volume_guide_text({
+            "core_conflict": "华山暗战" * 120,
+            "branch_lines": "崔大勺线：后厨暗通消息；岳不群疑心线：步步试探",
+            "volume_rules": ["每章落袋实利" * 40, "不写纯过渡章" * 40],
+            "negative_style_bans": ["严禁出现系统面板", "严禁现代网络梗"],
+        })
+        self.assertIn("【本卷核心支线】", long_guide)
+        self.assertIn("严禁出现系统面板", long_guide, "即使超长裁剪也必须完整保全【负向文风禁令】")
+
+        # 5. P0-6 核验：_normalize_refined_field 完整保留 direction/character/chapter 全部字段
+        _, ref_dir = moyu_studio_ext._normalize_refined_field(
+            {
+                "refined_object": {
+                    "suggested_title": "我在华山后厨熬死三代掌门",
+                    "premise": "主角在华山后厨烧火四十年。",
+                    "antagonist": {"name": "费彬", "identity": "嵩山太保", "conflict_drive": "灭口夺剑谱"},
+                    "golden_finger": {"name": "长生体", "mechanism": "伤势隔夜自愈", "growth_path": "内力逐年叠加"},
+                    "golden_three_chapters": ["第1章夜探后洞", "第2章灶房藏刃", "第3章反杀探子"],
+                    "foreshadowing": ["思过崖残页", "寒冰真气旧伤"],
+                    "world_rule": "正邪五岳暗战",
+                    "conflict": "隐匿求生与江湖倾轧",
+                    "hook": "费彬推开了后厨木门",
+                }
+            },
+            target_kind="direction", field_label="方向", current_value="", current_object={},
+            instruction="优化方向", spec={"platform": "qidian", "channel": "male", "genre": "传统武侠"},
+        )
+        self.assertEqual(ref_dir["antagonist"]["name"], "费彬")
+        self.assertEqual(len(ref_dir["golden_three_chapters"]), 3)
+        self.assertEqual(ref_dir["world_rule"], "正邪五岳暗战")
+        self.assertEqual(ref_dir["hook"], "费彬推开了后厨木门")
+        self.assertEqual(ref_dir["golden_finger"]["growth_path"], "内力逐年叠加")
+
+        # 6. P0-8 & P1 核验：L6 由新到旧整对保留 + _safe_int("第3章") + anti_ai_enabled 回滚 + 未知模型保守家族 + ISO valid_end 未来不误过期
+        self.assertEqual(moyu_studio_partner_tools._safe_int("第3章", 0), 3)
+        self.assertEqual(moyu_studio_style._detect_model_family("my-custom-vllm-model", "chat_completions"), "openai_standard")
+        self.assertEqual(moyu_studio_style._detect_model_family("sonnet-4.5-proxy", "chat_completions"), "claude")
+        # 未来 ISO valid_end 不应被误判过期，过去 ISO 即使 chapter_upper=None 也应拦截
+        past_dec = moyu_context.scope_decision(
+            {"id": "s1", "knowledge_scope": {"valid_end": "2020-01-01T00:00:00Z"}},
+            moyu_context.ScopePolicy(project_id=pid, branch_id=bid, chapter_upper=None),
+            kind="character_state",
+        )
+        fut_dec = moyu_context.scope_decision(
+            {"id": "s2", "knowledge_scope": {"valid_end": "2099-01-01T00:00:00Z"}},
+            moyu_context.ScopePolicy(project_id=pid, branch_id=bid, chapter_upper=None),
+            kind="character_state",
+        )
+        self.assertFalse(past_dec["allowed"])
+        self.assertTrue(fut_dec["allowed"])
+
+        with server.workspace.use_scope(pid, bid, "author"), server.connect() as conn:
+            # L6 历史压缩验证：写 6 轮超长历史，必须保留最新一轮且严格 user/assistant 交替
+            sess_l6 = moyu_studio_partner.ensure_chat_session(conn, server, pid, bid, "", initial_title="L6验证")
+            for idx_t in range(1, 7):
+                moyu_studio_partner._persist_partner_turn(
+                    conn, server, pid, bid, sess_l6["id"], f"t_l6_{idx_t}", f"req_l6_{idx_t}",
+                    f"第{idx_t}轮提问：" + ("剧情细节" * 240),
+                    f"第{idx_t}轮回复：" + ("详细回答" * 280),
+                    "", [], [], ch_id, "正文", "test", server.now(),
+                )
+            ctx_l6 = moyu_studio_partner.build_partner_context(
+                conn, server, pid, bid, session_id=sess_l6["id"], chapter_id=ch_id,
+            )
+            hist = ctx_l6["history_messages"]
+            self.assertGreaterEqual(len(hist), 2)
+            self.assertEqual(len(hist) % 2, 0, f"历史消息必须成对出现避免单边 role 400: {len(hist)}")
+            self.assertIn("第6轮提问", hist[-2]["content"], "L6 压缩必须优先保留最新一轮而非最早一轮")
+            self.assertEqual(hist[-1]["role"], "assistant")
+            # anti_ai_enabled 经助手修改 + 回滚完整保留
+            prep_vp = moyu_studio_partner_tools.prepare_write_operation(
+                conn, server, pid, bid, "manage_project_settings",
+                {"section": "voice_profile", "changes": {"anti_ai_enabled": False}},
+                ch_id, "chapter", ch_id, "",
+            )
+            self.assertTrue(prep_vp["ok"], prep_vp)
+            _, before_vp, _ = moyu_studio_partner_tools.execute_structured_operation(
+                conn, server, pid, bid, prep_vp["kind"], prep_vp["payload"], server.now()
+            )
+            row_after = conn.execute("SELECT anti_ai_enabled FROM app_studio_voice_profile WHERE project_id=?", (pid,)).fetchone()
+            self.assertEqual(int(row_after["anti_ai_enabled"]), 0)
+            moyu_studio_partner_tools.rollback_single_snapshot(conn, server, pid, bid, before_vp, server.now())
+            row_rb = conn.execute("SELECT anti_ai_enabled FROM app_studio_voice_profile WHERE project_id=?", (pid,)).fetchone()
+            self.assertEqual(int(row_rb["anti_ai_enabled"]), 1, "回滚必须还原 anti_ai_enabled=1")
+
+    def test_v95_macro_scale_and_webnovel_canon_grounding(self):
+        """v95 回归：全书百万字控盘禁10万字结尾、蓝星/熟悉剧本解码防自我审查、倒卖不冲突、路线图与总纲无截断保留。"""
+        spec = {
+            "platform": "fanqie",
+            "channel": "male",
+            "genre": "诸天无限",
+            "tropes": ["影视诸天长生慢穿"],
+            "goldenFinger": "影视世界时间差倒卖",
+            "totalChapters": 600,
+            "totalVolumes": 10,
+            "wordsPerChapter": 2000,
+            "hint": "主角在蓝星穿越各种熟悉的剧本",
+        }
+        direction = {
+            "suggested_title": "诸天：从蓝星倒卖熟悉剧本横扫万界",
+            "title": "时间差倒卖诸天",
+            "tag": "诸天无限",
+            "high_concept": "蓝星现代人携时间差穿梭门闯入经典影视小说世界",
+            "premise": "从笑傲江湖到九叔民国一路倒卖绝学与筹码长生登顶",
+            "protagonist": {"name": "陈砚", "identity": "现代穿越者"},
+            "antagonist": {"name": "余沧海", "identity": "青城派掌门"},
+            "golden_finger": {"name": "影视时间差倒卖门", "mechanism": "可自由往返蓝星与熟悉剧本世界并利用时间差倒卖资源"},
+        }
+        foundation = {
+            "title": direction["suggested_title"],
+            "one_line_hook": direction["high_concept"],
+            "golden_finger": direction["golden_finger"],
+            "worldview": {"era_and_stage": "蓝星与经典影视武侠诸天", "narrative_iron_rules": "逐卷按战力阶梯跨界"},
+            "characters": [
+                {"role": "主角", "name": "陈砚"},
+                {"role": "初期强敌", "name": "余沧海"},
+            ],
+        }
+        preset = moyu_studio_ext._get_conception_preset("fanqie-golden3-hook")
+        self.assertIn("绝不是全书大结局", preset["system_prompt"])
+
+        d_msgs = moyu_studio_ext._build_conception_directions_messages(
+            title="", seed_idea=spec["hint"], spec=spec, preset=preset,
+        )
+        f_msgs = moyu_studio_ext._build_conception_foundation_messages(
+            title=direction["suggested_title"], seed_idea=spec["hint"], spec=spec, direction=direction, preset=preset,
+        )
+        o_msgs = moyu_studio_ext._build_conception_outline_messages(
+            title=direction["suggested_title"], seed_idea=spec["hint"], spec=spec, foundation=foundation, preset=preset, direction=direction,
+        )
+        c_msgs = moyu_studio_ext._build_conception_chapters_messages(
+            mode="opening", title=direction["suggested_title"], spec=spec, count=3, start_ordinal=1,
+            volume_title="第1卷 《笑傲江湖》起势", context_summary="第1卷背景", preset=preset,
+            foundation=foundation, outline=None, direction=direction, seed_idea=spec["hint"],
+        )
+        b_msgs = moyu_studio_ext._build_conception_bible_messages(
+            title=direction["suggested_title"], seed_idea=spec["hint"], spec=spec, direction=direction,
+            counts={"volumes": 1, "chapters_per_volume": 3, "scenes_per_chapter": 2},
+            refinement_note="", preset=preset,
+        )
+        r_msgs = moyu_studio_ext._build_conception_refine_field_messages(
+            stage="outline", target_kind="text", field_key="outline.volume_roadmap", field_label="全书分卷升级路线",
+            current_value="第1卷", current_object=None, instruction="补足全书分卷经典世界与数据",
+            title=direction["suggested_title"], seed_idea=spec["hint"], spec=spec, preset=preset,
+            direction=direction, foundation=foundation, outline=None, chapters=None,
+        )
+
+        required_needles = ["严禁 10 万字", "10 卷", "120 万字", "现代地球", "严禁自我审查", "《笑傲江湖》", "5 项实据"]
+        for stage_name, msgs in [
+            ("directions", d_msgs),
+            ("foundation", f_msgs),
+            ("outline", o_msgs),
+            ("chapters", c_msgs),
+            ("bible", b_msgs),
+            ("refine_outline", r_msgs),
+        ]:
+            joined = "\n".join(str(x) for x in msgs)
+            for needle in required_needles:
+                self.assertIn(needle, joined, f"{stage_name} 缺少关键约束: {needle}")
+            for line in joined.splitlines():
+                if "严禁画蛇添足" in line or "并未选择" in line:
+                    self.assertNotIn("两界倒爷", line, f"{stage_name} 自相矛盾误禁两界倒爷: {line}")
+
+        # 纯都市题材仅写「蓝星」时应解码地球但不得串入武侠/诸天作品清单
+        urban_spec = {"platform": "fanqie", "channel": "male", "genre": "都市异能", "hint": "主角在蓝星继承一家老诊所"}
+        urban_gc = moyu_studio_ext._resolve_genre_charter("都市异能", "male")
+        urban_block = moyu_studio_ext._build_webnovel_lingo_and_canon_grounding_block(urban_spec, urban_gc, urban_spec["hint"], stage="directions")
+        self.assertIn("现代地球", urban_block)
+        self.assertNotIn("《笑傲江湖》", urban_block)
+
+        # _render_outline_brief 与 _normalize_outline 无截断保留分卷路线图与总纲
+        long_master = ("全书跨界铺陈段。" * 270) + "终卷成仙收尾MARKER"
+        long_roadmap = "第1卷《笑傲江湖》｜" + ("第N卷详情数据｜" * 150) + "BRIEF_END｜" + ("后续扩展卷｜" * 170) + "第10卷《凡人修仙传》终点MARKER"
+        fake_outline = {
+            "master_synopsis": long_master,
+            "core_selling_point": "真数据诸天倒卖",
+            "volume_roadmap": long_roadmap,
+            "volume": {"title": "第1卷", "summary": "首卷简介", "climax_goal": "推开第2卷大门", "beats": []},
+            "plot_threads": [],
+        }
+        brief = moyu_studio_ext._render_outline_brief(fake_outline)
+        self.assertGreater(len(brief), 1200)
+        self.assertIn("BRIEF_END", brief)
+        norm_out = moyu_studio_ext._normalize_outline(
+            fake_outline, title="测试", spec=spec, foundation=foundation, seed_idea=spec["hint"],
+        )
+        self.assertIsNotNone(norm_out)
+        self.assertGreater(len(norm_out["master_synopsis"]), 2100)
+        self.assertIn("终卷成仙收尾MARKER", norm_out["master_synopsis"])
+        self.assertGreater(len(norm_out["volume_roadmap"]), 2100)
+        self.assertIn("终点MARKER", norm_out["volume_roadmap"])
+
+    def test_v96_wave_a_pipeline_and_model_audit_fixes(self) -> None:
+        """Wave A 回归：第一刀底座断链/模板隔离/冷库还原 + 第二刀采样校准/审稿去偏/防剧透/预设去污。"""
+        import sqlite3
+        from unittest import mock
+        from backend import moyu_backups, moyu_materials, moyu_prompt_templates, moyu_provider, moyu_studio_ext, moyu_studio_outline, moyu_studio_partner, moyu_studio_partner_tools, moyu_studio_style, moyu_workspace
+
+        # 1) 模型家族识别、非正文低温护栏、0.65 解劫持、thinking 开关、provider_detail 解包与 prepare_chat_request 真实发包载荷检验
+        self.assertEqual(moyu_studio_style._detect_model_family("deepseek-flash", "chat_completions"), "deepseek_thinking")
+        self.assertEqual(moyu_studio_style._detect_model_family("deepseek-v4", "chat_completions"), "deepseek_thinking")
+        self.assertEqual(moyu_studio_style._detect_model_family("openai/gpt-5", "responses"), "openai_reasoning")
+        p_ds_flash_aud = moyu_studio_style.resolve_safe_sampling_params(
+            task="semantic_review", raw_temp=0.35, raw_fp=0.0, api_protocol="chat_completions", model="deepseek-flash",
+        )
+        self.assertLessEqual(float(p_ds_flash_aud["temperature"]), 0.65)
+        self.assertNotIn("frequency_penalty", p_ds_flash_aud)
+        p_gpt_out = moyu_studio_style.resolve_safe_sampling_params(
+            task="outline", raw_temp=0.35, raw_fp=0.0, api_protocol="chat_completions", model="gpt-4o",
+        )
+        self.assertEqual(p_gpt_out["temperature"], 0.35)
+        rt_cfg, rt_params = moyu_studio_ext._sanitize_studio_runtime_cfg(
+            {"model": "deepseek-flash", "api_protocol": "chat_completions", "parameters": {"temperature": 0.65}},
+            task="semantic_review", default_temperature=0.35, prefer_task_temp=True, disable_thinking=True,
+        )
+        self.assertNotIn("temperature", rt_cfg["parameters"])
+        self.assertAlmostEqual(float(rt_params["temperature"]), 0.35, places=2)
+        self.assertEqual(rt_params.get("thinking"), {"type": "disabled"})
+
+        # Gemini-2.5-flash 不得被裸 flash 误注入 thinking；include_usage=False 与 strip_thinking 必须在重试彻底剥离旧字段
+        gem_cfg, gem_params = moyu_studio_ext._sanitize_studio_runtime_cfg(
+            {
+                "base_url": "http://127.0.0.1:9/v1", "model": "gemini-2.5-flash", "api_protocol": "chat_completions",
+                "include_usage": True, "parameters": {"temperature": 0.65, "frequency_penalty": 0.2, "thinking": {"type": "enabled"}},
+            },
+            task="semantic_review", default_temperature=0.35, enable_usage=False, prefer_task_temp=True, disable_thinking=True, strip_thinking=True,
+        )
+        self.assertFalse(gem_cfg["include_usage"])
+        self.assertNotIn("thinking", gem_cfg["parameters"])
+        self.assertNotIn("frequency_penalty", gem_cfg["parameters"])
+        self.assertNotIn("thinking", gem_params)
+        gem_payload = moyu_provider.prepare_chat_request(
+            gem_cfg, [{"role": "user", "content": "审稿测试"}], task="semantic_review", response_format="text",
+            max_tokens=1024, stream=True, parameters=gem_params,
+        )["payload"]
+        self.assertNotIn("thinking", gem_payload)
+        self.assertNotIn("stream_options", gem_payload)
+        self.assertNotIn("frequency_penalty", gem_payload)
+        self.assertAlmostEqual(float(gem_payload["temperature"]), 0.35, places=2)
+
+        # prefer_task_temp=True 不得覆盖用户显式设置的非 0.65 全局温度
+        usr_cfg, usr_params = moyu_studio_ext._sanitize_studio_runtime_cfg(
+            {"base_url": "http://127.0.0.1:9/v1", "model": "gpt-4o", "api_protocol": "chat_completions", "parameters": {"temperature": 0.45}},
+            task="outline", default_temperature=0.72, prefer_task_temp=True,
+        )
+        self.assertEqual(usr_cfg["parameters"].get("temperature"), 0.45)
+        self.assertEqual(usr_params, {})
+
+        # 纯推理模型 & Claude+top_p 过 prepare_chat_request 真实出站 payload 绝不补注默认 0.35/0.65 temperature
+        for rm, rproto in (("o3-mini", "responses"), ("gpt-5", "responses"), ("openai/gpt-5", "chat_completions"), ("deepseek-reasoner", "chat_completions")):
+            rc, rp = moyu_studio_ext._sanitize_studio_runtime_cfg(
+                {"base_url": "http://127.0.0.1:9/v1", "model": rm, "api_protocol": rproto, "parameters": {"temperature": 0.65, "thinking": {"type": "enabled"}}},
+                task="outline", default_temperature=0.4, prefer_task_temp=True, disable_thinking=True,
+            )
+            self.assertEqual(rp, {})
+            self.assertNotIn("temperature", rc["parameters"])
+            real_p = moyu_provider.prepare_chat_request(
+                rc, [{"role": "user", "content": "大纲测试"}], task="outline", response_format="text",
+                max_tokens=1024, stream=True, parameters=rp or None,
+            )["payload"]
+            self.assertNotIn("temperature", real_p, f"{rm}/{rproto} 出站载荷不得含 temperature: {real_p}")
+
+        cl_cfg, cl_params = moyu_studio_ext._sanitize_studio_runtime_cfg(
+            {"base_url": "http://127.0.0.1:9/v1", "model": "claude-sonnet-4-5", "api_protocol": "anthropic_messages", "parameters": {"top_p": 0.9}},
+            task="semantic_review", default_temperature=0.35, prefer_task_temp=True,
+        )
+        cl_payload = moyu_provider.prepare_chat_request(
+            cl_cfg, [{"role": "user", "content": "Claude test"}], task="semantic_review", response_format="text",
+            max_tokens=1024, stream=True, parameters=cl_params or None,
+        )["payload"]
+        self.assertEqual(cl_payload.get("top_p"), 0.9)
+        self.assertNotIn("temperature", cl_payload)
+
+        class _ProvErr(RuntimeError):
+            def __init__(self, msg: str, provider_detail: str) -> None:
+                super().__init__(msg)
+                self.provider_detail = provider_detail
+
+        blob = moyu_studio_ext._exc_error_blob(_ProvErr("HTTP 400", "unknown field: include_usage"))
+        self.assertTrue(moyu_studio_ext._is_stream_options_error(blob))
+        for err_sample in (
+            "unknown field: thinking",
+            "Unrecognized request argument supplied: thinking",
+            'Invalid JSON payload received. Unknown name "thinking": Cannot find field.',
+            "InvalidParameter: thinking is not supported for this model",
+            "Unsupported value: 'none' for 'reasoning.effort'",
+            "Unknown parameter: 'reasoning'",
+            "Extra inputs are not permitted: reasoning_effort",
+        ):
+            self.assertTrue(moyu_studio_ext._is_thinking_param_error(err_sample), err_sample)
+
+        # 2) 默认 harshness='strict'，且审稿不误伤“不由得/深吸一口气”“自我/你我”与多段连续中文对话引号
+        st_pid, new_proj = self.api("POST", "/api/projects", {"title": "v96 审稿与断链测试书", "genre": "传统武侠"})
+        self.assertEqual(st_pid, 201, new_proj)
+        proj_id = new_proj["project"]["id"]
+        bid = str(new_proj.get("branch_id") or (new_proj.get("state") or {}).get("branch_id") or "main")
+        hdr = {"X-Moyu-Project": proj_id, "X-Moyu-Branch": bid}
+        st_rr_def, rr_def = self.api("GET", "/api/studio/role-routing", headers=hdr)
+        self.assertEqual(st_rr_def, 200)
+        self.assertEqual(rr_def["role_routing"]["harshness"], "strict")
+
+        clean_multi_quote = (
+            "码头北侧铁锚撞上石阶，发出闷响。他按住腰间短刀盯住来人，不由得压低嗓音，指节扣紧茶碗。\n\n"
+            "他心里清楚，这番试探关乎你我、敌我、自我、本我、超我与物我退路，并非寻常口角，只能先按兵不动。\n\n"
+            "“你可知这批私盐背后牵着谁的船队？\n"
+            "“今夜三更前若不把账本交到官渡口，明日城门一开，整条街都要陪葬。”\n\n"
+            "他深吸一口气，反手掀翻茶案，滚水泼在青石地上滋滋作响，来人退后半步拔出弯刀。"
+        )
+        flavor_mild = moyu_studio_style.scan_prose_ai_flavor(clean_multi_quote)
+        self.assertEqual(flavor_mild["cliche_hits"], [])
+        self.assertNotIn("冷笑", moyu_studio_ext._EDITORIAL_CONFLICT_TOKENS)
+        aud_clean = moyu_studio_ext.evaluate_editorial_audit(
+            clean_multi_quote, task="continue", chapter={"pov": "第三人称限知"}, pass_line=65,
+        )
+        chk_map = {c["key"]: c for c in aud_clean["junior_editor"]["checks"]}
+        self.assertEqual(chk_map["pov"]["status"], "pass")
+        self.assertEqual(chk_map["deslop"]["status"], "pass")
+        self.assertEqual(chk_map["pacing_format"]["status"], "pass")
+        aud_unclosed = moyu_studio_ext.evaluate_editorial_audit(
+            "码头夜风极冷。他按住短刀说：“这句引号故意漏了结尾。", task="continue", chapter={"pov": "第三人称限知"},
+        )
+        self.assertEqual({c["key"]: c for c in aud_unclosed["junior_editor"]["checks"]}["pacing_format"]["status"], "fail")
+
+        # 3) _scrub_direction_text 先语义替换再清脏词+标点；晋江与七猫精准去污；烟火江湖不含秦长庚；partner 意图判定防误伤
+        from backend import moyu_studio_partner
+        scrubbed = moyu_studio_ext._scrub_direction_text("穿越诸天脱离主神空间争夺机缘。", banned_terms=["主神空间"], non_zhushen=True)
+        self.assertIn("自由诸天界域", scrubbed)
+        scrubbed_punct = moyu_studio_ext._scrub_direction_text("主角在门派内卷中，经历、与（主神空间）风波；禁止套用主神空间的模板。", banned_terms=["主神空间"], non_zhushen=False)
+        self.assertNotIn("（）", scrubbed_punct)
+        self.assertNotIn("、与", scrubbed_punct)
+        self.assertNotIn("套用、的", scrubbed_punct)
+        self.assertTrue(moyu_studio_ext._is_non_zhushen_zhutian("诸天无限", [], "", "脱离主神空间慢穿"))
+
+        qimao_p = moyu_studio_ext._resolve_effective_conception_preset(
+            "qimao", moyu_studio_ext._platform_profile("qimao"), moyu_studio_ext._get_conception_preset("fanqie-golden3-hook"),
+        )
+        self.assertNotIn("七猫免费小说小说", qimao_p["system_prompt"])
+        self.assertNotIn("首卷大高潮首卷大高潮", qimao_p["system_prompt"])
+        jj_guard = moyu_studio_ext._resolve_effective_conception_preset(
+            "fanqie", moyu_studio_ext._platform_profile("fanqie"), moyu_studio_ext._get_conception_preset("jinjiang-tension-cast"),
+        )
+        self.assertEqual(jj_guard["id"], "fanqie-golden3-hook")
+        jj_pure = moyu_studio_ext._resolve_effective_conception_preset(
+            "jinjiang", moyu_studio_ext._platform_profile("jinjiang"), moyu_studio_ext._get_conception_preset("jinjiang-tension-cast"),
+        )
+        self.assertNotIn("番茄", jj_pure["system_prompt"])
+
+        for neg_msg in (
+            "正文怎么安排比较好",
+            "帮我写一份全书大纲",
+            "帮我写第3章的章纲",
+            "先别写正文，帮我分析这一章哪里节奏慢",
+            "润色一下人物设定卡",
+            "补充细节到角色卡",
+        ):
+            self.assertEqual(moyu_studio_partner._detect_partner_prose_intent(neg_msg), (False, False, False), neg_msg)
+        self.assertEqual(moyu_studio_partner._detect_partner_prose_intent("帮我写第3章正文"), (True, False, True))
+        self.assertEqual(moyu_studio_partner._detect_partner_prose_intent("润色一下这一段正文"), (False, False, True))
+        qidian_preset = moyu_studio_style.STYLE_PRESET_BY_ID["qidian_yan_huo_jianghu"]
+        self.assertNotIn("秦长庚", qidian_preset["mini_sample"])
+        self.assertNotIn("华山", qidian_preset["keywords"])
+
+        # 4) 递稿纸参考片段字段契约 & Studio 书携带真实 reference_selections 时预览/入队保真不割裂
+        rendered = moyu_studio_ext._render_editor_manuscript_prompt(
+            {
+                "reference_passages": [{"document_title": "参考典籍", "title": "第三折", "source_quote": "寒风掠过渡口。" * 80}],
+                "current_chapter": {"title": "第一章", "body": "夜风起。", "full_content": True},
+                "_source": {"mode": "replace", "range": {"quote": "夜风起。"}},
+            },
+            "润色", task="polish",
+        )
+        self.assertIn("参考典籍 · 第三折", rendered)
+        self.assertIn("寒风掠过渡口。", rendered)
+        self.assertIn("待润色当前章全文", rendered)
+
+        st_prof_w, prof_w = self.api("POST", f"/api/studio/projects/{proj_id}/profile", {
+            "platform": "qidian",
+            "total_volumes": 6,
+            "words_per_chapter": 3200,
+            "charter": {"genre": "传统武侠", "platform": "qidian", "suite_id": "fanqie-fast-hook"},
+        }, headers=hdr)
+        self.assertEqual(st_prof_w, 200, prof_w)
+        self.assertEqual(prof_w["charter"]["total_volumes"], 6)
+        self.assertEqual(prof_w["charter"]["words_per_chapter"], 3200)
+
+        import hashlib
+        from backend import moyu_import
+        ref_body = "剑光贴地滑开三寸，雪水溅在黑靴边缘。"
+        ref_orig = ("合成参考原文件：\n" + ref_body).encode("utf-8")
+        ref_sha = hashlib.sha256(ref_orig).hexdigest()
+        ref_body_hash = hashlib.sha256(ref_body.encode("utf-8")).hexdigest()
+        ref_src_meta = {"source_start": len("合成参考原文件：\n"), "source_end": len("合成参考原文件：\n") + len(ref_body), "source_hash": ref_body_hash, "sources": []}
+        with server.connect() as ref_conn:
+            moyu_import.ensure_reference_tables(ref_conn)
+            ref_conn.execute(
+                "INSERT INTO app_reference_document VALUES(?,?,?,?,?,?,?,?,?,?)",
+                ("ref_doc_v96", proj_id, bid, "ref_v96.txt", "剑谱残卷", ref_sha, ref_orig, ref_body_hash,
+                 server.json_text({"synthetic_only": True, "characters": len(ref_body)}), server.now()),
+            )
+            ref_conn.execute(
+                "INSERT INTO app_reference_section VALUES(?,?,?,?,?,?,?,?)",
+                ("ref_sec_v96", "ref_doc_v96", proj_id, bid, 0, "第三折", ref_body, server.json_text(ref_src_meta)),
+            )
+            ref_conn.commit()
+        ref_sel = {
+            "document_id": "ref_doc_v96", "section_id": "ref_sec_v96",
+            "section_start": 0, "section_end": len(ref_body),
+            "source_sha256": ref_sha, "section_hash": ref_body_hash, "source_hash": ref_body_hash,
+        }
+        _, st_ref_init = self.api("GET", "/api/state", headers=hdr)
+        ch_ref_id = st_ref_init["chapters"][0]["id"]
+        st_ref_st, ref_st = self.api("POST", "/api/ai/prompt-preview", {
+            "task": "continue", "chapter_id": ch_ref_id,
+            "instruction": "按参考笔法续写", "reference_selections": [ref_sel],
+        }, headers=hdr)
+        self.assertEqual(st_ref_st, 200, ref_st)
+        self.assertTrue(ref_st["user"].startswith("<manuscript>\n"))
+        st_q_ref, q_ref = self.api("POST", "/api/ai/queue", {
+            "task": "continue", "chapter_id": ch_ref_id,
+            "instruction": "按参考笔法续写", "reference_selections": [ref_sel],
+        }, headers=hdr)
+        self.assertIn(st_q_ref, (200, 201, 202), q_ref)
+
+        # 4.5) _call_conception_llm 不应因全局 max_tokens=64000 拉爆小 JSON 任务的 preferred_max_tokens=4096
+        seen_caps: list[int] = []
+        with mock.patch.object(
+            moyu_provider, "resolve_model_capabilities", return_value={"max_output_tokens": 65536},
+        ), mock.patch.object(
+            moyu_provider, "call_chat_completion",
+            side_effect=lambda *a, **kw: (seen_caps.append(int(kw.get("max_tokens") or 0)), {"text": "{\"ok\":true}", "usage": {}})[1],
+        ):
+            moyu_studio_ext._call_conception_llm(
+                moyu_provider, {"model": "deepseek-chat", "base_url": "https://api.example.com/v1", "api_key": "sk-test", "max_tokens": 64000},
+                "sys", "usr", preferred_max_tokens=4096, temperature=0.35, stage_label="test_cap",
+            )
+        self.assertEqual(seen_caps, [4096])
+
+        # 5) 套装精准识别（新版 fanqie-fast-hook 含“系统面板”否定句不再误杀，only_action 跨平台中和 + 同批旧套装清除）
+        with server.connect() as tconn:
+            try:
+                suite_map = {s["id"]: s for s in moyu_prompt_templates.CURATED_PROMPT_SUITES}
+                moyu_prompt_templates.apply_prompt_suite(tconn, "fanqie-fast-hook")
+                fq_body = suite_map["fanqie-fast-hook"]["templates"]["ai.task.continue"]
+                fq_id = moyu_prompt_templates.identify_template_suite("ai.task.continue", fq_body)
+                self.assertEqual(fq_id, "fanqie-fast-hook")
+                kept_sys = moyu_studio_ext._neutralize_conflicting_global_suite(
+                    tconn, moyu_prompt_templates, fq_body, task="continue", charter={"suite_id": "fanqie-fast-hook"},
+                )
+                self.assertEqual(kept_sys, fq_body)
+                moyu_prompt_templates.apply_prompt_suite(tconn, "qidian-xuanhuan-power", only_action="ai.task.continue")
+                qd_cont = suite_map["qidian-xuanhuan-power"]["templates"]["ai.task.continue"]
+                neut_sys = moyu_studio_ext._neutralize_conflicting_global_suite(
+                    tconn, moyu_prompt_templates, qd_cont, task="continue", charter={"suite_id": "fanqie-fast-hook"},
+                )
+                self.assertNotEqual(neut_sys, qd_cont)
+                # 同批次旧僵尸行清除（含带脏词行 + 无脏词同批 brainstorm 行）
+                tconn.execute("DELETE FROM app_prompt_template WHERE is_builtin=0")
+                tconn.execute(
+                    "INSERT INTO app_prompt_template(id,action,name,body,is_builtin,version,created_at,updated_at) "
+                    "VALUES('pt_suite_ai_task_continue','ai.task.continue','旧版','每段严格控制在 1–3 句，≤ 80 字',0,1,'2026-12-02T05:10:05+00:00','2026-12-02T05:10:05+00:00'),"
+                    "('pt_suite_ai_task_brainstorm','ai.task.brainstorm','旧脑洞','普通旧文案',0,1,'2026-12-02T05:10:05+00:00','2026-12-02T05:10:05+00:00')"
+                )
+                tconn.commit()
+                cleaned = moyu_prompt_templates.cleanup_legacy_suite_templates(tconn)
+                self.assertEqual(cleaned["removed_count"], 2)
+            finally:
+                tconn.execute("DELETE FROM app_prompt_template WHERE is_builtin=0")
+                moyu_prompt_templates._refresh(tconn)
+                tconn.commit()
+
+        # 6) 冷库恢复扩展表 DDL 一致性
+        with sqlite3.connect(":memory:") as cold_conn:
+            cold_conn.row_factory = sqlite3.Row
+            cold_conn.execute("CREATE TABLE project(id TEXT PRIMARY KEY)")
+            cold_data = {
+                "app_studio_project_profile": [{
+                    "project_id": "p1", "channel": "male", "pov": "第三人称",
+                    "target_chapters": 400, "total_volumes": 8, "words_per_chapter": 2500,
+                    "protagonist": "林风", "tags_json": "[]", "cover_theme": "ink",
+                    "platform": "fanqie", "preset_id": "fanqie-golden3-hook", "updated_at": "2026-12-07T00:00:00Z",
+                }],
+                "app_studio_voice_profile": [{
+                    "project_id": "p1", "sample_text": "", "banned_words_json": "[]", "style_preset": "",
+                    "preset_id": "qidian_yan_huo_jianghu", "platform_override": "qidian",
+                    "renwei_enabled": 1, "auto_temp_enabled": 1, "anti_ai_enabled": 1,
+                    "style_note": "", "updated_at": "2026-12-07T00:00:00Z",
+                }],
+            }
+            cold_schema = moyu_backups._schema(cold_conn, cold_data)
+            decoded, _ = moyu_backups._decoded_data(cold_data, cold_schema)
+            self.assertEqual(decoded["app_studio_project_profile"][0]["total_volumes"], 8)
+            self.assertEqual(decoded["app_studio_voice_profile"][0]["preset_id"], "qidian_yan_huo_jianghu")
+
+        # 7) 第 2 卷+ 卷级相对坐标系平移 & 非末阶段隐藏 climax_goal / target_entity_snapshot & refine-field / audit_volume_stage
+        with server.connect() as oconn:
+            imp = moyu_studio_outline.import_wizard_outline_ext(
+                oconn, proj_id, bid,
+                {
+                    "volume_id": "vol_v2",
+                    "volume_start_ordinal": 21,
+                    "volume_guide": {"main_target": "主线目标", "climax_goal": "SecretVolClimax", "target_entity_snapshot": ["SecretSnapEnd"]},
+                    "beats": [
+                        {"stage": "阶段1（第1-10章）", "goal": "g1"},
+                        {"stage": "阶段2（第11-25章）", "goal": "g2"},
+                        {"stage": "阶段3（第26-40章）", "goal": "g3"},
+                    ],
+                },
+                "2026-12-07T00:00:00Z",
+            )
+            self.assertEqual([(s["start_chapter"], s["end_chapter"]) for s in imp["stages"]], [(21, 30), (31, 45), (46, 60)])
+            og_mid = moyu_studio_outline.build_chapter_anti_spoiler_and_guide(
+                oconn, proj_id, bid,
+                {"id": "c_mid", "ordinal": 25, "volume_id": "vol_v2"},
+                [{"id": "c_mid", "ordinal": 25, "volume_id": "vol_v2"}],
+                {"volumes": [{"id": "vol_v2", "title": "第二卷"}]},
+            )
+            self.assertFalse(og_mid["current_stage_guidance"]["is_final_stage"])
+            oconn.commit()
+            with self.assertRaises(ValueError):
+                moyu_studio_outline.audit_volume_stage(
+                    conn=oconn, service=mock.MagicMock(now=lambda: "2026-12-07T00:00:00Z", workspace=mock.MagicMock(blueprint_row=lambda *a: {"blueprint": {}})),
+                    moyu_provider=moyu_provider,
+                    moyu_model_connections=mock.MagicMock(_payload=lambda *a: {"connections": []}),
+                    call_conception_llm=lambda *a, **kw: ({}, "{}"),
+                    resolve_role_cfg=lambda *a: {"model": "test-ai", "base_url": "https://api.example.com/v1", "api_key": "sk-test"},
+                    read_role_routing=lambda *a: {},
+                    is_synthetic_cfg=lambda *a, **kw: False,
+                    pid=proj_id, bid=bid, stage_id=imp["stages"][0]["id"],
+                    force_offline=False,
+                )
+
+        # HTTP 端到端验证非末阶段继续写作不泄露 climax_goal/target_entity_snapshot，且 refine-field 回查 bp.outline 与第3卷
+        _, st_cur = self.api("GET", "/api/state", headers=hdr)
+        cid0 = st_cur["chapters"][0]["id"]
+        _, cur_bp_v96 = self.api("GET", "/api/blueprint", headers=hdr)
+        st_bp_save, bp_saved = self.api("PUT", "/api/blueprint", {
+            "expected_version": cur_bp_v96["version"],
+            "blueprint": {
+                "premise": "长篇大盘测试总纲",
+                "outline": "第1卷起势 → 第2卷江湖风云 → 第3卷风云际会【V96_OUTLINE_TOKEN】",
+                "volumes": [
+                    {"id": "vol_v1", "title": "第一卷", "summary": "卷1摘要", "chapters": [{"id": cid0, "title": st_cur["chapters"][0]["title"], "goal": "开局"}]},
+                    {"id": "vol_v2", "title": "第二卷", "summary": "卷2摘要", "chapters": []},
+                    {"id": "vol_v3", "title": "第三卷", "summary": "卷3摘要", "chapters": []},
+                ],
+            },
+        }, headers=hdr)
+        self.assertEqual(st_bp_save, 200, bp_saved)
+        with server.connect() as oconn2:
+            moyu_studio_outline.import_wizard_outline_ext(
+                oconn2, proj_id, bid,
+                {
+                    "volume_id": "vol_v1",
+                    "volume_guide": {"main_target": "站稳渡口", "climax_goal": "SECRET_VOL_CLIMAX_V96", "target_entity_snapshot": ["SECRET_SNAP_V96"]},
+                    "beats": [{"stage": "阶段1（第1-5章）", "goal": "起势"}, {"stage": "阶段2（第6-12章）", "goal": "收网"}],
+                },
+                "2026-12-07T00:00:00Z",
+            )
+            oconn2.commit()
+        st_cont_mid, cont_mid = self.api("POST", "/api/ai/prompt-preview", {
+            "task": "continue", "chapter_id": cid0, "instruction": "继续推进渡口夜雨戏",
+        }, headers=hdr)
+        self.assertEqual(st_cont_mid, 200, cont_mid)
+        self.assertNotIn("SECRET_VOL_CLIMAX_V96", cont_mid["user"])
+        self.assertNotIn("SECRET_SNAP_V96", cont_mid["user"])
+        self.assertIn("站稳渡口", cont_mid["user"])
+
+        captured_refine_usr: list[str] = []
+        with mock.patch.object(
+            moyu_studio_ext, "_resolve_role_runtime_config",
+            return_value={"model": "test-editor", "base_url": "https://api.example.com/v1", "api_key": "sk-test"},
+        ), mock.patch.object(
+            moyu_studio_ext, "_is_synthetic_test_config", return_value=False,
+        ), mock.patch.object(
+            moyu_studio_ext, "_call_conception_llm",
+            side_effect=lambda *a, **kw: (captured_refine_usr.append(str(a[3])), ({"refined_text": "已同步第3卷微调结果"}, "{}"))[1],
+        ):
+            st_rf, rf_res = self.api("POST", "/api/studio/conception/refine-field", {
+                "stage": "chapters", "target_kind": "text", "field_key": "goal", "field_label": "本章目标",
+                "current_value": "原有目标", "instruction": "按第3卷总纲推进",
+                "foundation": {"title": "v96测试", "golden_finger": {"name": "古镜"}},
+                "volume_id": "vol_v3",
+            }, headers=hdr)
+        self.assertEqual(st_rf, 200, rf_res)
+        self.assertTrue(captured_refine_usr)
+        self.assertIn("V96_OUTLINE_TOKEN", captured_refine_usr[0])
+        self.assertIn("第 3 卷", captured_refine_usr[0])
+
+        # 8) _read_latest_review 优先最新退稿 + 保留较早 app_story_review findings 未清提醒
+        _, st_fresh_bad = self.api("GET", "/api/state", headers=hdr)
+        bad_draft = "他不由得看着命运的齿轮转动，瞳孔骤缩，心中五味杂陈，空气仿佛凝固，不知道过了多久，未来的路还很长。" * 2
+        st_put_bad, put_bad_res = self.api("PUT", "/api/state", {
+            **st_fresh_bad,
+            "chapters": [{**st_fresh_bad["chapters"][0], "body": bad_draft}, *st_fresh_bad["chapters"][1:]],
+        }, headers=hdr)
+        self.assertEqual(st_put_bad, 200, put_bad_res)
+        st_ed_rej, ed_rej = self.api("POST", "/api/studio/editorial-audit", {
+            "text": bad_draft,
+            "task": "continue",
+            "chapter_id": cid0,
+            "use_ai_models": False,
+        }, headers=hdr)
+        self.assertEqual(st_ed_rej, 200, ed_rej)
+        self.assertIsNotNone(ed_rej.get("chapter_review"), ed_rej)
+        with server.connect() as rconn:
+            rconn.execute(
+                "INSERT INTO app_story_review(id,project_id,branch_id,chapter_id,source_revision_id,chapter_hash,run_id,review_key,payload_json,created_at,updated_at) "
+                "VALUES('sr_old', ?, ?, ?, 'rev_old', 'hash_old', 'run_old', 'rk_old', ?, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')",
+                (proj_id, bid, cid0, server.json_text({"chapter_id": cid0, "findings": [{"status": "pending"}]})),
+            )
+            latest_rev = moyu_studio_partner_tools._read_latest_review(rconn, proj_id, bid, cid0)
+            self.assertEqual(latest_rev["source"], "chapter_meta")
+            self.assertTrue(any("未清" in w or "提醒" in w for w in (latest_rev["data"].get("warnings") or [])))
+            self.assertTrue(latest_rev["data"].get("blocking"), "退稿写入 review_json 必须从 combined_checklist 落盘非空 blocking")
+            self.assertTrue(any(b.get("rewrite_directive") for b in latest_rev["data"]["blocking"]))
+            rconn.execute("DELETE FROM app_story_review WHERE id = 'sr_old'")
+
+        # 9) _wrapped_ai_task_settings 全任务族生效 + editorial-rewrite 清洗 + stream_partner_turn 思考/usage 错误降级重试实测
+        with moyu_workspace.use_scope(proj_id, bid, server.ACTOR_ID):
+            for chk_m, chk_p in (("o3-mini", "responses"), ("gpt-5", "responses"), ("deepseek-reasoner", "chat_completions")):
+                ts_r = server.ai_task_settings({"model": chk_m, "api_protocol": chk_p, "parameters": {"temperature": 0.65, "frequency_penalty": 0.2}}, "outline")
+                pl_r = moyu_provider.prepare_chat_request({**ts_r, "base_url": "http://127.0.0.1:9/v1"}, [{"role": "user", "content": "x"}], task="outline")["payload"]
+                self.assertNotIn("temperature", pl_r, f"{chk_m} _wrapped_ai_task_settings 不得发 temperature")
+            ts_anth = server.ai_task_settings({"model": "claude-sonnet-4-5", "api_protocol": "anthropic_messages", "parameters": {"temperature": 0.65, "frequency_penalty": 0.2, "thinking": {"type": "enabled"}}}, "check")
+            self.assertNotIn("frequency_penalty", ts_anth["parameters"])
+            self.assertNotIn("thinking", ts_anth["parameters"])
+            self.assertEqual(float(ts_anth["task_parameters"]["check"]["temperature"]), 0.25)
+
+        for rw_cfg, chk_kind in (
+            ({
+                "base_url": "http://127.0.0.1:9/v1", "model": "gemini-2.5-pro", "api_protocol": "chat_completions",
+                "parameters": {"temperature": 0.65, "frequency_penalty": 0.25}, "task_parameters": {}, "max_tokens": 4096,
+            }, "gemini"),
+            ({
+                "base_url": "http://127.0.0.1:9/v1", "model": "o3-mini", "api_protocol": "responses",
+                "parameters": {"temperature": 0.65, "thinking": {"type": "enabled"}}, "task_parameters": {}, "max_tokens": 4096,
+            }, "reasoning"),
+            ({
+                "base_url": "http://127.0.0.1:9/v1", "model": "claude-sonnet-4-5", "api_protocol": "anthropic_messages",
+                "parameters": {"top_p": 0.9, "frequency_penalty": 0.2}, "task_parameters": {}, "max_tokens": 4096,
+            }, "claude_top_p"),
+        ):
+            with mock.patch.object(moyu_studio_ext, "_resolve_role_runtime_config", return_value=rw_cfg), \
+                 mock.patch.object(server, "start_ai_worker"):
+                st_rw, rw_res = self.api("POST", "/api/studio/editorial-rewrite", {
+                    "task": "continue", "chapter_id": cid0, "notes": "加强动作与对峙节奏",
+                }, headers=hdr)
+                self.assertEqual(st_rw, 202, rw_res)
+                frozen_rw = rw_res["job"].get("frozen_request") or {}
+                self.assertNotIn("frequency_penalty", frozen_rw)
+                if chk_kind == "gemini":
+                    self.assertLessEqual(float(frozen_rw.get("temperature", 0)), 1.0)
+                else:
+                    self.assertNotIn("temperature", frozen_rw, f"{chk_kind} frozen_request 不得含 temperature: {frozen_rw}")
+
+        partner_reqs: list[dict[str, Any]] = []
+        class _FakeProviderRetryErr(RuntimeError):
+            def __init__(self, msg: str, status: int = 400, detail: str = "") -> None:
+                super().__init__(msg)
+                self.http_status = status
+                self.provider_detail = detail
+
+        def _mock_partner_call(cfg_in, msgs_in, **kw_in):
+            prep = moyu_provider.prepare_chat_request(
+                cfg_in, msgs_in,
+                task=kw_in.get("task", "assistant_chat"),
+                response_format=kw_in.get("response_format", "text"),
+                max_tokens=kw_in.get("max_tokens", 1024),
+                stream=bool(kw_in.get("stream", True)),
+                parameters=kw_in.get("parameters"),
+                tools=kw_in.get("tools"),
+                tool_choice=kw_in.get("tool_choice"),
+            )["payload"]
+            partner_reqs.append(prep)
+            if "stream_options" in prep:
+                raise _FakeProviderRetryErr("HTTP 400", 400, "extra_forbidden: stream_options")
+            if "thinking" in prep:
+                raise _FakeProviderRetryErr("HTTP 400", 400, "InvalidParameter: thinking is not supported for this model")
+            kw_in["on_chunk"]({"text": "已按设定梳理完成。"})
+            return {"text": "已按设定梳理完成。", "usage": {"prompt_tokens": 10, "completion_tokens": 8}}
+
+        from backend import moyu_model_connections
+        with mock.patch.object(moyu_provider, "call_chat_completion", side_effect=_mock_partner_call), \
+             mock.patch.object(moyu_studio_partner, "_resolve_partner_runtime_config", return_value=({
+                 "base_url": "http://127.0.0.1:9/v1", "model": "deepseek-chat", "api_protocol": "chat_completions",
+                 "include_usage": True, "parameters": {"temperature": 0.2, "thinking": {"type": "enabled"}},
+             }, "deepseek-chat")):
+            evts: list[tuple[str, dict[str, Any]]] = []
+            moyu_studio_partner.stream_partner_turn(
+                db_session_factory=lambda: server.connect(),
+                service=server,
+                moyu_provider=moyu_provider,
+                moyu_model_connections=moyu_model_connections,
+                resolve_role_cfg=moyu_studio_ext._resolve_role_runtime_config,
+                read_role_routing=moyu_studio_ext._read_role_routing,
+                is_synthetic_cfg=lambda *_, **__: False,
+                pid=proj_id,
+                bid=bid,
+                data={
+                    "content": "先别写正文，帮我分析第1章节奏",
+                    "thinking_enabled": False,
+                    "execution_mode": "consult",
+                    "chapter_id": cid0,
+                },
+                emit=lambda k, p: evts.append((k, p)),
+            )
+            self.assertTrue(any(k == "done" for k, _ in evts), evts)
+            self.assertEqual(len(partner_reqs), 3, partner_reqs)
+            self.assertEqual(partner_reqs[-1]["temperature"], 0.2, "用户非0.65显式温度必须原样保留")
+            self.assertNotIn("stream_options", partner_reqs[-1])
+            self.assertNotIn("thinking", partner_reqs[-1])
+
+        # 8) Stage 0 P2-3：_wrapped_ai_task_settings & editorial-rewrite 在 chat_completions 下剥离 o3-mini/gemini/claude 遗留 thinking + claude<=1.0；
+        #    stream_partner_turn 在 mode=library 默认 0.35 下解锁动态采样 + claude+top_p + 4 步降级 (stream_options->thinking->tools)
+        with moyu_workspace.use_scope(proj_id, bid, server.ACTOR_ID):
+            for chat_m, exp_max_t in (("o3-mini", None), ("gemini-2.5-flash", 1.0), ("claude-sonnet-4-5", 1.0)):
+                task_resolved = server.ai_task_settings(
+                    {
+                        "base_url": "http://127.0.0.1:9/v1", "model": chat_m, "api_protocol": "chat_completions",
+                        "parameters": {"temperature": 1.4, "thinking": {"type": "enabled"}, "reasoning_effort": "high"},
+                        "task_parameters": {}, "max_tokens": 4096,
+                    },
+                    "semantic_review",
+                )
+                self.assertNotIn("thinking", task_resolved.get("parameters") or {}, f"{chat_m} chat_completions 不得遗留 thinking")
+                self.assertNotIn("reasoning_effort", task_resolved.get("parameters") or {}, f"{chat_m} chat_completions 不得遗留 reasoning_effort")
+                if exp_max_t is None:
+                    self.assertNotIn("temperature", task_resolved.get("parameters") or {})
+                elif chat_m.startswith("claude"):
+                    self.assertLessEqual(float((task_resolved.get("parameters") or {}).get("temperature", 0)), exp_max_t)
+        for chat_m, exp_max_t in (("o3-mini", None), ("gemini-2.5-flash", 1.0), ("claude-sonnet-4-5", 1.0)):
+            with mock.patch.object(moyu_studio_ext, "_resolve_role_runtime_config", return_value={
+                "base_url": "http://127.0.0.1:9/v1", "model": chat_m, "api_protocol": "chat_completions",
+                "parameters": {"temperature": 1.4, "thinking": {"type": "enabled"}, "reasoning_effort": "high"},
+                "task_parameters": {}, "max_tokens": 4096,
+            }), mock.patch.object(server, "start_ai_worker"):
+                st_rw_c, rw_c = self.api("POST", "/api/studio/editorial-rewrite", {
+                    "task": "continue", "chapter_id": cid0, "notes": "检查 chat_completions 剥离遗留 thinking",
+                }, headers=hdr)
+                self.assertEqual(st_rw_c, 202, rw_c)
+                frozen_c = rw_c["job"].get("frozen_request") or {}
+                self.assertNotIn("thinking", frozen_c)
+                self.assertNotIn("reasoning_effort", frozen_c)
+                if exp_max_t is None:
+                    self.assertNotIn("temperature", frozen_c)
+                elif chat_m.startswith("claude"):
+                    self.assertLessEqual(float(frozen_c.get("temperature", 0)), 1.0)
+
+        # mode="library" 默认 0.35 注入不得锁死 deepseek-chat，且 claude+top_p 不得同时携带默认 0.35
+        for lib_cfg_in, exec_mode, user_ask, check_fn in (
+            (
+                {
+                    "base_url": "http://127.0.0.1:9/v1", "model": "deepseek-chat", "api_protocol": "chat_completions",
+                    "mode": "library", "connection_scope": "agent_chat", "include_usage": True,
+                    "parameters": {"temperature": 0.35},
+                },
+                "consult",
+                "请帮我诊断第1章节奏，先别写正文",
+                lambda p: abs(float(p.get("temperature", 0)) - 0.65) < 0.05,
+            ),
+            (
+                {
+                    "base_url": "http://127.0.0.1:9/v1", "model": "claude-sonnet-4-5", "api_protocol": "anthropic_messages",
+                    "mode": "library", "connection_scope": "agent_chat",
+                    "parameters": {"temperature": 0.35, "top_p": 0.9},
+                },
+                "consult",
+                "请帮我检查主角设定冲突，先别写正文",
+                lambda p: ("temperature" not in p) and (p.get("top_p") == 0.9),
+            ),
+        ):
+            lib_reqs: list[dict[str, Any]] = []
+            def _mock_lib_ok(cfg_l, msgs_l, **kw_l):
+                p_l = moyu_provider.prepare_chat_request(
+                    cfg_l, msgs_l, task=kw_l.get("task", "assistant_chat"),
+                    response_format="text", max_tokens=kw_l.get("max_tokens", 1024),
+                    stream=True, parameters=kw_l.get("parameters"),
+                    tools=kw_l.get("tools"), tool_choice=kw_l.get("tool_choice"),
+                )["payload"]
+                lib_reqs.append(p_l)
+                kw_l["on_chunk"]({"text": "分析完毕。"})
+                return {"text": "分析完毕。", "usage": {"prompt_tokens": 8, "completion_tokens": 4}}
+
+            with mock.patch.object(moyu_provider, "call_chat_completion", side_effect=_mock_lib_ok), \
+                 mock.patch.object(moyu_studio_partner, "_resolve_partner_runtime_config", return_value=(lib_cfg_in, lib_cfg_in["model"])):
+                evts_l: list[tuple[str, dict[str, Any]]] = []
+                moyu_studio_partner.stream_partner_turn(
+                    db_session_factory=lambda: server.connect(), service=server, moyu_provider=moyu_provider,
+                    moyu_model_connections=moyu_model_connections, resolve_role_cfg=moyu_studio_ext._resolve_role_runtime_config,
+                    read_role_routing=moyu_studio_ext._read_role_routing, is_synthetic_cfg=lambda *_, **__: False,
+                    pid=proj_id, bid=bid,
+                    data={"content": user_ask, "thinking_enabled": True, "execution_mode": exec_mode, "chapter_id": cid0},
+                    emit=lambda k, p: evts_l.append((k, p)),
+                )
+                self.assertTrue(lib_reqs and check_fn(lib_reqs[-1]), f"mode=library 采样断言失败: {lib_reqs}")
+
+        # 4 步最坏降级链：stream_options -> thinking -> unsupported tools -> 纯文本成功
+        deg_reqs: list[dict[str, Any]] = []
+        def _mock_4step_partner(cfg_4, msgs_4, **kw_4):
+            p_4 = moyu_provider.prepare_chat_request(
+                cfg_4, msgs_4, task=kw_4.get("task", "assistant_chat"),
+                response_format="text", max_tokens=kw_4.get("max_tokens", 1024),
+                stream=True, parameters=kw_4.get("parameters"),
+                tools=kw_4.get("tools"), tool_choice=kw_4.get("tool_choice"),
+            )["payload"]
+            deg_reqs.append(p_4)
+            if "stream_options" in p_4:
+                raise _FakeProviderRetryErr("HTTP 400", 400, "extra_forbidden: stream_options")
+            if "thinking" in p_4:
+                raise _FakeProviderRetryErr("HTTP 400", 400, "InvalidParameter: thinking is not supported")
+            if "tools" in p_4:
+                raise _FakeProviderRetryErr("HTTP 400", 400, "tools and function calling are not supported by this endpoint")
+            kw_4["on_chunk"]({"text": "四步降级最终成功。"})
+            return {"text": "四步降级最终成功。", "usage": {"prompt_tokens": 12, "completion_tokens": 6}}
+
+        with mock.patch.object(moyu_provider, "call_chat_completion", side_effect=_mock_4step_partner), \
+             mock.patch.object(moyu_studio_partner, "_resolve_partner_runtime_config", return_value=({
+                 "base_url": "http://127.0.0.1:9/v1", "model": "deepseek-chat", "api_protocol": "chat_completions",
+                 "include_usage": True, "parameters": {"thinking": {"type": "enabled"}},
+             }, "deepseek-chat")):
+            evts_4: list[tuple[str, dict[str, Any]]] = []
+            moyu_studio_partner.stream_partner_turn(
+                db_session_factory=lambda: server.connect(), service=server, moyu_provider=moyu_provider,
+                moyu_model_connections=moyu_model_connections, resolve_role_cfg=moyu_studio_ext._resolve_role_runtime_config,
+                read_role_routing=moyu_studio_ext._read_role_routing, is_synthetic_cfg=lambda *_, **__: False,
+                pid=proj_id, bid=bid,
+                data={"content": "先别写正文，帮我核对第1章冲突", "thinking_enabled": False, "execution_mode": "consult", "chapter_id": cid0},
+                emit=lambda k, p: evts_4.append((k, p)),
+            )
+            self.assertTrue(any(k == "done" for k, _ in evts_4), evts_4)
+            self.assertEqual(len(deg_reqs), 4, deg_reqs)
+            self.assertNotIn("stream_options", deg_reqs[-1])
+            self.assertNotIn("thinking", deg_reqs[-1])
+            self.assertNotIn("tools", deg_reqs[-1])
+
+    def test_v97_prompt_slimming_p2_cleanup_and_partner_meta(self) -> None:
+        """第三刀完整回归：5站提示词瘦身/负向词/跨平台与都市隔离、文风任务分流、审稿分类与搭档作用域隔离。"""
+        import re
+        from unittest import mock
+        from backend import moyu_model_connections, moyu_provider, moyu_studio_ext, moyu_studio_outline, moyu_studio_partner, moyu_studio_partner_tools, moyu_studio_style
+
+        spec = {
+            "platform": "fanqie", "channel": "male", "genre": "诸天无限",
+            "tropes": ["两界倒爷", "长生修仙"], "goldenFinger": "影视世界时间差倒卖",
+            "totalChapters": 600, "totalVolumes": 10, "wordsPerChapter": 2000,
+            "hint": "主角在蓝星穿越各种熟悉的剧本",
+        }
+        direction = {
+            "suggested_title": "诸天：从蓝星倒卖熟悉剧本横扫万界",
+            "title": "时间差倒卖诸天", "tag": "诸天无限",
+            "high_concept": "蓝星现代人携时间差穿梭门闯入经典影视小说世界",
+            "premise": "从笑傲江湖到九叔民国一路倒卖绝学与筹码长生登顶",
+            "protagonist": {"name": "陈砚", "identity": "现代穿越者"},
+            "antagonist": {"name": "余沧海", "identity": "青城派掌门"},
+            "golden_finger": {"name": "影视时间差倒卖门", "mechanism": "可自由往返蓝星与熟悉剧本世界并利用时间差倒卖资源"},
+        }
+        foundation = {
+            "title": direction["suggested_title"], "one_line_hook": direction["high_concept"],
+            "golden_finger": direction["golden_finger"],
+            "worldview": {"era_and_stage": "蓝星与经典影视武侠诸天", "narrative_iron_rules": "逐卷按战力阶梯跨界"},
+            "characters": [{"role": "主角", "name": "陈砚"}, {"role": "初期强敌", "name": "余沧海"}],
+        }
+        bible_counts = {"volumes": 10, "chapters_per_volume": 60, "scenes_per_chapter": 2}
+        preset = moyu_studio_ext._get_conception_preset("fanqie-golden3-hook")
+        neg_re = re.compile(r"严禁|绝不|禁止|禁用|切忌|不得|绝无|杜绝|绝非|不要|不可")
+        checks = [
+            ("directions", moyu_studio_ext._build_conception_directions_messages(title="", seed_idea=spec["hint"], spec=spec, preset=preset), 4100),
+            ("foundation", moyu_studio_ext._build_conception_foundation_messages(title=direction["suggested_title"], seed_idea=spec["hint"], spec=spec, direction=direction, preset=preset), 4700),
+            ("outline", moyu_studio_ext._build_conception_outline_messages(title=direction["suggested_title"], seed_idea=spec["hint"], spec=spec, foundation=foundation, preset=preset, direction=direction), 4500),
+            ("chapters", moyu_studio_ext._build_conception_chapters_messages(mode="opening", title=direction["suggested_title"], spec=spec, count=3, start_ordinal=1, volume_title="第1卷", context_summary="第1卷背景", preset=preset, foundation=foundation, outline=None, direction=direction, seed_idea=spec["hint"]), 4100),
+            ("bible", moyu_studio_ext._build_conception_bible_messages(title=direction["suggested_title"], seed_idea=spec["hint"], spec=spec, direction=direction, counts=bible_counts, refinement_note="", preset=preset), 4200),
+        ]
+        for st_name, (sys_t, usr_t), max_len in checks:
+            joined = f"{sys_t}\n{usr_t}"
+            self.assertLessEqual(len(joined), max_len, f"{st_name} 未达瘦身目标: len={len(joined)} > {max_len}")
+            self.assertLessEqual(len(neg_re.findall(joined)), 16, f"{st_name} 负向禁词超标: {len(neg_re.findall(joined))}")
+            for anchor in ("严禁 10 万字", "10 卷", "120 万字", "现代地球", "《笑傲江湖》"):
+                self.assertIn(anchor, joined, f"{st_name} 瘦身后丢失核心锚点: {anchor}")
+            if st_name == "directions":
+                self.assertIn("5 项实据", joined)
+                self.assertIn("严禁自我审查", joined)
+            if st_name == "bible":
+                self.assertIn("overview_bible", joined)
+                self.assertIn("volume_escalation", joined)
+                self.assertIn("volumes", joined)
+                self.assertNotIn("master_synopsis", joined)
+                self.assertNotIn("volume_roadmap", joined)
+                self.assertNotIn("（）", joined)
+
+        rolling_sys, rolling_usr = moyu_studio_ext._build_conception_chapters_messages(
+            mode="rolling", title=direction["suggested_title"], spec=spec,
+            count=3, start_ordinal=45, volume_title="第2卷", context_summary="第2卷承接",
+            preset=preset, foundation=foundation, outline=None, direction=direction, seed_idea=spec["hint"],
+            vol_no=2,
+        )
+        _, rolling_auto_usr = moyu_studio_ext._build_conception_chapters_messages(
+            mode="rolling", title=direction["suggested_title"], spec=spec,
+            count=3, start_ordinal=45, volume_title="第2卷", context_summary="第2卷承接",
+            preset=preset, foundation=foundation, outline=None, direction=direction, seed_idea=spec["hint"],
+        )
+        self.assertIn("黄金三章", checks[3][1][1])
+        self.assertNotIn("黄金三章", rolling_usr)
+        self.assertIn("严禁机械套娃", rolling_usr)
+        self.assertIn("第 2 卷", rolling_usr)
+        self.assertNotIn("本批仅写第 1 卷", rolling_usr)
+        self.assertIn("第 2 卷", rolling_auto_usr)
+        self.assertNotIn("本批仅写第 1 卷", rolling_auto_usr)
+
+        final_out_sys, final_out_usr = moyu_studio_ext._build_conception_outline_messages(
+            title=direction["suggested_title"], seed_idea=spec["hint"], spec=spec,
+            foundation=foundation, preset=preset, direction=direction, volume_offset=9,
+        )
+        self.assertNotIn("第 11 卷", f"{final_out_sys}\n{final_out_usr}")
+
+        # 跨平台隔离 + HEAD 旧版签名覆盖拦截 + 女频/诡道克系路由 + 作者自定义保留
+        head_legacy_sig = next(
+            s for s in moyu_studio_ext._LEGACY_FALLBACK_PROMPT_SIGNATURES
+            if "2025–2026 番茄小说巅峰榜" in s and "【番茄爆款生死铁律】" in s
+        )
+        legacy_custom = {
+            "system_prompt": head_legacy_sig,
+            "directions_prompt": head_legacy_sig,
+            "bible_prompt": head_legacy_sig,
+        }
+        for ext_plat in ("qimao", "feilu", "jinjiang"):
+            ext_spec = {**spec, "platform": ext_plat, "genre": "现言甜宠" if ext_plat == "jinjiang" else "都市脑洞", "channel": "female" if ext_plat == "jinjiang" else "male"}
+            ext_preset = moyu_studio_ext._get_conception_preset("fanqie-golden3-hook")
+            ds, du = moyu_studio_ext._build_conception_directions_messages(
+                title="", seed_idea="测试跨平台隔离", spec=ext_spec, preset=ext_preset, custom_prompts=legacy_custom,
+            )
+            bs, bu = moyu_studio_ext._build_conception_bible_messages(
+                title="跨平台测试", seed_idea="测试跨平台隔离", spec=ext_spec, direction=direction,
+                counts=bible_counts, refinement_note="", preset=ext_preset, custom_prompts=legacy_custom,
+            )
+            for txt_blk in (f"{ds}\n{du}", f"{bs}\n{bu}"):
+                for forbidden_brand in ("番茄", "10万字验证期", "10 万字验证期", "起点"):
+                    self.assertNotIn(forbidden_brand, txt_blk, f"{ext_plat} 泄露跨站词: {forbidden_brand}")
+
+        fq_female_spec = {**spec, "platform": "fanqie", "channel": "female", "genre": "现言甜宠", "tropes": ["读心术"], "hint": "现代都市读心日常"}
+        fq_fem_sys, fq_fem_usr = moyu_studio_ext._build_conception_directions_messages(
+            title="", seed_idea=fq_female_spec["hint"], spec=fq_female_spec, preset=preset,
+        )
+        self.assertNotIn("晋江", f"{fq_fem_sys}\n{fq_fem_usr}")
+        self.assertEqual(
+            moyu_studio_style.recommend_style_preset(platform="fanqie", genre="读心团宠", channel="female")["id"],
+            "jinjiang_light_sweet",
+        )
+        self.assertNotIn(
+            "晋江",
+            moyu_studio_style.build_writing_style_directive(task="continue", platform="fanqie", genre="读心团宠", channel="female"),
+        )
+        self.assertEqual(
+            moyu_studio_style.recommend_style_preset(platform="qidian", genre="诡道克系")["id"],
+            "qidian_guimi_world",
+        )
+        custom_keep_sys, custom_keep_usr = moyu_studio_ext._build_conception_directions_messages(
+            title="", seed_idea="作者自定义测试", spec=spec, preset=preset,
+            custom_prompts={"directions_prompt": "【作者自定义V97】严格保留作者手改规则"},
+        )
+        self.assertIn("【作者自定义V97】", f"{custom_keep_sys}\n{custom_keep_usr}")
+
+        # 纯都市蓝星隔离 + foundation 世界舞台向 outline 传导
+        urban_spec = {
+            "platform": "fanqie", "channel": "male", "genre": "都市日常",
+            "tropes": ["烟火日常", "摆摊致富"], "goldenFinger": "每日食材鲜度雷达",
+            "totalChapters": 400, "totalVolumes": 8, "wordsPerChapter": 2000,
+            "hint": "主角在蓝星南方老城区经营清晨早餐摊",
+        }
+        urban_dir = {
+            "suggested_title": "清晨早餐铺，全城食客排队求加碗",
+            "title": "烟火早餐摊", "tag": "都市日常",
+            "high_concept": "蓝星都市清晨街头的小摊烟火创业日常",
+            "premise": "把早点铺从巷口小摊做成长盛老字号",
+            "protagonist": {"name": "陈砚", "identity": "早餐摊主"},
+            "antagonist": {"name": "周海", "identity": "连锁餐饮经理"},
+            "golden_finger": {"name": "鲜度雷达", "mechanism": "精准识别食材火候与新鲜度"},
+        }
+        urban_found = {
+            "title": urban_dir["suggested_title"], "one_line_hook": urban_dir["high_concept"],
+            "golden_finger": urban_dir["golden_finger"],
+            "worldview": {"era_and_stage": "蓝星现代中国", "narrative_iron_rules": "写实都市市井"},
+            "characters": [{"role": "主角", "name": "陈砚"}],
+        }
+        urban_msgs = [
+            moyu_studio_ext._build_conception_directions_messages(title="", seed_idea=urban_spec["hint"], spec=urban_spec, preset=preset),
+            moyu_studio_ext._build_conception_foundation_messages(title=urban_dir["suggested_title"], seed_idea=urban_spec["hint"], spec=urban_spec, direction=urban_dir, preset=preset),
+            moyu_studio_ext._build_conception_outline_messages(title=urban_dir["suggested_title"], seed_idea=urban_spec["hint"], spec=urban_spec, foundation=urban_found, preset=preset, direction=urban_dir),
+            moyu_studio_ext._build_conception_chapters_messages(mode="opening", title=urban_dir["suggested_title"], spec=urban_spec, count=3, start_ordinal=1, volume_title="第1卷", context_summary="巷口清晨", preset=preset, foundation=urban_found, outline=None, direction=urban_dir, seed_idea=urban_spec["hint"]),
+            moyu_studio_ext._build_conception_bible_messages(title=urban_dir["suggested_title"], seed_idea=urban_spec["hint"], spec=urban_spec, direction=urban_dir, counts={"volumes": 8, "chapters_per_volume": 50, "scenes_per_chapter": 2}, refinement_note="", preset=preset),
+        ]
+        for u_sys, u_usr in urban_msgs:
+            u_join = f"{u_sys}\n{u_usr}"
+            self.assertNotIn("《笑傲江湖》", u_join)
+            self.assertIn("现代地球", u_join)
+        prop_sys, prop_usr = moyu_studio_ext._build_conception_outline_messages(
+            title="现代经营录", seed_idea="老街日常", spec={**urban_spec, "hint": "老街日常"},
+            foundation={"worldview": {"era_and_stage": "蓝星现代中国"}}, preset=preset, direction=None,
+        )
+        self.assertIn("现代地球", f"{prop_sys}\n{prop_usr}")
+
+        # 文风指令：正文/审稿 + outline/scene 规划分支 + anti_ai=False 去粉红大象
+        for task_v in ("continue", "polish", "semantic_review"):
+            vd = moyu_studio_style.build_writing_style_directive(task=task_v, platform="fanqie", genre="诸天无限", channel="male")
+            self.assertIn("本书专属文风", vd)
+            self.assertLessEqual(len(neg_re.findall(vd)), 8)
+        for plan_task in ("outline", "scene"):
+            plan_vd = moyu_studio_style.build_writing_style_directive(task=plan_task, platform="fanqie", genre="诸天无限", channel="male")
+            self.assertIn("本书专属文风", plan_vd)
+            self.assertNotIn("150 字", plan_vd)
+            self.assertNotIn("单段", plan_vd)
+        no_ai_vd = moyu_studio_style.build_writing_style_directive(
+            task="continue", platform="fanqie", genre="诸天无限", channel="male", anti_ai_enabled=False,
+        )
+        self.assertNotIn("没说话", no_ai_vd)
+        self.assertNotIn("否定排比", no_ai_vd)
+
+        # _scrub_direction_text 五组精确边界用例
+        self.assertEqual(moyu_studio_ext._scrub_direction_text("（无CP、系统、后宫）", ["无CP", "系统"]), "（后宫）")
+        self.assertEqual(moyu_studio_ext._scrub_direction_text("测试，（无CP）。", ["无CP"]), "测试。")
+        self.assertEqual(moyu_studio_ext._scrub_direction_text("测试（（无CP））", ["无CP"]), "测试")
+        self.assertEqual(moyu_studio_ext._scrub_direction_text("（无CP、）", ["无CP"]), "")
+        self.assertEqual(moyu_studio_ext._scrub_direction_text("（、）", []), "")
+        self.assertEqual(moyu_studio_ext._scrub_direction_text("（（（（无CP））））", ["无CP"]), "")
+
+        # _normalize_conception_directions pad 清洗：golden_finger 5字段 + protagonist + antagonist
+        fake_pads = [{
+            "id": f"pad_{i}", "suggested_title": "都市好书名", "title": "切口", "tag": "都市",
+            "high_concept": "测试卖点", "core_selling_point": "看点", "premise": "完整主线测试",
+            "protagonist": {"name": "顾川", "identity": "主神空间退役摊主", "personality": "稳且警惕主神空间", "desire": "摆脱主神空间变富", "flaw": "怕主神空间清算"},
+            "antagonist": {"name": "主神空间监管员周海", "identity": "主神空间外派对手", "conflict_drive": "抢摊位完成抹杀任务"},
+            "golden_finger": {"name": "账本", "mechanism": "捡漏且避开系统面板", "constraint": "无系统惩罚但受限时段", "upgrade_path": "打入主神空间升级", "hard_cost": "执行抹杀任务"},
+            "world_rule": "现代都市", "location": "菜市场", "conflict": "抢单", "hook": "反转",
+            "golden_three_chapters": ["1", "2", "3"], "foreshadowing": "伏笔",
+            "chief_editor_score": 85, "chief_editor_verdict": "好",
+        } for i in range(3)]
+        with mock.patch.object(moyu_studio_ext, "_build_offline_conception_directions", return_value=fake_pads):
+            norm_pads = moyu_studio_ext._normalize_conception_directions(
+                [fake_pads[0]], title="测试", seed_idea="现代都市穿越诸天日常",
+                spec={"platform": "fanqie", "channel": "male", "genre": "诸天无限"},
+                target_count=3,
+            )
+        self.assertEqual(len(norm_pads), 3)
+        for gf_k in ("name", "mechanism", "constraint", "upgrade_path", "hard_cost"):
+            self.assertNotIn("主神空间", str(norm_pads[1]["golden_finger"].get(gf_k) or ""))
+            self.assertNotIn("抹杀任务", str(norm_pads[1]["golden_finger"].get(gf_k) or ""))
+        for pk in ("identity", "personality", "desire", "flaw"):
+            self.assertNotIn("主神空间", str(norm_pads[1]["protagonist"].get(pk) or ""))
+        for ak in ("name", "identity", "conflict_drive"):
+            self.assertNotIn("主神空间", str(norm_pads[1]["antagonist"].get(ak) or ""))
+            self.assertNotIn("抹杀任务", str(norm_pads[1]["antagonist"].get(ak) or ""))
+
+        # 隔离项目 + 真实无mock evaluate_editorial_audit + badge/category + 直接调用作用域隔离 + 6组防剧透
+        st_np, np_res = self.api("POST", "/api/projects", {"title": "v97防剧透与审稿测试", "genre": "武侠", "summary": "测试"})
+        self.assertEqual(st_np, 201, np_res)
+        p97 = np_res["project"]["id"]
+        b97 = str(np_res.get("branch_id") or (np_res.get("state") or {}).get("branch_id") or "main")
+        hdr97 = {"X-Moyu-Project": p97}
+        _, st97 = self.api("GET", "/api/state", headers=hdr97)
+        c1_id = st97["chapters"][0]["id"]
+        _, c2_add = self.api("POST", "/api/chapters", {"title": "第2章 不可抢跑", "goal": "下章目标_V97"}, headers=hdr97)
+        c2_id = (c2_add.get("chapter") or c2_add)["id"]
+        _, bp97 = self.api("GET", "/api/blueprint", headers=hdr97)
+        st_bp97, _ = self.api("PUT", "/api/blueprint", {
+            "expected_version": bp97["version"],
+            "blueprint": {
+                "premise": "v97测试",
+                "volumes": [{"id": "vol97_1", "title": "第一卷", "chapters": [
+                    {"id": c1_id, "title": st97["chapters"][0]["title"], "goal": "首章目标"},
+                    {"id": c2_id, "title": "第2章 不可抢跑", "goal": "下章目标_V97"},
+                ]}],
+            },
+        }, headers=hdr97)
+        self.assertEqual(st_bp97, 200)
+        with server.connect() as conn97:
+            moyu_studio_outline.import_wizard_outline_ext(
+                conn97, p97, b97,
+                {
+                    "volume_id": "vol97_1",
+                    "volume_guide": {"main_target": "稳住客栈", "climax_goal": "SECRET_V97_CLIMAX"},
+                    "beats": [{"stage": "阶段1（第1-5章）", "goal": "前五章"}, {"stage": "阶段2（第6-10章）", "goal": "收官"}],
+                },
+                "2026-12-07T00:00:00Z",
+            )
+            conn97.commit()
+
+        _, st97_cur = self.api("GET", "/api/state", headers=hdr97)
+        real_slop_body = (
+            "陈砚走进客栈，嘴角勾起一抹冷弧。空气仿佛凝固。\n\n"
+            "掌柜眼底闪过一丝慌乱，心中五味杂陈，命运的齿轮开始转动。\n\n"
+            "总而言之，未来的路还很长，各自回去休息。"
+        )
+        self.api("PUT", "/api/state", {
+            **st97_cur,
+            "chapters": [{**st97_cur["chapters"][0], "body": real_slop_body}, *st97_cur["chapters"][1:]],
+        }, headers=hdr97)
+        # 真实无 mock 走完 evaluate_editorial_audit，验证 badge 回填到 category
+        st_ea_real, ea_real_res = self.api("POST", "/api/studio/editorial-audit", {
+            "text": real_slop_body, "task": "continue", "chapter_id": c1_id, "use_ai_models": False,
+        }, headers=hdr97)
+        self.assertEqual(st_ea_real, 200, ea_real_res)
+        with server.connect() as conn97_r:
+            rev_row = conn97_r.execute("SELECT review_json FROM app_chapter_meta WHERE chapter_id=?", (c1_id,)).fetchone()
+            rev_obj = json.loads(rev_row["review_json"])
+            self.assertEqual(rev_obj["blocking"][0]["category"], "【小编·去AI味】")
+
+        # category 与 badge 同时存在时，category 优先
+        both_cat_payload = {
+            "total_score": 68, "grade": "C", "approved": False, "verdict": "revise",
+            "recommend_rewrite": True, "verdict_headline": "待改", "verdict_summary": "退回",
+            "combined_checklist": [{
+                "id": "ck_both", "role": "主编", "category": "优先分类名", "badge": "【主编·旧徽章】",
+                "severity": "high", "title": "双字段优先级测试", "directive": "按优先分类写入",
+            }],
+            "executive_editor": {"verdict": "revise", "score": 68},
+            "metrics": {"net_chars": len(real_slop_body)},
+        }
+        with mock.patch.object(moyu_studio_ext, "evaluate_editorial_audit", return_value=both_cat_payload):
+            st_ea2, ea_res2 = self.api("POST", "/api/studio/editorial-audit", {
+                "text": real_slop_body, "task": "continue", "chapter_id": c1_id, "use_ai_models": False,
+            }, headers=hdr97)
+            self.assertEqual(st_ea2, 200, ea_res2)
+        with server.connect() as conn97_r2:
+            rev_row2 = conn97_r2.execute("SELECT review_json FROM app_chapter_meta WHERE chapter_id=?", (c1_id,)).fetchone()
+            self.assertEqual(json.loads(rev_row2["review_json"])["blocking"][0]["category"], "优先分类名")
+
+        # 直接调用 moyu_studio_partner（不套外层 use_scope）绝不串读/写 default-project
+        st_def, def_ch_res = self.api("POST", "/api/chapters", {"title": "DEFAULT_SENTINEL_V97", "goal": "默认库哨兵"})
+        def_ch_id = (def_ch_res.get("chapter") or def_ch_res)["id"] if st_def in (200, 201) else ""
+        try:
+            with server.connect() as conn_direct:
+                patch_res = moyu_studio_partner.apply_prose_patches_to_chapter(
+                    conn_direct, server, p97, b97, c1_id,
+                    [{"old_text": "各自回去休息。", "new_text": "门外忽然响起急促敲门声。"}],
+                )
+                self.assertEqual(patch_res["applied_count"], 1, patch_res)
+                conn_direct.commit()
+
+                ctx_direct = moyu_studio_partner.build_partner_context(
+                    conn_direct, server, p97, b97,
+                    chapter_id=c1_id, focus={"kind": "chapter", "id": c1_id}, execution_mode="propose",
+                )
+                self.assertNotIn("DEFAULT_SENTINEL_V97", ctx_direct["system_prompt"])
+                self.assertIn("manage_chapter(action=replace_body)", ctx_direct["system_prompt"])
+                self.assertIn("严禁在回复中对作者说「已写入」", ctx_direct["system_prompt"])
+                self.assertTrue(ctx_direct.get("anti_spoiler_active"))
+                self.assertNotIn("SECRET_V97_CLIMAX", ctx_direct["system_prompt"])
+
+                ev_direct: list[tuple[str, dict[str, Any]]] = []
+                moyu_studio_partner.stream_partner_turn(
+                    db_session_factory=lambda: server.connect(), service=server, moyu_provider=moyu_provider,
+                    moyu_model_connections=moyu_model_connections, resolve_role_cfg=moyu_studio_ext._resolve_role_runtime_config,
+                    read_role_routing=moyu_studio_ext._read_role_routing, is_synthetic_cfg=lambda *_, **__: False,
+                    pid=p97, bid=b97,
+                    data={"content": "检查首章门外敲门节奏与钩子", "execution_mode": "consult", "chapter_id": c1_id, "focus": {"kind": "chapter", "id": c1_id}, "force_offline": True},
+                    emit=lambda k, p: ev_direct.append((k, p)),
+                )
+                sess97_id = next((p.get("session") or {}).get("id") for k, p in ev_direct if k == "session")
+                self.assertTrue(sess97_id, ev_direct)
+
+                fin_direct = moyu_studio_partner.finalize_focus_from_session(
+                    conn=conn_direct, service=server, moyu_provider=moyu_provider,
+                    moyu_model_connections=moyu_model_connections, call_conception_llm=lambda *a, **kw: ("{}", {}),
+                    resolve_role_cfg=moyu_studio_ext._resolve_role_runtime_config,
+                    read_role_routing=moyu_studio_ext._read_role_routing,
+                    is_synthetic_cfg=lambda *_, **__: False,
+                    pid=p97, bid=b97,
+                    data={"session_id": sess97_id, "focus": {"kind": "chapter", "id": c1_id}, "chapter_id": c1_id, "force_offline": True},
+                )
+                self.assertTrue(fin_direct.get("ok"), fin_direct)
+                self.assertNotIn("DEFAULT_SENTINEL_V97", json.dumps(fin_direct, ensure_ascii=False))
+
+                # 横向闭环：apply_partner_proposal / batch_apply_partner_proposals / rollback_partner_proposal / rollback_partner_tx 直调隔离
+                with moyu_studio_partner._partner_project_scope(server, p97, b97, conn=conn_direct):
+                    prep_create = moyu_studio_partner_tools.prepare_write_operation(
+                        conn_direct, server, p97, b97, "manage_chapter",
+                        {"action": "create", "title": "P97_PROP_CH2_V97", "goal": "新增P97第3章"},
+                        c1_id, "chapter", c1_id, "vol97_1",
+                    )
+                    prep_edit = moyu_studio_partner_tools.prepare_write_operation(
+                        conn_direct, server, p97, b97, "edit_chapter_prose",
+                        {"chapter_id": c1_id, "edits": [{"old_text": "门外忽然响起急促敲门声。", "new_text": "门外铁环被人狠狠叩了三下。"}]},
+                        c1_id, "chapter", c1_id, "vol97_1",
+                    )
+                    self.assertTrue(prep_create.get("ok"), prep_create)
+                    self.assertTrue(prep_edit.get("ok"), prep_edit)
+                    prop_create = moyu_studio_partner._insert_proposal_from_prepared(
+                        conn_direct, p97, b97, sess97_id, "turn_direct_1", prep_create, "2026-12-07T00:00:02Z",
+                    )
+                    prop_edit = moyu_studio_partner._insert_proposal_from_prepared(
+                        conn_direct, p97, b97, sess97_id, "turn_direct_2", prep_edit, "2026-12-07T00:00:03Z",
+                    )
+                    conn_direct.commit()
+
+                # 退出作用域后完全不套外层 use_scope 直接调用四个入口
+                app_create = moyu_studio_partner.apply_partner_proposal(conn_direct, server, p97, b97, prop_create["id"])
+                self.assertTrue(app_create.get("ok"), app_create)
+                conn_direct.commit()
+                _, st_def_after = self.api("GET", "/api/state")
+                self.assertFalse(any(ch["title"] == "P97_PROP_CH2_V97" for ch in st_def_after["chapters"]))
+                _, st_p97_after = self.api("GET", "/api/state", headers=hdr97)
+                self.assertTrue(any(ch["title"] == "P97_PROP_CH2_V97" for ch in st_p97_after["chapters"]))
+
+                batch_edit = moyu_studio_partner.batch_apply_partner_proposals(conn_direct, server, p97, b97, [prop_edit["id"]])
+                self.assertEqual(batch_edit.get("applied_count"), 1, batch_edit)
+                conn_direct.commit()
+                _, st_p97_edited = self.api("GET", "/api/state", headers=hdr97)
+                c1_edited_body = next(ch["body"] for ch in st_p97_edited["chapters"] if ch["id"] == c1_id)
+                self.assertIn("门外铁环被人狠狠叩了三下。", c1_edited_body)
+
+                rb_edit = moyu_studio_partner.rollback_partner_proposal(conn_direct, server, p97, b97, prop_edit["id"])
+                self.assertTrue(rb_edit.get("ok"), rb_edit)
+                conn_direct.commit()
+                _, st_p97_rb = self.api("GET", "/api/state", headers=hdr97)
+                c1_rb_body = next(ch["body"] for ch in st_p97_rb["chapters"] if ch["id"] == c1_id)
+                self.assertIn("门外忽然响起急促敲门声。", c1_rb_body)
+                self.assertNotIn("门外铁环被人狠狠叩了三下。", c1_rb_body)
+
+                rb_tx = moyu_studio_partner.rollback_partner_tx(conn_direct, server, p97, b97, app_create["tx_id"])
+                self.assertTrue(rb_tx.get("ok"), rb_tx)
+                conn_direct.commit()
+                _, st_p97_rb2 = self.api("GET", "/api/state", headers=hdr97)
+                self.assertFalse(any(ch["title"] == "P97_PROP_CH2_V97" for ch in st_p97_rb2["chapters"]))
+        finally:
+            if def_ch_id:
+                self.api("DELETE", f"/api/chapters/{def_ch_id}")
+
+        # Case 2: main_target=="" & climax_goal="SECRET_ONLY_V97" 非末阶段 -> 仍开启防剧透且封存高潮
+        with server.connect() as conn97_s:
+            moyu_studio_outline.import_wizard_outline_ext(
+                conn97_s, p97, b97,
+                {
+                    "volume_id": "vol97_1",
+                    "volume_guide": {"main_target": "", "climax_goal": "SECRET_ONLY_V97"},
+                    "beats": [{"stage": "阶段1（第1-5章）", "goal": "开局"}, {"stage": "阶段2（第6-10章）", "goal": "终局"}],
+                },
+                "2026-12-07T00:00:01Z",
+            )
+            conn97_s.commit()
+            ctx_secret_only = moyu_studio_partner.build_partner_context(
+                conn97_s, server, p97, b97,
+                chapter_id=c1_id, focus={"kind": "chapter", "id": c1_id}, execution_mode="consult",
+            )
+            self.assertTrue(ctx_secret_only.get("anti_spoiler_active"))
+            self.assertNotIn("SECRET_ONLY_V97", ctx_secret_only["system_prompt"])
+
+        # context-preview HTTP 返回防剧透双字段
+        st_cp, cp_res = self.api("POST", "/api/studio/partner/context-preview", {
+            "chapter_id": c1_id, "focus": {"kind": "chapter", "id": c1_id}, "execution_mode": "propose",
+        }, headers=hdr97)
+        self.assertEqual(st_cp, 200, cp_res)
+        self.assertTrue(cp_res.get("anti_spoiler_active"))
+        self.assertIn("防剧透", str(cp_res.get("anti_spoiler_label") or ""))
+
+        # Case 3: 单章无后续章且无阶段锁 -> anti_spoiler_active=False
+        _, sp_res = self.api("POST", "/api/projects", {"title": "v97单章无剧透", "genre": "都市", "summary": "单章"})
+        sp_pid = sp_res["project"]["id"]
+        sp_bid = str(sp_res.get("branch_id") or (sp_res.get("state") or {}).get("branch_id") or "main")
+        _, sp_st = self.api("GET", "/api/state", headers={"X-Moyu-Project": sp_pid})
+        sp_c1 = sp_st["chapters"][0]["id"]
+        ev_single: list[tuple[str, dict[str, Any]]] = []
+        moyu_studio_partner.stream_partner_turn(
+            db_session_factory=lambda: server.connect(), service=server, moyu_provider=moyu_provider,
+            moyu_model_connections=moyu_model_connections, resolve_role_cfg=moyu_studio_ext._resolve_role_runtime_config,
+            read_role_routing=moyu_studio_ext._read_role_routing, is_synthetic_cfg=lambda *_, **__: False,
+            pid=sp_pid, bid=sp_bid,
+            data={"content": "检查单章", "execution_mode": "consult", "chapter_id": sp_c1, "focus": {"kind": "chapter", "id": sp_c1}, "force_offline": True},
+            emit=lambda k, p: ev_single.append((k, p)),
+        )
+        self.assertFalse(next(p for k, p in ev_single if k == "meta").get("anti_spoiler_active"))
+
+        # Case 4-7: 非正文焦点 (book_master / record / volume / stage) -> 均不触发防剧透
+        for non_ch_focus in (
+            {"kind": "book_master"},
+            {"kind": "record", "id": "rec_dummy"},
+            {"kind": "volume", "id": "vol97_1"},
+            {"kind": "stage", "id": "stage_0", "volume_id": "vol97_1"},
+        ):
+            ev_nc: list[tuple[str, dict[str, Any]]] = []
+            moyu_studio_partner.stream_partner_turn(
+                db_session_factory=lambda: server.connect(), service=server, moyu_provider=moyu_provider,
+                moyu_model_connections=moyu_model_connections, resolve_role_cfg=moyu_studio_ext._resolve_role_runtime_config,
+                read_role_routing=moyu_studio_ext._read_role_routing, is_synthetic_cfg=lambda *_, **__: False,
+                pid=p97, bid=b97,
+                data={"content": f"检查{non_ch_focus['kind']}", "execution_mode": "consult", "chapter_id": c1_id, "focus": non_ch_focus, "force_offline": True},
+                emit=lambda k, p: ev_nc.append((k, p)),
+            )
+            meta_nc = next(p for k, p in ev_nc if k == "meta")
+            self.assertFalse(meta_nc.get("anti_spoiler_active"), f"{non_ch_focus} 不应开防剧透: {meta_nc}")
+            self.assertEqual(meta_nc.get("anti_spoiler_label"), "")
+
+    def test_v97_final_vol_and_prompt_edge_fixes(self) -> None:
+        """终审修补回归：终局卷/中盘卷大纲去下一卷泄露、中文卷号解析、refine-field 考据透传、去空括号。"""
+        from backend import moyu_studio_ext as ext
+        plat = ext._platform_profile("fanqie")
+        spec = {
+            "platform": "fanqie",
+            "genre": "都市脑洞",
+            "channel": "male",
+            "wordsPerChapter": 2000,
+            "totalChapters": 500,
+            "totalVolumes": 10,
+            "povLabel": "第三人称限知",
+        }
+        preset = next(p for p in ext.CONCEPTION_PROMPT_PRESETS if p["id"] == "fanqie-golden3-hook")
+        foundation = {
+            "title": "都市奇门",
+            "one_line_hook": "一句话钩子",
+            "characters": [{"role": "主角", "name": "陈砚", "identity": ""}],
+        }
+        _fs, final_u = ext._build_conception_outline_messages(
+            title="都市奇门",
+            seed_idea="都市异能",
+            spec=spec,
+            foundation=foundation,
+            preset=preset,
+            volume_offset=9,
+        )
+        self.assertIn("全书最终收官卷", final_u)
+        self.assertIn("终卷收官清算", final_u)
+        self.assertIn("前期伏笔在终卷的回收方式", final_u)
+        for bad in ("推开第 2 卷", "推开下卷新世界", "后续各卷", "仅占 1/10", "留足后续升维空间", "后续引爆卷", "严禁完结全书"):
+            self.assertNotIn(bad, final_u)
+
+        _ms, mid_u = ext._build_conception_outline_messages(
+            title="都市奇门",
+            seed_idea="都市异能",
+            spec=spec,
+            foundation=foundation,
+            preset=preset,
+            volume_offset=2,
+        )
+        self.assertIn("第 3/10 卷", mid_u)
+        self.assertIn("第 4 卷", mid_u)
+        self.assertNotIn("1. 黄金三章", mid_u)
+        self.assertNotIn("加书架生死线", mid_u)
+        self.assertNotIn("推开第 2 卷", mid_u)
+
+        spec12 = {**spec, "totalChapters": 600, "totalVolumes": 12}
+        _cs2, ch_u2 = ext._build_conception_chapters_messages(
+            mode="batch",
+            title="都市奇门",
+            spec=spec12,
+            count=5,
+            start_ordinal=1,
+            volume_title="第二卷 风起云涌",
+            context_summary="",
+            preset=preset,
+            foundation=foundation,
+            seed_idea="都市异能",
+            vol_no=1,
+        )
+        self.assertIn("第 2 卷仅占 1/12", ch_u2)
+        _cs12, ch_u12 = ext._build_conception_chapters_messages(
+            mode="batch",
+            title="都市奇门",
+            spec=spec12,
+            count=5,
+            start_ordinal=1,
+            volume_title="第十二卷 终局之战",
+            context_summary="",
+            preset=preset,
+            foundation=foundation,
+            seed_idea="都市异能",
+            vol_no=1,
+        )
+        self.assertIn("第 12/12 卷为全书收官之卷", ch_u12)
+
+        _rs, ref_u = ext._build_conception_refine_field_messages(
+            stage="outline",
+            target_kind="text",
+            field_key="volume.summary",
+            field_label="本卷主线摘要",
+            current_value="主线待扩写",
+            current_object=None,
+            instruction="强化熟悉文娱记忆",
+            title="文娱顶流",
+            seed_idea="",
+            spec={**spec, "genre": "都市脑洞"},
+            preset=preset,
+            foundation={"worldview": {"era_and_stage": "蓝星都市重生，脑中装着前世熟悉经典电视剧与小说"}},
+        )
+        self.assertIn("现代地球", ref_u)
+
+        dir_b = ext._render_direction_brief({"title": "开局切入", "tag": ""})
+        fnd_b = ext._render_foundation_brief(foundation)
+        self.assertNotIn("（）", dir_b)
+        self.assertNotIn("（）", fnd_b)
+        self.assertTrue(bool(plat.get("label")))
+
+    def test_v98_force_delete_any_and_last_project_preserves_models_and_empty_hub(self) -> None:
+        """v98 回归：任意已存项目（未归档/当前打开/最后一部）均可直接删除，且保留已配模型连接并支持空书架新建继承。"""
+        class FakeProbeHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                body = json.dumps({"data": [{"id": "test-v98-model"}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                body = json.dumps({
+                    "id": "chatcmpl-v98",
+                    "object": "chat.completion",
+                    "model": "test-v98-model",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "连接正常"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 4, "total_tokens": 9},
+                }, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeProbeHandler)
+        mock_thread = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+        mock_thread.start()
+        try:
+            mock_base = f"http://127.0.0.1:{mock_srv.server_port}/v1"
+            st_b, created_b = self.api("POST", "/api/projects", {"title": "保留模型的终书", "genre": "都市"})
+            self.assertEqual(st_b, 201)
+            pid_b = str(created_b["project"]["id"])
+
+            st_p, probe = self.api("POST", "/api/ai/connections/probe", {
+                "name": "v98 测试模型",
+                "base_url": mock_base,
+                "model": "test-v98-model",
+                "api_key": "sk-v98-secret-key",
+            }, headers={"X-Moyu-Project": pid_b})
+            self.assertEqual(st_p, 200, probe)
+            st_c, saved = self.api("POST", "/api/ai/connections", {
+                "verification_token": probe["verification_token"],
+                "name": "v98 测试模型",
+                "use_as_default": True,
+            }, headers={"X-Moyu-Project": pid_b})
+            self.assertEqual(st_c, 200, saved)
+
+            # 1. 不带 force_delete 仍按旧保护拦截当前打开项目
+            st_legacy, _ = self.api("DELETE", "/api/studio/projects/default-project", {
+                "confirm_delete": True,
+            }, headers={"X-Moyu-Project": "default-project"})
+            self.assertEqual(st_legacy, 400)
+
+            # 2. force_delete 允许直接删除未归档且为当前选中的 default-project
+            st_d1, d1 = self.api("DELETE", "/api/studio/projects/default-project", {
+                "confirm_delete": True,
+                "force_delete": True,
+            }, headers={"X-Moyu-Project": "default-project"})
+            self.assertEqual(st_d1, 200, d1)
+            self.assertEqual(d1["remaining_count"], 1)
+            self.assertEqual(d1["next_project_id"], pid_b)
+
+            # 3. force_delete 删除最后一部已配好模型的未归档作品
+            st_d2, d2 = self.api("DELETE", f"/api/studio/projects/{pid_b}", {
+                "confirm_delete": True,
+                "force_delete": True,
+            }, headers={"X-Moyu-Project": pid_b})
+            self.assertEqual(st_d2, 200, d2)
+            self.assertEqual(d2["remaining_count"], 0)
+            self.assertEqual(d2["next_project_id"], "")
+
+            # 4. 空书架接口状态 & 保留的模型共享池
+            st_hub, hub = self.api("GET", "/api/studio/projects/hub")
+            self.assertEqual(st_hub, 200)
+            self.assertEqual(hub["projects"], [])
+            self.assertEqual(hub["summary"]["total_projects"], 0)
+
+            st_pr, pr_res = self.api("GET", "/api/projects", headers={"X-Moyu-Project": pid_b})
+            self.assertEqual(st_pr, 200)
+            self.assertEqual(pr_res["projects"], [])
+
+            st_st, st_empty = self.api("GET", "/api/state")
+            self.assertEqual(st_st, 200, st_empty)
+            self.assertTrue(st_empty.get("empty_workspace"))
+            self.assertEqual(st_empty["project"]["id"], "")
+            self.assertEqual(st_empty["chapters"], [])
+
+            st_inbox, inbox_empty = self.api(
+                "GET", "/api/writing-inbox?limit=1", headers={"X-Moyu-Project": "default-project"}
+            )
+            self.assertEqual(st_inbox, 200, inbox_empty)
+            self.assertEqual(inbox_empty["project_id"], "default-project")
+            self.assertEqual(inbox_empty["total_all"], 0)
+            self.assertEqual(
+                inbox_empty["counts"], {"agent": 0, "queue": 0, "analysis": 0, "review": 0}
+            )
+            self.assertEqual(inbox_empty["items"], [])
+
+            st_sh, sh = self.api("GET", "/api/studio/model-connections/shared-summary", headers={"X-Moyu-Project": pid_b})
+            self.assertEqual(st_sh, 200, sh)
+            self.assertTrue(sh.get("has_shared_models"), sh)
+            self.assertEqual(sh.get("default_model"), "test-v98-model")
+
+            # 5. 空书架下用旧头也能直接新建项目并继承原模型连接
+            st_new, created_c = self.api("POST", "/api/projects", {
+                "title": "清空后重建的新书",
+                "genre": "玄幻",
+            }, headers={"X-Moyu-Project": pid_b})
+            self.assertEqual(st_new, 201, created_c)
+            pid_c = str(created_c["project"]["id"])
+
+            st_sync, sync_res = self.api("POST", "/api/studio/model-connections/sync-to-project", {
+                "target_project_id": pid_c,
+                "overwrite": False,
+            }, headers={"X-Moyu-Project": pid_c})
+            self.assertEqual(st_sync, 200, sync_res)
+            self.assertTrue(sync_res.get("synced"), sync_res)
+
+            st_ai, ai_cfg = self.api("GET", "/api/ai/settings", headers={"X-Moyu-Project": pid_c})
+            self.assertEqual(st_ai, 200, ai_cfg)
+            conns = (ai_cfg.get("settings") or {}).get("connections") or []
+            self.assertTrue(any(c.get("model") == "test-v98-model" for c in conns), ai_cfg)
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
 
 
 if __name__ == "__main__":

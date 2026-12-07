@@ -1431,4 +1431,99 @@ assertDesc(fqZt.sub_genre_items, '诸天无限子流派');
 assertDesc(fqZt.golden_finger_items, '诸天无限金手指');
 assertDesc(fqRanked.golden_finger_library.male[0].scored_items, '男频百宝箱');
 
-console.log('studio full fixtures: ok (58 cases)');
+// 59. v97 第四刀全链路前后端协同：本地审稿同步、默认严肃严审、防剧透徽章、大盘护栏、工坊宪章条与静态缓存升级
+const edStart = fullSource.indexOf('const MoyuStudioEditorialAudit=(()=>{');
+const edEnd = fullSource.indexOf('})();', edStart);
+assert.ok(edStart >= 0 && edEnd > edStart, 'MoyuStudioEditorialAudit block missing');
+const edSnippet = fullSource.slice(edStart, edEnd + 5) + '\nMoyuStudioEditorialAudit;';
+const edSandbox = {
+  globalThis: {},
+  state: {project: {id: 'proj-v97', genre: '都市日常'}, records: [{name: '陈砚'}, {name: '周海'}]},
+  chapter: () => ({id: 'ch-1', pov: '第三人称限知', chapter_goal: '早餐铺稳住口碑'}),
+  requestedProject: 'proj-v97',
+  authorProjects: [],
+  authorStudioRoleRouting: {pass_score: 80},
+};
+const edAudit = vm.runInNewContext(edSnippet, edSandbox);
+assert.ok(edAudit && typeof edAudit.evaluateLocal === 'function');
+
+// 59.1 移除“深吸一口气/不由得/不禁”过滤词误杀 + 第三人称引号外“你我/敌我/自我/本我/超我/物我/我国/我们/我方”白名单与“我本/我超/我物”拦截 + 中文多段续引引号不误报
+const cleanProse = [
+  '陈砚深吸一口气，推开早餐铺木门，不由得想起昨夜铁锅余温，心中不禁一动。',
+  '账房先生向来只讲你我之分与敌我界限，从未深究过本我、超我、物我之辨，只觉咱们我国、我们、我方早晚要分出高下。',
+  '“先把灶火生起来！”周海忽然按住柜台，“可这账本你打算怎么交差？',
+  '“别忘了明早五点还要赶集市第一锅汤。”',
+].join('\n');
+const cleanRes = edAudit.evaluateLocal(cleanProse, {task: 'continue'});
+const jeDeslop = (cleanRes.junior_editor?.checks || []).find(c => c.key === 'deslop');
+const jePov = (cleanRes.junior_editor?.checks || []).find(c => c.key === 'pov');
+const jeFmt = (cleanRes.junior_editor?.checks || []).find(c => c.key === 'pacing_format');
+assert.equal(jeDeslop?.status, 'pass', 'Removed filler clichés must not fail deslop');
+assert.equal(jePov?.status, 'pass', '第三人称引号外固定复合词（本我/超我/物我/我国/我们/我方）不应判作人称串台');
+assert.equal(jeFmt?.status, 'pass', '中文连续多段同一人续引对话不应误报引号未闭合');
+
+const leakNarration = '那夜我本不想进门，可我超乎寻常地听见了门响，于是我物归原主后转身离去。周海站在街对面望着灯影。';
+const leakRes = edAudit.evaluateLocal(leakNarration, {task: 'continue'});
+const leakPov = (leakRes.junior_editor?.checks || []).find(c => c.key === 'pov');
+assert.equal(leakPov?.status, 'fail', '第三人称叙述段混入 我本/我超/我物 必须精确判为串台失败');
+
+const vpStart = fullSource.indexOf('const MoyuStudioVoiceProfile=(()=>{');
+const vpEnd = fullSource.indexOf('})();', vpStart);
+assert.ok(vpStart >= 0 && vpEnd > vpStart);
+const vpObj = vm.runInNewContext(fullSource.slice(vpStart, vpEnd + 5) + '\nMoyuStudioVoiceProfile;', {storage: {get: () => '', set: () => {}}, authorJSON: async () => ({})});
+assert.equal(vpObj.DEFAULT_BANNED_CLICHES.length, 27);
+const scanRes = vpObj.scanCliches('陈砚深吸一口气，不由得停步。');
+assert.equal(scanRes.total, 0);
+assert.equal(scanRes.hits.length, 0);
+
+// 59.2 仅狂刷感叹号不叠加 4 分冲突套分；仅软套话（非客观硬伤）不触发 74 分机械封顶
+const exBase = '陈砚稳步走入后厨。案板上放着铜勺与面粉。炉火正旺，铁锅渐渐发出轻微响声，掌柜站在一旁核对今日早点流水账目。';
+const exOnce = edAudit.evaluateLocal(exBase + '！', {task: 'continue'});
+const exSpam = edAudit.evaluateLocal(exBase + '！！！！！！！！', {task: 'continue'});
+const cdOnce = (exOnce.chief_editor?.dimensions || []).find(d => d.key === 'conflict_drive');
+const cdSpam = (exSpam.chief_editor?.dimensions || []).find(d => d.key === 'conflict_drive');
+assert.ok(cdOnce && cdSpam && cdSpam.score === cdOnce.score, '狂刷感叹号不应额外加冲突分');
+assert.ok(fullSource.includes("OBJECTIVE_FAIL_KEYS=new Set(['pov','scope_runaway'"));
+
+// 59.3 角色路由默认严格模式 + 回退预设清零旧企划黑话 + 大盘护栏与 aria-current="step"
+assert.ok(fullSource.includes("routing.harshness==='savage'?'savage':'strict'"));
+assert.ok(fullSource.includes("value==='savage'?'savage':'strict'"));
+const fbStart = fullSource.indexOf('const AUTHOR_FALLBACK_CONCEPTION_PRESETS=[');
+const fbEnd = fullSource.indexOf('];', fbStart);
+assert.ok(fbStart >= 0 && fbEnd > fbStart);
+const fbSlice = fullSource.slice(fbStart, fbEnd + 2);
+const fbPresets = vm.runInNewContext(fbSlice + '\nAUTHOR_FALLBACK_CONCEPTION_PRESETS;');
+assert.equal(fbPresets.length, 6);
+for (const p of fbPresets) {
+  const uiTxt = `${p.name || ''}\n${p.summary || ''}\n${p.directions_prompt || ''}\n${p.bible_prompt || ''}`;
+  for (const oldJargon of ['回声测试', '底层公理', '断层线', '严禁《XX录/簿/手札/档案》', '4-10章首秀→3万字一测']) {
+    assert.ok(!uiTxt.includes(oldJargon), `Fallback preset ${p.id} leaked old jargon: ${oldJargon}`);
+  }
+  for (const legacyBan of ['底层公理', '严禁《XX录/簿/手札/档案》', '4-10章首秀→3万字一测']) {
+    assert.ok(!String(p.system_prompt || '').includes(legacyBan), `Fallback preset ${p.id} system_prompt leaked: ${legacyBan}`);
+  }
+}
+assert.ok(fullSource.includes('id="wizScaleGuardPill"'));
+assert.ok(fullSource.includes('aria-current="step"'));
+
+// 59.4 助手防剧透徽章 + IME 防误发 + 提示词工坊单书宪章条 + index.html 版本全升 v97
+const chatSrc = fs.readFileSync(path.resolve(__dirname, '..', 'frontend', 'agent-chat.js'), 'utf8');
+assert.ok(chatSrc.includes('id="partnerAntiSpoilerBadge"'));
+assert.ok(chatSrc.includes('anti_spoiler_active'));
+assert.ok(chatSrc.includes('keyCode!==229'));
+assert.ok(!chatSrc.includes('if((lastFocusChapterId&&curCid!==lastFocusChapterId)'), 'moyu:center-focus-changed 不得漏清首次切章');
+assert.ok(chatSrc.includes('lastFocusChapterId=curCid'), 'sync 与监听均应更新 lastFocusChapterId');
+const pwSrc = fs.readFileSync(path.resolve(__dirname, '..', 'frontend', 'prompt-workshop.js'), 'utf8');
+assert.ok(pwSrc.includes('prompt-workshop-charter-strip'));
+assert.ok(pwSrc.includes('开书确诊立项宪章'));
+const epCssSrc = fs.readFileSync(path.resolve(__dirname, '..', 'frontend', 'editor-preferences.css'), 'utf8');
+assert.ok(epCssSrc.includes('body:not(.is-project-hub) .topbar [hidden]{'), '恢复 topbar [hidden] 隐藏优先级');
+assert.ok(epCssSrc.includes('body.is-project-hub .topbar,') && epCssSrc.includes('body:not(.is-project-hub) .topbar .studio-top-book-pill'), '768px 以下移动端顶栏高权重折行规则齐全');
+assert.ok(fullSource.includes('force_delete:true'), '支持直接强制删除任意写作项目');
+assert.ok(fullSource.includes('authorHubLoadedFromServer') && fullSource.includes('authorResetToEmptyShelf'), '清空书架后应清理本地指针并杜绝幽灵卡片');
+assert.ok(fullSource.includes('<button type="button" class="ghost-btn danger-btn" data-project-purge='), '已有写作项目均应直接显示删除按钮');
+const idxSrc = fs.readFileSync(path.resolve(__dirname, '..', 'frontend', 'index.html'), 'utf8');
+assert.equal((idxSrc.match(/\?v=20261207-studio-v98/g) || []).length, 18, 'index.html 全部 18 处静态资源应升至 v98');
+assert.equal((idxSrc.match(/\?v=20261207-studio-v97/g) || []).length, 0, 'index.html 不应残留 v97');
+
+console.log('studio full fixtures: ok (59 cases)');

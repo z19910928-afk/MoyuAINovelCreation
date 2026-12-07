@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from functools import lru_cache
 import copy
 import hashlib
@@ -227,6 +228,19 @@ def scope_decision(
         declared_chapters = _strings(scope.get("chapters"))
         if declared_chapters and upper not in {chapter_number(value) for value in declared_chapters}:
             reasons.append("chapter_scope")
+    if kind == "character_state":
+        now_utc = datetime.now(timezone.utc)
+        for declaration in (item, scope):
+            raw_ve = str(declaration.get("valid_end") or "").strip()
+            if raw_ve and re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", raw_ve):
+                try:
+                    parsed_ve = datetime.fromisoformat(raw_ve.replace("Z", "+00:00"))
+                    if parsed_ve.tzinfo is None:
+                        parsed_ve = parsed_ve.replace(tzinfo=timezone.utc)
+                    if parsed_ve <= now_utc:
+                        reasons.append("expired_state")
+                except ValueError:
+                    reasons.append("expired_state")
     time_start = str(item.get("story_time") or item.get("event_time") or scope.get("story_time") or scope.get("time_from") or "")
     time_end = str(scope.get("time_to") or "")
     if policy.story_time:
@@ -541,28 +555,28 @@ def fit_budget(context: dict[str, Any], max_tokens: int, *, reserve_bytes: int =
         for name in ("filtered", "warnings"):
             details = scope.get(name, [])
             if details:
-                kept = [item for item in details if item.get("kind") != "chapter"]
-                scope[name + "_details_omitted"] = len(details) - len(kept)
+                kept = [item for item in details if item.get("kind") != "chapter"][:6]
+                scope[name + "_details_omitted"] = int(scope.get(name + "_details_omitted") or 0) + (len(details) - len(kept))
                 scope[name] = kept
     target = allowance - 30
     minimums = {
-        "retrieved_chapters": 2, "previous_chapters": 0, "confirmed_memory": 8,
+        "retrieved_chapters": 2, "previous_chapters": 1, "confirmed_memory": 8,
         "story_cards": 4, "author_plans": 4,
     }
     def pop_unpinned(key: str, minimum: int = 0) -> tuple[str, dict[str, Any]] | None:
         items = context.get(key, [])
         if len(items) <= minimum:
             return None
-        for index in range(len(items) - 1, -1, -1):
+        # previous_chapters 按正序排列（最晚一章在末尾），淘汰时先删最早的旧章，最后才动紧邻上一章
+        indices = range(len(items)) if key == "previous_chapters" else range(len(items) - 1, -1, -1)
+        for index in indices:
             if not items[index].get("_pinned"):
                 return key, items.pop(index)
         return None
     while serialized_size() > target:
         removed = None
-        # Remove distant low-ranked prose before confirmed facts and the
-        # small active setting set. Otherwise a broad name query can evict all
-        # evidence in favour of many interchangeable old paragraphs.
-        for key in ("previous_chapters", "retrieved_chapters", "story_cards", "confirmed_memory", "author_plans"):
+        # Remove distant low-ranked prose before confirmed facts, immediate previous chapter, and active settings.
+        for key in ("retrieved_chapters", "previous_chapters", "story_cards", "confirmed_memory", "author_plans"):
             removed = pop_unpinned(key, minimums[key])
             if removed:
                 break
@@ -572,7 +586,7 @@ def fit_budget(context: dict[str, Any], max_tokens: int, *, reserve_bytes: int =
                     removed = ("story_structure." + key, items.pop())
                     break
         if not removed:
-            for key in ("author_plans", "story_cards", "retrieved_chapters", "confirmed_memory"):
+            for key in ("author_plans", "story_cards", "retrieved_chapters", "confirmed_memory", "previous_chapters"):
                 removed = pop_unpinned(key)
                 if removed:
                     break
@@ -586,7 +600,12 @@ def fit_budget(context: dict[str, Any], max_tokens: int, *, reserve_bytes: int =
                 raise ValueError("当前原稿和必保参考片段超出本次材料容量，请缩小正文选区、参考片段或增加材料容量。")
             raise ValueError("当前原稿或必保资料超出本次材料容量，请缩小正文选区、减少必保资料或增加材料容量。")
         truncation["applied"] = True
-        truncation["removed"].append({"kind": removed[0], "id": removed[1].get("id"), "reason": "conservative_prompt_budget"})
+        truncation["removed_count"] = int(truncation.get("removed_count") or 0) + 1
+        # 避免墓碑对象无限追加反把预算撑爆：保留前 8 条明细，其余只计汇总数
+        if len(truncation["removed"]) < 8:
+            truncation["removed"].append({"kind": removed[0], "id": removed[1].get("id"), "reason": "conservative_prompt_budget"})
+        else:
+            truncation["removed_omitted"] = int(truncation.get("removed_omitted") or 0) + 1
     for key in ("retrieved_chapters", "previous_chapters", "confirmed_memory", "story_cards", "author_plans"):
         for item in context.get(key, []):
             item.pop("_pinned", None)
@@ -658,10 +677,15 @@ def author_guidance(state, chapter_id, blueprint_row, *, project_id, branch_id):
         result["scenes"] = allowed_scenes
         result["scenes_outside_current_pov"] = len(scenes) - len(allowed_scenes)
     index = chapters.index(chapter)
-    if index and chapters[index - 1].get("next_brief"):
-        previous = chapters[index - 1]
-        result["previous_handoff"] = {"chapter_id": previous["id"], "text": previous["next_brief"],
-                                      "epistemic_mode": "author_plan"}
+    for prev_idx in range(index - 1, -1, -1):
+        candidate_prev = chapters[prev_idx]
+        if candidate_prev.get("next_brief"):
+            result["previous_handoff"] = {"chapter_id": candidate_prev["id"], "text": candidate_prev["next_brief"],
+                                          "epistemic_mode": "author_plan"}
+            break
+        prev_body = str(candidate_prev.get("content") or candidate_prev.get("body") or "").strip()
+        if prev_body:
+            break
     if not any(result.get(key) for key in
                ("creation_agreement", "current_volume", "current_plan", "previous_handoff")) and not scenes:
         return None
@@ -790,10 +814,23 @@ def assemble_context(
     excluded = list(retrieval["excluded"])
     high_capacity = profile_values["max_tokens"] > 64_000
     previous = []
-    for source in chapters[max(0, current_number - 1 - profile_values["recent_window"]):current_number - 1]:
-        if str(source["id"]) in used_chapters:
+    # 跳过 0 字占位空章，向前穿透找最近 recent_window 章有实质正文的章节（保正序）
+    recent_win = int(profile_values["recent_window"])
+    recent_candidates: list[Mapping[str, Any]] = []
+    if recent_win > 0 and current_number > 1:
+        for cand in reversed(chapters[:current_number - 1]):
+            if str(cand.get("body") or "").strip():
+                recent_candidates.append(cand)
+                if len(recent_candidates) >= recent_win:
+                    break
+        recent_candidates.reverse()
+    latest_prev_id = str(recent_candidates[-1]["id"]) if recent_candidates else ""
+    for source in recent_candidates:
+        sid = str(source["id"])
+        # 紧邻最近有正文的一章绝不因命中 BM25 而被踢出前章衔接窗口（防止只剩章前片段而丢失章尾钩子）
+        if sid in used_chapters and sid != latest_prev_id:
             continue
-        source_chunks = chapter_chunks(source, revision_map.get(str(source["id"]), ""))
+        source_chunks = chapter_chunks(source, revision_map.get(sid, ""))
         if high_capacity:
             allowed_spans: list[tuple[int, int, str]] = []
             for chunk in source_chunks:
@@ -809,12 +846,26 @@ def assemble_context(
             for span_start, span_end, span_rev in allowed_spans:
                 previous.append(_evidence_item(source, span_start, span_end, span_rev, "recency"))
         else:
+            # 常规容量下从章尾连续合并至多约 900 字合法段落（绝不再拿最后 1 段 20 字短句就 break，同时严守 POV/私密块边界）
+            tail_target = 900 if sid == latest_prev_id else 450
+            tail_span: tuple[int, int, str] | None = None
             for chunk in reversed(source_chunks):
                 decision = scope_decision(chunk, historical_policy, kind="chapter", chapters=by_id, revisions=revision_map)
                 if decision["allowed"]:
-                    previous.append(_evidence_item(source, chunk["source_start"], chunk["source_end"], chunk["source_revision_id"], "recency"))
-                    break
-                excluded.append({"id": chunk["id"], "kind": "chapter", "reasons": decision["reasons"]})
+                    if tail_span is None:
+                        tail_span = (chunk["source_start"], chunk["source_end"], chunk["source_revision_id"])
+                    elif tail_span[0] - chunk["source_end"] <= 4:
+                        tail_span = (chunk["source_start"], tail_span[1], chunk["source_revision_id"])
+                    else:
+                        break
+                    if (tail_span[1] - tail_span[0]) >= tail_target:
+                        break
+                else:
+                    excluded.append({"id": chunk["id"], "kind": "chapter", "reasons": decision["reasons"]})
+                    if tail_span is not None:
+                        break
+            if tail_span is not None:
+                previous.append(_evidence_item(source, tail_span[0], tail_span[1], tail_span[2], "recency"))
     warnings: list[dict[str, Any]] = []
     plans: list[dict[str, Any]] = []
     active_terms = set(lexical_terms(query))
