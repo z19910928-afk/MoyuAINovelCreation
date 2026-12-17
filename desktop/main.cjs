@@ -133,20 +133,55 @@ async function registerLocalProtocol() {
     if (reqUrl.pathname.startsWith('/api/desktop/update/')) {
       return handleDesktopUpdateRequest(reqUrl.pathname, request);
     }
+    const upstreamController = new AbortController();
+    const abortUpstream = () => {
+      if (!upstreamController.signal.aborted) {
+        try {upstreamController.abort();} catch {}
+      }
+    };
+    if (request.signal) {
+      if (request.signal.aborted) abortUpstream();
+      else request.signal.addEventListener('abort', abortUpstream, {once: true});
+    }
     try {
       const options = {method: request.method,
         headers: runtime.proxyHeaders(request.headers, backendPort, token),
-        redirect: 'error', cache: 'no-store'};
-      if (request.signal) options.signal = request.signal;
+        redirect: 'error', cache: 'no-store', signal: upstreamController.signal};
       if (!['GET', 'HEAD'].includes(request.method)) options.body = await request.arrayBuffer();
       const response = await net.fetch(runtime.proxyURL(request.url, backendPort), options);
       const headers = new Headers(response.headers);
       headers.set('Content-Security-Policy', runtime.CSP);
       headers.set('X-Content-Type-Options', 'nosniff');
       headers.set('Cache-Control', 'no-store');
+      const contentType = String(headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('text/event-stream') && response.body) {
+        const reader = response.body.getReader();
+        const stream = new ReadableStream({
+          async pull(controller) {
+            try {
+              const {done, value} = await reader.read();
+              if (done) {
+                try {controller.close();} catch {}
+                return;
+              }
+              controller.enqueue(value);
+            } catch (err) {
+              abortUpstream();
+              try {controller.error(err);} catch {}
+            }
+          },
+          cancel() {
+            reader.cancel().catch(() => {});
+            abortUpstream();
+          },
+        });
+        return new Response(stream, {status: response.status,
+          statusText: response.statusText, headers});
+      }
       return new Response(response.body, {status: response.status,
         statusText: response.statusText, headers});
     } catch {
+      abortUpstream();
       return Response.json({error: '本机服务暂时不可用，草稿仍保存在本机。'}, {status: 503});
     }
   });

@@ -14110,7 +14110,7 @@ def install(service: Any) -> None:
                 return ver
         except Exception:
             pass
-        return "0.1.12"
+        return "0.1.13"
 
     def _parse_semver_tuple(raw: str) -> tuple[int, int, int] | None:
         m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(raw or "").strip())
@@ -17417,6 +17417,12 @@ def install(service: Any) -> None:
                         if isinstance(c, dict) and c.get("verified") is True and c.get("id")
                     }
                     current_routing = _read_role_routing(conn, pid, payload)
+                    has_default_conn = "default_connection_id" in data
+                    def_cid = ""
+                    if has_default_conn:
+                        def_cid = str(data.get("default_connection_id") or "").strip()
+                        if def_cid and def_cid not in verified_ids:
+                            raise ValueError("所选默认模型连接未通过测试或不存在，请先测试并保存该模型")
                     next_vals = dict(current_routing)
                     for field in role_fields:
                         if field in data:
@@ -17508,12 +17514,16 @@ def install(service: Any) -> None:
                                 ):
                                     tc.pop(tk, None)
                         updated_settings = {**saved_settings, "task_connections": tc}
+                        if has_default_conn:
+                            updated_settings["default_connection_id"] = def_cid
                         moyu_settings._write_settings(conn, pid, updated_settings)
                     next_vals["updated_at"] = now_ts
                     pub_after = moyu_settings.public_settings(conn, pid)
                     return self.send_json(200, {
                         "ok": True,
                         "role_routing": next_vals,
+                        "default_connection_id": pub_after.get("default_connection_id") or "",
+                        "default_model": pub_after.get("model") or "",
                         "task_connections": pub_after.get("task_connections") or {},
                         "settings": pub_after,
                     })
@@ -18577,7 +18587,7 @@ def install(service: Any) -> None:
                                     _clone_model_settings_between_projects(
                                         conn, pid, remaining[0]["id"],
                                         moyu_settings, moyu_model_connections, moyu_agent_settings,
-                                        overwrite=False, sync_role_routing=False, sync_agent_chat=False,
+                                        overwrite=False, sync_role_routing=True, sync_agent_chat=True,
                                     )
                                 except Exception:
                                     pass
@@ -18589,7 +18599,7 @@ def install(service: Any) -> None:
                                     _clone_model_settings_between_projects(
                                         conn, pid, service.PROJECT_ID,
                                         moyu_settings, moyu_model_connections, moyu_agent_settings,
-                                        overwrite=True, sync_role_routing=False, sync_agent_chat=False,
+                                        overwrite=True, sync_role_routing=True, sync_agent_chat=True,
                                     )
                                 except Exception:
                                     preserve_self_models = True
@@ -18618,11 +18628,14 @@ def install(service: Any) -> None:
                     conn.execute("UPDATE app_plot_item SET archived = 1 WHERE project_id = ?", (pid,))
                     if not preserve_self_models:
                         conn.execute("DELETE FROM app_model_settings WHERE project_id = ?", (pid,))
-                    conn.execute("DELETE FROM app_agent_connection WHERE project_id = ?", (pid,))
+                        conn.execute("DELETE FROM app_agent_connection WHERE project_id = ?", (pid,))
                     for studio_tbl in (
                         "app_studio_project_profile",
-                        "app_studio_role_routing",
-                        "app_studio_editorial_policy",
+                        *(
+                            ()
+                            if preserve_self_models
+                            else ("app_studio_role_routing", "app_studio_editorial_policy")
+                        ),
                         "app_studio_voice_profile",
                         "app_studio_wiki_note",
                         *moyu_studio_outline.OUTLINE_TABLES,
@@ -18715,7 +18728,9 @@ def install(service: Any) -> None:
         "/api/studio/conception/",
         "/api/studio/model-connections/",
         "/api/studio/model-capabilities",
+        "/api/studio/role-routing",
         "/api/studio/ai-trace/",
+        "/api/agent-chat/settings",
         "/api/ai/",
     )
 

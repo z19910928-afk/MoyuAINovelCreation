@@ -209,6 +209,43 @@ class ProviderCompatibilityTests(unittest.TestCase):
         with self.assertRaisesRegex(ProviderError, "模型名称发生改变"):
             parse_sse_completion(io.BytesIO(("".join(chunks) + "data: [DONE]\n\n").encode()))
 
+    def test_gateway_model_aliases_and_usage_tail_do_not_abort_stream(self):
+        # 1. Same model with provider prefix, snapshot suffix, case difference, and :free tag
+        chunks = []
+        for idx, (model, text, finish) in enumerate((
+            ("deepseek/deepseek-v4.1-flash", "第一句", None),
+            ("deepseek-v4.1-flash-20260410", "第二句", None),
+            ("deepseek-ai/DeepSeek-V4.1-Flash:free", "第三句", "stop"),
+        )):
+            value = {"model": model, "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": finish}]}
+            chunks.append("data: " + json.dumps(value, ensure_ascii=False) + "\n\n")
+        chunks.append("data: " + json.dumps({
+            "model": "", "choices": [],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+        }) + "\n\n")
+        result = parse_sse_completion(io.BytesIO(("".join(chunks) + "data: [DONE]\n\n").encode()))
+        self.assertEqual(result["text"], "第一句第二句第三句")
+        self.assertTrue(result["safe_to_apply"])
+        self.assertGreaterEqual(len(result["protocol_observation"].get("observed_models", [])), 2)
+
+        # 2. Gateway echoes requested_model in first chunk and returns upstream route name in later chunks
+        from backend.moyu_provider import _Accumulator
+        acc = _Accumulator("continue", "text", "", None, None, requested_model="deepseek/deepseek-v4.1-flash")
+        acc.payload({"model": "deepseek/deepseek-v4.1-flash", "choices": [{"index": 0, "delta": {"content": "前段"}, "finish_reason": None}]}, sse=True)
+        acc.payload({"model": "deepseek-chat", "choices": [{"index": 0, "delta": {"content": "后段"}, "finish_reason": "stop"}]}, sse=True)
+        acc.payload({"model": "openrouter-router-billing", "choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 8, "total_tokens": 13}}, sse=True)
+        acc.saw_done = True
+        res = acc.result(sse=True, finalize=True)
+        self.assertEqual(res["text"], "前段后段")
+        self.assertEqual(res["returned_model"], "deepseek-chat")
+        self.assertTrue(res["safe_to_apply"])
+
+        # 3. Genuine unrelated model switch when neither matches requested_model must still fail
+        with self.assertRaisesRegex(ProviderError, "模型名称发生改变"):
+            bad = _Accumulator("continue", "text", "", None, None, requested_model="deepseek/deepseek-v4.1-flash")
+            bad.payload({"model": "qwen-max", "choices": [{"index": 0, "delta": {"content": "甲"}, "finish_reason": None}]}, sse=True)
+            bad.payload({"model": "gpt-4o", "choices": [{"index": 0, "delta": {"content": "乙"}, "finish_reason": "stop"}]}, sse=True)
+
     def test_models_list_uses_get_and_supports_copied_chat_endpoint(self):
         for suffix in ("/v1", "/v1/chat/completions"):
             result = list_models({"base_url": self.base + suffix, "api_key": SECRET})

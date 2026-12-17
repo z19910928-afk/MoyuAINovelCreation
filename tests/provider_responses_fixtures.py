@@ -451,6 +451,16 @@ class ResponsesTests(unittest.TestCase):
             with self.subTest(final=final), self.assertRaises(ProviderError):
                 self.parse(events)
 
+    def test_response_model_alias_normalization_allows_equivalent_gateway_names(self):
+        events = [
+            {"type": "response.created", "response": response(model="openai/gpt-5.4", status="in_progress", output=[])},
+            delta("等价模型名正文"),
+            terminal(response(model="gpt-5.4-20260401", output=[item("等价模型名正文")])),
+        ]
+        result = self.parse(events)
+        self.assertEqual(result["text"], "等价模型名正文")
+        self.assertTrue(result["safe_to_apply"])
+
     def test_missing_model_is_unknown_and_is_not_inferred_from_response_id(self):
         value = response()
         value.pop("model")

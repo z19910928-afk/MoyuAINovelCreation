@@ -21,7 +21,8 @@ from typing import Any, Iterator, Mapping, Sequence
 MAX_TRACES_PER_SCOPE = 30
 MAX_THINKING_CHARS = 24_000
 MAX_OUTPUT_PREVIEW_CHARS = 360
-SUBSCRIBER_QUEUE_MAX = 128
+SUBSCRIBER_QUEUE_MAX = 32
+_TRACE_EMIT_INTERVAL_SEC = 0.25
 
 _ACTIVE_META: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "moyu_ai_trace_meta", default=None
@@ -260,7 +261,10 @@ class TraceSession:
         self._secret = secret
         self._inline = _InlineThinkParser()
         self._last_emit_mono = 0.0
+        self._last_output_emit_mono = 0.0
         self._pending_chars = 0
+        self._sent_first_thinking = False
+        self._sent_first_output = False
         self._thinking_start_mono: float | None = None
         self._thinking_end_mono: float | None = None
         self._finished = False
@@ -288,8 +292,9 @@ class TraceSession:
         self._thinking_end_mono = now
         thinking_ms = int((self._thinking_end_mono - self._thinking_start_mono) * 1000)
         self._pending_chars += len(clean)
-        force = (now - self._last_emit_mono) >= 0.05 or self._pending_chars >= 28
+        force = (not self._sent_first_thinking) or (now - self._last_emit_mono) >= _TRACE_EMIT_INTERVAL_SEC
         if force:
+            self._sent_first_thinking = True
             self._last_emit_mono = now
             self._pending_chars = 0
         self._hub._append_thinking(
@@ -314,15 +319,17 @@ class TraceSession:
         if vis_part:
             now = time.monotonic()
             self._pending_chars += len(vis_part)
-            force = (now - self._last_emit_mono) >= 0.06 or self._pending_chars >= 36
+            force = (not self._sent_first_output) or (now - self._last_output_emit_mono) >= _TRACE_EMIT_INTERVAL_SEC
             if force:
-                self._last_emit_mono = now
+                self._sent_first_output = True
+                self._last_output_emit_mono = now
                 self._pending_chars = 0
             self._hub._append_output(
                 self._scope,
                 self.trace_id,
                 vis_part,
                 force_emit=force,
+                omit_thinking_text=True,
             )
 
     def finish(
@@ -384,11 +391,12 @@ class StudioAITraceHub:
         self._seq += 1
         return self._seq
 
-    def _public_snapshot(self, rec: dict[str, Any]) -> dict[str, Any]:
+    def _public_snapshot(self, rec: dict[str, Any], *, include_thinking_text: bool = True) -> dict[str, Any]:
         elapsed = rec.get("elapsed_ms")
         if rec.get("status") == "running" and isinstance(rec.get("_started_mono"), (int, float)):
             elapsed = max(0, int((time.monotonic() - rec["_started_mono"]) * 1000))
-        return {
+        thinking_text = rec["thinking_text"] if include_thinking_text else ""
+        snap = {
             "id": rec["id"],
             "project_id": rec["project_id"],
             "branch_id": rec["branch_id"],
@@ -405,7 +413,7 @@ class StudioAITraceHub:
             "steps": [dict(s) for s in rec["steps"]],
             "context_summary": list(rec["context_summary"]),
             "thinking_mode": rec["thinking_mode"],
-            "thinking_text": rec["thinking_text"],
+            "thinking_text": thinking_text,
             "thinking_chars": rec["thinking_chars"],
             "thinking_truncated": rec["thinking_truncated"],
             "thinking_ms": rec["thinking_ms"],
@@ -420,13 +428,46 @@ class StudioAITraceHub:
             "error": rec["error"],
             "seq": rec["seq"],
         }
+        if not include_thinking_text and rec["thinking_chars"] > 0:
+            snap["thinking_text_unchanged"] = True
+        return snap
 
     def _broadcast_locked(self, scope: tuple[str, str], event_name: str, payload: dict[str, Any]) -> None:
         subs = self._subscribers.get(scope)
         if not subs:
             return
         msg = {"event": event_name, "data": payload}
+        coalesce_id = (
+            payload.get("id")
+            if event_name == "trace" and isinstance(payload, dict) and payload.get("status") == "running"
+            else None
+        )
+        coalesce_has_thought = bool(payload.get("thinking_text")) if coalesce_id else False
         for q in list(subs):
+            if coalesce_id:
+                try:
+                    with q.mutex:
+                        q_items = q.queue
+                        if q_items:
+                            kept = []
+                            for existing in q_items:
+                                ex_data = existing.get("data") if isinstance(existing, dict) else None
+                                same_running = (
+                                    isinstance(existing, dict)
+                                    and existing.get("event") == "trace"
+                                    and isinstance(ex_data, dict)
+                                    and ex_data.get("id") == coalesce_id
+                                    and ex_data.get("status") == "running"
+                                    # 若新帧省略了 thinking_text 而旧帧带有 thinking_text，避免丢弃首次思考快照
+                                    and (coalesce_has_thought or not ex_data.get("thinking_text"))
+                                )
+                                if not same_running:
+                                    kept.append(existing)
+                            if len(kept) != len(q_items):
+                                q_items.clear()
+                                q_items.extend(kept)
+                except Exception:
+                    pass
             try:
                 q.put_nowait(msg)
             except queue.Full:
@@ -510,6 +551,7 @@ class StudioAITraceHub:
             "elapsed_ms": 0,
             "error": "",
             "seq": 0,
+            "_thinking_emitted_chars": 0,
         }
         with self._lock:
             rec["seq"] = self._next_seq()
@@ -607,6 +649,7 @@ class StudioAITraceHub:
             rec["updated_at"] = _now_iso()
             rec["seq"] = self._next_seq()
             if force_emit and rec["channel"] != "probe":
+                rec["_thinking_emitted_chars"] = len(rec["thinking_text"])
                 self._broadcast_locked(scope, "trace", self._public_snapshot(rec))
 
     def _append_output(
@@ -616,6 +659,7 @@ class StudioAITraceHub:
         piece: str,
         *,
         force_emit: bool,
+        omit_thinking_text: bool = False,
     ) -> None:
         with self._lock:
             rec = self._find_locked(scope, trace_id)
@@ -637,7 +681,14 @@ class StudioAITraceHub:
             rec["updated_at"] = _now_iso()
             rec["seq"] = self._next_seq()
             if force_emit and rec["channel"] != "probe":
-                self._broadcast_locked(scope, "trace", self._public_snapshot(rec))
+                cur_think_len = len(rec["thinking_text"])
+                can_omit = bool(omit_thinking_text and rec.get("_thinking_emitted_chars", 0) >= cur_think_len and cur_think_len > 0)
+                if not can_omit:
+                    rec["_thinking_emitted_chars"] = cur_think_len
+                self._broadcast_locked(
+                    scope, "trace",
+                    self._public_snapshot(rec, include_thinking_text=not can_omit),
+                )
 
     def _finish(
         self,

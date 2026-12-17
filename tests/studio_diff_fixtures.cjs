@@ -1523,7 +1523,31 @@ assert.ok(fullSource.includes('force_delete:true'), '支持直接强制删除任
 assert.ok(fullSource.includes('authorHubLoadedFromServer') && fullSource.includes('authorResetToEmptyShelf'), '清空书架后应清理本地指针并杜绝幽灵卡片');
 assert.ok(fullSource.includes('<button type="button" class="ghost-btn danger-btn" data-project-purge='), '已有写作项目均应直接显示删除按钮');
 const idxSrc = fs.readFileSync(path.resolve(__dirname, '..', 'frontend', 'index.html'), 'utf8');
-assert.equal((idxSrc.match(/\?v=20261207-studio-v98/g) || []).length, 18, 'index.html 全部 18 处静态资源应升至 v98');
-assert.equal((idxSrc.match(/\?v=20261207-studio-v97/g) || []).length, 0, 'index.html 不应残留 v97');
+assert.equal((idxSrc.match(/\?v=20261217-studio-v100/g) || []).length, 18, 'index.html 全部 18 处静态资源应升至 v100');
+assert.equal((idxSrc.match(/\?v=20261208-studio-v99/g) || []).length, 0, 'index.html 不应残留 v99');
 
-console.log('studio full fixtures: ok (59 cases)');
+// Case 60: v99 模型连接页内嵌默认/正文/大纲/编辑/灵感助手模型分工与一级隔离护栏
+const hubSettingsMatch = fullSource.match(/views\.settings=\(\)=>\{[\s\S]*?if\(authorIsHubConnectionsMode\(\)\)\{[\s\S]*?return\s+`([\s\S]*?)`;/);
+assert.ok(hubSettingsMatch, '应定位到 authorIsHubConnectionsMode 分支模板');
+const hubSettingsTpl = hubSettingsMatch[1];
+assert.ok(hubSettingsTpl.includes('id="studioRoleRoutingHost"'), '大厅模型连接页必须嵌入 #studioRoleRoutingHost');
+assert.ok(!hubSettingsTpl.includes('id="studioVoiceHost"'), '大厅模型连接页不得露出 #studioVoiceHost');
+assert.ok(!hubSettingsTpl.includes('id="agentSettingsHost"'), '大厅模型连接页不得露出 #agentSettingsHost');
+assert.ok(fullSource.includes('id="studioRoleDefault"'), '分工卡片在大厅模式下应支持直接设定 #studioRoleDefault 默认主模型');
+assert.ok(fullSource.includes("id:'studioRoleInspiration'") || fullSource.includes('id="studioRoleInspiration"'), '分工卡片应包含 #studioRoleInspiration 灵感助手分工');
+assert.ok(!epCssSrc.includes('body.is-hub-connections #studioRoleRoutingHost,\nbody.is-hub-connections #studioVoiceHost'), 'editor-preferences.css 不应隐藏 body.is-hub-connections #studioRoleRoutingHost');
+assert.ok(epCssSrc.includes('body.is-hub-connections #studioRoleRoutingHost{'), 'editor-preferences.css 应为大厅模型连接页角色分工卡片留出顶部间距');
+
+// Case 61: v100 正文流式内存泄漏治理与 SSE 释放静态守门
+assert.ok(!chatSrc.includes('function upsertActivity(entry){') || !chatSrc.slice(chatSrc.indexOf('function upsertActivity(entry){'), chatSrc.indexOf('function resolveActivityTrace(')).includes('renderMessages(true)'), 'upsertActivity/removeActivity/clearActivities 不得全量重建聊天流');
+assert.ok(chatSrc.includes('renderActivityStripFromState'), '应提供独立的活动条局部更新函数 renderActivityStripFromState');
+assert.ok(chatSrc.includes('thinking_text_unchanged'), '前端 traceHub 应支持复用未变化的思考正文快照');
+assert.ok(fullSource.includes('growOnly=false') && fullSource.includes('authorAutoGrowManuscriptPair({streaming=false}={})'), '正文流式增高应支持只增不缩免清零重排');
+assert.ok(fullSource.includes('authorActivePrivateStreamJobs'), '返修与局部改写私有流应去重，避免队列轮询重复开流');
+assert.ok(epCssSrc.includes('scrollbar-gutter:stable'), '正文滚动容器应固定 scrollbar-gutter 防止 Windows 经典滚动条抖动');
+assert.ok(!epCssSrc.includes('studioInlineHairlinePulse') && !epCssSrc.includes('studioChainPulse'), '应移除高频或全天候边框/阴影重绘动画');
+assert.ok(!epCssSrc.slice(epCssSrc.indexOf('#studioCenterDraftHead.studio-center-draft-head.is-top-sticky{'), epCssSrc.indexOf('#studioCenterDraftHead.studio-center-draft-head.is-top-sticky[hidden]')).includes('backdrop-filter'), '吸顶候选操作条不应叠加 backdrop-filter 导致动态文本框上方离屏模糊纹理重分配');
+const desktopMainSrc = fs.readFileSync(path.resolve(__dirname, '..', 'desktop', 'main.cjs'), 'utf8');
+assert.ok(desktopMainSrc.includes('reader.cancel()') && desktopMainSrc.includes('abortUpstream()'), 'desktop/main.cjs moyu:// SSE 代理必须实现 ReadableStream.cancel() 释放上游连接');
+
+console.log('studio full fixtures: ok (61 cases)');

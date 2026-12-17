@@ -3429,7 +3429,7 @@ views.settings=()=>{
  if(authorIsHubConnectionsMode()){
   const currentTitle=String(state?.project?.title||'当前作品').trim()||'当前作品';
   const hasProjects=authorHubFallbackProjects().length>0;
-  return `<div class="studio-hub-return-banner" data-hub-settings-banner><div><strong>全局模型连接管理</strong><small>在此新增、测试并保存你的大模型服务商与 API 密钥；新建作品会自动继承本机已连模型${hasProjects?'，点「同步到全部作品」可立即推送给所有老项目':''}。</small></div><div class="studio-hub-banner-actions">${hasProjects?`<button type="button" class="ghost-btn" data-hub-sync-all-models>🌐 同步已连模型到全部作品</button><button type="button" class="ghost-btn" data-hub-open-full-settings>⚙️ 进入《${esc(currentTitle)}》配置编辑部角色与文风 →</button>`:''}<button type="button" class="primary-btn" data-hub-return>← 返回项目启动大厅</button></div></div><div id="settingsHost"><div class="empty">正在读取模型连接…</div></div><div id="studioAppUpdateHost"></div>`;
+  return `<div class="studio-hub-return-banner" data-hub-settings-banner><div><strong>全局模型连接与分工管理</strong><small>在此新增、测试并保存大模型连接，并直接为默认模型、正文主笔、大纲策划、编辑/主编/总编与灵感助手分配不同模型；新建作品会自动继承${hasProjects?'，保存后将同步到全部作品（保留各书专属文风）':''}。</small></div><div class="studio-hub-banner-actions">${hasProjects?`<button type="button" class="ghost-btn" data-hub-sync-all-models>🌐 同步模型与分工到全部作品</button><button type="button" class="ghost-btn" data-hub-open-full-settings>⚙️ 进入《${esc(currentTitle)}》配置文风与细项 →</button>`:''}<button type="button" class="primary-btn" data-hub-return>← 返回项目启动大厅</button></div></div><div id="settingsHost"><div class="empty">正在读取模型连接…</div></div><div id="studioRoleRoutingHost"></div><div id="studioAppUpdateHost"></div>`;
  }
  return `${authorPageHead('模型与风格')}<div class="studio-settings-stack"><div id="studioSettingsQuotaHost"></div><div id="settingsHost"><div class="empty">正在读取设置…</div></div><div id="studioRoleRoutingHost"></div><section id="agentSettingsHost" class="agent-settings-section"></section><div id="studioVoiceHost"></div><div id="studioAppUpdateHost"></div></div>`;
 };
@@ -3715,7 +3715,7 @@ async function authorLoadPage(){
    await loadAIStatus();
    if(token!==authorLoadToken||owner!==requestedProject||settingsSequence!==authorSettingsSeq||view!=='settings')return;
    authorSettings=settings;authorRenderSettings();
-   if(!authorIsHubConnectionsMode()&&typeof authorMountRoleRoutingCard==='function'){
+   if(typeof authorMountRoleRoutingCard==='function'){
     authorMountRoleRoutingCard(document.querySelector('#studioRoleRoutingHost'));
    }
   }
@@ -4922,6 +4922,7 @@ function authorRenderSettings(){
      if(!current(sequence))return;
      updateLibrary(result.settings,connections.filter(row=>row.id!==item.id));
      if(editingId===item.id)fillConnection('',{});
+     if(authorIsHubConnectionsMode())window.dispatchEvent(new CustomEvent('moyu:main-settings-changed',{detail:{projectId:owner,branchId:branch}}));
      toast('模型连接已删除');
     }finally{setBusy(false)}
    },'删除连接');
@@ -9622,14 +9623,39 @@ if(typeof loadAIStatus==='function'){
   return result;
  };
 }
+const authorActivePrivateStreamJobs=new Set();
+let authorPersistTimer=null;
+let authorLastPersistAt=0;
+let authorCenterStageSig='';
+function authorCompactCandidateStore(){
+ if(typeof candidateStore==='undefined'||!(candidateStore instanceof Map)||candidateStore.size<=30)return;
+ const entries=[...candidateStore.entries()];
+ let kept=entries.length;
+ for(const [key,item] of entries){
+  if(kept<=30)break;
+  if(!item||typeof item!=='object')continue;
+  if(['accepted','rejected'].includes(item.decision)){
+   delete item._chunks;
+   delete item.protocol_observation;
+   delete item._editorialAudit;
+   if(kept>45&&typeof aiDraft!=='undefined'&&item!==aiDraft){
+    candidateStore.delete(key);
+    kept--;
+   }
+  }
+ }
+}
 if(typeof persistCandidates==='function'){
- persistCandidates=function(){
+ const authorDoPersistCandidates=function(){
+  authorCompactCandidateStore();
   const rows=[...candidateStore.values()].filter(isWritingCandidate).map(item=>{
    if(!item||typeof item!=='object')return item;
    const clean={...item};
    delete clean._editorialAudit;
    delete clean._inspectionOnly;
    delete clean._serverAuditPromise;
+   delete clean._chunks;
+   delete clean.protocol_observation;
    return clean;
   });
   let serialized='';
@@ -9644,12 +9670,28 @@ if(typeof persistCandidates==='function'){
    }
    try{serialized=JSON.stringify(keep)}catch{return false}
   }
+  authorLastPersistAt=Date.now();
   return storage.set(cacheKey(':candidates'),serialized);
+ };
+ persistCandidates=function({immediate=false}={}){
+  const hasRunning=[...candidateStore.values()].some(r=>r&&['queued','running'].includes(r.job_status)&&!r.complete);
+  const now=Date.now();
+  if(immediate||!hasRunning||(now-authorLastPersistAt>=1500)){
+   if(authorPersistTimer){clearTimeout(authorPersistTimer);authorPersistTimer=null}
+   return authorDoPersistCandidates();
+  }
+  if(!authorPersistTimer){
+   authorPersistTimer=setTimeout(()=>{
+    authorPersistTimer=null;
+    authorDoPersistCandidates();
+   },Math.max(120,1500-(now-authorLastPersistAt)));
+  }
+  return true;
  };
 }
 if(typeof startRunStream==='function'){
  startRunStream=async function(job,draft,owner){
-  if(streamReaders.has(job.id)||draft.complete||draft.terminal_snapshot||draft.terminal_replay_complete)return;
+  if(streamReaders.has(job.id)||authorActivePrivateStreamJobs.has(job.id)||draft.complete||draft.terminal_snapshot||draft.terminal_replay_complete)return;
   const branch=state.branch_id||state.project?.branch_id||'main';
   const controller=new AbortController();streamReaders.set(job.id,controller);
   let lastReplaySequence=null,finished=false,lastPersistAt=0,lastRenderAt=0,dirtyPersist=false,dirtyRender=false,doneSeen=false;
@@ -9657,10 +9699,10 @@ if(typeof startRunStream==='function'){
    candidateStore.get(job.ai_run_id)===draft&&draft.job_id===job.id&&draft.ai_run_id===job.ai_run_id&&candidateScopeCurrent(draft);
   const flushUI=force=>{
    const now=Date.now();
-   if(dirtyPersist&&(force||now-lastPersistAt>=600)){
-    dirtyPersist=false;lastPersistAt=now;persistCandidates();
+   if(dirtyPersist&&(force||now-lastPersistAt>=2000)){
+    dirtyPersist=false;lastPersistAt=now;persistCandidates({immediate:force});
    }
-   if(dirtyRender&&(force||now-lastRenderAt>=80)){
+   if(dirtyRender&&(force||now-lastRenderAt>=160)){
     dirtyRender=false;lastRenderAt=now;
     if(activeChapter===draft.source?.chapter_id&&candidateScopeCurrent(draft)&&(!aiDraft||aiDraft.ai_run_id===draft.ai_run_id)){
      displayCandidate(draft);
@@ -13301,6 +13343,7 @@ async function authorMultiAgentEnqueueAndWait(task,chapterObj,instruction,{respo
  const startedAt=Date.now();
  const streamCtrl=new AbortController();
  authorPrivateAbortControllers.add(streamCtrl);
+ authorActivePrivateStreamJobs.add(jobId);
  if(wantStream&&job.ai_run_id){
   (async()=>{
    try{
@@ -13308,16 +13351,19 @@ async function authorMultiAgentEnqueueAndWait(task,chapterObj,instruction,{respo
      headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid},signal:streamCtrl.signal
     });
     if(!resp.ok||!resp.body)return;
-    const reader=resp.body.getReader();const dec=new TextDecoder();let acc='',buf='';
+    const reader=resp.body.getReader();const dec=new TextDecoder();let acc='',buf='',lastEmitAt=0,dirty=false;
     while(alive()&&requestedProject===opPid&&(state?.branch_id||'main')===opBid){
      const {done,value}=await reader.read();if(done)break;
      buf+=dec.decode(value,{stream:true});
      const parts=buf.split('\n\n');buf=parts.pop()||'';
      for(const part of parts){
       const dl=part.split('\n').find(l=>l.startsWith('data:'));if(!dl)continue;
-      try{const ev=JSON.parse(dl.slice(5));if(typeof ev.text==='string'){acc+=ev.text;onStream(acc)}}catch{}
+      try{const ev=JSON.parse(dl.slice(5));if(typeof ev.text==='string'){acc+=ev.text;dirty=true}}catch{}
      }
+     const now=Date.now();
+     if(dirty&&now-lastEmitAt>=150){dirty=false;lastEmitAt=now;onStream(acc)}
     }
+    if(dirty&&alive())onStream(acc);
     try{reader.cancel()}catch{}
    }catch{}
   })();
@@ -13341,6 +13387,7 @@ async function authorMultiAgentEnqueueAndWait(task,chapterObj,instruction,{respo
   }
   throw new Error('智能体执行等待超时，可前往「生成任务」查看最新状态');
  }finally{
+  authorActivePrivateStreamJobs.delete(jobId);
   try{streamCtrl.abort()}catch{}
   authorPrivateAbortControllers.delete(streamCtrl);
  }
@@ -14654,13 +14701,25 @@ async function authorRunSelectionAiAction(actionKey,selRange,customDirective='')
   if(!job?.id)throw new Error('未返回任务编号');
   const runId=job.ai_run_id;
   if(runId&&typeof authorLiveSessionRunIds!=='undefined')authorLiveSessionRunIds.add(runId);
+  authorActivePrivateStreamJobs.add(job.id);
+  try{
   if(runId){
    try{
     const resp=await fetch(`/api/ai/runs/${encodeURIComponent(runId)}/stream`,{
      headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid},signal:ctrl.signal
     });
     if(resp.ok&&resp.body){
-     const reader=resp.body.getReader();const dec=new TextDecoder();let liveChars=0,streamText='',buf='';
+     const reader=resp.body.getReader();const dec=new TextDecoder();let liveChars=0,streamText='',buf='',lastSelAt=0,dirtySel=false;
+     const flushSel=()=>{
+      if(!dirtySel)return;
+      dirtySel=false;
+      liveChars=Array.from(streamText.replace(/\s/g,'')).length;
+      setStatus(`${liveChars}字`);
+      const txtEl=previewBox?.querySelector('[data-inline-sel-text]');
+      const metaEl=previewBox?.querySelector('[data-inline-sel-meta]');
+      if(txtEl)txtEl.textContent=streamText;
+      if(metaEl)metaEl.textContent=`已写 ${liveChars} 字…`;
+     };
      while(true){
       const {done,value}=await reader.read();if(done||!sameScope())break;
       buf+=dec.decode(value,{stream:true});
@@ -14670,18 +14729,12 @@ async function authorRunSelectionAiAction(actionKey,selRange,customDirective='')
        if(!dataLine)continue;
        try{
         const ev=JSON.parse(dataLine.slice(5));
-        if(typeof ev.text==='string'){
-         streamText+=ev.text;
-         liveChars=Array.from(streamText.replace(/\s/g,'')).length;
-         setStatus(`${liveChars}字`);
-         const txtEl=previewBox?.querySelector('[data-inline-sel-text]');
-         const metaEl=previewBox?.querySelector('[data-inline-sel-meta]');
-         if(txtEl)txtEl.textContent=streamText;
-         if(metaEl)metaEl.textContent=`已写 ${liveChars} 字…`;
-        }
+        if(typeof ev.text==='string'){streamText+=ev.text;dirtySel=true}
        }catch{}
       }
+      if(dirtySel&&Date.now()-lastSelAt>=150){lastSelAt=Date.now();flushSel()}
      }
+     flushSel();
     }
    }catch{}
   }
@@ -14698,6 +14751,9 @@ async function authorRunSelectionAiAction(actionKey,selRange,customDirective='')
     throw new Error(found.error||`局部改写未完成（${found.status}）`);
    }
    await new Promise(r=>setTimeout(r,650));
+  }
+  }finally{
+   authorActivePrivateStreamJobs.delete(job.id);
   }
   if(!sameScope())return;
   if(!finishedJob)throw new Error('等待超时，请到「生成任务」查看');
@@ -15615,6 +15671,7 @@ function authorOpenABCompareModal({mode='chapter',range=null,chapterObj=null,onA
    if(!job?.id)throw new Error('未返回任务编号');
    const abCtrl=new AbortController();
    abControllers.add(abCtrl);authorPrivateAbortControllers.add(abCtrl);
+   authorActivePrivateStreamJobs.add(job.id);
    try{
     if(job.ai_run_id){
      (async()=>{
@@ -15623,15 +15680,24 @@ function authorOpenABCompareModal({mode='chapter',range=null,chapterObj=null,onA
         headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid},signal:abCtrl.signal
        });
        if(!resp.ok||!resp.body)return;
-       const reader=resp.body.getReader();const dec=new TextDecoder();let acc='',buf='';
+       const reader=resp.body.getReader();const dec=new TextDecoder();let acc='',buf='',lastAbAt=0,dirtyAb=false;
+       const flushAb=()=>{
+        if(!dirtyAb)return;
+        dirtyAb=false;
+        item.text=acc;
+        const box=wrap.querySelector(`[data-ab-body="${key}"]`);
+        if(box)box.textContent=acc;
+       };
        while(abAlive()){
         const {done,value}=await reader.read();if(done)break;
         buf+=dec.decode(value,{stream:true});const parts=buf.split('\n\n');buf=parts.pop()||'';
         for(const part of parts){
          const dl=part.split('\n').find(l=>l.startsWith('data:'));if(!dl)continue;
-         try{const ev=JSON.parse(dl.slice(5));if(typeof ev.text==='string'){acc+=ev.text;item.text=acc;const box=wrap.querySelector(`[data-ab-body="${key}"]`);if(box)box.textContent=acc}}catch{}
+         try{const ev=JSON.parse(dl.slice(5));if(typeof ev.text==='string'){acc+=ev.text;dirtyAb=true}}catch{}
         }
+        if(dirtyAb&&Date.now()-lastAbAt>=150){lastAbAt=Date.now();flushAb()}
        }
+       flushAb();
        try{reader.cancel()}catch{}
       }catch{}
      })();
@@ -15659,6 +15725,7 @@ function authorOpenABCompareModal({mode='chapter',range=null,chapterObj=null,onA
     item.cliches=MoyuStudioVoiceProfile.scanCliches(text).total;
     renderAB();
    }finally{
+    authorActivePrivateStreamJobs.delete(job.id);
     try{abCtrl.abort()}catch{}
     abControllers.delete(abCtrl);authorPrivateAbortControllers.delete(abCtrl);
    }
@@ -16355,9 +16422,20 @@ const MoyuStudioEditorialAudit=(()=>{
  const scoreHistory=new Map();
  const autoServerAuditedRuns=new Set();
  const editorialUiState=new Map();
+ function setBoundedCache(map,key,val,limit=60){
+  if(map.has(key))map.delete(key);
+  map.set(key,val);
+  while(map.size>limit){
+   const oldest=map.keys().next().value;
+   if(oldest===undefined)break;
+   map.delete(oldest);
+  }
+ }
  function getUiState(runId){
   const k=String(runId||'default');
-  if(!editorialUiState.has(k))editorialUiState.set(k,{detailsOpen:false,checkedIds:null,authorNote:''});
+  if(!editorialUiState.has(k)){
+   setBoundedCache(editorialUiState,k,{detailsOpen:false,checkedIds:null,authorNote:''},60);
+  }
   return editorialUiState.get(k);
  }
 
@@ -16899,7 +16977,7 @@ const MoyuStudioEditorialAudit=(()=>{
   const ch=chapter(candidate.source?.chapter_id)||chapter();
   const {selectionMode,sourceChars}=candidateSelectionMeta(candidate);
   const res=evaluateLocal(candidate.text,{task:candidate.task||'continue',chapter:ch,runId:candidate.ai_run_id,selectionMode,sourceChars});
-  auditCache.set(key,res);
+  setBoundedCache(auditCache,key,res,60);
   return res;
  }
 
@@ -16960,7 +17038,7 @@ const MoyuStudioEditorialAudit=(()=>{
     source:'server',
     rewrite_round:Number(candidate._editorialRound||baseline?.round||cur?.rewrite_round||1)
    };
-   auditCache.set(key,merged);
+   setBoundedCache(auditCache,key,merged,60);
    candidate._editorialAudit=merged;
    return merged;
   }finally{
@@ -17014,7 +17092,7 @@ const MoyuStudioEditorialAudit=(()=>{
     rewrite_round:Number(candidate._editorialRound||baseline?.round||cur?.rewrite_round||1),
     combined_checklist:[...llmItems,...(srv.combined_checklist||[])]
    };
-   auditCache.set(key,merged);
+   setBoundedCache(auditCache,key,merged,60);
    candidate._editorialAudit=merged;
    updatedAudit=merged;
   }).catch(()=>{}).finally(()=>{
@@ -17270,15 +17348,27 @@ let authorCenterResizeObserver=null;
 let authorCenterLastChapterId='';
 const authorDismissedFailedRuns=new Set();
 
-function authorAutoGrowTextarea(el,minPx=40){
+function authorAutoGrowTextarea(el,minPx=40,{growOnly=false}={}){
  if(!el||el.offsetParent===null)return;
  const scroller=el.closest('.workbench-manuscript');
  const prevTop=scroller?scroller.scrollTop:0;
- el.style.overflowY='hidden';
- el.style.minHeight='0px';
+ if(el.style.overflowY!=='hidden')el.style.overflowY='hidden';
+ if(el.style.minHeight!=='0px')el.style.minHeight='0px';
+ const curH=parseFloat(el.style.height)||0;
+ if(growOnly&&curH>=minPx){
+  const measured=el.scrollHeight+2;
+  if(measured<=curH){
+   if(el.style.height!==`${curH}px`)el.style.height=`${curH}px`;
+   return;
+  }
+  const nextH=Math.max(minPx,measured);
+  el.style.height=`${nextH}px`;
+  if(scroller&&scroller.scrollTop!==prevTop)scroller.scrollTop=prevTop;
+  return;
+ }
  el.style.height='0px';
  const nextH=Math.max(minPx,el.scrollHeight+2);
- el.style.height=`${nextH}px`;
+ if(el.style.height!==`${nextH}px`)el.style.height=`${nextH}px`;
  if(scroller&&scroller.scrollTop!==prevTop)scroller.scrollTop=prevTop;
 }
 
@@ -17288,34 +17378,43 @@ function authorResetManuscriptAutoGrow(){
   bodyEl.style.height='';
   bodyEl.style.minHeight='';
   bodyEl.style.overflowY='';
+  delete bodyEl.dataset.autoGrownKey;
  }
  const outEl=document.querySelector('#aiOutput');
  if(outEl){
   outEl.style.height='';
   outEl.style.minHeight='';
   outEl.style.overflowY='';
+  delete outEl.dataset.autoGrownKey;
  }
 }
 
-function authorAutoGrowManuscriptPair(){
+function authorAutoGrowManuscriptPair({streaming=false}={}){
  const sheet=document.querySelector('.studio-manuscript-sheet');
  if(!sheet||!sheet.classList.contains('has-ai-draft'))return;
  const bodyEl=document.querySelector('#chapterBody');
  const outEl=document.querySelector('#aiOutput');
+ const sheetW=Math.round(sheet.clientWidth||0);
  if(bodyEl){
-  const empty=!String(bodyEl.value||'').trim();
+  const rawVal=String(bodyEl.value||'');
+  const empty=!rawVal.trim();
   const focused=document.activeElement===bodyEl;
   sheet.classList.toggle('is-empty-body',empty);
   if(empty&&!focused){
-   bodyEl.style.overflowY='hidden';
-   bodyEl.style.minHeight='0px';
-   bodyEl.style.height='12px';
+   if(bodyEl.style.overflowY!=='hidden')bodyEl.style.overflowY='hidden';
+   if(bodyEl.style.minHeight!=='0px')bodyEl.style.minHeight='0px';
+   if(bodyEl.style.height!=='12px')bodyEl.style.height='12px';
+   bodyEl.dataset.autoGrownKey=`${sheetW}:empty`;
   }else{
-   authorAutoGrowTextarea(bodyEl,empty?36:40);
+   const bodyKey=`${sheetW}:${rawVal.length}:${focused?1:0}`;
+   if(!streaming||bodyEl.dataset.autoGrownKey!==bodyKey){
+    authorAutoGrowTextarea(bodyEl,empty?36:40,{growOnly:false});
+    bodyEl.dataset.autoGrownKey=bodyKey;
+   }
   }
  }
  if(outEl&&!authorCenterDraftCollapsed){
-  authorAutoGrowTextarea(outEl,72);
+  authorAutoGrowTextarea(outEl,72,{growOnly:streaming});
  }
 }
 
@@ -17368,6 +17467,7 @@ function authorSyncCenterDraftStage({
   sheet.classList.toggle('is-empty-body',visible&&!rawBody.trim());
  }
  if(!visible){
+  authorCenterStageSig='';
   authorResetManuscriptAutoGrow();
   if(railLink)railLink.hidden=true;
   authorCenterStreamScrolledKey='';
@@ -17380,6 +17480,9 @@ function authorSyncCenterDraftStage({
  }
  authorCenterLastChapterId=curCid;
  const outEl=document.querySelector('#aiOutput');
+ const stageSigNow=JSON.stringify([mode,curCid,label,model,typeof text==='string'?text.length:-1,chars,metaText,canCancel,authorCenterDraftCollapsed,candidate?.ai_run_id||'',candidate?.decision||'',candidate?.complete?1:0,outEl?outEl.value.length:0]);
+ if(mode==='streaming'&&stageSigNow===authorCenterStageSig&&outEl&&typeof text==='string'&&outEl.value===text)return;
+ authorCenterStageSig=stageSigNow;
  const headScope=draftHead||stage;
  const headingEl=headScope.querySelector('#studioCenterDraftHeading');
  const charsEl=headScope.querySelector('#studioCenterDraftChars');
@@ -17406,7 +17509,7 @@ function authorSyncCenterDraftStage({
    if(typeof text==='string'&&outEl.value!==text)outEl.value=text;
    outEl.classList.toggle('is-empty',!String(outEl.value||'').trim());
   }
-  authorAutoGrowManuscriptPair();
+  authorAutoGrowManuscriptPair({streaming:true});
   if(wasNearBottom&&scroller)scroller.scrollTop=scroller.scrollHeight;
   const liveChars=chars!=null?chars:Array.from(String(outEl?.value||'').replace(/\s/g,'')).length;
   if(headingEl)headingEl.textContent=`✍️ AI 正在正文区实时执笔 · ${label||'正文生成'}`;
@@ -17523,11 +17626,25 @@ function authorBindCenterDraftStage(){
  const sheetEl=document.querySelector('.studio-manuscript-sheet');
  if(sheetEl&&typeof ResizeObserver==='function'){
   let lastWidth=Math.round(sheetEl.getBoundingClientRect().width||0);
+  let prevWidth=lastWidth;
+  let lastFlipAt=0;
+  let roRaf=0;
   const ro=new ResizeObserver(entries=>{
    const w=Math.round(entries[0]?.contentRect?.width||sheetEl.getBoundingClientRect().width||0);
    if(!w||Math.abs(w-lastWidth)<2)return;
+   const now=performance.now();
+   if(w===prevWidth&&now-lastFlipAt<300){
+    lastWidth=w;
+    return;
+   }
+   prevWidth=lastWidth;
    lastWidth=w;
-   if(sheetEl.classList.contains('has-ai-draft'))authorAutoGrowManuscriptPair();
+   lastFlipAt=now;
+   if(roRaf)return;
+   roRaf=requestAnimationFrame(()=>{
+    roRaf=0;
+    if(sheetEl.isConnected&&sheetEl.classList.contains('has-ai-draft'))authorAutoGrowManuscriptPair();
+   });
   });
   ro.observe(sheetEl);
   authorCenterResizeObserver=ro;
@@ -17730,46 +17847,55 @@ function authorRenderWorkbenchTraceSlot(){
  if(!slot||!globalThis.MoyuStudioAITrace)return;
  const list=globalThis.MoyuStudioAITrace.getTraces();
  const active=list.find(item=>item.channel==='studio'&&item.status==='running');
- if(!active){slot.hidden=true;slot.innerHTML='';return}
+ if(!active){
+  if(!slot.hidden||slot.firstChild){slot.hidden=true;slot.innerHTML=''}
+  return;
+ }
+ if(slot.offsetParent===null&&slot.closest('[hidden]'))return;
  const picked=active;
- const isRun=true;
  slot.hidden=false;
- const prevScrolls=new Map();
- slot.querySelectorAll('[data-trace-scroll]').forEach(el=>{
-  prevScrolls.set(el.dataset.traceScroll,{top:el.scrollTop,atBottom:el.scrollHeight-el.scrollTop-el.clientHeight<24});
- });
  const cleanTitle=String(picked.title||picked.role_label||'AI 编辑部')
   .replace(/\s*[（(]\s*editorial_audit\s*[)）]/gi,' · 审校')
   .replace(/\s*[（(]\s*[a-z0-9_.-]+\s*[)）]/gi,'')
   .trim()||'AI 编辑部';
- const modelName=picked.returned_model||picked.model||'本机模型';
  const elapsed=globalThis.MoyuStudioAITrace.fmtSec(globalThis.MoyuStudioAITrace.liveElapsed(picked));
- const thoughtBrief=picked.thinking_chars>0?` · 思考 ${picked.thinking_chars} 字`:(picked.reasoning_tokens>0?` · 推理 ${picked.reasoning_tokens} tok`:'');
- if(isRun){
-  slot.innerHTML=`<div class="studio-ed-running-box">
-   <div class="studio-ed-running-head">
-    <span class="studio-workbench-trace-dot" aria-hidden="true"></span>
-    <strong>正在运行 · ${esc(cleanTitle)}</strong>
-    <span class="studio-ed-running-time" data-trace-elapsed="${esc(picked.id)}">${esc(elapsed)}</span>
-   </div>
-   ${globalThis.MoyuStudioAITrace.renderTraceCard(picked,{compact:true,hideHeader:true})}
-  </div>`;
- }else{
-  const expanded=authorWorkbenchTraceExpanded;
-  slot.innerHTML=`<div class="studio-ed-trace-finished">
-   <button type="button" class="studio-ed-trace-toggle" data-ed-trace-toggle aria-expanded="${expanded}">
-    <span class="studio-ed-trace-check" aria-hidden="true">${picked.status==='success'?'✓':picked.status==='canceled'?'■':'!'}</span>
-    <span class="studio-ed-trace-summary">上次运行 · ${esc(cleanTitle)} · ${esc(modelName)}${esc(thoughtBrief)}</span>
-    <span class="studio-ed-trace-time">${esc(elapsed)}</span>
-    <span class="studio-ed-trace-caret" aria-hidden="true">${expanded?'▴':'▾'}</span>
-   </button>
-   ${expanded?`<div class="studio-ed-trace-detail">${globalThis.MoyuStudioAITrace.renderTraceCard(picked,{compact:true,hideHeader:true})}</div>`:''}
-  </div>`;
-  slot.querySelector('[data-ed-trace-toggle]')?.addEventListener('click',()=>{
-   authorWorkbenchTraceExpanded=!authorWorkbenchTraceExpanded;
-   authorRenderWorkbenchTraceSlot();
-  });
+ const existingBox=slot.querySelector('.studio-ed-running-box');
+ const existingCard=existingBox?.querySelector(`[data-trace-card="${CSS.escape(picked.id)}"]`);
+ if(existingBox&&existingCard){
+  const timeEl=existingBox.querySelector('.studio-ed-running-time');
+  if(timeEl)timeEl.textContent=elapsed;
+  const scrollEl=existingCard.querySelector('[data-trace-scroll]');
+  const hasThought=picked.thinking_chars>0&&typeof picked.thinking_text==='string'&&picked.thinking_text.length>0;
+  if(hasThought&&scrollEl){
+   const thoughtBox=scrollEl.closest('details[data-trace-thought]');
+   const sumSpan=thoughtBox?.querySelector('summary>span:first-child');
+   const secStr=picked.thinking_ms>0?globalThis.MoyuStudioAITrace.fmtSec(picked.thinking_ms):elapsed;
+   const nextLabel=picked.stage==='thinking'?`🧠 深度思考中（${secStr} · ${picked.thinking_chars} 字）`:`🧠 已完成思考（${secStr} · ${picked.thinking_chars} 字）`;
+   if(sumSpan&&sumSpan.textContent!==nextLabel)sumSpan.textContent=nextLabel;
+   const atBottom=scrollEl.scrollHeight-scrollEl.scrollTop-scrollEl.clientHeight<24;
+   const nextTxt=picked.thinking_text+(picked.thinking_truncated?'\n\n…（思考内容较长，已展示前 24,000 字）':'');
+   if(scrollEl.textContent!==nextTxt)scrollEl.textContent=nextTxt;
+   if(atBottom)scrollEl.scrollTop=scrollEl.scrollHeight;
+   const outBar=existingCard.querySelector('.agent-chat-trace-output-bar strong');
+   if(outBar&&picked.output_chars>0){
+    if(outBar.textContent!==String(picked.output_chars))outBar.textContent=String(picked.output_chars);
+    return;
+   }
+   if(!picked.output_chars)return;
+  }
  }
+ const prevScrolls=new Map();
+ slot.querySelectorAll('[data-trace-scroll]').forEach(el=>{
+  prevScrolls.set(el.dataset.traceScroll,{top:el.scrollTop,atBottom:el.scrollHeight-el.scrollTop-el.clientHeight<24});
+ });
+ slot.innerHTML=`<div class="studio-ed-running-box">
+  <div class="studio-ed-running-head">
+   <span class="studio-workbench-trace-dot" aria-hidden="true"></span>
+   <strong>正在运行 · ${esc(cleanTitle)}</strong>
+   <span class="studio-ed-running-time" data-trace-elapsed="${esc(picked.id)}">${esc(elapsed)}</span>
+  </div>
+  ${globalThis.MoyuStudioAITrace.renderTraceCard(picked,{compact:true,hideHeader:true})}
+ </div>`;
  globalThis.MoyuStudioAITrace.bindThoughtToggles(slot);
  slot.querySelectorAll('[data-trace-scroll]').forEach(el=>{
   const prev=prevScrolls.get(el.dataset.traceScroll);
@@ -17922,6 +18048,7 @@ async function authorExecuteEditorialRewrite(candidate,{notes,authorNote='',audi
   const ctrl=new AbortController();
   authorPrivateAbortControllers.add(ctrl);
   authorEditorialRewriting=true;
+  let activeRewriteJobId='';
   try{
    if(!await syncBackend())throw new Error('请先保存当前稿件');
    if(!stillAutoOwned())return;
@@ -17973,12 +18100,22 @@ async function authorExecuteEditorialRewrite(candidate,{notes,authorNote='',audi
    if(!job?.id||!job.ai_run_id)throw new Error('返修任务编号尚未确认');
    const runId=job.ai_run_id;
    authorLiveSessionRunIds.add(runId);
+   activeRewriteJobId=job.id;
+   authorActivePrivateStreamJobs.add(activeRewriteJobId);
    try{
     const respStream=await fetch(`/api/ai/runs/${encodeURIComponent(runId)}/stream`,{
      headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid},signal:ctrl.signal
     });
     if(respStream.ok&&respStream.body){
-     const reader=respStream.body.getReader();const dec=new TextDecoder();let streamText='',buf='';
+     const reader=respStream.body.getReader();const dec=new TextDecoder();let streamText='',buf='',lastRwAt=0,dirtyRw=false;
+     const flushRw=()=>{
+      if(!dirtyRw||!stillAutoOwned())return;
+      dirtyRw=false;
+      const liveChars=Array.from(streamText.replace(/\s/g,'')).length;
+      authorUpdateLiveTheaterStream(streamText,{task,chars:liveChars,jobId:job.id,runId});
+      const outEl=document.querySelector('#aiOutput');
+      if(outEl&&outEl.value!==streamText)outEl.value=streamText;
+     };
      while(true){
       const {done,value}=await reader.read();if(done||!sameScope())break;
       buf+=dec.decode(value,{stream:true});
@@ -17988,17 +18125,12 @@ async function authorExecuteEditorialRewrite(candidate,{notes,authorNote='',audi
        if(!dataLine)continue;
        try{
         const ev=JSON.parse(dataLine.slice(5));
-        if(typeof ev.text==='string'){
-         streamText+=ev.text;
-         const liveChars=Array.from(streamText.replace(/\s/g,'')).length;
-         if(stillAutoOwned()){
-          authorUpdateLiveTheaterStream(streamText,{task,chars:liveChars,jobId:job.id,runId});
-          const outEl=document.querySelector('#aiOutput');if(outEl)outEl.value=streamText;
-         }
-        }
+        if(typeof ev.text==='string'){streamText+=ev.text;dirtyRw=true}
        }catch{}
       }
+      if(dirtyRw&&Date.now()-lastRwAt>=150){lastRwAt=Date.now();flushRw()}
      }
+     flushRw();
     }
    }catch{}
    if(!sameScope())return;
@@ -18041,6 +18173,7 @@ async function authorExecuteEditorialRewrite(candidate,{notes,authorNote='',audi
    }
    return;
   }finally{
+   if(activeRewriteJobId)authorActivePrivateStreamJobs.delete(activeRewriteJobId);
    try{ctrl.abort()}catch{}
    authorPrivateAbortControllers.delete(ctrl);
    authorEditorialRewriting=false;
@@ -18539,6 +18672,7 @@ function authorSetRightPaneMode(mode,{uncollapse=true,clearExplicit=false}={}){
  const panel=document.querySelector('#workbenchResults');
  if(panel)panel.hidden=!isResults;
  document.body.classList.toggle('studio-right-results',isResults);
+ if(isResults&&typeof authorRenderWorkbenchTraceSlot==='function')authorRenderWorkbenchTraceSlot();
  document.querySelectorAll('[data-right-pane-tab]').forEach(btn=>{
   btn.setAttribute('aria-selected',String(btn.dataset.rightPaneTab===authorRightPaneMode));
  });
@@ -18970,14 +19104,17 @@ function authorInitTopbarChrome(){
  });
 }
 
-async function authorMountRoleRoutingCard(host){
- if(!host||authorIsHubConnectionsMode()||location.protocol==='file:')return;
+async function authorMountRoleRoutingCard(host,opts={}){
+ if(!host||location.protocol==='file:')return;
  const seq=++authorRoleRoutingSeq;
  const owner=requestedProject,branch=state.branch_id||'main';
- const alive=()=>seq===authorRoleRoutingSeq&&host.isConnected&&view==='settings'&&!authorIsHubConnectionsMode()&&requestedProject===owner;
- host.innerHTML='<section class="studio-role-routing-card"><p class="studio-role-routing-status" role="status">正在读取编辑部与灵感助手 AI 模型分工…</p></section>';
+ const inHubConn=authorIsHubConnectionsMode();
+ const alive=()=>seq===authorRoleRoutingSeq&&host.isConnected&&view==='settings'&&requestedProject===owner;
+ host.innerHTML='<section class="studio-role-routing-card"><p class="studio-role-routing-status" role="status">正在读取默认模型、正文 / 大纲 / 编辑部与灵感助手分工…</p></section>';
  try{
-  const headers={'X-Moyu-Project':owner,'X-Moyu-Branch':branch};
+  const headers={};
+  if(owner)headers['X-Moyu-Project']=owner;
+  if(branch)headers['X-Moyu-Branch']=branch;
   const [rrData,agentData]=await Promise.all([
    authorJSON('/api/studio/role-routing',{headers}),
    authorJSON('/api/agent-chat/settings',{headers}).catch(()=>null)
@@ -18986,6 +19123,7 @@ async function authorMountRoleRoutingCard(host){
   const routing=rrData?.role_routing||{};
   authorStudioRoleRouting=routing;
   const conns=(Array.isArray(rrData?.connections)?rrData.connections:[]).filter(c=>c&&c.verified===true);
+  const defaultConnId=String(rrData?.default_connection_id||authorSettings?.default_connection_id||'');
   const defaultModel=String(rrData?.default_model||authorSettings?.model||'未设置默认模型');
   const agentSettings=agentData?.settings||agentData||{};
   const agentMode=agentSettings.mode||'inherit';
@@ -18994,23 +19132,24 @@ async function authorMountRoleRoutingCard(host){
    :agentMode==='independent'?'__independent__':'';
 
   const makeOptions=(selectedVal,{allowIndependent=false}={})=>{
-   const opts=[`<option value="">沿用默认写作模型（${esc(defaultModel)}）</option>`];
+   const optsHtml=[`<option value="">沿用默认写作模型（${esc(defaultModel)}）</option>`];
    if(allowIndependent&&selectedVal==='__independent__'){
-    opts.push(`<option value="__independent__" selected>独立自定义连接（${esc(agentSettings.model||'见下方灵感助手详细设置')}）</option>`);
+    optsHtml.push(`<option value="__independent__" selected>独立自定义连接（${esc(agentSettings.model||'见工作区内灵感助手详细设置')}）</option>`);
    }
    for(const c of conns){
     const label=c.name&&c.name!==c.model?`${c.name} · ${c.model}`:c.model;
-    opts.push(`<option value="${esc(c.id)}" ${selectedVal===c.id?'selected':''}>${esc(label)}</option>`);
+    optsHtml.push(`<option value="${esc(c.id)}" ${selectedVal===c.id?'selected':''}>${esc(label)}</option>`);
    }
-   return opts.join('');
+   return optsHtml.join('');
   };
 
   const roles=[
-   {key:'writer_connection_id',id:'studioRoleWriter',title:'✍️ AI 作者（执笔与返修）',desc:'负责章节续写、划词润色与落实《总编返修施工单》，建议选文笔最强的大模型。',val:routing.writer_connection_id||'',savage:false},
+   {key:'writer_connection_id',id:'studioRoleWriter',title:'✍️ 正文主笔（AI 作者 · 执笔与返修）',desc:'负责章节续写、划词润色与落实《总编返修施工单》，建议选文笔最强的大模型。',val:routing.writer_connection_id||'',savage:false},
+   {key:'editor_connection_id',id:'studioRoleEditor',title:'📋 大纲策划（策划编辑 · 立项与分卷大纲）',desc:'负责开书内投三方案、全书总纲、分卷规划与伏笔架构拆解。',val:routing.editor_connection_id||'',savage:false},
    {key:'junior_editor_connection_id',id:'studioRoleJunior',title:'👩‍💻 毒舌编辑（设定/逻辑/去AI味）',desc:'专抓设定穿帮、跨章断片、AI 塑料套话与选区越界（推荐快模型）。',val:routing.junior_editor_connection_id||'',savage:true},
    {key:'chief_editor_connection_id',id:'studioRoleChief',title:'👨‍⚖️ 商业主编（节奏爽点与打分）',desc:'按黄金三章与商业连载标尺六维严苛打分（推荐强推理模型）。',val:routing.chief_editor_connection_id||'',savage:true},
    {key:'executive_editor_connection_id',id:'studioRoleExecutive',title:'🏛 终审总编（拍板与返修军令）',desc:'综合双审意见，定夺签发或强制退回并开具靶向施工单。',val:routing.executive_editor_connection_id||'',savage:true},
-   {key:'editor_connection_id',id:'studioRoleEditor',title:'📋 策划编辑（大纲与商业立项）',desc:'负责分卷规划、开书内投三方案与伏笔架构拆解。',val:routing.editor_connection_id||'',savage:false}
+   {key:'agent_chat',id:'studioRoleInspiration',title:'💬 灵感助手（右侧创作对话搭档）',desc:'负责右侧对话栏头脑风暴、剧情推演与修改建议（独立于正文的对话助手）。',val:agentSelectedVal,savage:false,allowIndependent:true}
   ];
 
   const aiAuditOn=routing.ai_audit_enabled!==false;
@@ -19018,21 +19157,35 @@ async function authorMountRoleRoutingCard(host){
   const autoRounds=Math.max(0,Math.min(2,Number(routing.auto_revise_rounds??1)));
   const passScore=Math.max(60,Math.min(95,Number(routing.pass_score??80)));
   const dedicatedCount=roles.filter(r=>Boolean(r.val)).length;
-  host.innerHTML=`<details class="studio-settings-drawer"><summary><span>🏛 进阶：AI 编辑部五工位独立模型分工与签发制度</span><small>${dedicatedCount?`已自定义 ${dedicatedCount} 个席位`:'全部沿用主写作模型'} · 签发线 ${passScore} 分 · 自动返修 ${autoRounds} 轮</small></summary>
-  <section class="studio-role-routing-card" id="studioRoleRoutingCard" aria-labelledby="studioRoleRoutingTitle">
+  const defaultBarHtml=inHubConn?`<div class="studio-role-default-bar">
+   <div class="studio-role-default-copy">
+    <strong>⭐ 默认主模型（未单独指定岗位的任务自动使用）</strong>
+    <small>先在上方新增并测试保存所需模型，即可在此统一设定默认主模型与各岗位专用模型。</small>
+   </div>
+   <select id="studioRoleDefault" aria-label="默认主模型">
+    <option value="">暂不设置默认模型</option>
+    ${conns.map(c=>{
+     const label=c.name&&c.name!==c.model?`${c.name} · ${c.model}`:c.model;
+     return `<option value="${esc(c.id)}" ${defaultConnId===c.id?'selected':''}>${esc(label)}</option>`;
+    }).join('')}
+   </select>
+  </div>`:'';
+  const savedNotice=String(opts?.savedNotice||'').trim();
+  const cardHtml=`<section class="studio-role-routing-card" id="studioRoleRoutingCard" aria-labelledby="studioRoleRoutingTitle">
    <div class="studio-role-routing-head">
     <div>
-     <h3 id="studioRoleRoutingTitle">🏛 AI 编辑部 · 五工位模型分工与签发制度</h3>
-     <p>支持为 AI 作者、毒舌编辑、商业主编、终审总编、策划编辑分别指定不同模型（灵感对话助手请在下方「灵感助手」卡片配置）。</p>
+     <h3 id="studioRoleRoutingTitle">🏛 模型分工 · 正文 / 大纲 / 编辑 / 灵感助手</h3>
+     <p>支持为默认模型、正文主笔、大纲策划、毒舌编辑、商业主编、终审总编与灵感助手分别指定不同模型；新建或立项作品会自动继承。</p>
     </div>
     <span class="studio-role-routing-badge">已验证模型：${conns.length} 个</span>
    </div>
-   ${conns.length?'':'<p class="studio-role-routing-status">提示：先在上方「模型配置」测试并保存至少 1 个模型连接，即可在此自由分工。</p>'}
+   ${conns.length?'':'<p class="studio-role-routing-status">提示：先在上方测试并保存至少 1 个模型连接，即可在此自由分工。</p>'}
+   ${defaultBarHtml}
    <div class="studio-role-routing-grid">
     ${roles.map(r=>`<div class="studio-role-slot ${r.savage?'is-savage':''}">
-     <div class="studio-role-slot-top"><strong>${r.title}</strong><span class="studio-role-slot-tag ${r.val?'is-dedicated':''}">${r.val?'专用模型':'跟随默认'}</span></div>
+     <div class="studio-role-slot-top"><strong>${r.title}</strong><span class="studio-role-slot-tag ${r.val?'is-dedicated':''}">${r.val==='__independent__'?'独立连接':(r.val?'专用模型':'跟随默认')}</span></div>
      <p>${r.desc}</p>
-     <select id="${r.id}" data-role-routing-select="${r.key}" aria-label="${esc(r.title)}">${makeOptions(r.val)}</select>
+     <select id="${r.id}" data-role-routing-select="${r.key}" aria-label="${esc(r.title)}">${makeOptions(r.val,{allowIndependent:Boolean(r.allowIndependent)})}</select>
     </div>`).join('')}
    </div>
    <div class="studio-role-routing-controls">
@@ -19052,19 +19205,22 @@ async function authorMountRoleRoutingCard(host){
      </select></label>
     </div>
     <div class="studio-role-routing-actions">
-     <p id="studioRoleRoutingStatus" class="studio-role-routing-status" role="status"></p>
-     <button type="button" class="primary-btn" id="studioRoleRoutingSave">💾 保存分工</button>
+     <p id="studioRoleRoutingStatus" class="studio-role-routing-status ${savedNotice?'is-ok':''}" role="status">${esc(savedNotice)}</p>
+     <button type="button" class="primary-btn" id="studioRoleRoutingSave">💾 保存模型分工</button>
     </div>
    </div>
-  </section></details>`;
+  </section>`;
+  host.innerHTML=inHubConn
+   ?cardHtml
+   :`<details class="studio-settings-drawer" open><summary><span>🏛 模型分工：正文 / 大纲 / 编辑 / 灵感助手与签发制度</span><small>${dedicatedCount?`已自定义 ${dedicatedCount} 个席位`:'全部沿用主写作模型'} · 签发线 ${passScore} 分 · 自动返修 ${autoRounds} 轮</small></summary>${cardHtml}</details>`;
 
   host.querySelectorAll('[data-role-routing-select]').forEach(sel=>{
    sel.addEventListener('change',()=>{
     const tag=sel.closest('.studio-role-slot')?.querySelector('.studio-role-slot-tag');
     if(tag){
-     const dedicated=Boolean(sel.value);
-     tag.classList.toggle('is-dedicated',dedicated);
-     tag.textContent=dedicated?'专用模型':'跟随默认';
+     const val=sel.value;
+     tag.classList.toggle('is-dedicated',Boolean(val));
+     tag.textContent=val==='__independent__'?'独立连接':(val?'专用模型':'跟随默认');
     }
    });
   });
@@ -19074,7 +19230,7 @@ async function authorMountRoleRoutingCard(host){
   saveBtn?.addEventListener('click',async()=>{
    if(!alive())return;
    saveBtn.disabled=true;
-   if(statusEl){statusEl.className='studio-role-routing-status';statusEl.textContent='正在保存 AI 编辑部分工与签发制度…'}
+   if(statusEl){statusEl.className='studio-role-routing-status';statusEl.textContent='正在保存默认模型、岗位分工与签发制度…'}
    try{
     const payload={
      writer_connection_id:host.querySelector('#studioRoleWriter')?.value||'',
@@ -19087,6 +19243,10 @@ async function authorMountRoleRoutingCard(host){
      pass_score:Number(host.querySelector('#studioRolePassScore')?.value||80),
      auto_revise_rounds:Number(host.querySelector('#studioRoleAutoRevise')?.value??1)
     };
+    const defaultSel=host.querySelector('#studioRoleDefault');
+    if(defaultSel){
+     payload.default_connection_id=defaultSel.value||'';
+    }
     const saved=await authorJSON('/api/studio/role-routing',{
      method:'POST',headers,body:JSON.stringify(payload)
     });
@@ -19104,6 +19264,11 @@ async function authorMountRoleRoutingCard(host){
       globalThis.MoyuAgentSettings?.refresh?.(document.querySelector('#agentSettingsHost'));
      }
     }
+    if(saved.settings){
+     authorSettings=saved.settings;
+     const modelDefaultEl=document.querySelector('#modelDefault');
+     if(modelDefaultEl)modelDefaultEl.value=saved.settings.default_connection_id||'';
+    }
     if(authorSettings&&saved.task_connections){
      authorSettings.task_connections=saved.task_connections;
      document.querySelectorAll('#modelSettings [data-task-model]').forEach(sel=>{
@@ -19113,11 +19278,26 @@ async function authorMountRoleRoutingCard(host){
       }
      });
     }
-    if(statusEl){
-     statusEl.className='studio-role-routing-status is-ok';
-     statusEl.textContent=`已保存！AI 作者、编辑、主编、总编分工已生效（签发线 ${payload.pass_score} 分，自动返修 ${payload.auto_revise_rounds} 轮）。`;
+    if(typeof loadAIStatus==='function'){try{await loadAIStatus()}catch{}}
+    let syncedAllNotice=false;
+    if(inHubConn){
+     if(typeof authorRenderSettings==='function')authorRenderSettings();
+     if(authorHubFallbackProjects().length>0){
+      const syncRes=await authorSyncSharedModelsToProject({
+       sourceProjectId:owner,syncAll:true,overwrite:true,silent:true
+      });
+      syncedAllNotice=Boolean(syncRes?.synced_projects?.length);
+     }
     }
-    toast('已保存 AI 编辑部分工与签发制度');
+    const finalMsg=inHubConn
+     ?(syncedAllNotice
+      ?'已保存并同步默认模型、正文 / 大纲 / 编辑部与灵感助手分工到全部作品（保留各书文风）！'
+      :authorHubFallbackProjects().length>0
+       ?'已保存默认模型、正文 / 大纲 / 编辑部与灵感助手分工！'
+       :'已保存全局模型分工（默认 / 正文 / 大纲 / 编辑部 / 灵感助手），后续新建或立项的作品将自动继承！')
+     :`已保存！正文主笔、大纲策划、编辑、主编、总编及灵感助手分工已生效（签发线 ${payload.pass_score} 分，自动返修 ${payload.auto_revise_rounds} 轮）。`;
+    toast(inHubConn?'已保存全局模型与岗位分工':'已保存 AI 编辑部分工与签发制度');
+    await authorMountRoleRoutingCard(host,{savedNotice:finalMsg});
    }catch(error){
     if(alive()&&statusEl){
      statusEl.className='studio-role-routing-status is-err';
@@ -19230,6 +19410,9 @@ authorInitTopbarChrome();
 window.addEventListener('moyu:main-settings-changed',()=>{
  if(authorIsHubConnectionsMode()){
   void authorSyncSharedModelsToProject({syncAll:true,overwrite:false,silent:true});
+  if(typeof authorMountRoleRoutingCard==='function'){
+   authorMountRoleRoutingCard(document.querySelector('#studioRoleRoutingHost'));
+  }
   return;
  }
  if(view==='settings'&&!authorIsHubConnectionsMode()){
@@ -19337,8 +19520,8 @@ document.addEventListener('keydown',event=>{
  }
 });
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')authorRememberEditorPosition()});
-window.addEventListener('pagehide',()=>authorRememberEditorPosition());
-window.addEventListener('beforeunload',event=>{authorRememberEditorPosition();cacheDraft();authorCacheBlueprint();if(isDirty()||authorBlueprintDirty||authorBlueprintLocked()){event.preventDefault();event.returnValue=''}});
+window.addEventListener('pagehide',()=>{authorRememberEditorPosition();if(typeof persistCandidates==='function')persistCandidates({immediate:true})});
+window.addEventListener('beforeunload',event=>{authorRememberEditorPosition();cacheDraft();if(typeof persistCandidates==='function')persistCandidates({immediate:true});authorCacheBlueprint();if(isDirty()||authorBlueprintDirty||authorBlueprintLocked()){event.preventDefault();event.returnValue=''}});
 
 /* ========== 墨屿长篇记忆中枢 + 本章世界账本沉淀卡 ========== */
 var authorChainBadgeKey='';
@@ -21654,7 +21837,7 @@ var MoyuStudioAppUpdater=(()=>{
    if(!status){
     status={
      desktop:isDesktop,supported:true,packaged:false,can_self_update:false,
-     current_version:'0.1.12',state:'error',release_url:'https://github.com/z19910928-afk/MoyuAINovelCreation/releases',
+     current_version:'0.1.13',state:'error',release_url:'https://github.com/z19910928-afk/MoyuAINovelCreation/releases',
      error:'暂时无法读取当前更新状态，请点击「立即检查更新」重试。',checked_at:''
     };
    }
@@ -21673,7 +21856,7 @@ var MoyuStudioAppUpdater=(()=>{
    status=await req(url,'POST',{});
    renderAll();
    schedulePoll();
-   if(status.state==='up-to-date')toast(`当前已是最新版本（v${status.current_version||'0.1.12'}）`);
+   if(status.state==='up-to-date')toast(`当前已是最新版本（v${status.current_version||'0.1.13'}）`);
    else if(status.state==='available')toast(`发现墨屿新版本 ${status.latest_tag||('v'+status.latest_version)}`);
    else if(status.state==='downloaded')toast(`新版本 ${status.latest_tag} 已就绪，可点击立即更新并重启`);
    else if(status.state==='error'&&status.error)toast(status.error);
@@ -21858,7 +22041,7 @@ var MoyuStudioAppUpdater=(()=>{
     <div>
      <div class="studio-upd-title-row">
       <h3 id="studioAppUpdateHeading">🔄 软件版本与自动更新</h3>
-      <span class="studio-upd-ver-pill">当前 v${esc(st.current_version||'0.1.12')}</span>
+      <span class="studio-upd-ver-pill">当前 v${esc(st.current_version||'0.1.13')}</span>
       <span class="studio-upd-state-pill ${badgeCls}">${esc(badgeText)}</span>
      </div>
      <p class="studio-upd-desc">${esc(modeHint)}</p>

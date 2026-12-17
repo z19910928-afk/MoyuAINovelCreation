@@ -3994,6 +3994,28 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             st_a2, rec_a2 = self.api("GET", f"/api/studio/ai-trace/recent?project_id={proj_a}&branch_id=main")
             self.assertEqual(st_a2, 200)
             self.assertEqual(rec_a2["traces"], [])
+
+            # 7. v100 防卡死/防内存暴涨回归：高频流式喂入 200 段思考与 100 段正文时，广播帧严格受限且正文生成阶段不重复传完整 thinking_text，终态完整保留
+            sub_q, sub_unsub = moyu_trace.TRACE_HUB.subscribe(proj_a, "main")
+            try:
+                with moyu_trace.trace_meta(project_id=proj_a, branch_id="main", title="高频限流测试", channel="studio"):
+                    sess = moyu_trace.begin_provider_trace(task="continue", model="throttle-test", api_protocol="chat_completions", messages=[])
+                    sess.mark_connecting()
+                    for idx in range(200):
+                        sess.append_thinking(f"思考分片{idx}_" + ("x" * 60))
+                    for idx in range(100):
+                        sess.append_output(f"正文分片{idx}_" + ("字" * 40))
+                    sess.finish("success", returned_model="throttle-test", usage={"prompt_tokens": 10, "completion_tokens": 20})
+                queued_events = []
+                while not sub_q.empty():
+                    queued_events.append(sub_q.get_nowait())
+                self.assertLessEqual(len(queued_events), 12, f"高频流式中间帧应合并限流，避免阻塞渲染器: {len(queued_events)}")
+                final_ev = queued_events[-1]["data"]
+                self.assertEqual(final_ev["status"], "success")
+                self.assertIn("思考分片0_", final_ev["thinking_text"])
+                self.assertEqual(final_ev["output_chars"], len("".join(f"正文分片{i}_" + ("字" * 40) for i in range(100))))
+            finally:
+                sub_unsub()
         finally:
             mock_srv.shutdown()
             mock_srv.server_close()
@@ -6911,6 +6933,165 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             self.assertEqual(st_ai, 200, ai_cfg)
             conns = (ai_cfg.get("settings") or {}).get("connections") or []
             self.assertTrue(any(c.get("model") == "test-v98-model" for c in conns), ai_cfg)
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+
+    def test_v99_hub_connections_role_routing_empty_shelf_and_inheritance(self) -> None:
+        """v99 回归：空书架模型连接页直接配置默认/五角色/灵感助手分工，新建继承及再次删空后全部保留。"""
+        class FakeMultiModelHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                body = json.dumps({
+                    "data": [{"id": "model-writer"}, {"id": "model-editor"}]
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                req_json = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                req_model = str(req_json.get("model") or "model-writer")
+                body = json.dumps({
+                    "id": "chatcmpl-v99",
+                    "object": "chat.completion",
+                    "model": req_model,
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "连接正常"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 4, "total_tokens": 9},
+                }, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeMultiModelHandler)
+        mock_thread = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+        mock_thread.start()
+        try:
+            mock_base = f"http://127.0.0.1:{mock_srv.server_port}/v1"
+
+            # 1. 先强删初始 default-project，模拟 0 本书空书架场景
+            st_del0, del0 = self.api("DELETE", "/api/studio/projects/default-project", {
+                "confirm_delete": True,
+                "force_delete": True,
+            }, headers={"X-Moyu-Project": "default-project"})
+            self.assertEqual(st_del0, 200, del0)
+            self.assertEqual(del0["remaining_count"], 0)
+
+            # 2. 在 0 本书空书架下注册 2 个模型连接（带旧头也能由安全前缀剥离后写入兜底池）
+            conn_ids: dict[str, str] = {}
+            for idx, m_id in enumerate(("model-writer", "model-editor")):
+                st_p, p_res = self.api("POST", "/api/ai/connections/probe", {
+                    "name": m_id,
+                    "base_url": mock_base,
+                    "model": m_id,
+                    "api_key": "fixture-v99-key",
+                }, headers={"X-Moyu-Project": "default-project"})
+                self.assertEqual(st_p, 200, p_res)
+                st_s, s_res = self.api("POST", "/api/ai/connections", {
+                    "verification_token": p_res["verification_token"],
+                    "name": m_id,
+                    "use_as_default": idx == 0,
+                }, headers={"X-Moyu-Project": "default-project"})
+                self.assertEqual(st_s, 200, s_res)
+                conn_ids[m_id] = str(s_res["connection"]["id"])
+
+            conn_w = conn_ids["model-writer"]
+            conn_e = conn_ids["model-editor"]
+
+            # 3. 空书架下直接配置默认模型、正文主笔、大纲策划、编辑/主编/总编及灵感助手模型
+            st_rr, rr_res = self.api("POST", "/api/studio/role-routing", {
+                "default_connection_id": conn_w,
+                "writer_connection_id": conn_w,
+                "editor_connection_id": conn_e,
+                "junior_editor_connection_id": conn_e,
+                "chief_editor_connection_id": conn_e,
+                "executive_editor_connection_id": conn_e,
+                "ai_audit_enabled": True,
+                "harshness": "strict",
+                "pass_score": 82,
+                "auto_revise_rounds": 1,
+            })
+            self.assertEqual(st_rr, 200, rr_res)
+            self.assertEqual(rr_res["default_connection_id"], conn_w)
+            self.assertEqual(rr_res["default_model"], "model-writer")
+
+            st_ag, ag_res = self.api("POST", "/api/agent-chat/settings", {
+                "mode": "library",
+                "connection_id": conn_e,
+            })
+            self.assertEqual(st_ag, 200, ag_res)
+
+            st_get_rr, got_rr = self.api("GET", "/api/studio/role-routing")
+            self.assertEqual(st_get_rr, 200, got_rr)
+            self.assertEqual(got_rr["default_connection_id"], conn_w)
+            self.assertEqual(got_rr["role_routing"]["writer_connection_id"], conn_w)
+            self.assertEqual(got_rr["role_routing"]["editor_connection_id"], conn_e)
+            self.assertEqual(got_rr["role_routing"]["executive_editor_connection_id"], conn_e)
+            self.assertEqual(got_rr["role_routing"]["pass_score"], 82)
+
+            st_get_ag, got_ag = self.api("GET", "/api/agent-chat/settings")
+            self.assertEqual(st_get_ag, 200, got_ag)
+            self.assertEqual(got_ag["settings"]["mode"], "library")
+            self.assertEqual(got_ag["settings"]["connection_id"], conn_e)
+
+            # 4. 在空书架下新建作品并自动同步本机模型与分工，验证全岗位完整继承
+            st_new, created_c = self.api("POST", "/api/projects", {
+                "title": "空书架继承全角色分工新书",
+                "genre": "都市",
+            })
+            self.assertEqual(st_new, 201, created_c)
+            pid_c = str(created_c["project"]["id"])
+
+            st_sync, sync_res = self.api("POST", "/api/studio/model-connections/sync-to-project", {
+                "target_project_id": pid_c,
+                "overwrite": False,
+            }, headers={"X-Moyu-Project": pid_c})
+            self.assertEqual(st_sync, 200, sync_res)
+            self.assertTrue(sync_res.get("synced"), sync_res)
+
+            st_c_rr, c_rr = self.api("GET", "/api/studio/role-routing", headers={"X-Moyu-Project": pid_c})
+            self.assertEqual(st_c_rr, 200, c_rr)
+            self.assertEqual(len(c_rr["connections"]), 2)
+            self.assertEqual(c_rr["default_connection_id"], conn_w)
+            self.assertEqual(c_rr["role_routing"]["writer_connection_id"], conn_w)
+            self.assertEqual(c_rr["role_routing"]["editor_connection_id"], conn_e)
+            self.assertEqual(c_rr["role_routing"]["junior_editor_connection_id"], conn_e)
+            self.assertEqual(c_rr["role_routing"]["chief_editor_connection_id"], conn_e)
+            self.assertEqual(c_rr["role_routing"]["executive_editor_connection_id"], conn_e)
+            self.assertEqual(c_rr["role_routing"]["pass_score"], 82)
+
+            st_c_ag, c_ag = self.api("GET", "/api/agent-chat/settings", headers={"X-Moyu-Project": pid_c})
+            self.assertEqual(st_c_ag, 200, c_ag)
+            self.assertEqual(c_ag["settings"]["mode"], "library")
+            self.assertEqual(c_ag["settings"]["connection_id"], conn_e)
+
+            # 5. 删除这最后一部书后，再次在空书架回读角色分工与灵感助手配置仍应完整保留
+            st_del_c, del_c = self.api("DELETE", f"/api/studio/projects/{pid_c}", {
+                "confirm_delete": True,
+                "force_delete": True,
+            }, headers={"X-Moyu-Project": pid_c})
+            self.assertEqual(st_del_c, 200, del_c)
+            self.assertEqual(del_c["remaining_count"], 0)
+
+            st_after_rr, after_rr = self.api("GET", "/api/studio/role-routing")
+            self.assertEqual(st_after_rr, 200, after_rr)
+            self.assertEqual(after_rr["default_connection_id"], conn_w)
+            self.assertEqual(after_rr["role_routing"]["writer_connection_id"], conn_w)
+            self.assertEqual(after_rr["role_routing"]["editor_connection_id"], conn_e)
+            self.assertEqual(after_rr["role_routing"]["executive_editor_connection_id"], conn_e)
+            self.assertEqual(after_rr["role_routing"]["pass_score"], 82)
+
+            st_after_ag, after_ag = self.api("GET", "/api/agent-chat/settings")
+            self.assertEqual(st_after_ag, 200, after_ag)
+            self.assertEqual(after_ag["settings"]["mode"], "library")
+            self.assertEqual(after_ag["settings"]["connection_id"], conn_e)
         finally:
             mock_srv.shutdown()
             mock_srv.server_close()

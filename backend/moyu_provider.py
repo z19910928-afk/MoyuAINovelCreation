@@ -927,7 +927,82 @@ def list_models(config: Mapping[str, Any]) -> dict[str, Any]:
         deadline.join(timeout=1)
 
 
-def _returned_model(data: Mapping[str, Any], choice: Mapping[str, Any] | None = None) -> str | None:
+_SNAPSHOT_OR_TAG_SEGMENT_RE = re.compile(
+    r"^(?:20\d{2}-?\d{2}-?\d{2}|\d{4,8}|v\d+(?:-\d+)*|r\d+|latest|preview|exp|experimental|beta|alpha|stable|online|fp8|bf16|int8|int4|exacto|nitro|floor|free|chat|instruct)$"
+)
+_CANONICAL_TRAILING_SUFFIX_RE = re.compile(
+    r"(?:-20\d{2}-?\d{2}-?\d{2}|-2[4-9]\d{4}|-(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|-(?:latest|preview|exp|experimental|online|fp8|bf16|int8|int4|exacto|nitro|floor|free))$"
+)
+
+
+def _canonical_model_id(name: str) -> str:
+    raw = str(name or "").strip().lower()
+    if not raw:
+        return ""
+    if "/" in raw:
+        parts = [seg for seg in raw.split("/") if seg]
+        if parts:
+            raw = parts[-1]
+    for sep in (":", "@"):
+        if sep in raw:
+            head, _sep, _tail = raw.partition(sep)
+            if head.strip():
+                raw = head.strip()
+    norm = re.sub(r"[._]+", "-", raw)
+    norm = re.sub(r"-{2,}", "-", norm).strip("-")
+    while norm:
+        stripped = _CANONICAL_TRAILING_SUFFIX_RE.sub("", norm).strip("-")
+        if not stripped or stripped == norm:
+            break
+        norm = stripped
+    return norm
+
+
+def _models_compatible(previous: str, current: str, *, requested_model: str = "") -> bool:
+    if previous == current:
+        return True
+    prev_canon = _canonical_model_id(previous)
+    cur_canon = _canonical_model_id(current)
+    if not prev_canon or not cur_canon:
+        return False
+    if prev_canon == cur_canon:
+        return True
+    for shorter, longer in ((prev_canon, cur_canon), (cur_canon, prev_canon)):
+        if longer.startswith(shorter + "-"):
+            extra = longer[len(shorter) + 1 :]
+            if extra and _SNAPSHOT_OR_TAG_SEGMENT_RE.match(extra):
+                return True
+            if extra and all(_SNAPSHOT_OR_TAG_SEGMENT_RE.match(seg) for seg in extra.split("-") if seg):
+                return True
+    req_raw = str(requested_model or "").strip()
+    if req_raw:
+        req_canon = _canonical_model_id(req_raw)
+        if (previous == req_raw or (req_canon and prev_canon == req_canon)) or (
+            current == req_raw or (req_canon and cur_canon == req_canon)
+        ):
+            return True
+    return False
+
+
+def _prefer_model_name(previous: str, current: str, *, requested_model: str = "") -> str:
+    if previous == current:
+        return previous
+    req_raw = str(requested_model or "").strip()
+    if req_raw:
+        req_canon = _canonical_model_id(req_raw)
+        prev_is_req = previous == req_raw or (bool(req_canon) and _canonical_model_id(previous) == req_canon and "/" in previous)
+        cur_is_req = current == req_raw or (bool(req_canon) and _canonical_model_id(current) == req_canon and "/" in current)
+        if prev_is_req and not cur_is_req:
+            return current
+        if cur_is_req and not prev_is_req:
+            return previous
+    if len(current) > len(previous) and _canonical_model_id(current) == _canonical_model_id(previous):
+        return current
+    return previous
+
+
+def _returned_model(data: Mapping[str, Any], choice: Mapping[str, Any] | None = None,
+                    *, requested_model: str = "") -> str | None:
     """Accept known gateway placements, never infer a model from a request ID."""
     observed = []
     for source in (data, choice or {}):
@@ -938,8 +1013,10 @@ def _returned_model(data: Mapping[str, Any], choice: Mapping[str, Any] | None = 
                 or any(ord(char) < 32 or ord(char) == 127 for char in value)):
             raise ProviderError("提供方返回的模型名称无效。", code="invalid_response")
         observed.append(value)
-    if len(set(observed)) > 1:
+    if len(observed) > 1 and not _models_compatible(observed[0], observed[1], requested_model=requested_model):
         raise ProviderError("同一回复中的模型名称发生改变。", code="invalid_response")
+    if len(observed) > 1:
+        return _prefer_model_name(observed[0], observed[1], requested_model=requested_model)
     return observed[0] if observed else None
 
 
@@ -1557,13 +1634,16 @@ class _Accumulator:
 
     def __init__(self, task: str, response_format: str, secret: str,
                  on_chunk: ChunkCallback | None, schema: Mapping[str, Any] | None,
-                 *, thinking_disabled: bool = False, trace_session: Any = None) -> None:
+                 *, thinking_disabled: bool = False, trace_session: Any = None,
+                 requested_model: str = "") -> None:
         self.task = task
         self.response_format = response_format
         self.secret = secret
         self.on_chunk = on_chunk
         self.schema = schema or TASK_SCHEMAS.get(task, TASK_SCHEMAS["continue"])
         self._trace = trace_session
+        self.requested_model = _redact(str(requested_model or "").strip(), secret)
+        self.observed_models: list[str] = []
         self.redactor = _SecretStream(secret)
         self.thinking_redactor = _SecretStream(secret)
         self.chunks: list[dict[str, Any]] = []
@@ -1742,6 +1822,26 @@ class _Accumulator:
             observed["reported_tokens_lower_bound"], self.usage_lower_bound)
         return observed
 
+    def _observe_model_name(self, model: str | None, *, allow_tail_alias: bool = False) -> None:
+        if model is None:
+            return
+        clean = _redact(model, self.secret)
+        if clean and clean not in self.observed_models and len(self.observed_models) < 8:
+            self.observed_models.append(clean)
+        if self.returned_model is None:
+            self.returned_model = clean
+            return
+        if self.returned_model == clean:
+            return
+        if _models_compatible(self.returned_model, clean, requested_model=self.requested_model):
+            self.returned_model = _prefer_model_name(
+                self.returned_model, clean, requested_model=self.requested_model
+            )
+            return
+        if allow_tail_alias:
+            return
+        raise ProviderError("同一回复中的模型名称发生改变。", code="invalid_response")
+
     def payload(self, data: Any, *, sse: bool, event: str = "message", provider_id: str = "") -> None:
         self.events_observed += 1
         shape = {**_protocol_shape(data, self.secret), "event_sequence": self.events_observed}
@@ -1754,21 +1854,25 @@ class _Accumulator:
             self.observe_usage(data["usage"])
         if data.get("error") is not None or event == "error":
             raise ProviderError("提供方在生成途中返回错误。", code="provider_stream_error")
+        choices = data.get("choices")
+        is_empty_usage_tail = bool(
+            sse and isinstance(choices, list) and len(choices) == 0
+            and (data.get("usage") is not None or data.get("moderation") is not None)
+        )
+
         def observe_model(choice=None):
-            model = _returned_model(data, choice)
-            if model is None:
-                return
-            model = _redact(model, self.secret)
-            if self.returned_model is not None and self.returned_model != model:
-                raise ProviderError("同一回复中的模型名称发生改变。", code="invalid_response")
-            self.returned_model = model
+            if is_empty_usage_tail and choice is None:
+                raw_tail_model = data.get("model")
+                if raw_tail_model is None or (isinstance(raw_tail_model, str) and not raw_tail_model.strip()):
+                    return
+            model = _returned_model(data, choice, requested_model=self.requested_model)
+            self._observe_model_name(model, allow_tail_alias=is_empty_usage_tail)
 
         observe_model()
         if "id" in data:
             if not isinstance(data["id"], str) or len(data["id"]) > 512:
                 raise ProviderError("提供方返回的请求身份无效。", code="invalid_response")
             self.provider_id = _redact(data["id"], self.secret)
-        choices = data.get("choices")
         if not isinstance(choices, list):
             raise ProviderError("提供方回复缺少有效候选列表。", code="invalid_response")
         if not choices:
@@ -1909,6 +2013,7 @@ class _Accumulator:
                     "events_recorded": len(self.protocol_events),
                     "events_truncated": self.events_observed > len(self.protocol_events),
                     "events": list(self.protocol_events),
+                    **({"observed_models": list(self.observed_models)} if len(self.observed_models) > 1 else {}),
                 }}
 
 
@@ -1975,13 +2080,9 @@ class _ResponsesAccumulator(_Accumulator):
     def _metadata(self, value: Mapping[str, Any]) -> None:
         if value.get("usage") is not None:
             self.observe_usage(value["usage"])
-        model = _returned_model(value)
+        model = _returned_model(value, requested_model=self.requested_model)
         if model is not None:
-            model = _redact(model, self.secret)
-            if self.returned_model is not None and self.returned_model != model:
-                raise ProviderError("同一回复中的模型名称发生改变。",
-                                    code="invalid_response")
-            self.returned_model = model
+            self._observe_model_name(model)
         if "id" in value:
             identifier = _redact(self._identity(value["id"]), self.secret)
             if self.provider_id and self.provider_id != identifier:
@@ -2643,8 +2744,11 @@ def call_chat_completion(
         thinking_disabled=thinking_disabled,
     )
     accumulator_type = _accumulator_class(prepared["api_protocol"])
-    accumulator = accumulator_type(task, response_format, secret, on_chunk, schema,
-                                   thinking_disabled=thinking_disabled, trace_session=trace_session)
+    accumulator = accumulator_type(
+        task, response_format, secret, on_chunk, schema,
+        thinking_disabled=thinking_disabled, trace_session=trace_session,
+        requested_model=str(effective.get("model") or config.get("model") or ""),
+    )
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream" if stream else "application/json",
                "User-Agent": prepared["user_agent"], "X-Client-Request-Id": prepared["request_audit"]["request_id"]}
     if prepared["api_protocol"] == "anthropic_messages":

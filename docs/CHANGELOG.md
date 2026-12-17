@@ -1,5 +1,17 @@
 # 更新记录
 
+## 2026-12-17 · 墨屿 v0.1.13 桌面安装包发布（流式模型名兼容、Windows 内存防爆修复与空书架模型分工）
+
+- 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.13`（同步 `backend/moyu_studio_ext.py` 与 `frontend/author-workspace.js` 默认版本回退值），新增 [v0.1.13 发布说明](releases/v0.1.13.md)，并同步更新 `README.md` 与 `docs/desktop-packaging.md` 的三平台下载入口。
+- **修复聚合网关流式生成中途误报“同一回复中的模型名称发生改变”**：在 `backend/moyu_provider.py` 中新增等价模型名归一化匹配（`_canonical_model_id`、`_models_compatible`），兼容厂商前缀、大小写与连接符差异、快照/免费标签、与 `requested_model` 同源的路由回显切换，以及流式末尾 `choices: []` 带 `usage`/`moderation` 的统计审核尾帧，同时继续严格拦截真正的跨模型串台；同步更新 `Responses` 与 Chat 兼容测试。
+- **根治 Windows 桌面端生成正文时内存飙升与窗口意外关闭**：
+  - 后端 `backend/moyu_trace.py` 将思考流发射间隔设为 `0.25s`、订阅队列上限压至 `32` 并在队列内合并同任务的运行中中间帧，正文生成阶段标记 `thinking_text_unchanged` 不再重复广播最长 24,000 字思考原文；
+  - 前端 `frontend/agent-chat.js` 在收到 `thinking_text_unchanged` 时保留本地已有思考内容，活动条采用 `renderActivityStripFromState()` 与 `patchExpandedActivityCardsInPlace()` 原地增量刷新；
+  - 前端 `frontend/author-workspace.js` 对流式输出、自动增高、私密 SSE 与本地存盘做节流和容量限制，修复 `authorExecuteEditorialRewrite` 返修任务 ID (`activeRewriteJobId`) 作用域清理问题，确保任务结束或异常时一定从 `authorActivePrivateStreamJobs` 清除；
+  - 样式与桌面壳 `frontend/editor-preferences.css`、`frontend/index.html`、`desktop/main.cjs` 增加 `scrollbar-gutter: stable` 防止 Windows 17px 经典滚动条反复出现/消失引发全页重排、禁用高耗常驻脉冲与模糊叠加、静态资源缓存号升至 `?v=20261217-studio-v100`，并在 Electron `moyu://` 协议代理中为 `text/event-stream` 接入 `ReadableStream.cancel()` 与 `AbortController`，断连即刻终止上游拉取。
+- **完整纳入 `v0.1.12` 之后的全链路重构与实用体验**：涵盖三刀全链路提示词与大纲/审稿重构（含 `moyu_studio_partner_tools.py`、`moyu_studio_style.py`）、三主题界面全面适配、全部写作项目支持删除，以及空书架时直接在模型连接页配置默认/主笔/大纲/编辑/总编与灵感助手模型并在新书创建时自动继承。
+- 严格未修改 22 个核心清单锁定文件的当前字节，保持单人本机技术预览范围不变，`Q1` 续写基准仍为 `7/9 = 77.8%`。
+
 ## 2026-12-06 · 墨屿 v0.1.12 桌面安装包发布（紧急稳定性修复）
 
 - 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.12`（同步 `backend/moyu_studio_ext.py` 与 `frontend/author-workspace.js` 默认版本回退值），新增 [v0.1.12 发布说明](releases/v0.1.12.md)，并同步更新 `README.md` 与 `docs/desktop-packaging.md` 的三平台下载入口。
