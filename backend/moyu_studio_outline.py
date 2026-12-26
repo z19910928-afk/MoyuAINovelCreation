@@ -20,6 +20,24 @@ OUTLINE_TABLES = (
 )
 
 
+def _has_saved_db_model_settings(conn: sqlite3.Connection, pid: str) -> bool:
+    """直查 SQLite 判断当前作品是否真实保存了模型配置，避免 _payload() 回填环境变量导致误判。"""
+    try:
+        row_ms = conn.execute(
+            "SELECT settings_json FROM app_model_settings WHERE project_id=?",
+            (pid,),
+        ).fetchone()
+        if row_ms is not None and row_ms[0]:
+            parsed_ms = json.loads(row_ms[0])
+            if isinstance(parsed_ms, dict) and (
+                parsed_ms.get("connections") or parsed_ms.get("base_url") or parsed_ms.get("model")
+            ):
+                return True
+    except (sqlite3.DatabaseError, TypeError, json.JSONDecodeError):
+        pass
+    return False
+
+
 def ensure_outline_schema(conn: sqlite3.Connection) -> None:
     """幂等创建第一期大纲与阶段故事线侧挂表及索引（表已存在时直接返回，绝不在事务内误触 executescript 隐式提交）。"""
     existing = conn.execute(
@@ -1453,7 +1471,7 @@ def generate_volume_guide_with_llm(
     fallback = _offline_generate_volume_guide(vol_title, vol_summary, project_title, genre, stage_count)
 
     settings_payload = moyu_model_connections._payload(conn, pid)
-    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
+    has_saved_cfg = _has_saved_db_model_settings(conn, pid)
     role_routing = read_role_routing(conn, pid, settings_payload)
     cfg = resolve_role_cfg(conn, pid, settings_payload, role_routing.get("editor_connection_id", ""), "outline", moyu_model_connections)
     use_ai = (not force_offline) and bool(cfg) and (not is_synthetic_cfg(cfg, has_saved_settings=has_saved_cfg))
@@ -1583,7 +1601,7 @@ def generate_volume_stages_with_llm(
     )
 
     settings_payload = moyu_model_connections._payload(conn, pid)
-    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
+    has_saved_cfg = _has_saved_db_model_settings(conn, pid)
     role_routing = read_role_routing(conn, pid, settings_payload)
     cfg = resolve_role_cfg(conn, pid, settings_payload, role_routing.get("editor_connection_id", ""), "outline", moyu_model_connections)
     use_ai = (not force_offline) and bool(cfg) and (not is_synthetic_cfg(cfg, has_saved_settings=has_saved_cfg))
@@ -1736,7 +1754,7 @@ def audit_volume_stage(
     offline_md = "\n".join(md_lines)
 
     settings_payload = moyu_model_connections._payload(conn, pid)
-    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
+    has_saved_cfg = _has_saved_db_model_settings(conn, pid)
     role_routing = read_role_routing(conn, pid, settings_payload)
     cfg = resolve_role_cfg(conn, pid, settings_payload, role_routing.get("editor_connection_id", ""), "outline", moyu_model_connections)
     use_ai = (not force_offline) and bool(cfg) and (not is_synthetic_cfg(cfg, has_saved_settings=has_saved_cfg))

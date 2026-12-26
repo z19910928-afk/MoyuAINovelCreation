@@ -3642,6 +3642,24 @@ def _strip_think_and_parse_json(raw_text: str) -> dict[str, Any] | None:
             return None
 
 
+def _has_saved_db_model_settings(conn: sqlite3.Connection, pid: str) -> bool:
+    """直查 SQLite 判断当前作品是否真实保存了模型配置，避免 _payload() 回填环境变量导致误判。"""
+    try:
+        row_ms = conn.execute(
+            "SELECT settings_json FROM app_model_settings WHERE project_id=?",
+            (pid,),
+        ).fetchone()
+        if row_ms is not None and row_ms[0]:
+            parsed_ms = json.loads(row_ms[0])
+            if isinstance(parsed_ms, dict) and (
+                parsed_ms.get("connections") or parsed_ms.get("base_url") or parsed_ms.get("model")
+            ):
+                return True
+    except (sqlite3.DatabaseError, TypeError, json.JSONDecodeError):
+        pass
+    return False
+
+
 def _is_synthetic_test_config(cfg: Mapping[str, Any] | None, *, has_saved_settings: bool = False) -> bool:
     if not isinstance(cfg, Mapping):
         return True
@@ -14328,7 +14346,9 @@ def install(service: Any) -> None:
                     return self.send_json(200, {
                         "ok": True,
                         "prefs": moyu_studio_partner.read_partner_prefs(conn, pid, bid),
-                        "models": moyu_studio_partner.list_partner_models(conn, pid, moyu_model_connections),
+                        "models": moyu_studio_partner.list_partner_models(
+                            conn, pid, moyu_model_connections, is_synthetic_cfg=_is_synthetic_test_config
+                        ),
                         "capabilities": moyu_studio_partner.partner_capabilities(),
                         "has_named_connections": bool(
                             (moyu_model_connections._payload(conn, pid) or {}).get("connections")
@@ -14870,7 +14890,9 @@ def install(service: Any) -> None:
                     return self.send_json(200, {
                         "ok": True,
                         "prefs": saved_prefs,
-                        "models": moyu_studio_partner.list_partner_models(conn, pid, moyu_model_connections),
+                        "models": moyu_studio_partner.list_partner_models(
+                            conn, pid, moyu_model_connections, is_synthetic_cfg=_is_synthetic_test_config
+                        ),
                         "capabilities": moyu_studio_partner.partner_capabilities(),
                         "has_named_connections": bool(
                             (moyu_model_connections._payload(conn, pid) or {}).get("connections")
@@ -15538,7 +15560,7 @@ def install(service: Any) -> None:
                                 rr_dig.get("editor_connection_id") or rr_dig.get("junior_editor_connection_id") or "",
                                 "summary", moyu_model_connections,
                             )
-                            has_saved_dig = bool(settings_payload_dig.get("connections") or settings_payload_dig.get("base_url") or settings_payload_dig.get("model"))
+                            has_saved_dig = _has_saved_db_model_settings(conn, pid)
                             if dig_cfg and dig_cfg.get("base_url") and not _is_synthetic_test_config(dig_cfg, has_saved_settings=has_saved_dig):
                                 known_names = [str(er["canonical_name"]) for er in ent_rows_dig[:30] if er["canonical_name"]]
                                 plot_ctx = "\n".join(f"- [{p['id']}] {str(p['text'] or '')[:80]}" for p in open_plots_dig[:8])
@@ -15646,22 +15668,31 @@ def install(service: Any) -> None:
                                             if isinstance(x, Mapping) and str(x.get("title") or "").strip()
                                         ]
                                     if isinstance(parsed_dig.get("foreshadow_updates"), list):
-                                        ledger_foreshadow = [
-                                            {
-                                                "plot_id": str(x.get("plot_id") or "").strip()[:80],
-                                                "plot_text": str(x.get("plot_text") or "").strip()[:120],
-                                                "action": str(x.get("action") or "develop").strip() if str(x.get("action") or "").strip() in {"setup", "develop", "payoff"} else "develop",
+                                        known_open_plot_ids_dig = {str(p["id"]).strip() for p in open_plots_dig if p["id"]}
+                                        existing_plot_prefixes_dig = {t[:80] for t in existing_plot_texts_dig if len(t) >= 20}
+                                        ledger_foreshadow = []
+                                        for x in parsed_dig["foreshadow_updates"][:6]:
+                                            if not isinstance(x, Mapping):
+                                                continue
+                                            pid_x = str(x.get("plot_id") or "").strip()[:80]
+                                            ptext_x = str(x.get("plot_text") or "").strip()[:120]
+                                            is_known_open = pid_x in known_open_plot_ids_dig
+                                            if not (is_known_open or ptext_x):
+                                                continue
+                                            if pid_x and pid_x in existing_plot_links_dig:
+                                                continue
+                                            if not is_known_open and (
+                                                ptext_x in existing_plot_texts_dig
+                                                or (len(ptext_x) >= 20 and ptext_x[:80] in existing_plot_prefixes_dig)
+                                            ):
+                                                continue
+                                            act_x = str(x.get("action") or "develop").strip()
+                                            ledger_foreshadow.append({
+                                                "plot_id": pid_x if is_known_open else "",
+                                                "plot_text": ptext_x,
+                                                "action": act_x if act_x in {"setup", "develop", "payoff"} else "develop",
                                                 "note": str(x.get("note") or "").strip()[:120],
-                                            }
-                                            for x in parsed_dig["foreshadow_updates"][:6]
-                                            if isinstance(x, Mapping)
-                                            and (str(x.get("plot_id") or "").strip() or str(x.get("plot_text") or "").strip())
-                                            and str(x.get("plot_id") or "").strip() not in existing_plot_links_dig
-                                            and (
-                                                bool(str(x.get("plot_id") or "").strip())
-                                                or str(x.get("plot_text") or "").strip() not in existing_plot_texts_dig
-                                            )
-                                        ]
+                                            })
                                     if isinstance(parsed_dig.get("new_entities"), list):
                                         ledger_new_entities = [
                                             {
@@ -15723,7 +15754,7 @@ def install(service: Any) -> None:
                     if not non_empty_chs:
                         raise ValueError("所选章节正文均为空，无法用 AI 提炼设定卡")
                     settings_payload_ex = moyu_model_connections._payload(conn, pid)
-                    has_saved_ex = bool(settings_payload_ex.get("connections") or settings_payload_ex.get("base_url") or settings_payload_ex.get("model"))
+                    has_saved_ex = _has_saved_db_model_settings(conn, pid)
                     rr_ex = _read_role_routing(conn, pid, settings_payload_ex)
                     ex_cfg = _resolve_role_runtime_config(
                         conn, pid, settings_payload_ex,
@@ -16257,6 +16288,8 @@ def install(service: Any) -> None:
                     if not sync_all:
                         req_dst = service.checked_id(req_dst, "目标作品编号")
                     purged_ids_now = _purged_project_ids(conn)
+                    if not sync_all and req_dst in purged_ids_now:
+                        raise ValueError("目标作品已删除")
                     if req_src:
                         req_src = service.checked_id(req_src, "来源作品编号")
                         if req_src in purged_ids_now and req_src != service.PROJECT_ID:
@@ -16311,7 +16344,7 @@ def install(service: Any) -> None:
                             synced_projects.append(res_one)
                         else:
                             skipped_projects.append(res_one)
-                    should_purge_zombie = src_was_purged_default and bool(synced_projects or skipped_projects)
+                    should_purge_zombie = src_was_purged_default and bool(synced_projects)
                     if should_purge_zombie:
                         _purge_project_model_rows(conn, src_pid)
                     conn.commit()
@@ -16368,7 +16401,7 @@ def install(service: Any) -> None:
                         refinement_note=refinement_note, base_direction=base_direction, regenerate_mode=regenerate_mode,
                     )
                     settings_payload = moyu_model_connections._payload(conn, pid)
-                    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
+                    has_saved_cfg = _has_saved_db_model_settings(conn, pid)
                     role_routing = _read_role_routing(conn, pid, settings_payload)
                     editor_cfg = _resolve_role_runtime_config(
                         conn, pid, settings_payload,
@@ -16492,7 +16525,7 @@ def install(service: Any) -> None:
                         })
 
                     settings_payload = moyu_model_connections._payload(conn, pid)
-                    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
+                    has_saved_cfg = _has_saved_db_model_settings(conn, pid)
                     role_routing = _read_role_routing(conn, pid, settings_payload)
                     editor_cfg = _resolve_role_runtime_config(
                         conn, pid, settings_payload,
@@ -16609,7 +16642,7 @@ def install(service: Any) -> None:
                         counts=counts, refinement_note=refinement_note, preset=preset, custom_prompts=custom_prompts,
                     )
                     settings_payload = moyu_model_connections._payload(conn, pid)
-                    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
+                    has_saved_cfg = _has_saved_db_model_settings(conn, pid)
                     role_routing = _read_role_routing(conn, pid, settings_payload)
                     editor_cfg = _resolve_role_runtime_config(
                         conn, pid, settings_payload,
@@ -16695,7 +16728,7 @@ def install(service: Any) -> None:
                         regenerate_from_edits=regenerate_from_edits,
                     )
                     settings_payload = moyu_model_connections._payload(conn, pid)
-                    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
+                    has_saved_cfg = _has_saved_db_model_settings(conn, pid)
                     role_routing = _read_role_routing(conn, pid, settings_payload)
                     editor_cfg = _resolve_role_runtime_config(
                         conn, pid, settings_payload,
@@ -16766,7 +16799,7 @@ def install(service: Any) -> None:
                         direction=direction_in, current_outline=current_outline, focus_part=focus_part,
                     )
                     settings_payload = moyu_model_connections._payload(conn, pid)
-                    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
+                    has_saved_cfg = _has_saved_db_model_settings(conn, pid)
                     role_routing = _read_role_routing(conn, pid, settings_payload)
                     editor_cfg = _resolve_role_runtime_config(
                         conn, pid, settings_payload,
@@ -17128,7 +17161,7 @@ def install(service: Any) -> None:
                         vol_no=cur_vol_no,
                     )
                     settings_payload = moyu_model_connections._payload(conn, pid)
-                    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
+                    has_saved_cfg = _has_saved_db_model_settings(conn, pid)
                     role_routing = _read_role_routing(conn, pid, settings_payload)
                     editor_cfg = _resolve_role_runtime_config(
                         conn, pid, settings_payload,
@@ -17290,7 +17323,7 @@ def install(service: Any) -> None:
                         vol_no=cur_vol_no,
                     )
                     settings_payload = moyu_model_connections._payload(conn, pid)
-                    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
+                    has_saved_cfg = _has_saved_db_model_settings(conn, pid)
                     role_routing = _read_role_routing(conn, pid, settings_payload)
                     editor_cfg = _resolve_role_runtime_config(
                         conn, pid, settings_payload,
@@ -17873,7 +17906,7 @@ def install(service: Any) -> None:
                         voice_guide_txt = "\n".join(vp_parts)
 
                     settings_payload = moyu_model_connections._payload(conn, pid)
-                    has_saved_cfg = bool(settings_payload.get("connections") or settings_payload.get("model"))
+                    has_saved_cfg = _has_saved_db_model_settings(conn, pid)
                     role_routing = _read_role_routing(conn, pid, settings_payload)
                     pass_line = int(role_routing.get("pass_score", 80))
                     je_cfg = None
@@ -19037,6 +19070,8 @@ def install(service: Any) -> None:
                         emit("delta", {"ai_run_id": run_id, "seq": last_seq, "text": chunk["text"], "replayable": True}, last_seq)
                     last_emit_mono = time.monotonic()
                     idle_sleep = 0.1
+                    if len(chunks) >= 2000:
+                        continue
                 if not run_row or str(run_row["status"] or "") not in {"queued", "running"}:
                     with _db_session(service) as check_job:
                         job_row = check_job.execute(
@@ -19195,7 +19230,7 @@ def install(service: Any) -> None:
         except LookupError as exc:
             return handler.send_json(404, {"error": str(exc)})
         except ValueError as exc:
-            return handler.send_json(400, {"error": str(exc)})
+            return handler.send_json(getattr(exc, "status", 400), {"error": str(exc)})
         except sqlite3.IntegrityError as exc:
             return handler.send_json(409, {"error": str(exc)})
         except Exception as exc:

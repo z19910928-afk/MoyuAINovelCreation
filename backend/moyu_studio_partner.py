@@ -283,13 +283,50 @@ def save_partner_prefs(
     return cur
 
 
+def _has_saved_db_model_settings(
+    conn: sqlite3.Connection,
+    pid: str,
+    *,
+    include_agent: bool = False,
+) -> bool:
+    """直查 SQLite 判断当前作品是否真实保存了模型配置，避免 _payload() 回填环境变量导致误判。"""
+    try:
+        row_ms = conn.execute(
+            "SELECT settings_json FROM app_model_settings WHERE project_id=?",
+            (pid,),
+        ).fetchone()
+        if row_ms is not None and row_ms[0]:
+            parsed_ms = json.loads(row_ms[0])
+            if isinstance(parsed_ms, dict) and (
+                parsed_ms.get("connections") or parsed_ms.get("base_url") or parsed_ms.get("model")
+            ):
+                return True
+    except (sqlite3.DatabaseError, TypeError, json.JSONDecodeError):
+        pass
+    if include_agent:
+        try:
+            from . import moyu_agent_settings
+            saved_agent = moyu_agent_settings._saved(conn, pid)
+            if saved_agent.get("mode") == "independent" and (
+                saved_agent.get("base_url") or saved_agent.get("model")
+            ):
+                return True
+            if saved_agent.get("mode") == "library" and saved_agent.get("connection_id"):
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def list_partner_models(
     conn: sqlite3.Connection,
     pid: str,
     moyu_model_connections: Any,
+    is_synthetic_cfg: Any = None,
 ) -> list[dict[str, Any]]:
     models: list[dict[str, Any]] = []
     seen: set[str] = set()
+    payload: Any = {}
     try:
         payload = moyu_model_connections._payload(conn, pid)
         raw_conns = payload.get("connections") if isinstance(payload, Mapping) else []
@@ -318,12 +355,19 @@ def list_partner_models(
         from . import moyu_agent_settings
         pub = moyu_agent_settings.public_settings(conn, pid)
         if pub.get("configured") and pub.get("model"):
-            models.insert(0, {
-                "id": "__agent_chat__",
-                "label": f"默认模型（{pub.get('model')}）",
-                "model": str(pub.get("model") or ""),
-                "provider": str(pub.get("provider") or ""),
-            })
+            skip_synthetic = False
+            if callable(is_synthetic_cfg):
+                has_saved_db = _has_saved_db_model_settings(conn, pid, include_agent=True)
+                rt_cfg = moyu_agent_settings.provider_settings(conn, pid, require_verified=False)
+                if is_synthetic_cfg(rt_cfg, has_saved_settings=has_saved_db):
+                    skip_synthetic = True
+            if not skip_synthetic:
+                models.insert(0, {
+                    "id": "__agent_chat__",
+                    "label": f"默认模型（{pub.get('model')}）",
+                    "model": str(pub.get("model") or ""),
+                    "provider": str(pub.get("provider") or ""),
+                })
     except Exception:
         pass
     return models
@@ -2403,14 +2447,7 @@ def _stream_partner_turn_impl(
                 conn, pid, bid, requested_conn_id, thinking_enabled,
                 moyu_model_connections, resolve_role_cfg, read_role_routing,
             )
-            settings_payload = moyu_model_connections._payload(conn, pid)
-            has_saved = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
-            if not has_saved:
-                try:
-                    from . import moyu_agent_settings
-                    has_saved = bool(moyu_agent_settings.public_settings(conn, pid).get("configured"))
-                except Exception:
-                    pass
+            has_saved = _has_saved_db_model_settings(conn, pid, include_agent=True)
             use_ai = (not force_offline) and bool(cfg) and (not is_synthetic_cfg(cfg, has_saved_settings=has_saved))
 
     if replay_payload is not None:
@@ -3207,8 +3244,7 @@ def _finalize_focus_from_session_impl(
         conn, pid, bid, str(data.get("model_connection_id") or ""), True,
         moyu_model_connections, resolve_role_cfg, read_role_routing,
     )
-    settings_payload = moyu_model_connections._payload(conn, pid)
-    has_saved = bool(settings_payload.get("connections") or settings_payload.get("base_url"))
+    has_saved = _has_saved_db_model_settings(conn, pid, include_agent=True)
     use_ai = (not force_offline) and bool(cfg) and (not is_synthetic_cfg(cfg, has_saved_settings=has_saved))
 
     target_ch_obj = (

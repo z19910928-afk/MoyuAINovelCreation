@@ -7289,6 +7289,166 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             mock_srv.shutdown()
             mock_srv.server_close()
 
+    def test_v102_p2_closure_and_synthetic_partner_filter(self) -> None:
+        """v102 回归：空书架 RestoreConflict 409、sync-to-project 早拦与 same_project 保护、幻觉 plot_id 去重、合成 env 伙伴模型过滤。"""
+        import os
+        import sqlite3
+        from unittest import mock
+        from backend import moyu_model_connections, moyu_portable, moyu_studio_partner
+
+        # 1. P2-12：chapter-auto-digest 对幻觉 plot_id + 已链接重复 plot_text 去重，保留已知开放 plot_id 与全新伏笔
+        st_s, state = self.api("GET", "/api/state")
+        self.assertEqual(st_s, 200, state)
+        ch = state["chapters"][0]
+        ch_id = ch["id"]
+        linked_plot_id = "plot_v102_linked"
+        long_linked_plot_id = "plot_v102_long_linked"
+        open_plot_id = "plot_v102_open"
+        dup_text = "月牙铜匙在旧闸门救出守灯人"
+        long_dup_text = "第十二座沉在水底的青铜旧闸门每逢子夜都会响起三声沉闷铁钟，守灯人手持残缺油灯低声念出早已失传的姓氏密码并且警告来客切莫在雾散之前回头"
+        body_text = "林岚握着那枚月牙铜匙走近旧闸门，守灯人抬头看了她一眼，压低声音叮嘱不要回头。" * 4
+        st_put, put_res = self.api("PUT", "/api/state", {
+            **state,
+            "chapters": [{**ch, "body": body_text}, *state["chapters"][1:]],
+            "plot": {
+                "setup": [
+                    {"id": linked_plot_id, "text": dup_text},
+                    {"id": long_linked_plot_id, "text": long_dup_text},
+                    {"id": open_plot_id, "text": "另一条已知开放伏笔"},
+                ],
+                "develop": [],
+                "payoff": [],
+            },
+        })
+        self.assertEqual(st_put, 200, put_res)
+        for pid_lk in (linked_plot_id, long_linked_plot_id):
+            st_lk, lk_res = self.api("POST", "/api/story/foreshadow-links", {
+                "plot_id": pid_lk,
+                "chapter_id": ch_id,
+                "role": "plant",
+                "note": "首章已埋",
+            })
+            self.assertEqual(st_lk, 201, lk_res)
+        fake_parsed = {
+            "recap": "林岚持钥赴闸门见守灯人。",
+            "hook": "钟鸣骤响。",
+            "next_brief": "追查钟声来源。",
+            "foreshadow_updates": [
+                {"plot_id": "hallucinated_plot_999", "plot_text": dup_text, "action": "develop", "note": "幻觉重复"},
+                {"plot_id": "hallucinated_ghost", "plot_text": "", "action": "develop", "note": "空文本幽灵条"},
+                {"plot_id": "hallucinated_long", "plot_text": long_dup_text[:80], "action": "develop", "note": "长伏笔80字截断重复"},
+                {"plot_id": open_plot_id, "plot_text": dup_text, "action": "develop", "note": "已知开放推进"},
+                {"plot_id": "hallucinated_new", "plot_text": "雨夜出现的青铜钟鸣", "action": "setup", "note": "新伏笔"},
+            ],
+        }
+        with mock.patch.object(moyu_studio_ext, "_resolve_role_runtime_config", return_value={"base_url": "https://api.example.com/v1", "model": "gpt-4o-mini", "api_key": "sk-test"}), \
+             mock.patch.object(moyu_studio_ext, "_is_synthetic_test_config", return_value=False), \
+             mock.patch.object(moyu_studio_ext, "_call_conception_llm", return_value=(fake_parsed, "{}")):
+            st_dig, dig_res = self.api("POST", "/api/studio/chapter-auto-digest", {
+                "chapter_id": ch_id,
+                "body": body_text,
+                "use_ai": True,
+            })
+        self.assertEqual(st_dig, 200, dig_res)
+        fs_ids = [(x.get("plot_id"), x.get("plot_text")) for x in ((dig_res.get("ledger_updates") or {}).get("foreshadow_updates") or [])]
+        self.assertNotIn(("hallucinated_plot_999", dup_text), fs_ids, "幻觉 plot_id + 重复 plot_text 必须被去重过滤")
+        self.assertFalse(any(pt == "" for _, pt in fs_ids), f"幻觉 plot_id + 空 plot_text 幽灵条必须拦截: {fs_ids!r}")
+        self.assertFalse(any(pt == long_dup_text[:80] for _, pt in fs_ids), f">80字长伏笔截断重复必须拦截: {fs_ids!r}")
+        self.assertIn((open_plot_id, dup_text), fs_ids, "已知开放 plot_id 合法推进应保留")
+        self.assertIn(("", "雨夜出现的青铜钟鸣"), fs_ids, "全新伏笔应清空幻觉 plot_id 并保留文本")
+
+        # 2. P2-10 & P2-11：空书架下 RestoreConflict 保留 HTTP 409，且 sync-to-project 对已删目标早拦、same_project 不误删僵尸行
+        db_file = self.temp / "studio.sqlite3"
+        class FakeV102Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+            def do_GET(self):
+                body = json.dumps({"data": [{"id": "m-v102"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def do_POST(self):
+                body = json.dumps({
+                    "id": "chatcmpl-v102", "model": "m-v102",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "连接正常"}, "finish_reason": "stop"}],
+                }, ensure_ascii=False).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeV102Handler)
+        threading.Thread(target=mock_srv.serve_forever, daemon=True).start()
+        try:
+            mock_base = f"http://127.0.0.1:{mock_srv.server_port}/v1"
+            st_d0, _ = self.api("DELETE", "/api/studio/projects/default-project", {"confirm_delete": True, "force_delete": True}, headers={"X-Moyu-Project": "default-project"})
+            self.assertEqual(st_d0, 200)
+
+            with mock.patch.object(server.portable_backups, "preview", side_effect=moyu_portable.RestoreConflict("合成备份版本冲突")):
+                st_conflict, conflict_res = self.api("POST", "/api/backups/import/preview", {}, headers={"X-Moyu-Project": "default-project"})
+            self.assertEqual(st_conflict, 409, f"空书架 RestoreConflict 必须保留 409: {(st_conflict, conflict_res)!r}")
+
+            st_p, p_res = self.api("POST", "/api/ai/connections/probe", {"name": "v102旧模型", "base_url": mock_base, "model": "m-v102", "api_key": "k-v102"}, headers={"X-Moyu-Project": "default-project"})
+            self.assertEqual(st_p, 200, p_res)
+            st_sv, _ = self.api("POST", "/api/ai/connections", {"verification_token": p_res["verification_token"], "name": "v102旧模型", "use_as_default": True}, headers={"X-Moyu-Project": "default-project"})
+            self.assertEqual(st_sv, 200)
+
+            st_dst_del, dst_del_res = self.api("POST", "/api/studio/model-connections/sync-to-project", {"target_project_id": "default-project", "overwrite": True})
+            self.assertEqual(st_dst_del, 400, f"目标已删除必须提前拦截 400: {(st_dst_del, dst_del_res)!r}")
+            self.assertIn("目标作品已删除", str(dst_del_res.get("error") or ""))
+
+            st_a, res_a = self.api("POST", "/api/projects", {"title": "书A102", "genre": "都市"})
+            self.assertEqual(st_a, 201, res_a)
+            pid_a = str(res_a["project"]["id"])
+
+            for skip_reason in ("same_project", "already_configured"):
+                with mock.patch.object(moyu_studio_ext, "_clone_model_settings_between_projects", return_value={"synced": False, "reason": skip_reason, "project_id": pid_a}):
+                    st_skip_r, _ = self.api("POST", "/api/studio/model-connections/sync-to-project", {"target_project_id": pid_a, "overwrite": False}, headers={"X-Moyu-Project": pid_a})
+                self.assertEqual(st_skip_r, 200)
+                with sqlite3.connect(db_file) as conn:
+                    leftover = conn.execute("SELECT COUNT(*) FROM app_model_settings WHERE project_id='default-project'").fetchone()[0]
+                self.assertEqual(leftover, 1, f"仅含 {skip_reason} 跳过结果时不得误删来源僵尸模型行")
+
+            # 3. list_partner_models 与 _has_saved_db_model_settings 统一口径测试
+            with sqlite3.connect(db_file) as conn:
+                conn.row_factory = sqlite3.Row
+                conn.execute("DELETE FROM app_model_settings WHERE project_id=?", (pid_a,))
+                conn.execute("DELETE FROM app_agent_connection WHERE project_id=?", (pid_a,))
+                conn.commit()
+                self.assertFalse(moyu_studio_ext._has_saved_db_model_settings(conn, pid_a))
+                with mock.patch.dict(os.environ, {"MOYU_AI_BASE_URL": "http://127.0.0.1:1/v1", "MOYU_AI_MODEL": "writer-local", "MOYU_AI_API_KEY": ""}, clear=False):
+                    syn_models = moyu_studio_partner.list_partner_models(
+                        conn, pid_a, moyu_model_connections, is_synthetic_cfg=moyu_studio_ext._is_synthetic_test_config
+                    )
+                self.assertFalse(any(m.get("id") == "__agent_chat__" for m in syn_models), f"纯合成 env 不得插入 __agent_chat__: {syn_models!r}")
+                with mock.patch.dict(os.environ, {"MOYU_AI_BASE_URL": "http://127.0.0.1:18080/v1", "MOYU_AI_MODEL": "gpt-4o-mini", "MOYU_AI_API_KEY": ""}, clear=False):
+                    ephemeral_models = moyu_studio_partner.list_partner_models(
+                        conn, pid_a, moyu_model_connections, is_synthetic_cfg=moyu_studio_ext._is_synthetic_test_config
+                    )
+                self.assertFalse(any(m.get("id") == "__agent_chat__" for m in ephemeral_models), f"临时端口+非-local+空key 零 DB 行必须过滤: {ephemeral_models!r}")
+                with mock.patch.dict(os.environ, {"MOYU_AI_BASE_URL": "https://api.example.com/v1", "MOYU_AI_MODEL": "gpt-4o-mini", "MOYU_AI_API_KEY": "sk-real-env"}, clear=False):
+                    real_models = moyu_studio_partner.list_partner_models(
+                        conn, pid_a, moyu_model_connections, is_synthetic_cfg=moyu_studio_ext._is_synthetic_test_config
+                    )
+                self.assertTrue(any(m.get("id") == "__agent_chat__" for m in real_models), f"真实远端 env 应保留 __agent_chat__: {real_models!r}")
+                # DB 显式保存了 port=1 合成配置时，list_partner_models 仍须与 partner/chat 同口径过滤
+                conn.execute(
+                    "INSERT INTO app_model_settings(project_id, settings_json, updated_at) VALUES(?,?,?)",
+                    (pid_a, json.dumps({"base_url": "http://127.0.0.1:1/v1", "model": "mock-writer"}), "2026-12-26T00:00:00+00:00"),
+                )
+                conn.commit()
+                self.assertTrue(moyu_studio_ext._has_saved_db_model_settings(conn, pid_a))
+                saved_syn_models = moyu_studio_partner.list_partner_models(
+                    conn, pid_a, moyu_model_connections, is_synthetic_cfg=moyu_studio_ext._is_synthetic_test_config
+                )
+                self.assertFalse(any(m.get("id") == "__agent_chat__" for m in saved_syn_models), f"DB 保存 port=1/mock-writer 时仍须过滤: {saved_syn_models!r}")
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

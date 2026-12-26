@@ -413,6 +413,183 @@ class ProviderCompatibilityTests(unittest.TestCase):
                 requested_model="claude-opus-4",
             )
 
+    def test_v102_canonical_edge_cases_moderation_tail_and_anthropic_block_stop_models(self):
+        # 1. ft: 模型精确保留分隔符、大小写归一化后不得折叠 ./_/-- 或剥离尾部连字符，且仅允许标准单前缀
+        ft_conflicts = (
+            ("ft:gpt-4o:org:a.b", "ft:gpt-4o:org:a-b"),
+            ("ft:gpt-4o:org:a_b", "ft:gpt-4o:org:a-b"),
+            ("ft:gpt-4o:org:a--b", "ft:gpt-4o:org:a-b"),
+            ("ft:gpt-4o:org:a-", "ft:gpt-4o:org:a"),
+            ("openai/ft:gpt-4o:org:a/latest", "ft:gpt-4o:org:a"),
+            ("ft:gpt-4o:org:a/latest", "ft:gpt-4o:org:a"),
+        )
+        for first, second in ft_conflicts:
+            for pair in ((first, second), (second, first)):
+                with self.subTest(ft_pair=pair):
+                    stream = (
+                        "data: " + json.dumps({"model": pair[0], "choices": [{"index": 0, "delta": {"content": "甲"}, "finish_reason": None}]}, ensure_ascii=False) + "\n\n"
+                        + "data: " + json.dumps({"model": pair[1], "choices": [{"index": 0, "delta": {"content": "乙"}, "finish_reason": "stop"}]}, ensure_ascii=False) + "\n\n"
+                        + "data: [DONE]\n\n"
+                    )
+                    with self.assertRaisesRegex(ProviderError, "模型名称发生改变"):
+                        parse_sse_completion(io.BytesIO(stream.encode()), requested_model=pair[0])
+
+        # 标准单前缀 openai/ft:... 允许与裸 ft:... 对等；网关冒号前缀 ft: 保留原始分隔符
+        for gw_ft, bare_ft in (
+            ("openai/ft:gpt-4o:org:a", "ft:gpt-4o:org:a"),
+            ("openrouter:ft:gpt-4o:org:a.b", "ft:gpt-4o:org:a.b"),
+        ):
+            with self.subTest(ft_same=(gw_ft, bare_ft)):
+                ft_same = (
+                    "data: " + json.dumps({"model": gw_ft, "choices": [{"index": 0, "delta": {"content": "稳"}, "finish_reason": None}]}, ensure_ascii=False) + "\n\n"
+                    + "data: " + json.dumps({"model": bare_ft, "choices": [{"index": 0, "delta": {"content": "妥"}, "finish_reason": "stop"}]}, ensure_ascii=False) + "\n\n"
+                    + "data: [DONE]\n\n"
+                )
+                self.assertEqual(parse_sse_completion(io.BytesIO(ft_same.encode()), requested_model=bare_ft)["text"], "稳妥")
+
+        for extra_ft_a, extra_ft_b in (
+            ("openrouter:ft:gpt-4o:org:a.b", "openrouter:ft:gpt-4o:org:a-b"),
+            ("openrouter:ft:gpt-4o:org:a.b", "ft:gpt-4o:org:a-b"),
+            ("openai/ft:gpt-4o:org:a/", "ft:gpt-4o:org:a"),
+            ("deepseek/ft:gpt-4o:org:a", "ft:gpt-4o:org:a"),
+            ("openrouter:ft:gpt-4o:org:a/evil", "evil"),
+            ("openrouter:ft:gpt-4o:org:a/latest", "ft:gpt-4o:org:a"),
+            ("openrouter:ft:gpt-4o:org:a/v2", "ft:gpt-4o:org:a-v2"),
+            ("openrouter:ft:gpt-4o:org:a@20250101", "ft:gpt-4o:org:a"),
+            ("openrouter:ft:gpt-4o:org:a@latest", "ft:gpt-4o:org:a"),
+        ):
+            for pair in ((extra_ft_a, extra_ft_b), (extra_ft_b, extra_ft_a)):
+                with self.subTest(ft_extra_conflict=pair):
+                    stream = (
+                        "data: " + json.dumps({"model": pair[0], "choices": [{"index": 0, "delta": {"content": "甲"}, "finish_reason": None}]}, ensure_ascii=False) + "\n\n"
+                        + "data: " + json.dumps({"model": pair[1], "choices": [{"index": 0, "delta": {"content": "乙"}, "finish_reason": "stop"}]}, ensure_ascii=False) + "\n\n"
+                        + "data: [DONE]\n\n"
+                    )
+                    with self.assertRaisesRegex(ProviderError, "模型名称发生改变"):
+                        parse_sse_completion(io.BytesIO(stream.encode()), requested_model=pair[0])
+
+        # 2. 多段斜杠路径不得丢弃真正模型段，网关冒号泛词/泛词+标签日期不得被误剥
+        path_and_colon_conflicts = (
+            ("org/model-a/v1/v2", "org/model-b/v1/v2"),
+            ("org/model-a/v1/20250101", "org/model-b/v2/20250101"),
+            ("org/model-a/v1/chat/v2", "org/model-b/v1/chat/v2"),
+            ("org/model-a/v1/20250101-preview", "org/model-b/v2/20250101-beta"),
+            ("org/model-a/v1.0-preview/v2.0-beta", "org/model-b/v9.9-alpha/v2.0-beta"),
+            ("openrouter:chat", "bedrock:chat"),
+            ("openrouter:chat-v2", "bedrock:chat-v2"),
+            ("openrouter:chat-latest", "bedrock:chat-latest"),
+            ("openrouter:chat-latest", "bedrock:chat-free"),
+            ("ark:base", "openrouter:base"),
+            ("bedrock:base-v1", "openrouter:base-v1"),
+            ("ark:base-latest", "openrouter:base-preview"),
+            ("openrouter:model-v2", "bedrock:model-v2"),
+            ("ark:r1-0528", "openrouter:r1-0528"),
+            ("openrouter:embed-20250101", "bedrock:embed-20250102"),
+            ("openrouter:free", "bedrock:free"),
+            ("bedrock:v2.5", "openrouter:v2.5"),
+            ("openrouter:v2.5-latest", "bedrock:v2.5-beta"),
+            ("deepseek-prover-v2", "deepseek-chat"),
+            ("deepseek-coder-v2", "deepseek-chat"),
+            ("deepseek-prover2", "deepseek-chat"),
+            ("deepseek-coder2", "deepseek-chat"),
+        )
+        for first, second in path_and_colon_conflicts:
+            for pair in ((first, second), (second, first)):
+                with self.subTest(conflict_pair=pair):
+                    stream = (
+                        "data: " + json.dumps({"model": pair[0], "choices": [{"index": 0, "delta": {"content": "甲"}, "finish_reason": None}]}, ensure_ascii=False) + "\n\n"
+                        + "data: " + json.dumps({"model": pair[1], "choices": [{"index": 0, "delta": {"content": "乙"}, "finish_reason": "stop"}]}, ensure_ascii=False) + "\n\n"
+                        + "data: [DONE]\n\n"
+                    )
+                    with self.assertRaisesRegex(ProviderError, "模型名称发生改变"):
+                        parse_sse_completion(io.BytesIO(stream.encode()), requested_model=pair[0])
+
+        # 正向对照：真实网关冒号前缀带模型分隔符或数字仍放行
+        for first, second in (
+            ("openrouter:gpt-4o", "gpt-4o"),
+            ("bedrock:claude-3.7-sonnet", "claude-3.7-sonnet"),
+            ("openrouter:claude3", "claude3"),
+        ):
+            with self.subTest(valid_gw_pair=(first, second)):
+                stream = (
+                    "data: " + json.dumps({"model": first, "choices": [{"index": 0, "delta": {"content": "通"}, "finish_reason": None}]}, ensure_ascii=False) + "\n\n"
+                    + "data: " + json.dumps({"model": second, "choices": [{"index": 0, "delta": {"content": "过"}, "finish_reason": "stop"}]}, ensure_ascii=False) + "\n\n"
+                    + "data: [DONE]\n\n"
+                )
+                self.assertEqual(parse_sse_completion(io.BytesIO(stream.encode()), requested_model=second)["text"], "通过")
+
+        # 3. 同模型下 moderation/usage 非 dict 假值不得被当作合法空尾帧
+        for bad_val in (False, "", []):
+            with self.subTest(bad_moderation=bad_val):
+                stream = (
+                    "data: " + json.dumps({"model": "gpt-4o", "choices": [{"index": 0, "delta": {"content": "甲"}, "finish_reason": "stop"}]}, ensure_ascii=False) + "\n\n"
+                    + "data: " + json.dumps({"model": "gpt-4o", "choices": [], "moderation": bad_val}) + "\n\n"
+                    + "data: [DONE]\n\n"
+                )
+                with self.assertRaisesRegex(ProviderError, "没有返回候选"):
+                    parse_sse_completion(io.BytesIO(stream.encode()), requested_model="gpt-4o")
+        for bad_val in (False, "", []):
+            with self.subTest(bad_usage=bad_val):
+                stream = (
+                    "data: " + json.dumps({"model": "gpt-4o", "choices": [{"index": 0, "delta": {"content": "甲"}, "finish_reason": "stop"}]}, ensure_ascii=False) + "\n\n"
+                    + "data: " + json.dumps({"model": "gpt-4o", "choices": [], "usage": bad_val}) + "\n\n"
+                    + "data: [DONE]\n\n"
+                )
+                with self.assertRaisesRegex(ProviderError, "用量记录的类型无效"):
+                    parse_sse_completion(io.BytesIO(stream.encode()), requested_model="gpt-4o")
+
+        # 4. Anthropic 非 SSE content[].model 及 SSE 全事件/嵌套 model 冲突拒绝
+        with self.assertRaisesRegex(ProviderError, "模型名称发生改变"):
+            normalize_json_completion(
+                {
+                    "id": "msg_non_sse_switch",
+                    "model": "claude-opus-4",
+                    "stop_reason": "end_turn",
+                    "content": [{"type": "text", "text": "hi", "model": "gpt-4o-mini"}],
+                },
+                api_protocol="anthropic_messages",
+                requested_model="claude-opus-4",
+            )
+
+        anth_streams = (
+            (
+                "event: message_start\ndata: " + json.dumps({"type": "message_start", "message": {"id": "msg_6", "model": "claude-opus-4", "usage": {"input_tokens": 5}}}) + "\n\n"
+                + "event: content_block_start\ndata: " + json.dumps({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "hi", "model": "gpt-4o-mini"}}) + "\n\n"
+                + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            ),
+            (
+                "event: message_start\ndata: " + json.dumps({"type": "message_start", "message": {"id": "msg_7", "model": "claude-opus-4", "usage": {"input_tokens": 5}}}) + "\n\n"
+                + "event: message_stop\ndata: " + json.dumps({"type": "message_stop", "model": "gpt-4o-mini"}) + "\n\n"
+            ),
+            (
+                "event: message_start\ndata: " + json.dumps({"type": "message_start", "message": {"id": "msg_8", "model": "claude-opus-4", "usage": {"input_tokens": 5}}}) + "\n\n"
+                + "event: content_block_delta\ndata: " + json.dumps({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hi", "model": "gpt-4o-mini"}}) + "\n\n"
+                + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            ),
+            (
+                "event: message_start\ndata: " + json.dumps({"type": "message_start", "message": {"id": "msg_9", "model": "claude-opus-4", "usage": {"input_tokens": 5}}}) + "\n\n"
+                + "event: content_block_stop\ndata: " + json.dumps({"type": "content_block_stop", "index": 0, "model": "gpt-4o-mini"}) + "\n\n"
+                + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            ),
+            (
+                "event: message_start\ndata: " + json.dumps({"type": "message_start", "message": {"id": "msg_10", "model": "claude-opus-4", "usage": {"input_tokens": 5}}}) + "\n\n"
+                + "event: message_stop\ndata: " + json.dumps({"type": "message_stop", "message": {"model": "gpt-4o-mini"}}) + "\n\n"
+            ),
+            (
+                "event: message_start\ndata: " + json.dumps({"type": "message_start", "message": {"id": "msg_11", "model": "claude-opus-4", "usage": {"input_tokens": 5}}}) + "\n\n"
+                + "event: ping\ndata: " + json.dumps({"type": "ping", "model": "gpt-4o-mini"}) + "\n\n"
+                + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            ),
+        )
+        for idx_s, anth_stream in enumerate(anth_streams):
+            with self.subTest(anth_stream=idx_s):
+                with self.assertRaisesRegex(ProviderError, "模型名称发生改变"):
+                    parse_sse_completion(
+                        io.BytesIO(anth_stream.encode()),
+                        api_protocol="anthropic_messages",
+                        requested_model="claude-opus-4",
+                    )
+
     def test_models_list_uses_get_and_supports_copied_chat_endpoint(self):
         for suffix in ("/v1", "/v1/chat/completions"):
             result = list_models({"base_url": self.base + suffix, "api_key": SECRET})

@@ -1765,8 +1765,11 @@
    ?`data-trace-elapsed="${esc(linkedTrace.id)}"`
    :(st==='running'?`data-activity-elapsed="${esc(act.id)}"`:'');
   const statusGlyph=st==='running'?'':st==='done'?'✓':st==='canceled'?'■':'!';
+  const stepSig=linkedTrace&&Array.isArray(linkedTrace.steps)
+   ?linkedTrace.steps.map(s=>`${s.key}:${s.status}`).join('|')
+   :'';
   const traceHtml=linkedTrace&&(!act.hideTrace)
-   ?`<div class="studio-feed-ai-trace">${traceHub.renderTraceCard(linkedTrace,{compact:true,hideHeader:true})}</div>`
+   ?`<div class="studio-feed-ai-trace" data-trace-step-sig="${esc(stepSig)}">${traceHub.renderTraceCard(linkedTrace,{compact:true,hideHeader:true})}</div>`
    :'';
   const acts=Array.isArray(act.actions)?act.actions:[];
   return `<article class="studio-feed-ai-card is-${esc(st)}" data-studio-activity="${esc(act.id)}" data-activity-kind="${esc(act.kind||'generic')}">

@@ -953,13 +953,13 @@ _COLLAPSED_PREFIX_TUPLE = ("ep-", "ark-ep-", "deploy-", "endpoint-")
 _MODEL_TIER_OR_GEN_TOKENS = frozenset({
     "mini", "nano", "lite", "flash", "pro", "max", "plus", "ultra", "turbo",
     "haiku", "sonnet", "opus", "r1", "r2", "v1", "v2", "v3", "v4", "v5",
-    "reasoner", "thinking", "extended", "o1", "o3", "o4",
+    "reasoner", "thinking", "extended", "o1", "o3", "o4", "prover", "coder",
 })
 _REASONING_MODEL_TOKENS = frozenset({
     "r1", "r2", "reasoner", "thinking", "extended", "o1", "o3", "o4",
 })
 _PREMIUM_TIER_TOKENS = frozenset({
-    "pro", "max", "ultra", "opus", "sonnet", "plus",
+    "pro", "max", "ultra", "opus", "sonnet", "plus", "prover", "coder",
 })
 _PARAM_SIZE_RE = re.compile(r"^\d+(?:\.\d+)?[bm]$")
 _SLASH_VER_SEG_RE = re.compile(r"^v\d+(?:\.\d+)?$")
@@ -979,16 +979,50 @@ def _canonical_model_id(name: str) -> str:
     raw = str(name or "").strip().lower()
     if not raw:
         return ""
+    if raw.startswith("ft:"):
+        return raw
+    if ":" in raw:
+        head0, _sep0, tail0 = raw.partition(":")
+        if head0.strip() in _GATEWAY_COLON_PREFIXES and tail0.strip().startswith("ft:"):
+            return tail0.strip()
     if "/" in raw:
-        parts = [seg.strip() for seg in raw.split("/") if seg.strip()]
+        raw_parts = raw.split("/")
+        if any(seg.strip().startswith("ft:") for seg in raw_parts):
+            if (
+                len(raw_parts) == 2
+                and raw_parts[0].strip() in (_GATEWAY_COLON_PREFIXES | {"openai"})
+                and raw_parts[1].strip().startswith("ft:")
+            ):
+                return raw_parts[1].strip()
+            return raw
+        parts = [seg.strip() for seg in raw_parts if seg.strip()]
         while len(parts) > 1 and parts[-1] in _GENERIC_SLASH_TAIL_SEGMENTS:
             parts.pop()
-        if len(parts) >= 2 and _SLASH_VER_SEG_RE.fullmatch(parts[-1]):
-            parts = [*parts[:-2], f"{parts[-2]}-{parts[-1]}"]
+
+        def _is_meta_seg(seg: str) -> bool:
+            if (
+                seg in _GENERIC_SLASH_TAIL_SEGMENTS
+                or _SLASH_VER_SEG_RE.fullmatch(seg)
+                or _SAFE_AT_SUFFIX_RE.fullmatch(seg)
+            ):
+                return True
+            stripped = _TRAILING_TAG_SUFFIX_RE.sub("", re.sub(r"[._]+", "-", seg)).strip("-")
+            return bool(
+                stripped
+                and (
+                    re.fullmatch(r"v\d+(?:[.-]\d+)?", stripped)
+                    or _SAFE_AT_SUFFIX_RE.fullmatch(stripped)
+                )
+            )
+
+        tail_parts: list[str] = []
+        while len(parts) > 1 and _is_meta_seg(parts[-1]):
+            tail_parts.append(parts.pop())
+        if tail_parts:
+            tail_parts.reverse()
+            parts[-1] = f"{parts[-1]}-{'-'.join(tail_parts)}"
         if parts:
             raw = parts[-1]
-    if raw.startswith("ft:"):
-        return re.sub(r"-{2,}", "-", re.sub(r"[._]+", "-", raw)).strip("-")
     if "@" in raw:
         head, _sep, tail = raw.rpartition("@")
         if head.strip() and _SAFE_AT_SUFFIX_RE.match(tail.strip()):
@@ -998,8 +1032,37 @@ def _canonical_model_id(name: str) -> str:
         h = head.strip()
         t = tail.strip()
         if h and t:
-            if h in _GATEWAY_COLON_PREFIXES and len(t) >= 4 and t not in _MODEL_TIER_OR_GEN_TOKENS and not _PARAM_SIZE_RE.fullmatch(t):
-                raw = t
+            if h in _GATEWAY_COLON_PREFIXES and t.startswith("ft:"):
+                return t
+            if h in _GATEWAY_COLON_PREFIXES:
+                t_stem = re.sub(r"-{2,}", "-", re.sub(r"[._]+", "-", t)).strip("-")
+                while t_stem:
+                    st_tag = _TRAILING_TAG_SUFFIX_RE.sub("", t_stem).strip("-")
+                    if st_tag and st_tag != t_stem:
+                        t_stem = st_tag
+                        continue
+                    st_date = _TRAILING_DATE_OR_REV_RE.sub("", t_stem).strip("-")
+                    if st_date and st_date != t_stem:
+                        t_stem = st_date
+                        continue
+                    st_ver = re.sub(r"-(?:v\d+(?:-\d+)?|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))$", "", t_stem).strip("-")
+                    if st_ver and st_ver != t_stem:
+                        t_stem = st_ver
+                        continue
+                    break
+                if (
+                    len(t) >= 4
+                    and t_stem
+                    and t_stem not in _MODEL_TIER_OR_GEN_TOKENS
+                    and t_stem not in _GENERIC_SLASH_TAIL_SEGMENTS
+                    and t_stem not in _SAFE_COLON_SUFFIXES
+                    and t_stem not in _MODE_COLON_SUFFIXES
+                    and t_stem not in {"base", "instruct", "embed", "embedding", "text", "model"}
+                    and not _PARAM_SIZE_RE.fullmatch(t_stem)
+                    and not re.fullmatch(r"v\d+(?:[.-]\d+)?", t_stem)
+                    and (any(sep in t for sep in ("-", ".", "/", ":", "_")) or any(ch.isdigit() for ch in t))
+                ):
+                    raw = t
             elif h in _VENDOR_COLON_PREFIXES and (
                 t == h or t.startswith(h + "-") or t.startswith(h + ".") or t.startswith(h + "_")
             ):
@@ -1059,7 +1122,11 @@ def _model_family(name: str) -> str:
 
 def _model_tier_tokens(canon: str) -> set[str]:
     compact = _ALPHA_NUM_HYPHEN_RE.sub("", canon)
-    toks = set(re.split(r"[^a-z0-9]+", canon)) | set(re.split(r"[^a-z0-9]+", compact))
+    toks = (
+        set(re.split(r"[^a-z0-9]+", canon))
+        | set(re.split(r"[^a-z0-9]+", compact))
+        | set(re.split(r"(?<=[a-z])(?=\d)|(?<=\d)(?=[a-z])|[^a-z0-9]+", canon))
+    )
     return {tok for tok in toks if tok in _MODEL_TIER_OR_GEN_TOKENS}
 
 
@@ -1994,7 +2061,7 @@ class _Accumulator:
         choices = data.get("choices")
         is_empty_usage_tail = bool(
             sse and isinstance(choices, list) and len(choices) == 0
-            and (data.get("usage") is not None or data.get("moderation") is not None)
+            and (isinstance(data.get("usage"), dict) or isinstance(data.get("moderation"), dict))
         )
 
         def observe_model(choice=None):
@@ -2013,7 +2080,7 @@ class _Accumulator:
         if not isinstance(choices, list):
             raise ProviderError("提供方回复缺少有效候选列表。", code="invalid_response")
         if not choices:
-            if sse and (data.get("usage") is not None or data.get("moderation") is not None):
+            if sse and (isinstance(data.get("usage"), dict) or isinstance(data.get("moderation"), dict)):
                 return
             raise ProviderError("提供方没有返回候选。", code="invalid_response")
         if len(choices) != 1 or not isinstance(choices[0], dict):
@@ -2644,6 +2711,10 @@ class _AnthropicAccumulator(_Accumulator):
             for pos, block in enumerate(blocks):
                 if not isinstance(block, dict):
                     continue
+                if "model" in block:
+                    b_model = _returned_model(block, requested_model=self.requested_model, sse=False)
+                    if b_model is not None:
+                        self._observe_model_name(b_model, sse=False)
                 btype = block.get("type")
                 if btype == "text" and isinstance(block.get("text"), str):
                     self.feed(block["text"], event=event, provider_id=provider_id or self.provider_id)
@@ -2665,25 +2736,19 @@ class _AnthropicAccumulator(_Accumulator):
         kind = data.get("type") or event
         if kind == "error":
             raise ProviderError("Anthropic 流式回复返回错误事件。", code="provider_stream_error")
+        for candidate in (data, data.get("message"), data.get("content_block"), data.get("delta")):
+            if isinstance(candidate, dict) and "model" in candidate:
+                cand_model = _returned_model(candidate, requested_model=self.requested_model, sse=True)
+                if cand_model is not None:
+                    self._observe_model_name(cand_model, sse=True)
         if kind == "message_start":
-            if "model" in data:
-                top_model = _returned_model(data, requested_model=self.requested_model, sse=True)
-                if top_model is not None:
-                    self._observe_model_name(top_model, sse=True)
             msg = data.get("message")
             if isinstance(msg, dict):
-                model = _returned_model(msg, requested_model=self.requested_model, sse=True)
-                if model is not None:
-                    self._observe_model_name(model, sse=True)
                 if isinstance(msg.get("id"), str) and msg["id"]:
                     self.provider_id = _redact(msg["id"], self.secret)[:512]
                 self._observe_anthropic_usage(msg.get("usage"))
             return
         if kind == "content_block_start":
-            if "model" in data:
-                top_model = _returned_model(data, requested_model=self.requested_model, sse=True)
-                if top_model is not None:
-                    self._observe_model_name(top_model, sse=True)
             block = data.get("content_block")
             if isinstance(block, dict):
                 btype = block.get("type")
@@ -2707,10 +2772,6 @@ class _AnthropicAccumulator(_Accumulator):
                     self.reasoning_field_events += 1
             return
         if kind == "content_block_delta":
-            if "model" in data:
-                top_model = _returned_model(data, requested_model=self.requested_model, sse=True)
-                if top_model is not None:
-                    self._observe_model_name(top_model, sse=True)
             delta = data.get("delta")
             if isinstance(delta, dict):
                 dtype = delta.get("type")
@@ -2732,16 +2793,8 @@ class _AnthropicAccumulator(_Accumulator):
                         self._emit_thinking(piece, mode="streaming", cumulative=False)
             return
         if kind == "message_delta":
-            if "model" in data:
-                model = _returned_model(data, requested_model=self.requested_model, sse=True)
-                if model is not None:
-                    self._observe_model_name(model, sse=True)
             delta = data.get("delta")
             if isinstance(delta, dict):
-                if "model" in delta:
-                    model = _returned_model(delta, requested_model=self.requested_model, sse=True)
-                    if model is not None:
-                        self._observe_model_name(model, sse=True)
                 self._observe_stop_reason(delta.get("stop_reason"))
             self._observe_anthropic_usage(data.get("usage"))
             return
