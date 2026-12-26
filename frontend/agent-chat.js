@@ -225,6 +225,7 @@
   const closeStream=()=>{
    if(notifyTimer){clearTimeout(notifyTimer);notifyTimer=null}
    if(retryTimer){clearTimeout(retryTimer);retryTimer=null}
+   if(tickTimer){clearInterval(tickTimer);tickTimer=null}
    if(es){try{es.close()}catch{}es=null}
   };
   const scheduleReconnect=()=>{
@@ -1068,9 +1069,49 @@
    const dec=new TextDecoder('utf-8');
    let buf='',curEvent='message';
    let lastPaint=0;
+   let paintTimer=null;
+   const patchPartnerStreamInPlace=()=>{
+    const liveEl=feed.querySelector('.agent-chat-message.is-streaming');
+    if(!liveEl||!partnerStream)return false;
+    const nearBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<80;
+    const bodyEl=liveEl.querySelector('.agent-chat-message-body.agent-chat-markdown');
+    if(!bodyEl)return false;
+    const procEl=liveEl.querySelector('.partner-process-bar');
+    if((partnerStream.reasoning||(partnerStream.toolEvents&&partnerStream.toolEvents.length))&&!procEl)return false;
+    if(partnerStream.reasoning&&!partnerStream.reply&&procEl){
+     const nextProc=document.createElement('div');
+     nextProc.innerHTML=processBarMarkup(partnerStream.reasoning,partnerStream.toolEvents,{streaming:true,open:partnerStream.thinkingOpen});
+     const fresh=nextProc.firstElementChild;
+     if(fresh)procEl.replaceWith(fresh);
+    }else if(partnerStream.reply&&procEl&&partnerStream.thinkingOpen===false&&procEl.open){
+     procEl.open=false;
+    }
+    const nextHtml=partnerStream.reply?markdown(partnerStream.reply):'<p class="partner-stream-wait">正在查阅资料并组织回复…</p>';
+    if(bodyEl.innerHTML!==nextHtml)bodyEl.innerHTML=nextHtml;
+    if(nearBottom)feed.scrollTop=feed.scrollHeight;
+    return true;
+   };
    const paint=(force=false)=>{
+    if(force){
+     if(paintTimer){clearTimeout(paintTimer);paintTimer=null}
+     lastPaint=performance.now();
+     renderMessages();
+     return;
+    }
     const nowMs=performance.now();
-    if(force||nowMs-lastPaint>=45){lastPaint=nowMs;renderMessages()}
+    const runPaint=()=>{
+     lastPaint=performance.now();
+     if(!patchPartnerStreamInPlace())renderMessages();
+    };
+    if(nowMs-lastPaint>=120){
+     if(paintTimer){clearTimeout(paintTimer);paintTimer=null}
+     runPaint();
+    }else if(!paintTimer){
+     paintTimer=setTimeout(()=>{
+      paintTimer=null;
+      if(partnerStream===myStream&&current(captured))runPaint();
+     },Math.max(20,120-(nowMs-lastPaint)));
+    }
    };
    const myStream=partnerStream;
    const processBlock=block=>{
@@ -1180,6 +1221,7 @@
     status:eofWithoutDone?'interrupted':'success'
    });
    if(eofWithoutDone)notify('流式连接提前结束，已尽量保留已收到内容并正在与本机对账。');
+   if(paintTimer){clearTimeout(paintTimer);paintTimer=null}
    partnerStream=null;
    renderMessages(true);
    scrollToSettledTurn(settledTurnId);
@@ -1216,6 +1258,7 @@
      fallbackText:aborted?'已停止本次生成，以下已产生的修改提案仍为你保留。':`生成过程中断（${errMsg}），已为你保留前序收到的内容与提案。`,
      status:aborted?'canceled':'failed'
     }):'';
+    if(paintTimer){clearTimeout(paintTimer);paintTimer=null}
     partnerStream=null;
     renderMessages(true);
     if(partialTurnId)scrollToSettledTurn(partialTurnId);
@@ -1753,12 +1796,24 @@
    const titleEl=cardEl.querySelector('.studio-feed-ai-title');
    if(titleEl&&titleEl.textContent!==(act.title||'AI 运行'))titleEl.textContent=act.title||'AI 运行';
    const sumEl=cardEl.querySelector('.studio-feed-ai-summary');
+   if(Boolean(act.summary)!==Boolean(sumEl))return false;
    if(act.summary&&sumEl&&sumEl.textContent!==act.summary)sumEl.textContent=act.summary;
-   if(linked){
-    const traceHost=cardEl.querySelector('.studio-feed-ai-trace');
-    if(!traceHost)return false;
+   const acts=Array.isArray(act.actions)?act.actions:[];
+   const btnEls=[...cardEl.querySelectorAll('[data-activity-act]')];
+   if(btnEls.length!==acts.length)return false;
+   for(let b=0;b<acts.length;b++){
+    if(btnEls[b].textContent!==String(acts[b].label||'')||Boolean(btnEls[b].disabled)!==Boolean(acts[b].disabled))return false;
+   }
+   const traceHost=cardEl.querySelector('.studio-feed-ai-trace');
+   if(Boolean(linked&&!act.hideTrace)!==Boolean(traceHost))return false;
+   if(linked&&traceHost){
     const thoughtEl=traceHost.querySelector('details[data-trace-thought]');
     const hasThought=linked.thinking_chars>0&&typeof linked.thinking_text==='string'&&linked.thinking_text.length>0;
+    const outBar=traceHost.querySelector('.agent-chat-trace-output-bar');
+    const stepSig=Array.isArray(linked.steps)?linked.steps.map(s=>`${s.key}:${s.status}`).join('|'):'';
+    const prevStepSig=traceHost.dataset.traceStepSig;
+    if(prevStepSig!==undefined&&prevStepSig!==stepSig)return false;
+    traceHost.dataset.traceStepSig=stepSig;
     if(hasThought&&thoughtEl&&thoughtEl.dataset.traceThought===linked.id){
      const sumSpan=thoughtEl.querySelector('summary>span:first-child');
      const secStr=linked.thinking_ms>0?traceHub.fmtSec(linked.thinking_ms):traceHub.fmtSec(traceHub.liveElapsed(linked));
@@ -1773,13 +1828,18 @@
       if(scrollEl.textContent!==targetText)scrollEl.textContent=targetText;
       if(atBottom)scrollEl.scrollTop=scrollEl.scrollHeight;
      }
-     const outBar=traceHost.querySelector('.agent-chat-trace-output-bar');
      if(linked.output_chars>0){
       if(!outBar)return false;
       const strong=outBar.querySelector('strong');
       if(strong&&strong.textContent!==String(linked.output_chars))strong.textContent=String(linked.output_chars);
      }
     }else if(hasThought||thoughtEl){
+     return false;
+    }else if(linked.output_chars>0){
+     if(!outBar)return false;
+     const strong=outBar.querySelector('strong');
+     if(strong&&strong.textContent!==String(linked.output_chars))strong.textContent=String(linked.output_chars);
+    }else if(outBar){
      return false;
     }
    }
@@ -1805,13 +1865,14 @@
   }
   activityStrip.hidden=false;
   const primary=allItems.find(a=>a.status==='running')||allItems[allItems.length-1];
-  const isRun=primary.status==='running';
+  const primaryStatus=primary.status||'running';
+  const isRun=primaryStatus==='running';
   const linkedPrimary=primary._trace||resolveActivityTrace(primary,studioTraces);
   const stripSig=JSON.stringify([
-   activityStripExpanded,isRun,primary.id,primary.title,
+   activityStripExpanded,primaryStatus,primary.id,primary.title,
    allItems.map(a=>{
     const lt=a._trace||resolveActivityTrace(a,studioTraces);
-    return [a.id,a.status,a.title,a.summary,a.html?a.html.length:0,(a.actions||[]).map(x=>x.label),lt?lt.id:'',lt?lt.seq:0];
+    return [a.id,a.status||'running',a.title,a.summary||'',a.html?a.html.length:0,(a.actions||[]).map(x=>[x.label,Boolean(x.disabled)]),lt?lt.id:'',lt?lt.seq:0];
    })
   ]);
   if(stripSig===activityStripSig&&activityStrip.firstElementChild)return;
@@ -1822,9 +1883,11 @@
   const timeAttr=linkedPrimary?`data-trace-elapsed="${esc(linkedPrimary.id)}"`:(isRun?`data-activity-elapsed="${esc(primary.id)}"`:'');
   const nextTitleTxt=`${primary.title||'AI 任务'}${allItems.length>1?`（+${allItems.length-1}）`:''}`;
   const existingBar=activityStrip.querySelector('.partner-activity-bar');
+  const existingDot=existingBar?.querySelector('.studio-feed-ai-dot');
   const canPatchInPlace=Boolean(
    existingBar
    &&existingBar.classList.contains('is-running')===isRun
+   &&existingDot?.classList.contains(`is-${primaryStatus}`)
    &&activityStrip.querySelector('[data-activity-strip-toggle]')?.getAttribute('aria-expanded')===String(activityStripExpanded)
    &&(!activityStripExpanded||patchExpandedActivityCardsInPlace(allItems,studioTraces))
   );
@@ -1832,7 +1895,19 @@
    const tEl=existingBar.querySelector('.partner-activity-title');
    if(tEl&&tEl.textContent!==nextTitleTxt)tEl.textContent=nextTitleTxt;
    const timeEl=existingBar.querySelector('.partner-activity-time');
-   if(timeEl)timeEl.textContent=elapsedTxt;
+   if(timeEl){
+    timeEl.textContent=elapsedTxt;
+    if(linkedPrimary){
+     timeEl.dataset.traceElapsed=linkedPrimary.id;
+     delete timeEl.dataset.activityElapsed;
+    }else if(isRun){
+     timeEl.dataset.activityElapsed=primary.id;
+     delete timeEl.dataset.traceElapsed;
+    }else{
+     delete timeEl.dataset.traceElapsed;
+     delete timeEl.dataset.activityElapsed;
+    }
+   }
    return;
   }
   const cardsHtml=activityStripExpanded
@@ -1876,10 +1951,6 @@
    const mt=traceForAssistantMessage(m,i);
    return mt?[m.id,mt.id,mt.seq]:null;
   }).filter(Boolean);
-  const actTraceSigs=studioActivities.map(a=>{
-   const tr=resolveActivityTrace(a,studioTraces);
-   return [a.id,a.status,a.updatedAt,tr?tr.id:null,tr?tr.seq:0];
-  });
   const centerFocus=typeof authorGetCenterFocusInfo==='function'?authorGetCenterFocusInfo():null;
   const visibleStudioActivities=studioActivities.filter(act=>!(act.kind==='prose'&&act.status!=='running'&&centerFocus&&centerFocus.kind!=='chapter'));
   // 始终独立更新顶部活动胶囊，不因卡片内输入聚焦阻塞对话流渲染
@@ -2647,12 +2718,15 @@
   if(event.key==='Escape'&&ctxPreviewOpen){ctxPreviewOpen=false;$('#partnerCtxPopover').hidden=true}
   if(event.key==='Escape'&&moreMenuOpen){closeMoreMenu();$('[data-chat-more]')?.focus()}
  });
+ let lastChatTraceSig='';
  traceHub.subscribe(()=>{
   renderTraceDock();
   renderActivityStripFromState();
-  if(running()||traceHub.getTraces().some(t=>t.channel==='chat'&&t.status==='running')){
-   renderMessages();
-  }else if(messages.some(m=>m.role==='assistant')&&traceHub.getChatTraces().some(t=>t.status!=='running')){
+  const chatTraces=traceHub.getChatTraces();
+  const chatSig=chatTraces.map(t=>`${t.id}:${t.status}:${t.seq}`).join('|');
+  const chatChanged=chatSig!==lastChatTraceSig;
+  if(chatChanged)lastChatTraceSig=chatSig;
+  if(running()||chatChanged){
    renderMessages();
   }
  });

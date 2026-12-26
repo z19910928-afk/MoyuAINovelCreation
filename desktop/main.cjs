@@ -61,6 +61,7 @@ async function startBackend() {
       settled = true;
       clearTimeout(timer);
       backend.stdout.off('data', read);
+      backend.stdout.on('data', () => {});
       error ? reject(error) : resolve();
     };
     const read = chunk => {
@@ -134,9 +135,17 @@ async function registerLocalProtocol() {
       return handleDesktopUpdateRequest(reqUrl.pathname, request);
     }
     const upstreamController = new AbortController();
+    let signalCleaned = false;
     const abortUpstream = () => {
       if (!upstreamController.signal.aborted) {
         try {upstreamController.abort();} catch {}
+      }
+    };
+    const cleanupSignal = () => {
+      if (signalCleaned) return;
+      signalCleaned = true;
+      if (request.signal) {
+        try {request.signal.removeEventListener('abort', abortUpstream);} catch {}
       }
     };
     if (request.signal) {
@@ -156,32 +165,49 @@ async function registerLocalProtocol() {
       const contentType = String(headers.get('content-type') || '').toLowerCase();
       if (contentType.includes('text/event-stream') && response.body) {
         const reader = response.body.getReader();
+        let readerReleased = false;
+        const releaseReader = () => {
+          if (readerReleased) return;
+          readerReleased = true;
+          try {reader.releaseLock();} catch {}
+        };
         const stream = new ReadableStream({
           async pull(controller) {
             try {
               const {done, value} = await reader.read();
               if (done) {
+                releaseReader();
+                cleanupSignal();
                 try {controller.close();} catch {}
                 return;
               }
               controller.enqueue(value);
             } catch (err) {
               abortUpstream();
+              releaseReader();
+              cleanupSignal();
               try {controller.error(err);} catch {}
             }
           },
           cancel() {
-            reader.cancel().catch(() => {});
             abortUpstream();
+            cleanupSignal();
+            return reader.cancel().catch(() => {}).finally(releaseReader);
           },
         });
         return new Response(stream, {status: response.status,
           statusText: response.statusText, headers});
       }
+      cleanupSignal();
       return new Response(response.body, {status: response.status,
         statusText: response.statusText, headers});
     } catch {
+      const wasAborted = upstreamController.signal.aborted || Boolean(request.signal?.aborted);
       abortUpstream();
+      cleanupSignal();
+      if (wasAborted) {
+        return new Response(null, {status: 499, statusText: 'Client Closed Request'});
+      }
       return Response.json({error: '本机服务暂时不可用，草稿仍保存在本机。'}, {status: 503});
     }
   });

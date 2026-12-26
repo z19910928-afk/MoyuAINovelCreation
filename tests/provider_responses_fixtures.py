@@ -461,6 +461,28 @@ class ResponsesTests(unittest.TestCase):
         self.assertEqual(result["text"], "等价模型名正文")
         self.assertTrue(result["safe_to_apply"])
 
+        # Even with requested_model set, switching to an unrelated model or a different tier must still fail
+        for seq in (
+            ("gpt-5.4", "changed-evil-model"),
+            ("gpt-5.4", "gpt-5.4-mini"),
+            ("gpt-5.4", "gpt-5.4-20260401", "claude-3-haiku"),
+        ):
+            with self.subTest(seq=seq):
+                bad_events = [
+                    {"type": "response.created", "response": response(model=seq[0], status="in_progress", output=[])},
+                ]
+                for mid in seq[1:-1]:
+                    bad_events.append({"type": "response.in_progress", "response": response(model=mid, status="in_progress", output=[])})
+                bad_events.append(delta("非法切换"))
+                bad_events.append(terminal(response(model=seq[-1], output=[item("非法切换")])))
+                with self.assertRaisesRegex(ProviderError, "模型名称发生改变"):
+                    raw = stream_bytes(bad_events)
+                    parse_sse_completion(
+                        io.BytesIO(raw),
+                        api_protocol="responses",
+                        requested_model=seq[0],
+                    )
+
     def test_missing_model_is_unknown_and_is_not_inferred_from_response_id(self):
         value = response()
         value.pop("model")

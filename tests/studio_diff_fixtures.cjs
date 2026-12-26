@@ -1523,8 +1523,8 @@ assert.ok(fullSource.includes('force_delete:true'), '支持直接强制删除任
 assert.ok(fullSource.includes('authorHubLoadedFromServer') && fullSource.includes('authorResetToEmptyShelf'), '清空书架后应清理本地指针并杜绝幽灵卡片');
 assert.ok(fullSource.includes('<button type="button" class="ghost-btn danger-btn" data-project-purge='), '已有写作项目均应直接显示删除按钮');
 const idxSrc = fs.readFileSync(path.resolve(__dirname, '..', 'frontend', 'index.html'), 'utf8');
-assert.equal((idxSrc.match(/\?v=20261217-studio-v100/g) || []).length, 18, 'index.html 全部 18 处静态资源应升至 v100');
-assert.equal((idxSrc.match(/\?v=20261208-studio-v99/g) || []).length, 0, 'index.html 不应残留 v99');
+assert.equal((idxSrc.match(/\?v=20261226-studio-v101/g) || []).length, 18, 'index.html 全部 18 处静态资源应升至 v101');
+assert.equal((idxSrc.match(/\?v=20261217-studio-v100/g) || []).length, 0, 'index.html 不应残留 v100');
 
 // Case 60: v99 模型连接页内嵌默认/正文/大纲/编辑/灵感助手模型分工与一级隔离护栏
 const hubSettingsMatch = fullSource.match(/views\.settings=\(\)=>\{[\s\S]*?if\(authorIsHubConnectionsMode\(\)\)\{[\s\S]*?return\s+`([\s\S]*?)`;/);
@@ -1550,4 +1550,26 @@ assert.ok(!epCssSrc.slice(epCssSrc.indexOf('#studioCenterDraftHead.studio-center
 const desktopMainSrc = fs.readFileSync(path.resolve(__dirname, '..', 'desktop', 'main.cjs'), 'utf8');
 assert.ok(desktopMainSrc.includes('reader.cancel()') && desktopMainSrc.includes('abortUpstream()'), 'desktop/main.cjs moyu:// SSE 代理必须实现 ReadableStream.cancel() 释放上游连接');
 
-console.log('studio full fixtures: ok (61 cases)');
+// Case 62: v101 复审整改静态守门（伏笔跨栏去重、直出进度条、compact 队列、stdout 排空、顶栏去模糊、大厅覆盖同步）
+assert.ok(fullSource.includes("for(const other of allStages){") && fullSource.includes("target.plot[other]=target.plot[other].filter"), 'authorSyncFreshLedgerFromServer 必须跨 stage 清除旧伏笔 ID 防止 duplicate plot id');
+assert.ok(fullSource.includes('compact=1') && fullSource.includes('compact_omitted'), '前端 refreshQueue 应请求精简队列并跳过已淘汰旧任务回灌');
+assert.ok(fullSource.includes('authorAbortGlobalRunStream'), '私有流启动前必须中止抢跑的全局 streamReader');
+assert.ok(fullSource.includes('authorDisposeCenterObservers'), '切视图与切项目时必须断开中心区 Observer 防止脱离 DOM 泄漏');
+assert.ok(fullSource.includes("authorSyncSharedModelsToProject({syncAll:true,overwrite:true,silent:true})"), '大厅模型连接页变更时应以 overwrite:true 同步到全部作品');
+assert.ok(fullSource.includes('moyu:agent-settings-changed'), '角色分工卡片应监听 moyu:agent-settings-changed 保持反向同步');
+assert.ok(chatSrc.includes('lastChatTraceSig'), 'traceHub.subscribe 应按 chat 通道签名过滤 studio 推送');
+assert.ok(chatSrc.includes('else if(linked.output_chars>0)'), '活动条就地更新必须覆盖直出/关思考模式进度刷新');
+assert.ok(chatSrc.includes('if(tickTimer){clearInterval(tickTimer);tickTimer=null}'), 'traceHub.closeStream 应清理 tickTimer');
+const baseTopbarMatch = epCssSrc.match(/^\.topbar\{[^}]*\}/m);
+const firstStudioTopbarStart = epCssSrc.indexOf('body:not(.is-project-hub) .topbar{');
+const firstStudioTopbarEnd = epCssSrc.indexOf('.topbar .brand-cluster{', firstStudioTopbarStart);
+const finalStudioTopbarEnd = epCssSrc.indexOf('body:not(.is-project-hub) .topbar .brand-cluster{');
+const finalStudioTopbarStart = epCssSrc.lastIndexOf('body:not(.is-project-hub) .topbar{', finalStudioTopbarEnd);
+const finalStudioTopbarBlock = epCssSrc.slice(finalStudioTopbarStart, finalStudioTopbarEnd);
+assert.ok(baseTopbarMatch && !baseTopbarMatch[0].includes('backdrop-filter:blur'), '基础主顶栏不应叠加 backdrop-filter:blur');
+assert.ok(firstStudioTopbarStart !== -1 && firstStudioTopbarEnd > firstStudioTopbarStart && !epCssSrc.slice(firstStudioTopbarStart, firstStudioTopbarEnd).includes('backdrop-filter:blur'), '工作区主顶栏前段不应叠加 backdrop-filter:blur');
+assert.ok(finalStudioTopbarStart !== -1 && finalStudioTopbarBlock.includes('backdrop-filter:none !important') && !finalStudioTopbarBlock.includes('blur('), '主顶栏最终覆盖段必须显式声明 backdrop-filter:none !important 且不含 blur(');
+assert.ok(desktopMainSrc.includes("backend.stdout.on('data', () => {})"), 'desktop/main.cjs 应排空 backend.stdout 防止 Windows 管道写阻塞');
+assert.ok(desktopMainSrc.includes('releaseReader()') && desktopMainSrc.includes('cleanupSignal()'), 'desktop/main.cjs 应释放 reader 锁并解绑 request.signal 监听');
+
+console.log('studio full fixtures: ok (62 cases)');

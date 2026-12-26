@@ -1,5 +1,25 @@
 # 更新记录
 
+## 2026-12-26 · 墨屿 v0.1.14 桌面安装包发布（三轮独立复审加固、内存防爆深化、伏笔证据链与空书架恢复修复）
+
+- 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.14`（同步 `backend/moyu_studio_ext.py` 与 `frontend/author-workspace.js` 默认版本回退值），新增 [v0.1.14 发布说明](releases/v0.1.14.md)，同步更新 `README.md` 与 `docs/desktop-packaging.md`（修正旧历史条目中的升级指向）。
+- **发版说明非空硬门禁**：在 `.github/workflows/desktop.yml` 的 `Check release version` 增加 `test -s "docs/releases/${RELEASE_TAG}.md"`，并将发布步骤的 `[ -f ]` 改为 `[ -s ]`，避免缺少或空更新说明仍发出占位文案。
+- **收紧模型协议与网关安全校验（`backend/moyu_provider.py`）**：拆分网关与品牌冒号前缀避免跨厂商撞名（如 `qwen:72b` 与 `deepseek:72b`）；单跳通用路由限定 `deepseek` 族且严防推理/非推理互换（含 `deepseek-r-1` 压紧识别）与高端档位降级；保留 `:thinking`/`:extended` 与量化精度标记，不再剥除 `/v1`/`/v2` 斜杠版本；微调 `ft:` 保护前移并禁止字母数字连字符压紧；统一空 `usage: {}`/`moderation: {}` 首尾帧判定且尾帧别名不污染 `observed_models`；补齐 Anthropic 顶层 `data["model"]` 校验及 `ark-ep-` 日期防折叠、移除裸 4 位数字日期误剥；将增量 SHA-256 哈希改为 O(1) 并严格保持 SSE 1:1 chunk 序列。
+- **深化 Windows 16G 桌面端内存防爆与流式并发（`backend/moyu_trace.py`、`backend/moyu_studio_ext.py`、`frontend/agent-chat.js`、`frontend/author-workspace.js`、`frontend/editor-preferences.css`、`desktop/main.cjs`）**：
+  - 新增 `GET /api/ai/queue?compact=1` 精简历史已决策任务正文（保留 `billing_state`、同步已有缓存 `decision`、点击历史记录时捕获按需 `GET /api/ai/jobs/<id>`）；
+  - 新增实时 SSE 保活与限流（5s `: keepalive`、自适应退避、`15s` socket 超时、`LIMIT 2000` 与作用域过滤）；
+  - 4 条私有 SSE 流按 `event:` 严格只在 `delta` 追加正文（杜绝 `done` 事件二次拼接全文倍增内存），`finally` 释放 reader 且补齐作用域守卫；
+  - `startRunStream` 解耦 `renderTimer` 与持久化节流并加 `!current()` 退出；
+  - `agent-chat.js` 补首段思考/工具过程回退完整渲染、活动卡 `stepSig` 移除 `s.detail` 避免每 250ms 重建 DOM、`paintTimer` 补 `current(captured)`、`lastChatTraceSig` 隔离 studio 推送、`closeStream` 清理 `tickTimer`；
+  - `editor-preferences.css` 移除基础与工作区前段 `.topbar` 模糊，并在最终段显式声明 `backdrop-filter: none !important`；
+  - `desktop/main.cjs` 排空 `backend.stdout` 防 Windows 管道写阻塞，补齐 `releaseReader()`、`cleanupSignal()` 与客户端中止返回 `499`。
+- **修复多章连写伏笔重复报错、空书架备份恢复 500 与交互细节**：
+  - `chapter-auto-digest` 彻底移除离线规则词法猜测推进伏笔（杜绝第 2/4 章误插无证据 `fl_*` 污染作者证据链），AI 路径补按 `plot_id` 与归一化 `plot_text` 同章防重；前端 `authorSyncFreshLedgerFromServer` 增加跨 stage 伏笔去重，根治 `PUT /api/state 400 duplicate plot id`；
+  - 空书架下 `POST /api/backups/import/{preview,apply,cancel,status}` 无锁接管不再触发 `500 project not found`；修复 `_delete_unused_project_credential_files` 误查 `payload_json`（改为 `settings_json`）；`sync-to-project` 在 `sync_all` 迁移后也清空 purged `default-project` 僵尸模型；`DELETE` 克隆异常时保护源书模型；白名单补齐 `/api/import/` 与 `/api/studio/app-update/`；
+  - 大厅 `#studioRoleDefault` 与后端 `POST /api/studio/role-routing` 协同保留既有未重验默认/角色连接（已删自愈清空、新选未验证仍严拦），保存派发加防重入守卫；大厅模型连接变更采用 `overwrite: true` 同步；
+  - 修复划词悬浮工具条 `#studioSelectionMenu` 改稿后滞留、误命中底部工具栏及水平越界盖住左侧章节按钮的问题；静态资源缓存号升至 `?v=20261226-studio-v101`。
+- 严格未修改 22 个核心清单锁定文件的当前字节，完成三轮独立只读复审签收（`P0: 0, P1: 0`）。
+
 ## 2026-12-17 · 墨屿 v0.1.13 桌面安装包发布（流式模型名兼容、Windows 内存防爆修复与空书架模型分工）
 
 - 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.13`（同步 `backend/moyu_studio_ext.py` 与 `frontend/author-workspace.js` 默认版本回退值），新增 [v0.1.13 发布说明](releases/v0.1.13.md)，并同步更新 `README.md` 与 `docs/desktop-packaging.md` 的三平台下载入口。

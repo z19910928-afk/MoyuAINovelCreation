@@ -12812,25 +12812,136 @@ def _saved_project_model_info(
     }
 
 
+def _purged_project_ids(conn: sqlite3.Connection) -> set[str]:
+    try:
+        return {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT DISTINCT project_id FROM event_log WHERE event_type = 'project.purged'"
+            ).fetchall()
+            if row[0]
+        }
+    except sqlite3.DatabaseError:
+        return set()
+
+
+def _collect_refs_from_obj(obj: Any, out: set[str]) -> None:
+    if isinstance(obj, dict):
+        ref = obj.get("_credential_ref")
+        if isinstance(ref, str) and ref.strip():
+            out.add(ref.strip())
+        for val in obj.values():
+            if isinstance(val, (dict, list)):
+                _collect_refs_from_obj(val, out)
+    elif isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, (dict, list)):
+                _collect_refs_from_obj(item, out)
+
+
+def _collect_project_credential_refs(conn: sqlite3.Connection, pid: str, moyu_settings: Any) -> set[str]:
+    refs: set[str] = set()
+    try:
+        saved = moyu_settings._saved(conn, pid)
+        _collect_refs_from_obj(saved, refs)
+    except Exception:
+        pass
+    try:
+        row = conn.execute(
+            "SELECT settings_json FROM app_agent_connection WHERE project_id = ?",
+            (pid,),
+        ).fetchone()
+        if row and row[0]:
+            _collect_refs_from_obj(json.loads(row[0]), refs)
+    except Exception:
+        pass
+    return refs
+
+
+def _delete_unused_project_credential_files(
+    conn: sqlite3.Connection,
+    pid: str,
+    refs: set[str],
+    moyu_settings: Any,
+) -> None:
+    if not refs:
+        return
+    try:
+        cred_root = moyu_settings._root().resolve()
+        prefix = moyu_settings._project_prefix(conn, pid) + "-"
+    except Exception:
+        return
+    other_refs: set[str] = set()
+    try:
+        for row in conn.execute("SELECT settings_json FROM app_model_settings").fetchall():
+            if row[0]:
+                try:
+                    _collect_refs_from_obj(json.loads(row[0]), other_refs)
+                except Exception:
+                    pass
+    except sqlite3.DatabaseError:
+        return
+    try:
+        for row in conn.execute("SELECT settings_json FROM app_agent_connection").fetchall():
+            if row[0]:
+                try:
+                    _collect_refs_from_obj(json.loads(row[0]), other_refs)
+                except Exception:
+                    pass
+    except sqlite3.DatabaseError:
+        return
+    ref_re = getattr(moyu_settings, "_REF", None)
+    for ref in refs:
+        if ref in other_refs or not ref.startswith(prefix):
+            continue
+        if ref_re is not None and not ref_re.fullmatch(ref):
+            continue
+        target = cred_root / (ref + ".json")
+        try:
+            if target.is_symlink() or not target.is_file():
+                continue
+            if target.resolve().parent != cred_root:
+                continue
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _purge_project_model_rows(conn: sqlite3.Connection, pid: str) -> None:
+    for tbl in (
+        "app_model_settings",
+        "app_agent_connection",
+        "app_studio_role_routing",
+        "app_studio_editorial_policy",
+    ):
+        try:
+            conn.execute(f"DELETE FROM {tbl} WHERE project_id = ?", (pid,))
+        except sqlite3.DatabaseError:
+            pass
+
+
 def _find_best_model_source_project(
     conn: sqlite3.Connection,
     moyu_settings: Any,
     *,
     preferred_pid: str | None = None,
     exclude_pid: str | None = None,
+    allow_purged_fallback: bool = True,
 ) -> tuple[str | None, str, dict[str, Any]]:
+    purged_ids = _purged_project_ids(conn)
     rows = conn.execute(
         "SELECT s.project_id, s.updated_at, COALESCE(p.name, '') AS title "
         "FROM app_model_settings s JOIN project p ON p.id = s.project_id "
         "ORDER BY s.updated_at DESC"
     ).fetchall()
-    best_pid: str | None = None
-    best_title = ""
-    best_info: dict[str, Any] = {}
-    best_score: tuple[int, int, int, str] = (-1, -1, -1, "")
+    best_live: tuple[tuple[int, int, str, int], str | None, str, dict[str, Any]] = ((-1, -1, "", -1), None, "", {})
+    best_purged: tuple[tuple[int, int, str, int], str | None, str, dict[str, Any]] = ((-1, -1, "", -1), None, "", {})
     for row in rows:
         cand_pid = str(row["project_id"] or "")
         if not cand_pid or (exclude_pid and cand_pid == exclude_pid):
+            continue
+        is_purged = cand_pid in purged_ids
+        if is_purged and (not allow_purged_fallback or cand_pid != "default-project"):
             continue
         info = _saved_project_model_info(conn, cand_pid, moyu_settings)
         if not info.get("configured"):
@@ -12838,15 +12949,20 @@ def _find_best_model_source_project(
         score = (
             1 if (preferred_pid and cand_pid == preferred_pid) else 0,
             1 if info.get("default_verified") else 0,
-            int(info.get("verified_count") or 0),
             str(row["updated_at"] or ""),
+            int(info.get("verified_count") or 0),
         )
-        if score > best_score:
-            best_score = score
-            best_pid = cand_pid
-            best_title = str(row["title"] or "")
-            best_info = info
-    return best_pid, best_title, best_info
+        if is_purged:
+            if score > best_purged[0]:
+                best_purged = (score, cand_pid, str(row["title"] or ""), info)
+        else:
+            if score > best_live[0]:
+                best_live = (score, cand_pid, str(row["title"] or ""), info)
+    if best_live[1] is not None:
+        return best_live[1], best_live[2], best_live[3]
+    if allow_purged_fallback and best_purged[1] is not None:
+        return best_purged[1], best_purged[2], best_purged[3]
+    return None, "", {}
 
 
 def _build_shared_model_summary(
@@ -12901,6 +13017,7 @@ def _clone_model_settings_between_projects(
     overwrite: bool = False,
     sync_role_routing: bool = True,
     sync_agent_chat: bool = True,
+    allow_purged_dst: bool = False,
 ) -> dict[str, Any]:
     """将来源作品已验证的模型连接库、私钥文件（重新生成目标项目前缀 0o600 文件）、五角色分工与写作总管配置安全继承至目标作品。"""
     if src_pid == dst_pid:
@@ -12908,6 +13025,8 @@ def _clone_model_settings_between_projects(
     exists = conn.execute("SELECT 1 FROM project WHERE id = ?", (dst_pid,)).fetchone()
     if exists is None:
         raise ValueError("目标作品不存在")
+    if not allow_purged_dst and dst_pid in _purged_project_ids(conn):
+        raise ValueError("目标作品已删除")
     dst_info = _saved_project_model_info(conn, dst_pid, moyu_settings)
     if dst_info.get("configured") and not overwrite:
         return {"project_id": dst_pid, "synced": False, "skipped": True, "reason": "already_configured"}
@@ -14110,7 +14229,7 @@ def install(service: Any) -> None:
                 return ver
         except Exception:
             pass
-        return "0.1.13"
+        return "0.1.14"
 
     def _parse_semver_tuple(raw: str) -> tuple[int, int, int] | None:
         m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(raw or "").strip())
@@ -15384,28 +15503,33 @@ def install(service: Any) -> None:
                             "event_time": f"第 {ord_num} 章",
                             "summary": (auto_recap or first_p)[:120],
                         })
-                    open_plots_dig = conn.execute(
-                        "SELECT id, stage, text FROM app_plot_item "
-                        "WHERE project_id = ? AND branch_id = ? AND archived = 0 AND stage IN ('setup', 'develop') "
-                        "ORDER BY rowid DESC LIMIT 12",
-                        (pid, bid),
-                    ).fetchall()
-                    for op in open_plots_dig:
-                        pt = str(op["text"] or "").strip()
-                        lex_tokens = [
-                            w for w in dict.fromkeys(moyu_context.lexical_terms(pt))
-                            if len(w) >= 2 and w not in {"主角", "反派", "发现", "开始", "之后", "自己", "因为", "所以", "突然"}
-                        ]
-                        hits = [w for w in lex_tokens[:16] if w in body_val]
-                        if len(hits) >= 2 or any(len(w) >= 3 for w in hits):
-                            ledger_foreshadow.append({
-                                "plot_id": str(op["id"]),
-                                "plot_text": pt[:90],
-                                "action": "develop",
-                                "note": f"本章正文提及「{'、'.join(hits[:3])}」，推进了该条伏笔。",
-                            })
+                    # 离线规则不做词法猜测推进伏笔，避免无原文证据的自动链接污染作者手工确认的 plant -> develop -> payoff 证据链
 
                     if use_ai_digest and len(body_val) >= 40:
+                        existing_plot_links_dig: set[str] = set()
+                        existing_plot_texts_dig: set[str] = set()
+                        try:
+                            linked_rows_dig = conn.execute(
+                                "SELECT DISTINCT l.plot_id, COALESCE(p.text, '') AS plot_text "
+                                "FROM app_foreshadow_link l LEFT JOIN app_plot_item p ON p.id = l.plot_id "
+                                "WHERE l.project_id = ? AND l.branch_id = ? AND l.chapter_id = ?",
+                                (pid, bid, cur_ch["id"]),
+                            ).fetchall()
+                            for lr in linked_rows_dig:
+                                if lr["plot_id"]:
+                                    existing_plot_links_dig.add(str(lr["plot_id"]).strip())
+                                norm_pt = str(lr["plot_text"] or "").strip()
+                                if norm_pt:
+                                    existing_plot_texts_dig.add(norm_pt)
+                        except sqlite3.DatabaseError:
+                            existing_plot_links_dig = set()
+                            existing_plot_texts_dig = set()
+                        open_plots_dig = conn.execute(
+                            "SELECT id, stage, text FROM app_plot_item "
+                            "WHERE project_id = ? AND branch_id = ? AND archived = 0 AND stage IN ('setup', 'develop') "
+                            "ORDER BY rowid DESC LIMIT 12",
+                            (pid, bid),
+                        ).fetchall()
                         try:
                             settings_payload_dig = moyu_model_connections._payload(conn, pid)
                             rr_dig = _read_role_routing(conn, pid, settings_payload_dig)
@@ -15530,7 +15654,13 @@ def install(service: Any) -> None:
                                                 "note": str(x.get("note") or "").strip()[:120],
                                             }
                                             for x in parsed_dig["foreshadow_updates"][:6]
-                                            if isinstance(x, Mapping) and (str(x.get("plot_id") or "").strip() or str(x.get("plot_text") or "").strip())
+                                            if isinstance(x, Mapping)
+                                            and (str(x.get("plot_id") or "").strip() or str(x.get("plot_text") or "").strip())
+                                            and str(x.get("plot_id") or "").strip() not in existing_plot_links_dig
+                                            and (
+                                                bool(str(x.get("plot_id") or "").strip())
+                                                or str(x.get("plot_text") or "").strip() not in existing_plot_texts_dig
+                                            )
                                         ]
                                     if isinstance(parsed_dig.get("new_entities"), list):
                                         ledger_new_entities = [
@@ -16124,7 +16254,13 @@ def install(service: Any) -> None:
                     sync_agent_chat = bool(data.get("sync_agent_chat", True))
                     req_src = str(data.get("source_project_id") or "").strip() or None
                     req_dst = str(data.get("target_project_id") or pid).strip() or pid
+                    if not sync_all:
+                        req_dst = service.checked_id(req_dst, "目标作品编号")
+                    purged_ids_now = _purged_project_ids(conn)
                     if req_src:
+                        req_src = service.checked_id(req_src, "来源作品编号")
+                        if req_src in purged_ids_now and req_src != service.PROJECT_ID:
+                            raise ValueError("来源作品已删除")
                         src_info = _saved_project_model_info(conn, req_src, moyu_settings)
                         if not src_info.get("configured"):
                             raise ValueError("指定的来源作品尚未配置可用模型")
@@ -16153,6 +16289,8 @@ def install(service: Any) -> None:
                         ]
                     else:
                         targets = [req_dst]
+                    src_was_purged_default = (src_pid in purged_ids_now and src_pid == service.PROJECT_ID)
+                    src_old_refs = _collect_project_credential_refs(conn, src_pid, moyu_settings) if src_was_purged_default else set()
                     conn.commit()
                     conn.execute("BEGIN IMMEDIATE")
                     synced_projects: list[dict[str, Any]] = []
@@ -16173,7 +16311,12 @@ def install(service: Any) -> None:
                             synced_projects.append(res_one)
                         else:
                             skipped_projects.append(res_one)
+                    should_purge_zombie = src_was_purged_default and bool(synced_projects or skipped_projects)
+                    if should_purge_zombie:
+                        _purge_project_model_rows(conn, src_pid)
                     conn.commit()
+                    if should_purge_zombie:
+                        _delete_unused_project_credential_files(conn, src_pid, src_old_refs, moyu_settings)
                     summary_after = _build_shared_model_summary(conn, service, pid, moyu_settings)
                     pub_after = moyu_settings.public_settings(conn, pid)
                     return self.send_json(200, {
@@ -17412,23 +17555,32 @@ def install(service: Any) -> None:
                     )
                     payload = moyu_model_connections._payload(conn, pid)
                     pub = moyu_settings.public_settings(conn, pid)
-                    verified_ids = {
-                        c.get("id") for c in (pub.get("connections") or [])
-                        if isinstance(c, dict) and c.get("verified") is True and c.get("id")
-                    }
+                    conn_list = [c for c in (pub.get("connections") or []) if isinstance(c, dict) and c.get("id")]
+                    all_conn_ids = {c.get("id") for c in conn_list}
+                    verified_ids = {c.get("id") for c in conn_list if c.get("verified") is True}
+                    current_default_id = str(pub.get("default_connection_id") or "").strip()
                     current_routing = _read_role_routing(conn, pid, payload)
                     has_default_conn = "default_connection_id" in data
                     def_cid = ""
                     if has_default_conn:
                         def_cid = str(data.get("default_connection_id") or "").strip()
                         if def_cid and def_cid not in verified_ids:
-                            raise ValueError("所选默认模型连接未通过测试或不存在，请先测试并保存该模型")
+                            if def_cid == current_default_id:
+                                if def_cid not in all_conn_ids:
+                                    def_cid = ""
+                            else:
+                                raise ValueError("所选默认模型连接未通过测试或不存在，请先测试并保存该模型")
                     next_vals = dict(current_routing)
                     for field in role_fields:
                         if field in data:
                             val = str(data.get(field) or "").strip()
+                            prev_val = str(current_routing.get(field) or "").strip()
                             if val and val not in verified_ids:
-                                raise ValueError("所选角色模型连接未通过测试或不存在，请先测试并保存该模型")
+                                if val == prev_val:
+                                    if val not in all_conn_ids:
+                                        val = ""
+                                else:
+                                    raise ValueError("所选角色模型连接未通过测试或不存在，请先测试并保存该模型")
                             next_vals[field] = val
                     if "ai_audit_enabled" in data:
                         next_vals["ai_audit_enabled"] = bool(data.get("ai_audit_enabled"))
@@ -17518,6 +17670,7 @@ def install(service: Any) -> None:
                             updated_settings["default_connection_id"] = def_cid
                         moyu_settings._write_settings(conn, pid, updated_settings)
                     next_vals["updated_at"] = now_ts
+                    conn.commit()
                     pub_after = moyu_settings.public_settings(conn, pid)
                     return self.send_json(200, {
                         "ok": True,
@@ -18584,13 +18737,14 @@ def install(service: Any) -> None:
                             )
                             if not has_other_models:
                                 try:
+                                    transfer_dst = str(next_proj["id"]) if next_proj else str(remaining[0]["id"])
                                     _clone_model_settings_between_projects(
-                                        conn, pid, remaining[0]["id"],
+                                        conn, pid, transfer_dst,
                                         moyu_settings, moyu_model_connections, moyu_agent_settings,
                                         overwrite=False, sync_role_routing=True, sync_agent_chat=True,
                                     )
                                 except Exception:
-                                    pass
+                                    preserve_self_models = True
                         else:
                             if pid == service.PROJECT_ID:
                                 preserve_self_models = True
@@ -18600,6 +18754,7 @@ def install(service: Any) -> None:
                                         conn, pid, service.PROJECT_ID,
                                         moyu_settings, moyu_model_connections, moyu_agent_settings,
                                         overwrite=True, sync_role_routing=True, sync_agent_chat=True,
+                                        allow_purged_dst=True,
                                     )
                                 except Exception:
                                     preserve_self_models = True
@@ -18607,6 +18762,7 @@ def install(service: Any) -> None:
                                 preserve_self_models = True
 
                     # 遵守不可变账本契约：软删除该书章节、归档设定卡、清除作用域内配置，并追加不可变清理事件。
+                    deleted_old_refs = _collect_project_credential_refs(conn, pid, moyu_settings) if not preserve_self_models else set()
                     now_ts = service.now()
                     if not target.get("archived"):
                         conn.execute(
@@ -18651,6 +18807,9 @@ def install(service: Any) -> None:
                         {"title": target.get("title", ""), "reason": "archived project purged by author"},
                         head_row[0] if head_row else None,
                     )
+                    conn.commit()
+                    if deleted_old_refs:
+                        _delete_unused_project_credential_files(conn, pid, deleted_old_refs, moyu_settings)
                 return self.send_json(200, {
                     "deleted": pid,
                     "remaining_count": len(remaining),
@@ -18723,8 +18882,9 @@ def install(service: Any) -> None:
             return False
 
     _EMPTY_WORKSPACE_SAFE_PREFIXES = (
-        "/api/manuscripts/import/",
+        "/api/import/",
         "/api/backups/import/",
+        "/api/studio/app-update/",
         "/api/studio/conception/",
         "/api/studio/model-connections/",
         "/api/studio/model-capabilities",
@@ -18733,6 +18893,179 @@ def install(service: Any) -> None:
         "/api/agent-chat/settings",
         "/api/ai/",
     )
+
+    @service.scoped_request
+    def _serve_compact_ai_queue(handler: Any) -> None:
+        parsed_q = urlparse(handler.path)
+        query = parse_qs(parsed_q.query)
+        status_filter = (query.get("status") or [""])[0]
+        if status_filter and status_filter not in {"queued", "running", "success", "failed", "canceled"}:
+            return handler.send_json(400, {"error": "invalid queue status"})
+        try:
+            limit = min(max(int((query.get("limit") or ["50"])[0]), 1), 200)
+        except (TypeError, ValueError):
+            return handler.send_json(400, {"error": "limit must be an integer"})
+        pid = service.project_id()
+        bid = service.branch_id()
+        with _db_session(service) as conn:
+            service.ensure_seed(conn)
+            where = "project_id=? AND branch_id=?" + (" AND status=?" if status_filter else "")
+            params: list[Any] = [pid, bid] + ([status_filter] if status_filter else []) + [limit]
+            rows = conn.execute(
+                f"SELECT id,project_id,branch_id,ai_run_id,task,chapter_id,response_format,max_tokens,"
+                f"status,attempt,retry_of,cancel_requested,error,result_json,created_at,started_at,"
+                f"finished_at,updated_at,context_json FROM app_ai_job WHERE {where} "
+                f"ORDER BY created_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            counts = {
+                row["status"]: row["count"]
+                for row in conn.execute(
+                    "SELECT status,COUNT(*) count FROM app_ai_job WHERE project_id=? AND branch_id=? GROUP BY status",
+                    (pid, bid),
+                )
+            }
+            run_ids = [row["ai_run_id"] for row in rows if row["ai_run_id"]]
+            progress_map = service.continuation_progress(conn, run_ids)
+            decisions: dict[str, str] = {}
+            if run_ids:
+                ph = ",".join("?" for _ in run_ids)
+                for dr in conn.execute(
+                    f"SELECT id, author_decision FROM ai_run WHERE project_id=? AND branch_id=? AND id IN ({ph})",
+                    [pid, bid, *run_ids],
+                ).fetchall():
+                    decisions[str(dr["id"])] = str(dr["author_decision"] or "pending")
+            jobs_out: list[dict[str, Any]] = []
+            for idx, row in enumerate(rows):
+                rid = str(row["ai_run_id"] or "")
+                dec = decisions.get(rid, "pending")
+                keep_full = (
+                    idx < 8
+                    or str(row["status"] or "") in {"queued", "running"}
+                    or dec not in {"accepted", "rejected"}
+                )
+                if keep_full:
+                    jobs_out.append(service.ai_job_public(row, include_result=True, conn=conn, progress=progress_map))
+                else:
+                    item = service.ai_job_public(row, include_result=False, conn=conn, progress=progress_map)
+                    raw_res = row["result_json"]
+                    compact_res: dict[str, Any] = {"compact_omitted": True}
+                    if raw_res:
+                        try:
+                            full_res = json.loads(raw_res)
+                            if isinstance(full_res, dict):
+                                raw_txt = full_res.get("text")
+                                compact_res = {
+                                    "mode": full_res.get("mode"),
+                                    "task": full_res.get("task") or row["task"],
+                                    "completion_state": full_res.get("completion_state"),
+                                    "billing_state": full_res.get("billing_state"),
+                                    "returned_model": full_res.get("returned_model"),
+                                    "usage": full_res.get("usage"),
+                                    "chars": len(raw_txt) if isinstance(raw_txt, str) else 0,
+                                    "compact_omitted": True,
+                                }
+                        except Exception:
+                            pass
+                    item["result"] = compact_res
+                    jobs_out.append(item)
+            return handler.send_json(200, {"jobs": jobs_out, "counts": counts})
+
+    @service.scoped_request
+    def _serve_live_ai_run_stream(handler: Any) -> Any:
+        path = urlparse(handler.path).path
+        run_id_raw = path[len("/api/ai/runs/"):-len("/stream")].rstrip("/")
+        run_id = service.checked_id(run_id_raw, "AI run id")
+        pid = service.project_id()
+        bid = service.branch_id()
+        query = parse_qs(urlparse(handler.path).query)
+        raw_after = (query.get("after_seq") or [None])[0]
+        if raw_after is None:
+            raw_after = handler.headers.get("Last-Event-ID") or "0"
+        try:
+            after_seq = int(raw_after)
+        except (TypeError, ValueError):
+            return handler.send_json(400, {"error": "after_seq must be an integer"})
+        if after_seq < 0:
+            after_seq = 0
+        with _db_session(service) as conn:
+            service.ensure_seed(conn)
+            run = conn.execute(
+                "SELECT id,status,error FROM ai_run WHERE id=? AND project_id=? AND branch_id=?",
+                (run_id, pid, bid),
+            ).fetchone()
+            if run is None:
+                return handler.send_json(404, {"error": "AI run not found"})
+            if str(run["status"] or "") not in {"queued", "running"}:
+                return "REPLAY"
+        handler.finish_transaction(200)
+        try:
+            handler.connection.settimeout(15.0)
+        except Exception:
+            pass
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        handler.send_header("Cache-Control", "no-cache")
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+
+        def emit(event: str, payload: Any, sequence: int | None = None) -> None:
+            if sequence is not None:
+                handler.wfile.write(f"id: {sequence}\n".encode("ascii"))
+            handler.wfile.write(("event: " + event + "\ndata: " + service.json_text(payload) + "\n\n").encode("utf-8"))
+            handler.wfile.flush()
+
+        deadline = time.monotonic() + 240.0
+        last_seq = after_seq
+        last_emit_mono = time.monotonic()
+        idle_sleep = 0.1
+        try:
+            emit("run", {"ai_run_id": run_id, "streaming": "provider_live_ledger", "after_seq": last_seq})
+            while time.monotonic() < deadline:
+                with _db_session(service) as check:
+                    run_row = check.execute(
+                        "SELECT status,error FROM ai_run WHERE id=? AND project_id=? AND branch_id=?",
+                        (run_id, pid, bid),
+                    ).fetchone()
+                    chunks = check.execute(
+                        "SELECT seq,text FROM app_ai_chunk WHERE ai_run_id=? AND project_id=? AND branch_id=? AND seq>? ORDER BY seq LIMIT 2000",
+                        (run_id, pid, bid, last_seq),
+                    ).fetchall()
+                if chunks:
+                    for chunk in chunks:
+                        last_seq = chunk["seq"]
+                        emit("delta", {"ai_run_id": run_id, "seq": last_seq, "text": chunk["text"], "replayable": True}, last_seq)
+                    last_emit_mono = time.monotonic()
+                    idle_sleep = 0.1
+                if not run_row or str(run_row["status"] or "") not in {"queued", "running"}:
+                    with _db_session(service) as check_job:
+                        job_row = check_job.execute(
+                            "SELECT result_json FROM app_ai_job WHERE ai_run_id=? AND project_id=? AND branch_id=?",
+                            (run_id, pid, bid),
+                        ).fetchone()
+                    result = service._json_object(job_row["result_json"], {}) if job_row else {}
+                    emit(
+                        "done",
+                        {
+                            **result,
+                            "ai_run_id": run_id,
+                            "status": run_row["status"] if run_row else "failed",
+                            "error": run_row["error"] if run_row else "任务不存在",
+                            "last_seq": last_seq,
+                        },
+                    )
+                    return "DONE"
+                now_mono = time.monotonic()
+                if now_mono - last_emit_mono >= 5.0:
+                    handler.wfile.write(b": keepalive\n\n")
+                    handler.wfile.flush()
+                    last_emit_mono = now_mono
+                time.sleep(idle_sleep)
+                idle_sleep = min(0.25, idle_sleep + 0.05)
+            emit("reconnect", {"ai_run_id": run_id, "last_seq": last_seq, "resume": f"/api/ai/runs/{run_id}/stream"})
+            return "DONE"
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return "DONE"
 
     def _strip_purged_scope_if_empty_workspace(handler: Any, path: str) -> None:
         if not handler.headers.get("X-Moyu-Project"):
@@ -18817,15 +19150,70 @@ def install(service: Any) -> None:
         if path.startswith("/api/"):
             _maybe_redirect_purged_default_headers(self)
             _strip_purged_scope_if_empty_workspace(self, path)
+        if path == "/api/ai/queue":
+            q_params = parse_qs(urlparse(self.path).query)
+            if (q_params.get("compact") or [""])[0] == "1":
+                return _serve_compact_ai_queue(self)
+        if path.startswith("/api/ai/runs/") and path.endswith("/stream"):
+            run_tail = path[len("/api/ai/runs/"):-len("/stream")].rstrip("/")
+            if run_tail and "/" not in run_tail:
+                outcome = _serve_live_ai_run_stream(self)
+                if outcome != "REPLAY":
+                    return
         if path.startswith("/api/studio/"):
             return _handle_studio_get(self)
         return orig_do_get(self)
+
+    _BACKUP_IMPORT_PATHS = {
+        "/api/backups/import/preview",
+        "/api/backups/import/apply",
+        "/api/backups/import/cancel",
+        "/api/backups/import/status",
+    }
+
+    def _serve_empty_workspace_backup_import(handler: Any, path: str) -> Any:
+        if not handler.csrf_ok():
+            return handler.send_json(403, {"error": "cross-site request blocked"})
+        try:
+            data = handler.read_json()
+            scope = {"project_id": service.PROJECT_ID, "branch_id": service.BRANCH_ID}
+            with _db_session(service) as conn:
+                handler._transaction_conn = conn
+                if path.endswith("/preview"):
+                    return handler.send_json(200, service.portable_backups.preview(conn, data, scope))
+                if path.endswith("/cancel"):
+                    return handler.send_json(200, service.portable_backups.cancel(conn, data, scope))
+                if path.endswith("/status"):
+                    return handler.send_json(200, service.portable_backups.status(conn, data, scope, {
+                        "response": service.portable_restore_response,
+                    }))
+                status_code, result = service.portable_backups.apply(conn, data, scope, {
+                    "record": service.record_portable_restore,
+                    "response": service.portable_restore_response,
+                })
+                return handler.send_json(status_code, result)
+        except LookupError as exc:
+            return handler.send_json(404, {"error": str(exc)})
+        except ValueError as exc:
+            return handler.send_json(400, {"error": str(exc)})
+        except sqlite3.IntegrityError as exc:
+            return handler.send_json(409, {"error": str(exc)})
+        except Exception as exc:
+            return handler.send_json(500, {"error": str(exc)})
 
     def wrapped_do_post(self: Any) -> None:
         path = urlparse(self.path).path
         if path.startswith("/api/"):
             _maybe_redirect_purged_default_headers(self)
             _strip_purged_scope_if_empty_workspace(self, path)
+        if path in _BACKUP_IMPORT_PATHS:
+            try:
+                with _db_session(service) as conn:
+                    is_empty = _db_all_projects_purged(conn)
+            except Exception:
+                is_empty = False
+            if is_empty:
+                return _serve_empty_workspace_backup_import(self, path)
         if path.startswith("/api/studio/"):
             return _handle_studio_post(self)
         return orig_do_post(self)

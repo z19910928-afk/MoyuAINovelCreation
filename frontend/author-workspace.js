@@ -3335,11 +3335,28 @@ function authorUpdateUndoControls(){
  }
 }
 
+function authorPruneEditorHistory(keepProjectId=''){
+ for(const map of [editorUndo,editorRedo]){
+  for(const key of [...map.keys()]){
+   if(keepProjectId){
+    try{const parsed=JSON.parse(key);if(Array.isArray(parsed)&&parsed[0]!==keepProjectId)map.delete(key)}catch{}
+   }
+  }
+  while(map.size>12){
+   const oldest=map.keys().next().value;
+   if(oldest===undefined)break;
+   map.delete(oldest);
+  }
+ }
+}
+
 function authorRememberUndo(c,nextBody){
  if(c.body===nextBody)return;
  const key=authorEditorHistoryKey(c),stack=editorUndo.get(key)||[];
- stack.push({before:c.body,after:nextBody});if(stack.length>80)stack.shift();
- editorUndo.set(key,stack);editorRedo.set(key,[]);authorUpdateUndoControls();
+ stack.push({before:c.body,after:nextBody});if(stack.length>40)stack.shift();
+ editorUndo.delete(key);editorUndo.set(key,stack);editorRedo.set(key,[]);
+ authorPruneEditorHistory(requestedProject);
+ authorUpdateUndoControls();
 }
 
 function authorEditBody(value,{history=true}={}){
@@ -3349,7 +3366,14 @@ function authorEditBody(value,{history=true}={}){
  if(history)authorRememberUndo(c,value);
  c.body=value;c.updated=Date.now();c.review_status='stale';c.review={...c.review,status:'stale'};c.reviewed_at=null;
  if(nextCount>prevCount&&typeof MoyuStudioWritingLog!=='undefined')MoyuStudioWritingLog.recordDelta(nextCount-prevCount);
- const body=document.querySelector('#chapterBody');if(body)setEditorInputValue(body,value);
+ const body=document.querySelector('#chapterBody');
+ if(body){
+  setEditorInputValue(body,value);
+  const sheet=document.querySelector('.studio-manuscript-sheet');
+  if(sheet&&sheet.classList.contains('has-ai-draft')){
+   authorAutoGrowTextarea(body,String(value||'').trim()?40:36);
+  }
+ }
  save();const count=document.querySelector('#liveCount');if(count)count.textContent=`${nextCount} 字`;
  document.querySelector('#projectMeta').textContent=`${state.chapters.length} 章 · ${words()} 字`;
  const pill=document.querySelector('.review-pill');if(pill)pill.textContent='审稿：已过期';captureSelection();updateCandidateRevisionControls();
@@ -3946,6 +3970,17 @@ let authorBookWizardClose=null;
 let authorRollingOutlineClose=null;
 let authorSelectionAiToken=0;
 const authorPrivateAbortControllers=new Set();
+function authorDisposeCenterObservers(){
+ if(authorCenterDraftObserver){
+  try{authorCenterDraftObserver.disconnect()}catch{}
+  authorCenterDraftObserver=null;
+ }
+ if(authorCenterResizeObserver){
+  try{authorCenterResizeObserver.disconnect()}catch{}
+  authorCenterResizeObserver=null;
+ }
+ authorCenterStageSig='';
+}
 function authorAbortPrivateStreams(){
  for(const ctrl of authorPrivateAbortControllers){try{ctrl.abort()}catch{}}
  authorPrivateAbortControllers.clear();
@@ -3968,7 +4003,10 @@ async function authorPerformProjectSwitch(id){
  }
  if(requestedProject&&backendOnline&&!await syncBackend()){toast('当前草稿需要先保存或合并，切换已暂停');return false}
  if(authorBlueprintDirty&&!await authorSaveBlueprint())return false;
- cacheDraft();persistCandidates();clearTimeout(syncTimer);++authorLoadToken;
+ cacheDraft();if(authorPersistTimer){clearTimeout(authorPersistTimer);authorPersistTimer=null}persistCandidates({immediate:true});clearTimeout(syncTimer);++authorLoadToken;
+ authorDisposeCenterObservers();
+ authorPruneEditorHistory(id);
+ globalThis.MoyuStudioEditorialAudit?.clearHistory?.();
  invalidateReferenceScope();
  authorInvalidatePortablePreview();
  authorDestroyStoryGraph();
@@ -9627,6 +9665,14 @@ const authorActivePrivateStreamJobs=new Set();
 let authorPersistTimer=null;
 let authorLastPersistAt=0;
 let authorCenterStageSig='';
+function authorAbortGlobalRunStream(jobId){
+ if(!jobId||typeof streamReaders==='undefined')return;
+ const prev=streamReaders.get(jobId);
+ if(prev){
+  try{prev.abort()}catch{}
+  streamReaders.delete(jobId);
+ }
+}
 function authorCompactCandidateStore(){
  if(typeof candidateStore==='undefined'||!(candidateStore instanceof Map)||candidateStore.size<=30)return;
  const entries=[...candidateStore.entries()];
@@ -9660,8 +9706,8 @@ if(typeof persistCandidates==='function'){
   });
   let serialized='';
   try{serialized=JSON.stringify(rows)}catch{return false}
-  if(serialized.length>2_800_000&&rows.length>24){
-   const keep=rows.slice(-24);
+  if(serialized.length>1_200_000&&rows.length>12){
+   const keep=rows.slice(-12);
    const keepIds=new Set(keep.map(r=>r?.ai_run_id));
    for(const r of rows){
     if(r&&!keepIds.has(r.ai_run_id)&&(['queued','running'].includes(r.job_status)||(r.source?.chapter_id===activeChapter&&!['accepted','rejected'].includes(r.decision)))){
@@ -9673,10 +9719,10 @@ if(typeof persistCandidates==='function'){
   authorLastPersistAt=Date.now();
   return storage.set(cacheKey(':candidates'),serialized);
  };
- persistCandidates=function({immediate=false}={}){
+ persistCandidates=function({immediate=false,throttled=false}={}){
   const hasRunning=[...candidateStore.values()].some(r=>r&&['queued','running'].includes(r.job_status)&&!r.complete);
   const now=Date.now();
-  if(immediate||!hasRunning||(now-authorLastPersistAt>=1500)){
+  if(!throttled||immediate||!hasRunning||(now-authorLastPersistAt>=1500)){
    if(authorPersistTimer){clearTimeout(authorPersistTimer);authorPersistTimer=null}
    return authorDoPersistCandidates();
   }
@@ -9689,23 +9735,105 @@ if(typeof persistCandidates==='function'){
   return true;
  };
 }
+if(typeof refreshQueue==='function'){
+ refreshQueue=async function(){
+  if(queueLoading)return;
+  if(!backendOnline){scheduleQueue(4000);return}
+  const owner=requestedProject,branch=state.branch_id||state.project?.branch_id||'main';queueLoading=true;
+  try{
+   const qLimit=view==='tasks'?80:40;
+   const response=await fetch(`${API_BASE}/ai/queue?limit=${qLimit}&compact=1`);const data=await response.json();
+   if(!response.ok)throw new Error(data.error||'任务列表读取失败');
+   if(owner!==requestedProject||branch!==(state.branch_id||state.project?.branch_id||'main'))return;
+   queueJobs=(data.jobs||[]).filter(isWritingCandidate);
+   let changedAny=false;
+   for(const job of [...queueJobs].reverse()){
+    if(job?.result?.compact_omitted&&['accepted','rejected'].includes(job.author_decision||job.decision||'')){
+     const existing=candidateStore.get(job.ai_run_id);
+     if(existing){
+      const nextDec=job.author_decision||job.decision||existing.decision;
+      const nextBilling=job.result.billing_state??existing.billing_state;
+      if(existing.decision!==nextDec||existing.job_status!==job.status||existing.billing_state!==nextBilling){
+       existing.decision=nextDec;
+       existing.job_status=job.status;
+       existing.billing_state=nextBilling;
+       changedAny=true;
+      }
+     }
+     continue;
+    }
+    const draft=receiveCandidateJob(job);
+    changedAny=true;
+    if(draft&&(['queued','running'].includes(job.status)||
+     terminalCandidateFailure(draft)&&!draft.terminal_snapshot&&!draft.terminal_replay_complete))startRunStream(job,draft,owner);
+   }
+   displayCandidate(activeCandidate());
+   if(changedAny)persistCandidates({throttled:queueJobs.some(job=>['queued','running'].includes(job.status))});
+   if(view==='tasks')renderTaskList();
+   updateTaskCount();
+  }catch(error){if(view==='tasks'){const host=document.querySelector('#taskList');if(host)host.innerHTML=`<div class="empty">${esc(error.message)}</div>`}}
+  finally{queueLoading=false;scheduleQueue(queueJobs.some(job=>['queued','running'].includes(job.status))?650:4000)}
+ };
+}
+if(!document._studioCompactTaskOpenBound){
+ document._studioCompactTaskOpenBound=true;
+ document.addEventListener('click',async event=>{
+  const btn=event.target?.closest?.('#taskList [data-task-open]');
+  if(!btn)return;
+  const runId=btn.dataset.taskOpen;
+  if(!runId||candidateStore.get(runId)?.source)return;
+  const meta=Array.isArray(queueJobs)?queueJobs.find(j=>j&&j.ai_run_id===runId):null;
+  if(!meta?.id||!backendOnline)return;
+  event.preventDefault();
+  event.stopPropagation();
+  const opPid=requestedProject,opBid=state.branch_id||state.project?.branch_id||'main';
+  btn.disabled=true;
+  try{
+   const fullJob=await authorJSON(`/api/ai/jobs/${encodeURIComponent(meta.id)}`,{headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid}});
+   if(opPid!==requestedProject||opBid!==(state.branch_id||state.project?.branch_id||'main'))return;
+   const draft=receiveCandidateJob(fullJob);
+   if(!draft?.source)return toast('该旧任务没有原稿身份，请重新生成');
+   if(!candidateScopeCurrent(draft))return toast('作品或版本已切换，请回到候选的来源作品');
+   if(!chapter(draft.source.chapter_id))return toast('来源章节已不存在，无法打开候选');
+   persistCandidates({immediate:true});
+   activeChapter=draft.source.chapter_id;
+   if(typeof rememberCandidateView==='function')rememberCandidateView(draft);
+   view='editor';render();
+   if(draft.complete&&draft.task==='chapter_analysis')actions.chapterAnalysis();
+   else if(draft.complete&&draft.task==='semantic_review')actions.reviewChapter();
+   else displayCandidate(draft);
+  }catch(err){
+   toast(err?.message||'读取历史任务详情失败');
+  }finally{
+   if(btn.isConnected)btn.disabled=false;
+  }
+ },true);
+}
 if(typeof startRunStream==='function'){
  startRunStream=async function(job,draft,owner){
   if(streamReaders.has(job.id)||authorActivePrivateStreamJobs.has(job.id)||draft.complete||draft.terminal_snapshot||draft.terminal_replay_complete)return;
   const branch=state.branch_id||state.project?.branch_id||'main';
   const controller=new AbortController();streamReaders.set(job.id,controller);
-  let lastReplaySequence=null,finished=false,lastPersistAt=0,lastRenderAt=0,dirtyPersist=false,dirtyRender=false,doneSeen=false;
+  let lastReplaySequence=null,finished=false,lastPersistAt=0,lastRenderAt=0,dirtyPersist=false,dirtyRender=false,doneSeen=false,renderTimer=null;
   const current=()=>owner===requestedProject&&branch===(state.branch_id||state.project?.branch_id||'main')&&
    candidateStore.get(job.ai_run_id)===draft&&draft.job_id===job.id&&draft.ai_run_id===job.ai_run_id&&candidateScopeCurrent(draft);
-  const flushUI=force=>{
+  const flushUI=(forcePersist=false,forceRender=forcePersist)=>{
    const now=Date.now();
-   if(dirtyPersist&&(force||now-lastPersistAt>=2000)){
-    dirtyPersist=false;lastPersistAt=now;persistCandidates({immediate:force});
+   if(dirtyPersist&&(forcePersist||now-lastPersistAt>=2000)){
+    dirtyPersist=false;lastPersistAt=now;persistCandidates({immediate:forcePersist,throttled:!forcePersist});
    }
-   if(dirtyRender&&(force||now-lastRenderAt>=160)){
-    dirtyRender=false;lastRenderAt=now;
-    if(activeChapter===draft.source?.chapter_id&&candidateScopeCurrent(draft)&&(!aiDraft||aiDraft.ai_run_id===draft.ai_run_id)){
-     displayCandidate(draft);
+   if(dirtyRender){
+    if(forceRender||now-lastRenderAt>=160){
+     if(renderTimer){clearTimeout(renderTimer);renderTimer=null}
+     dirtyRender=false;lastRenderAt=now;
+     if(activeChapter===draft.source?.chapter_id&&candidateScopeCurrent(draft)&&(!aiDraft||aiDraft.ai_run_id===draft.ai_run_id)){
+      displayCandidate(draft);
+     }
+    }else if(!renderTimer){
+     renderTimer=setTimeout(()=>{
+      renderTimer=null;
+      if(current()&&dirtyRender)flushUI(false,true);
+     },Math.max(30,180-(now-lastRenderAt)));
     }
    }
   };
@@ -9749,7 +9877,9 @@ if(typeof startRunStream==='function'){
    if(!response.ok||!response.body)return;
    const reader=response.body.getReader();const decoder=new TextDecoder();let buffer='';
    while(true){
+    if(!current()){reader.cancel().catch(()=>{});break}
     const {value,done}=await reader.read();if(done){finished=true;break}
+    if(!current()){reader.cancel().catch(()=>{});break}
     buffer+=decoder.decode(value,{stream:true});const blocks=buffer.split(/\r?\n\r?\n/);buffer=blocks.pop();
     if(blocks.length)acceptBatch(blocks);
    }
@@ -9762,7 +9892,8 @@ if(typeof startRunStream==='function'){
    if(error.name!=='AbortError')draft.streamError=terminalCandidateFailure(draft)?
     '已保存的片段暂未读全，稍后可继续查看':'连接暂时中断，任务仍在本机继续';
   }finally{
-   if(dirtyPersist||dirtyRender)flushUI(true);
+   if(renderTimer){clearTimeout(renderTimer);renderTimer=null}
+   if(current()&&(dirtyPersist||dirtyRender))flushUI(true);
    if(streamReaders.get(job.id)===controller)streamReaders.delete(job.id);
   }
  };
@@ -13344,6 +13475,7 @@ async function authorMultiAgentEnqueueAndWait(task,chapterObj,instruction,{respo
  const streamCtrl=new AbortController();
  authorPrivateAbortControllers.add(streamCtrl);
  authorActivePrivateStreamJobs.add(jobId);
+ authorAbortGlobalRunStream(jobId);
  if(wantStream&&job.ai_run_id){
   (async()=>{
    try{
@@ -13351,29 +13483,42 @@ async function authorMultiAgentEnqueueAndWait(task,chapterObj,instruction,{respo
      headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid},signal:streamCtrl.signal
     });
     if(!resp.ok||!resp.body)return;
-    const reader=resp.body.getReader();const dec=new TextDecoder();let acc='',buf='',lastEmitAt=0,dirty=false;
-    while(alive()&&requestedProject===opPid&&(state?.branch_id||'main')===opBid){
-     const {done,value}=await reader.read();if(done)break;
-     buf+=dec.decode(value,{stream:true});
-     const parts=buf.split('\n\n');buf=parts.pop()||'';
-     for(const part of parts){
-      const dl=part.split('\n').find(l=>l.startsWith('data:'));if(!dl)continue;
-      try{const ev=JSON.parse(dl.slice(5));if(typeof ev.text==='string'){acc+=ev.text;dirty=true}}catch{}
+    const reader=resp.body.getReader();const dec=new TextDecoder();let acc='',buf='',lastEmitAt=0,dirty=false,doneEv=false;
+    const sameOp=()=>alive()&&requestedProject===opPid&&(state?.branch_id||'main')===opBid;
+    try{
+     while(sameOp()&&!doneEv){
+      const {done,value}=await reader.read();if(done)break;
+      if(!sameOp())break;
+      buf+=dec.decode(value,{stream:true});
+      const parts=buf.split('\n\n');buf=parts.pop()||'';
+      for(const part of parts){
+       let evName='',dl='';
+       for(const l of part.split('\n')){
+        if(l.startsWith('event:'))evName=l.slice(6).trim();
+        else if(l.startsWith('data:'))dl=l.slice(5);
+       }
+       if(!dl)continue;
+       if(evName==='done'||evName==='reconnect'){doneEv=true;break}
+       try{
+        const ev=JSON.parse(dl);
+        if((evName==='delta'||(!evName&&Number.isInteger(ev.seq)))&&typeof ev.text==='string'){acc+=ev.text;dirty=true}
+       }catch{}
+      }
+      const now=Date.now();
+      if(dirty&&sameOp()&&now-lastEmitAt>=150){dirty=false;lastEmitAt=now;onStream(acc)}
      }
-     const now=Date.now();
-     if(dirty&&now-lastEmitAt>=150){dirty=false;lastEmitAt=now;onStream(acc)}
+     if(dirty&&sameOp())onStream(acc);
+    }finally{
+     reader.cancel().catch(()=>{});
     }
-    if(dirty&&alive())onStream(acc);
-    try{reader.cancel()}catch{}
    }catch{}
   })();
  }
  try{
   for(let attempt=0;attempt<280;attempt+=1){
    if(!alive()||streamCtrl.signal.aborted||requestedProject!==opPid||(state?.branch_id||'main')!==opBid)return null;
-   const data=await authorJSON('/api/ai/queue',{headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid}});
-   const currentJob=(data.jobs||[]).find(item=>item.id===jobId);
-   if(currentJob){
+   const currentJob=await authorJSON(`/api/ai/jobs/${encodeURIComponent(jobId)}`,{headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid}});
+   if(currentJob&&currentJob.id){
     if(typeof onProgress==='function'){
      const sec=Math.max(1,Math.round((Date.now()-startedAt)/1000));
      onProgress({job:currentJob,elapsedSec:sec});
@@ -14702,6 +14847,7 @@ async function authorRunSelectionAiAction(actionKey,selRange,customDirective='')
   const runId=job.ai_run_id;
   if(runId&&typeof authorLiveSessionRunIds!=='undefined')authorLiveSessionRunIds.add(runId);
   authorActivePrivateStreamJobs.add(job.id);
+  authorAbortGlobalRunStream(job.id);
   try{
   if(runId){
    try{
@@ -14720,21 +14866,33 @@ async function authorRunSelectionAiAction(actionKey,selRange,customDirective='')
       if(txtEl)txtEl.textContent=streamText;
       if(metaEl)metaEl.textContent=`已写 ${liveChars} 字…`;
      };
-     while(true){
-      const {done,value}=await reader.read();if(done||!sameScope())break;
-      buf+=dec.decode(value,{stream:true});
-      const parts=buf.split('\n\n');buf=parts.pop()||'';
-      for(const part of parts){
-       const dataLine=part.split('\n').find(l=>l.startsWith('data:'));
-       if(!dataLine)continue;
-       try{
-        const ev=JSON.parse(dataLine.slice(5));
-        if(typeof ev.text==='string'){streamText+=ev.text;dirtySel=true}
-       }catch{}
+     let doneEv=false;
+     try{
+      while(true){
+       const {done,value}=await reader.read();
+       if(done||doneEv)break;
+       if(!sameScope())break;
+       buf+=dec.decode(value,{stream:true});
+       const parts=buf.split('\n\n');buf=parts.pop()||'';
+       for(const part of parts){
+        let evName='',dataLine='';
+        for(const l of part.split('\n')){
+         if(l.startsWith('event:'))evName=l.slice(6).trim();
+         else if(l.startsWith('data:'))dataLine=l.slice(5);
+        }
+        if(!dataLine)continue;
+        if(evName==='done'||evName==='reconnect'){doneEv=true;break}
+        try{
+         const ev=JSON.parse(dataLine);
+         if((evName==='delta'||(!evName&&Number.isInteger(ev.seq)))&&typeof ev.text==='string'){streamText+=ev.text;dirtySel=true}
+        }catch{}
+       }
+       if(dirtySel&&sameScope()&&Date.now()-lastSelAt>=150){lastSelAt=Date.now();flushSel()}
       }
-      if(dirtySel&&Date.now()-lastSelAt>=150){lastSelAt=Date.now();flushSel()}
+      if(sameScope())flushSel();
+     }finally{
+      reader.cancel().catch(()=>{});
      }
-     flushSel();
     }
    }catch{}
   }
@@ -14742,9 +14900,8 @@ async function authorRunSelectionAiAction(actionKey,selRange,customDirective='')
   let finishedJob=null;
   for(let i=0;i<180;i++){
    if(!sameScope()||ctrl.signal.aborted)return;
-   const q=await authorJSON('/api/ai/queue?limit=30',{headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid}});
+   const found=await authorJSON(`/api/ai/jobs/${encodeURIComponent(job.id)}`,{headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid}});
    if(!sameScope())return;
-   const found=(q.jobs||[]).find(j=>j.id===job.id);
    if(found&&found.status==='success'){finishedJob=found;break}
    if(found&&['failed','canceled','unknown'].includes(found.status)){
     if(found.result?.mode==='offline')throw new Error('当前尚未连接在线 AI 模型，请先到「模型与风格」连接模型后再使用划词局部改写');
@@ -15007,8 +15164,23 @@ function authorBindPhase1Craft(){
    }
    selMenu.hidden=false;
    const mw=selMenu.offsetWidth||480,mh=selMenu.offsetHeight||98;
-   const top=(selTop-rect.top<mh+16)?Math.min(window.innerHeight-mh-12,selBottom+8):Math.max(58,selTop-mh-8);
-   const left=Math.max(10,Math.min(window.innerWidth-mw-10,selCenterX-mw/2));
+   const vpMid=window.innerHeight*0.5;
+   let minTop=58;
+   document.querySelectorAll('.topbar, .studio-editor-topbar, .editor-head, details.studio-toolbar-more > summary').forEach(el=>{
+    const r=el.getBoundingClientRect?.();
+    if(r&&r.height>0&&r.bottom>0&&r.bottom<vpMid&&r.top<=Math.max(rect.top,160)){
+     minTop=Math.max(minTop,Math.ceil(r.bottom)+6);
+    }
+   });
+   const aboveTop=selTop-mh-8;
+   const belowTop=selBottom+8;
+   let top=aboveTop;
+   if(aboveTop<minTop){
+    top=(belowTop+mh<=window.innerHeight-10)?belowTop:Math.max(minTop,Math.min(window.innerHeight-mh-12,aboveTop));
+   }
+   const minLeft=Math.max(10,Math.min(window.innerWidth-mw-10,Math.floor(rect.left)));
+   const maxLeft=Math.max(minLeft,Math.min(window.innerWidth-mw-10,Math.ceil(rect.right)-mw));
+   const left=Math.max(minLeft,Math.min(maxLeft,selCenterX-mw/2));
    selMenu.style.top=`${Math.round(top)}px`;
    selMenu.style.left=`${Math.round(left)}px`;
   };
@@ -15047,6 +15219,7 @@ function authorBindPhase1Craft(){
   body.addEventListener('mouseup',()=>{isDraggingSelection=false;requestAnimationFrame(syncSelectionMenu)});
   body.addEventListener('select',()=>{if(!isDraggingSelection)requestAnimationFrame(syncSelectionMenu)});
   body.addEventListener('keyup',e=>{if(e.key==='Escape')return;requestAnimationFrame(syncSelectionMenu)});
+  body.addEventListener('input',()=>{if(!selMenu.hidden||activeRange)requestAnimationFrame(syncSelectionMenu)});
   body.addEventListener('scroll',()=>{if(!selMenu.hidden&&activeRange&&!selMenu.contains(document.activeElement))requestAnimationFrame(syncSelectionMenu)});
   body.addEventListener('keydown',e=>{
    if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&!e.altKey&&e.key.toLowerCase()==='k'){
@@ -15672,6 +15845,7 @@ function authorOpenABCompareModal({mode='chapter',range=null,chapterObj=null,onA
    const abCtrl=new AbortController();
    abControllers.add(abCtrl);authorPrivateAbortControllers.add(abCtrl);
    authorActivePrivateStreamJobs.add(job.id);
+   authorAbortGlobalRunStream(job.id);
    try{
     if(job.ai_run_id){
      (async()=>{
@@ -15680,33 +15854,45 @@ function authorOpenABCompareModal({mode='chapter',range=null,chapterObj=null,onA
         headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid},signal:abCtrl.signal
        });
        if(!resp.ok||!resp.body)return;
-       const reader=resp.body.getReader();const dec=new TextDecoder();let acc='',buf='',lastAbAt=0,dirtyAb=false;
+       const reader=resp.body.getReader();const dec=new TextDecoder();let acc='',buf='',lastAbAt=0,dirtyAb=false,doneEv=false;
        const flushAb=()=>{
-        if(!dirtyAb)return;
+        if(!dirtyAb||!abAlive())return;
         dirtyAb=false;
         item.text=acc;
         const box=wrap.querySelector(`[data-ab-body="${key}"]`);
         if(box)box.textContent=acc;
        };
-       while(abAlive()){
-        const {done,value}=await reader.read();if(done)break;
-        buf+=dec.decode(value,{stream:true});const parts=buf.split('\n\n');buf=parts.pop()||'';
-        for(const part of parts){
-         const dl=part.split('\n').find(l=>l.startsWith('data:'));if(!dl)continue;
-         try{const ev=JSON.parse(dl.slice(5));if(typeof ev.text==='string'){acc+=ev.text;dirtyAb=true}}catch{}
+       try{
+        while(abAlive()&&!doneEv){
+         const {done,value}=await reader.read();if(done)break;
+         if(!abAlive())break;
+         buf+=dec.decode(value,{stream:true});const parts=buf.split('\n\n');buf=parts.pop()||'';
+         for(const part of parts){
+          let evName='',dl='';
+          for(const l of part.split('\n')){
+           if(l.startsWith('event:'))evName=l.slice(6).trim();
+           else if(l.startsWith('data:'))dl=l.slice(5);
+          }
+          if(!dl)continue;
+          if(evName==='done'||evName==='reconnect'){doneEv=true;break}
+          try{
+           const ev=JSON.parse(dl);
+           if((evName==='delta'||(!evName&&Number.isInteger(ev.seq)))&&typeof ev.text==='string'){acc+=ev.text;dirtyAb=true}
+          }catch{}
+         }
+         if(dirtyAb&&Date.now()-lastAbAt>=150){lastAbAt=Date.now();flushAb()}
         }
-        if(dirtyAb&&Date.now()-lastAbAt>=150){lastAbAt=Date.now();flushAb()}
+        flushAb();
+       }finally{
+        reader.cancel().catch(()=>{});
        }
-       flushAb();
-       try{reader.cancel()}catch{}
       }catch{}
      })();
     }
     let finished=null;
     for(let i=0;i<200;i++){
      if(!abAlive()||abCtrl.signal.aborted)return;
-     const q=await authorJSON('/api/ai/queue',{headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid}});
-     const found=(q.jobs||[]).find(j=>j.id===job.id);
+     const found=await authorJSON(`/api/ai/jobs/${encodeURIComponent(job.id)}`,{headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid}});
      if(found?.status==='success'){finished=found;break}
      if(found&&['failed','canceled','unknown'].includes(found.status))throw new Error(found.error||found.status);
      await new Promise(r=>setTimeout(r,650));
@@ -16553,8 +16739,17 @@ const MoyuStudioEditorialAudit=(()=>{
   else list.push(entry);
   list.sort((a,b)=>a.round-b.round);
   if(list.length>6)list.splice(0,list.length-6);
-  roundHistory.set(k,list);
+  roundHistory.delete(k);roundHistory.set(k,list);
+  while(roundHistory.size>20){
+   const oldest=roundHistory.keys().next().value;
+   if(oldest===undefined)break;
+   roundHistory.delete(oldest);
+  }
   return list;
+ }
+ function clearHistory(){
+  roundHistory.clear();
+  scoreHistory.clear();
  }
  function getRounds(chapterId,task){
   return (roundHistory.get(historyKey(chapterId,task))||[]).slice();
@@ -17331,7 +17526,7 @@ const MoyuStudioEditorialAudit=(()=>{
 
  return {
   evaluateLocal,evaluateForCandidate,enrichFromServer,refreshFromServer,isServerAuditing,compileRewriteNotes,
-  rememberRewriteBaseline,getRewriteBaseline,recordRound,getRounds,renderScorecardHTML,bindScorecardEvents,
+  rememberRewriteBaseline,getRewriteBaseline,recordRound,getRounds,clearHistory,renderScorecardHTML,bindScorecardEvents,
   appendDeepLLMCritiques
  };
 })();
@@ -17480,11 +17675,11 @@ function authorSyncCenterDraftStage({
  }
  authorCenterLastChapterId=curCid;
  const outEl=document.querySelector('#aiOutput');
- const stageSigNow=JSON.stringify([mode,curCid,label,model,typeof text==='string'?text.length:-1,chars,metaText,canCancel,authorCenterDraftCollapsed,candidate?.ai_run_id||'',candidate?.decision||'',candidate?.complete?1:0,outEl?outEl.value.length:0]);
- if(mode==='streaming'&&stageSigNow===authorCenterStageSig&&outEl&&typeof text==='string'&&outEl.value===text)return;
- authorCenterStageSig=stageSigNow;
  const headScope=draftHead||stage;
  const headingEl=headScope.querySelector('#studioCenterDraftHeading');
+ const stageSigNow=JSON.stringify([mode,curCid,label,model,typeof text==='string'?text.length:-1,chars,metaText,canCancel,authorCenterDraftCollapsed,candidate?.ai_run_id||'',candidate?.decision||'',candidate?.complete?1:0,outEl?outEl.value.length:0]);
+ if(mode==='streaming'&&stageSigNow===authorCenterStageSig&&stage.dataset.stageState===mode&&headingEl?.textContent?.includes('实时执笔')&&outEl&&typeof text==='string'&&outEl.value===text)return;
+ authorCenterStageSig=stageSigNow;
  const charsEl=headScope.querySelector('#studioCenterDraftChars');
  const metaEl=headScope.querySelector('#studioCenterDraftMeta');
  const bodyWrap=stage.querySelector('#studioCenterDraftBody');
@@ -17501,15 +17696,18 @@ function authorSyncCenterDraftStage({
  const scroller=stage.closest('.workbench-manuscript');
  const wasNearBottom=scroller?(scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight)<110:false;
 
+ const keyNow=scrollKey||label||'streaming';
+ const isNewStreamRun=authorCenterStreamScrolledKey!==keyNow;
  if(mode==='streaming'){
   authorCenterDraftCollapsed=false;
   if(bodyWrap)bodyWrap.hidden=false;
   if(outEl){
    outEl.readOnly=true;
    if(typeof text==='string'&&outEl.value!==text)outEl.value=text;
+   if(isNewStreamRun||!String(outEl.value||'').trim())outEl.style.height='';
    outEl.classList.toggle('is-empty',!String(outEl.value||'').trim());
   }
-  authorAutoGrowManuscriptPair({streaming:true});
+  authorAutoGrowManuscriptPair({streaming:!isNewStreamRun});
   if(wasNearBottom&&scroller)scroller.scrollTop=scroller.scrollHeight;
   const liveChars=chars!=null?chars:Array.from(String(outEl?.value||'').replace(/\s/g,'')).length;
   if(headingEl)headingEl.textContent=`✍️ AI 正在正文区实时执笔 · ${label||'正文生成'}`;
@@ -17522,8 +17720,7 @@ function authorSyncCenterDraftStage({
   if(clearBtn){clearBtn.hidden=true}
   if(adoptBtn){adoptBtn.hidden=true}
   if(railLink)railLink.hidden=true;
-  const keyNow=scrollKey||label||'streaming';
-  if(authorCenterStreamScrolledKey!==keyNow){
+  if(isNewStreamRun){
    authorCenterStreamScrolledKey=keyNow;
    requestAnimationFrame(()=>authorScrollToCenterDraft());
   }
@@ -17625,7 +17822,7 @@ function authorBindCenterDraftStage(){
  }
  const sheetEl=document.querySelector('.studio-manuscript-sheet');
  if(sheetEl&&typeof ResizeObserver==='function'){
-  let lastWidth=Math.round(sheetEl.getBoundingClientRect().width||0);
+  let lastWidth=Math.round(sheetEl.clientWidth||0);
   let prevWidth=lastWidth;
   let lastFlipAt=0;
   let roRaf=0;
@@ -17882,6 +18079,13 @@ function authorRenderWorkbenchTraceSlot(){
     return;
    }
    if(!picked.output_chars)return;
+  }else if(!hasThought&&picked.output_chars>0){
+   const outBar=existingCard.querySelector('.agent-chat-trace-output-bar strong');
+   const stepSig=Array.isArray(picked.steps)?picked.steps.map(s=>`${s.key}:${s.status}`).join('|'):'';
+   if(outBar&&existingCard.dataset.traceStepSig===stepSig){
+    if(outBar.textContent!==String(picked.output_chars))outBar.textContent=String(picked.output_chars);
+    return;
+   }
   }
  }
  const prevScrolls=new Map();
@@ -17896,6 +18100,10 @@ function authorRenderWorkbenchTraceSlot(){
   </div>
   ${globalThis.MoyuStudioAITrace.renderTraceCard(picked,{compact:true,hideHeader:true})}
  </div>`;
+ const freshCard=slot.querySelector(`[data-trace-card="${CSS.escape(picked.id)}"]`);
+ if(freshCard){
+  freshCard.dataset.traceStepSig=Array.isArray(picked.steps)?picked.steps.map(s=>`${s.key}:${s.status}`).join('|'):'';
+ }
  globalThis.MoyuStudioAITrace.bindThoughtToggles(slot);
  slot.querySelectorAll('[data-trace-scroll]').forEach(el=>{
   const prev=prevScrolls.get(el.dataset.traceScroll);
@@ -18102,6 +18310,7 @@ async function authorExecuteEditorialRewrite(candidate,{notes,authorNote='',audi
    authorLiveSessionRunIds.add(runId);
    activeRewriteJobId=job.id;
    authorActivePrivateStreamJobs.add(activeRewriteJobId);
+   authorAbortGlobalRunStream(activeRewriteJobId);
    try{
     const respStream=await fetch(`/api/ai/runs/${encodeURIComponent(runId)}/stream`,{
      headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid},signal:ctrl.signal
@@ -18116,30 +18325,41 @@ async function authorExecuteEditorialRewrite(candidate,{notes,authorNote='',audi
       const outEl=document.querySelector('#aiOutput');
       if(outEl&&outEl.value!==streamText)outEl.value=streamText;
      };
-     while(true){
-      const {done,value}=await reader.read();if(done||!sameScope())break;
-      buf+=dec.decode(value,{stream:true});
-      const parts=buf.split('\n\n');buf=parts.pop()||'';
-      for(const part of parts){
-       const dataLine=part.split('\n').find(l=>l.startsWith('data:'));
-       if(!dataLine)continue;
-       try{
-        const ev=JSON.parse(dataLine.slice(5));
-        if(typeof ev.text==='string'){streamText+=ev.text;dirtyRw=true}
-       }catch{}
+     let doneEv=false;
+     try{
+      while(true){
+       const {done,value}=await reader.read();
+       if(done||doneEv)break;
+       if(!sameScope())break;
+       buf+=dec.decode(value,{stream:true});
+       const parts=buf.split('\n\n');buf=parts.pop()||'';
+       for(const part of parts){
+        let evName='',dataLine='';
+        for(const l of part.split('\n')){
+         if(l.startsWith('event:'))evName=l.slice(6).trim();
+         else if(l.startsWith('data:'))dataLine=l.slice(5);
+        }
+        if(!dataLine)continue;
+        if(evName==='done'||evName==='reconnect'){doneEv=true;break}
+        try{
+         const ev=JSON.parse(dataLine);
+         if((evName==='delta'||(!evName&&Number.isInteger(ev.seq)))&&typeof ev.text==='string'){streamText+=ev.text;dirtyRw=true}
+        }catch{}
+       }
+       if(dirtyRw&&sameScope()&&Date.now()-lastRwAt>=150){lastRwAt=Date.now();flushRw()}
       }
-      if(dirtyRw&&Date.now()-lastRwAt>=150){lastRwAt=Date.now();flushRw()}
+      if(sameScope())flushRw();
+     }finally{
+      reader.cancel().catch(()=>{});
      }
-     flushRw();
     }
    }catch{}
    if(!sameScope())return;
    let finishedJob=null;
    for(let i=0;i<240;i++){
     if(!sameScope()||ctrl.signal.aborted)return;
-    const q=await authorJSON('/api/ai/queue',{headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid}});
+    const found=await authorJSON(`/api/ai/jobs/${encodeURIComponent(job.id)}`,{headers:{'X-Moyu-Project':opPid,'X-Moyu-Branch':opBid}});
     if(!sameScope())return;
-    const found=(q.jobs||[]).find(j=>j.id===job.id);
     if(found&&found.status==='success'){finishedJob=found;break}
     if(found&&['failed','canceled','unknown'].includes(found.status))throw new Error(found.error||`返修任务未完成（${found.status}）`);
     await new Promise(r=>setTimeout(r,650));
@@ -19122,7 +19342,8 @@ async function authorMountRoleRoutingCard(host,opts={}){
   if(!alive())return;
   const routing=rrData?.role_routing||{};
   authorStudioRoleRouting=routing;
-  const conns=(Array.isArray(rrData?.connections)?rrData.connections:[]).filter(c=>c&&c.verified===true);
+  const allConns=Array.isArray(rrData?.connections)?rrData.connections:[];
+  const conns=allConns.filter(c=>c&&c.verified===true);
   const defaultConnId=String(rrData?.default_connection_id||authorSettings?.default_connection_id||'');
   const defaultModel=String(rrData?.default_model||authorSettings?.model||'未设置默认模型');
   const agentSettings=agentData?.settings||agentData||{};
@@ -19135,6 +19356,10 @@ async function authorMountRoleRoutingCard(host,opts={}){
    const optsHtml=[`<option value="">沿用默认写作模型（${esc(defaultModel)}）</option>`];
    if(allowIndependent&&selectedVal==='__independent__'){
     optsHtml.push(`<option value="__independent__" selected>独立自定义连接（${esc(agentSettings.model||'见工作区内灵感助手详细设置')}）</option>`);
+   }else if(selectedVal&&!conns.some(c=>c.id===selectedVal)){
+    const stale=allConns.find(c=>c&&c.id===selectedVal);
+    const staleLabel=stale?(stale.name&&stale.name!==stale.model?`${stale.name} · ${stale.model}`:stale.model):selectedVal;
+    optsHtml.push(`<option value="${esc(selectedVal)}" selected disabled>⚠️ ${esc(staleLabel)}（待重新验证）</option>`);
    }
    for(const c of conns){
     const label=c.name&&c.name!==c.model?`${c.name} · ${c.model}`:c.model;
@@ -19164,6 +19389,11 @@ async function authorMountRoleRoutingCard(host,opts={}){
    </div>
    <select id="studioRoleDefault" aria-label="默认主模型">
     <option value="">暂不设置默认模型</option>
+    ${defaultConnId&&!conns.some(c=>c.id===defaultConnId)?(()=>{
+     const staleDef=allConns.find(c=>c&&c.id===defaultConnId);
+     const stLabel=staleDef?(staleDef.name&&staleDef.name!==staleDef.model?`${staleDef.name} · ${staleDef.model}`:staleDef.model):defaultConnId;
+     return `<option value="${esc(defaultConnId)}" selected disabled>⚠️ ${esc(stLabel)}（待重新验证）</option>`;
+    })():''}
     ${conns.map(c=>{
      const label=c.name&&c.name!==c.model?`${c.name} · ${c.model}`:c.model;
      return `<option value="${esc(c.id)}" ${defaultConnId===c.id?'selected':''}>${esc(label)}</option>`;
@@ -19196,7 +19426,7 @@ async function authorMountRoleRoutingCard(host,opts={}){
       <option value="savage" ${harshness==='savage'?'selected':''}>🌶️ 毒舌严苛</option>
      </select></label>
      <label><span>总编签发线</span><select id="studioRolePassScore" aria-label="总编签发及格线">
-      ${[70,75,80,85,90].map(s=>`<option value="${s}" ${passScore===s?'selected':''}>${s} 分及格</option>`).join('')}
+      ${[...new Set([70,75,80,85,90,passScore])].sort((a,b)=>a-b).map(s=>`<option value="${s}" ${passScore===s?'selected':''}>${s} 分及格</option>`).join('')}
      </select></label>
      <label><span>未过线自动返修</span><select id="studioRoleAutoRevise" aria-label="未过线自动打回重修轮数">
       <option value="0" ${autoRounds===0?'selected':''}>关闭</option>
@@ -19260,7 +19490,12 @@ async function authorMountRoleRoutingCard(host,opts={}){
       await authorJSON('/api/agent-chat/settings',{
        method:'POST',headers,body:JSON.stringify(agentBody)
       });
-      window.dispatchEvent(new CustomEvent('moyu:agent-settings-changed'));
+      authorRoleRoutingRefreshingFromAgent=true;
+      try{
+       window.dispatchEvent(new CustomEvent('moyu:agent-settings-changed'));
+      }finally{
+       authorRoleRoutingRefreshingFromAgent=false;
+      }
       globalThis.MoyuAgentSettings?.refresh?.(document.querySelector('#agentSettingsHost'));
      }
     }
@@ -19322,6 +19557,7 @@ let authorLastRenderedView=null;
 const authorOriginalRender=render;
 render=function(){
  authorDestroyStoryGraph();
+ authorDisposeCenterObservers();
  const sameNonEditorView=authorLastRenderedView===view&&view!=='editor';
  const mainEl=document.querySelector('#main');
  const prevMainScroll=sameNonEditorView&&mainEl?mainEl.scrollTop:0;
@@ -19407,9 +19643,17 @@ render=function(){
  authorLastRenderedView=view;
 };
 authorInitTopbarChrome();
+let authorRoleRoutingRefreshingFromAgent=false;
+window.addEventListener('moyu:agent-settings-changed',()=>{
+ if(authorRoleRoutingRefreshingFromAgent)return;
+ const host=document.querySelector('#studioRoleRoutingHost');
+ if(!host||view!=='settings')return;
+ authorRoleRoutingRefreshingFromAgent=true;
+ Promise.resolve(authorMountRoleRoutingCard(host)).finally(()=>{authorRoleRoutingRefreshingFromAgent=false});
+});
 window.addEventListener('moyu:main-settings-changed',()=>{
  if(authorIsHubConnectionsMode()){
-  void authorSyncSharedModelsToProject({syncAll:true,overwrite:false,silent:true});
+  void authorSyncSharedModelsToProject({syncAll:true,overwrite:true,silent:true});
   if(typeof authorMountRoleRoutingCard==='function'){
    authorMountRoleRoutingCard(document.querySelector('#studioRoleRoutingHost'));
   }
@@ -21340,12 +21584,21 @@ async function authorSyncFreshLedgerFromServer(owner,branch){
    }
    if(remote.plot&&typeof remote.plot==='object'){
     if(!target.plot||typeof target.plot!=='object')target.plot={setup:[],develop:[],payoff:[]};
-    for(const stage of ['setup','develop','payoff']){
-     const remoteList=Array.isArray(remote.plot[stage])?remote.plot[stage]:[];
+    const allStages=['setup','develop','payoff'];
+    for(const stage of allStages){
      if(!Array.isArray(target.plot[stage]))target.plot[stage]=[];
-     const existingPlotIds=new Set(target.plot[stage].map(p=>p?.id).filter(Boolean));
+    }
+    for(const stage of allStages){
+     const remoteList=Array.isArray(remote.plot[stage])?remote.plot[stage]:[];
      for(const p of remoteList){
-      if(p?.id&&!existingPlotIds.has(p.id)){target.plot[stage].push(MoyuSync.copy(p));existingPlotIds.add(p.id)}
+      if(!p?.id)continue;
+      for(const other of allStages){
+       if(other===stage)continue;
+       target.plot[other]=target.plot[other].filter(item=>item?.id!==p.id);
+      }
+      const existingIdx=target.plot[stage].findIndex(item=>item?.id===p.id);
+      if(existingIdx>=0)target.plot[stage][existingIdx]=MoyuSync.copy(p);
+      else target.plot[stage].push(MoyuSync.copy(p));
      }
     }
    }
@@ -21837,7 +22090,7 @@ var MoyuStudioAppUpdater=(()=>{
    if(!status){
     status={
      desktop:isDesktop,supported:true,packaged:false,can_self_update:false,
-     current_version:'0.1.13',state:'error',release_url:'https://github.com/z19910928-afk/MoyuAINovelCreation/releases',
+     current_version:'0.1.14',state:'error',release_url:'https://github.com/z19910928-afk/MoyuAINovelCreation/releases',
      error:'暂时无法读取当前更新状态，请点击「立即检查更新」重试。',checked_at:''
     };
    }
@@ -21856,7 +22109,7 @@ var MoyuStudioAppUpdater=(()=>{
    status=await req(url,'POST',{});
    renderAll();
    schedulePoll();
-   if(status.state==='up-to-date')toast(`当前已是最新版本（v${status.current_version||'0.1.13'}）`);
+   if(status.state==='up-to-date')toast(`当前已是最新版本（v${status.current_version||'0.1.14'}）`);
    else if(status.state==='available')toast(`发现墨屿新版本 ${status.latest_tag||('v'+status.latest_version)}`);
    else if(status.state==='downloaded')toast(`新版本 ${status.latest_tag} 已就绪，可点击立即更新并重启`);
    else if(status.state==='error'&&status.error)toast(status.error);
@@ -22041,7 +22294,7 @@ var MoyuStudioAppUpdater=(()=>{
     <div>
      <div class="studio-upd-title-row">
       <h3 id="studioAppUpdateHeading">🔄 软件版本与自动更新</h3>
-      <span class="studio-upd-ver-pill">当前 v${esc(st.current_version||'0.1.13')}</span>
+      <span class="studio-upd-ver-pill">当前 v${esc(st.current_version||'0.1.14')}</span>
       <span class="studio-upd-state-pill ${badgeCls}">${esc(badgeText)}</span>
      </div>
      <p class="studio-upd-desc">${esc(modeHint)}</p>

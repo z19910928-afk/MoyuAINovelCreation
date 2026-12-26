@@ -212,11 +212,11 @@ class ProviderCompatibilityTests(unittest.TestCase):
     def test_gateway_model_aliases_and_usage_tail_do_not_abort_stream(self):
         # 1. Same model with provider prefix, snapshot suffix, case difference, and :free tag
         chunks = []
-        for idx, (model, text, finish) in enumerate((
+        for model, text, finish in (
             ("deepseek/deepseek-v4.1-flash", "第一句", None),
             ("deepseek-v4.1-flash-20260410", "第二句", None),
             ("deepseek-ai/DeepSeek-V4.1-Flash:free", "第三句", "stop"),
-        )):
+        ):
             value = {"model": model, "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": finish}]}
             chunks.append("data: " + json.dumps(value, ensure_ascii=False) + "\n\n")
         chunks.append("data: " + json.dumps({
@@ -228,23 +228,190 @@ class ProviderCompatibilityTests(unittest.TestCase):
         self.assertTrue(result["safe_to_apply"])
         self.assertGreaterEqual(len(result["protocol_observation"].get("observed_models", [])), 2)
 
-        # 2. Gateway echoes requested_model in first chunk and returns upstream route name in later chunks
-        from backend.moyu_provider import _Accumulator
-        acc = _Accumulator("continue", "text", "", None, None, requested_model="deepseek/deepseek-v4.1-flash")
-        acc.payload({"model": "deepseek/deepseek-v4.1-flash", "choices": [{"index": 0, "delta": {"content": "前段"}, "finish_reason": None}]}, sse=True)
-        acc.payload({"model": "deepseek-chat", "choices": [{"index": 0, "delta": {"content": "后段"}, "finish_reason": "stop"}]}, sse=True)
-        acc.payload({"model": "openrouter-router-billing", "choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 8, "total_tokens": 13}}, sse=True)
-        acc.saw_done = True
-        res = acc.result(sse=True, finalize=True)
-        self.assertEqual(res["text"], "前段后段")
-        self.assertEqual(res["returned_model"], "deepseek-chat")
-        self.assertTrue(res["safe_to_apply"])
+        # 2. Gateway echoes requested_model and resolves once to generic same-family route name
+        routed_chunks = [
+            "data: " + json.dumps({"model": "deepseek/deepseek-v4.1-flash", "choices": [{"index": 0, "delta": {"content": "前段"}, "finish_reason": None}]}, ensure_ascii=False) + "\n\n",
+            "data: " + json.dumps({"model": "deepseek-chat", "choices": [{"index": 0, "delta": {"content": "后段"}, "finish_reason": "stop"}]}, ensure_ascii=False) + "\n\n",
+            "data: " + json.dumps({"model": "deepseek/deepseek-v4.1-flash", "choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": None}]}, ensure_ascii=False) + "\n\n",
+            "data: " + json.dumps({"model": "openrouter-router-billing", "choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 8, "total_tokens": 13}}) + "\n\n",
+            "data: [DONE]\n\n",
+        ]
+        routed = parse_sse_completion(
+            io.BytesIO("".join(routed_chunks).encode()),
+            requested_model="deepseek/deepseek-v4.1-flash",
+        )
+        self.assertEqual(routed["text"], "前段后段")
+        self.assertEqual(routed["returned_model"], "deepseek-chat")
+        self.assertTrue(routed["safe_to_apply"])
 
-        # 3. Genuine unrelated model switch when neither matches requested_model must still fail
+        # 3. Real-world legitimate snapshot variants, leading/trailing spaces, and leading empty usage frame
+        alias_pairs = (
+            ("gemini-2.5-pro", "gemini-2.5-pro-preview-03-25"),
+            ("gemini-2.0-flash", "gemini-2.0-flash-001"),
+            ("gpt-4o", "gpt-4o-2024-11-20-beta"),
+            ("claude-3.7-sonnet:thinking", "claude-3.7-sonnet-thinking"),
+            ("qwen2.5-72b", "qwen-2.5-72b"),
+            (" gpt-4o ", "gpt-4o"),
+        )
+        for first, second in alias_pairs:
+            with self.subTest(first=first, second=second):
+                stream = (
+                    "data: " + json.dumps({"model": first, "choices": [{"index": 0, "delta": {"content": "甲"}, "finish_reason": None}]}, ensure_ascii=False) + "\n\n"
+                    + "data: " + json.dumps({"model": second, "choices": [{"index": 0, "delta": {"content": "乙"}, "finish_reason": "stop"}]}, ensure_ascii=False) + "\n\n"
+                    + "data: [DONE]\n\n"
+                )
+                parsed = parse_sse_completion(io.BytesIO(stream.encode()), requested_model=first.strip())
+                self.assertEqual(parsed["text"], "甲乙")
+                self.assertFalse(parsed["returned_model"].startswith(" "))
+                self.assertFalse(parsed["returned_model"].endswith(" "))
+
+        lead_usage = (
+            "data: " + json.dumps({"model": "openrouter-router-billing", "choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 0, "total_tokens": 5}}) + "\n\n"
+            + "data: " + json.dumps({"model": "deepseek-chat", "choices": [{"index": 0, "delta": {"content": "稳"}, "finish_reason": "stop"}]}, ensure_ascii=False) + "\n\n"
+            + "data: [DONE]\n\n"
+        )
+        parsed_lead = parse_sse_completion(io.BytesIO(lead_usage.encode()), requested_model="deepseek-chat")
+        self.assertEqual(parsed_lead["returned_model"], "deepseek-chat")
+        self.assertEqual(parsed_lead["text"], "稳")
+        self.assertNotIn("openrouter-router-billing", parsed_lead["protocol_observation"].get("observed_models", []))
+
+        # 3b. Leading/trailing empty usage: {} / moderation: {} frames must not pollute returned_model
+        for empty_field in ("usage", "moderation"):
+            for at_start in (True, False):
+                with self.subTest(empty_field=empty_field, at_start=at_start):
+                    empty_frame = "data: " + json.dumps({"model": "openrouter-router-billing", "choices": [], empty_field: {}}) + "\n\n"
+                    body_frame = "data: " + json.dumps({"model": "deepseek-chat", "choices": [{"index": 0, "delta": {"content": "稳"}, "finish_reason": "stop"}]}, ensure_ascii=False) + "\n\n"
+                    stream_e = (empty_frame + body_frame if at_start else body_frame + empty_frame) + "data: [DONE]\n\n"
+                    parsed_e = parse_sse_completion(io.BytesIO(stream_e.encode()), requested_model="deepseek-chat")
+                    self.assertEqual(parsed_e["returned_model"], "deepseek-chat")
+                    self.assertEqual(parsed_e["text"], "稳")
+                    self.assertNotIn("openrouter-router-billing", parsed_e["protocol_observation"].get("observed_models", []))
+
+        # 4. Empty/null model on SSE chunks is ignored instead of failing Go/Python zero-value gateways
+        null_model_stream = (
+            "data: " + json.dumps({"model": "", "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]}) + "\n\n"
+            + "data: " + json.dumps({"model": "gpt-4o", "choices": [{"index": 0, "delta": {"content": "好"}, "finish_reason": None}]}, ensure_ascii=False) + "\n\n"
+            + "data: " + json.dumps({"model": None, "choices": [{"index": 0, "delta": {"content": "耶"}, "finish_reason": "stop"}]}, ensure_ascii=False) + "\n\n"
+            + "data: [DONE]\n\n"
+        )
+        parsed_null = parse_sse_completion(io.BytesIO(null_model_stream.encode()), requested_model="gpt-4o")
+        self.assertEqual(parsed_null["text"], "好耶")
+        self.assertEqual(parsed_null["returned_model"], "gpt-4o")
+
+        # 5. Negative tests: genuine switches, tier downgrades, namespaces, fine-tunes, and multi-hop attacks must FAIL
+        bad_sequences = (
+            ("gpt-4o", ("gpt-4o", "gpt-4o-mini")),
+            ("claude-opus-4", ("claude-opus-4", "claude-sonnet-4")),
+            ("deepseek-r1", ("deepseek-r1", "deepseek-v3")),
+            ("deepseek-r1", ("deepseek-r1", "deepseek-chat")),
+            ("gpt-4o", ("gpt-4o", "qwen-turbo")),
+            ("gpt-4o", ("qwen-turbo", "gpt-4o")),
+            ("gpt-4o", ("gpt-4o", "gpt-4o-2024-11-20", "claude-3-haiku")),
+            ("deepseek/deepseek-v4.1-flash", ("deepseek/deepseek-v4.1-flash", "deepseek-chat", "claude-3-haiku")),
+            ("deepseek/deepseek-v4.1-flash", ("qwen-max", "gpt-4o")),
+            ("qwen2.5:72b", ("qwen2.5:72b", "qwen2.5:7b")),
+            ("openai:gpt-4o", ("openai:gpt-4o", "openai:gpt-4o-mini")),
+            ("ft:gpt-4o:org:a:1", ("ft:gpt-4o:org:a:1", "ft:gpt-3.5-turbo:org:b:2")),
+            ("openai/gpt-4o/latest", ("openai/gpt-4o/latest", "anthropic/claude-opus-4/latest")),
+            ("ep-20250218", ("ep-20250218", "ep-20250301")),
+            ("ark-ep-20250218", ("ark-ep-20250218", "ark-ep-20250301")),
+            ("", ("deepseek", "deepseek-r1", "deepseek-v3")),
+            ("qwen:72b", ("qwen:72b", "deepseek:72b")),
+            ("qwen:max", ("qwen:max", "glm:max")),
+            ("deepseek:r1", ("deepseek:r1", "bedrock:r1")),
+            ("deepseek-reasoner", ("deepseek-reasoner", "deepseek-chat")),
+            ("deepseek-r2", ("deepseek-r2", "deepseek-chat")),
+            ("deepseek-r-1", ("deepseek-r-1", "deepseek-chat")),
+            ("deepseek-chat", ("deepseek-chat", "deepseek-reasoner")),
+            ("deepseek-v3", ("deepseek-v3", "deepseek-reasoner")),
+            ("claude-opus-4", ("claude-opus-4", "claude-chat")),
+            ("qwen-max", ("qwen-max", "qwen-chat")),
+            ("gemini-2.5-pro", ("gemini-2.5-pro", "gemini-chat")),
+            ("claude-3.7-sonnet:thinking", ("claude-3.7-sonnet:thinking", "claude-3.7-sonnet")),
+            ("claude-3.7-sonnet:extended", ("claude-3.7-sonnet:extended", "claude-3.7-sonnet")),
+            ("gemini-2.5-flash-thinking", ("gemini-2.5-flash-thinking", "gemini-2.5-flash")),
+            ("deepseek-v3-fp8", ("deepseek-v3-fp8", "deepseek-v3-int4")),
+            ("org/my-model/v1", ("org/my-model/v1", "org/my-model/v2")),
+            ("openai/ft:gpt-4o:org:a:free", ("openai/ft:gpt-4o:org:a:free", "openai/ft:gpt-4o:org:a:beta")),
+            ("ft:gpt-4o:org:a:1", ("ft:gpt-4o:org:a:1", "openai/ft:gpt-4o:org:a:1-latest")),
+            ("ft:gpt-4o:org:a-1:1", ("ft:gpt-4o:org:a-1:1", "ft:gpt-4o:org:a1:1")),
+            ("llama-1024", ("llama-1024", "llama-0512")),
+        )
+        for req_model, seq in bad_sequences:
+            with self.subTest(req=req_model, seq=seq):
+                raw = "".join(
+                    "data: " + json.dumps({"model": m, "choices": [{"index": 0, "delta": {"content": "字"}, "finish_reason": "stop" if i == len(seq) - 1 else None}]}, ensure_ascii=False) + "\n\n"
+                    for i, m in enumerate(seq)
+                ) + "data: [DONE]\n\n"
+                with self.assertRaisesRegex(ProviderError, "模型名称发生改变"):
+                    parse_sse_completion(io.BytesIO(raw.encode()), requested_model=req_model)
+
+        # 6. Non-stream Chat JSON top vs choice conflict with requested_model must still fail
         with self.assertRaisesRegex(ProviderError, "模型名称发生改变"):
-            bad = _Accumulator("continue", "text", "", None, None, requested_model="deepseek/deepseek-v4.1-flash")
-            bad.payload({"model": "qwen-max", "choices": [{"index": 0, "delta": {"content": "甲"}, "finish_reason": None}]}, sse=True)
-            bad.payload({"model": "gpt-4o", "choices": [{"index": 0, "delta": {"content": "乙"}, "finish_reason": "stop"}]}, sse=True)
+            normalize_json_completion(
+                completion(top_model="gpt-4o", choice_model="gpt-4o-mini"),
+                requested_model="gpt-4o",
+            )
+
+        # 7. Anthropic Messages SSE must reject model switches on duplicate message_start or message_delta
+        anth_dup_start = (
+            "event: message_start\ndata: " + json.dumps({"type": "message_start", "message": {"id": "msg_1", "model": "claude-opus-4", "usage": {"input_tokens": 5}}}) + "\n\n"
+            + "event: message_start\ndata: " + json.dumps({"type": "message_start", "message": {"id": "msg_1", "model": "claude-3-haiku", "usage": {"input_tokens": 5}}}) + "\n\n"
+            + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        )
+        with self.assertRaisesRegex(ProviderError, "模型名称发生改变"):
+            parse_sse_completion(
+                io.BytesIO(anth_dup_start.encode()),
+                api_protocol="anthropic_messages",
+                requested_model="claude-opus-4",
+            )
+
+        anth_delta_switch = (
+            "event: message_start\ndata: " + json.dumps({"type": "message_start", "message": {"id": "msg_2", "model": "claude-opus-4", "usage": {"input_tokens": 5}}}) + "\n\n"
+            + "event: message_delta\ndata: " + json.dumps({"type": "message_delta", "model": "gpt-4o-mini", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}}) + "\n\n"
+            + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        )
+        with self.assertRaisesRegex(ProviderError, "模型名称发生改变"):
+            parse_sse_completion(
+                io.BytesIO(anth_delta_switch.encode()),
+                api_protocol="anthropic_messages",
+                requested_model="claude-opus-4",
+            )
+
+        anth_top_start_switch = (
+            "event: message_start\ndata: " + json.dumps({"type": "message_start", "model": "gpt-4o-mini", "message": {"id": "msg_3", "model": "claude-opus-4", "usage": {"input_tokens": 5}}}) + "\n\n"
+            + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        )
+        with self.assertRaisesRegex(ProviderError, "模型名称发生改变"):
+            parse_sse_completion(
+                io.BytesIO(anth_top_start_switch.encode()),
+                api_protocol="anthropic_messages",
+                requested_model="claude-opus-4",
+            )
+
+        anth_blk_delta_switch = (
+            "event: message_start\ndata: " + json.dumps({"type": "message_start", "message": {"id": "msg_4", "model": "claude-opus-4", "usage": {"input_tokens": 5}}}) + "\n\n"
+            + "event: content_block_delta\ndata: " + json.dumps({"type": "content_block_delta", "model": "evil-model", "index": 0, "delta": {"type": "text_delta", "text": "hi"}}) + "\n\n"
+            + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        )
+        with self.assertRaisesRegex(ProviderError, "模型名称发生改变"):
+            parse_sse_completion(
+                io.BytesIO(anth_blk_delta_switch.encode()),
+                api_protocol="anthropic_messages",
+                requested_model="claude-opus-4",
+            )
+
+        anth_claude_chat_downgrade = (
+            "event: message_start\ndata: " + json.dumps({"type": "message_start", "message": {"id": "msg_5", "model": "claude-opus-4", "usage": {"input_tokens": 5}}}) + "\n\n"
+            + "event: content_block_delta\ndata: " + json.dumps({"type": "content_block_delta", "model": "claude-chat", "index": 0, "delta": {"type": "text_delta", "text": "hi"}}) + "\n\n"
+            + "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        )
+        with self.assertRaisesRegex(ProviderError, "模型名称发生改变"):
+            parse_sse_completion(
+                io.BytesIO(anth_claude_chat_downgrade.encode()),
+                api_protocol="anthropic_messages",
+                requested_model="claude-opus-4",
+            )
 
     def test_models_list_uses_get_and_supports_copied_chat_endpoint(self):
         for suffix in ("/v1", "/v1/chat/completions"):

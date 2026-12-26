@@ -67,6 +67,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           node -e 'const p=require("./package.json"); if(process.env.RELEASE_TAG!=="v"+p.version) { console.error("Release tag must match package.json version"); process.exit(1); }'
+          test -s "docs/releases/${RELEASE_TAG}.md" || { echo "Missing or empty docs/releases/${RELEASE_TAG}.md"; exit 1; }
       - name: Install Node dependencies
         run: npm ci --no-audit --no-fund
       - name: Install Python dependencies
@@ -206,7 +207,7 @@ jobs:
         shell: bash
         run: |
           NOTES_FILE="docs/releases/${RELEASE_TAG}.md"
-          if [ -f "$NOTES_FILE" ]; then
+          if [ -s "$NOTES_FILE" ]; then
             gh release create "$RELEASE_TAG" release-assets/* --verify-tag \
               --title "墨屿 $RELEASE_TAG" \
               --notes-file "$NOTES_FILE"

@@ -262,7 +262,6 @@ class TraceSession:
         self._inline = _InlineThinkParser()
         self._last_emit_mono = 0.0
         self._last_output_emit_mono = 0.0
-        self._pending_chars = 0
         self._sent_first_thinking = False
         self._sent_first_output = False
         self._thinking_start_mono: float | None = None
@@ -291,12 +290,10 @@ class TraceSession:
             self._thinking_start_mono = now
         self._thinking_end_mono = now
         thinking_ms = int((self._thinking_end_mono - self._thinking_start_mono) * 1000)
-        self._pending_chars += len(clean)
         force = (not self._sent_first_thinking) or (now - self._last_emit_mono) >= _TRACE_EMIT_INTERVAL_SEC
         if force:
             self._sent_first_thinking = True
             self._last_emit_mono = now
-            self._pending_chars = 0
         self._hub._append_thinking(
             self._scope,
             self.trace_id,
@@ -318,12 +315,10 @@ class TraceSession:
             self.append_thinking(think_part, mode="inline_tag", cumulative=False)
         if vis_part:
             now = time.monotonic()
-            self._pending_chars += len(vis_part)
             force = (not self._sent_first_output) or (now - self._last_output_emit_mono) >= _TRACE_EMIT_INTERVAL_SEC
             if force:
                 self._sent_first_output = True
                 self._last_output_emit_mono = now
-                self._pending_chars = 0
             self._hub._append_output(
                 self._scope,
                 self.trace_id,
@@ -472,13 +467,32 @@ class StudioAITraceHub:
                 q.put_nowait(msg)
             except queue.Full:
                 try:
-                    q.get_nowait()
-                except queue.Empty:
-                    pass
-                try:
-                    q.put_nowait(msg)
-                except queue.Full:
-                    pass
+                    with q.mutex:
+                        q_items = q.queue
+                        evict_idx = next(
+                            (
+                                idx for idx, existing in enumerate(q_items)
+                                if isinstance(existing, dict)
+                                and existing.get("event") == "trace"
+                                and isinstance(existing.get("data"), dict)
+                                and existing["data"].get("status") == "running"
+                                and not existing["data"].get("thinking_text")
+                            ),
+                            0,
+                        )
+                        if q_items:
+                            del q_items[evict_idx]
+                        q_items.append(msg)
+                        q.not_empty.notify()
+                except Exception:
+                    try:
+                        q.get_nowait()
+                    except queue.Empty:
+                        pass
+                    try:
+                        q.put_nowait(msg)
+                    except queue.Full:
+                        pass
 
     def _find_locked(self, scope: tuple[str, str], trace_id: str) -> dict[str, Any] | None:
         items = self._scopes.get(scope)
@@ -780,7 +794,14 @@ class StudioAITraceHub:
                 try:
                     stale.put_nowait({"event": "shutdown", "data": {}})
                 except queue.Full:
-                    pass
+                    try:
+                        stale.get_nowait()
+                    except queue.Empty:
+                        pass
+                    try:
+                        stale.put_nowait({"event": "shutdown", "data": {}})
+                    except queue.Full:
+                        pass
             subs.append(q)
 
         def unsubscribe() -> None:

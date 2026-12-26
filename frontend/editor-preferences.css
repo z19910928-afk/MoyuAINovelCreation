@@ -138,7 +138,7 @@ body{background:var(--studio-bg);color:var(--ink);-webkit-font-smoothing:antiali
 button,input,select,textarea{transition:border-color .14s ease,background-color .14s ease,color .14s ease,box-shadow .14s ease}
 
 /* 顶栏保持精确 64px 高度以匹配桌面布局断言 */
-.topbar{height:64px;padding:0 22px;background:var(--studio-glass);border-bottom:1px solid var(--studio-border);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.topbar{height:64px;padding:0 22px;background:var(--studio-glass);border-bottom:1px solid var(--studio-border)}
 .brand{gap:10px}
 .brand-mark{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,var(--studio-accent),#134e4a);color:#fff;font-weight:600;box-shadow:0 3px 10px rgba(15,118,110,.22)}
 html[data-theme="paper"] .brand-mark{background:linear-gradient(135deg,#b4593b,#7f3620);box-shadow:0 3px 10px rgba(163,77,48,.22)}
@@ -3460,8 +3460,6 @@ body:not(.is-project-hub) .topbar{
   padding:0 14px;
   overflow:visible;
   background:var(--studio-glass);
-  backdrop-filter:blur(12px);
-  -webkit-backdrop-filter:blur(12px);
   border-bottom:1px solid var(--studio-border);
   gap:8px;
 }
@@ -11013,9 +11011,9 @@ body:not(.is-project-hub) .topbar{
   max-height:64px !important;
   padding:0 16px;
   gap:10px;
-  background:var(--studio-glass);
-  backdrop-filter:saturate(180%) blur(16px);
-  -webkit-backdrop-filter:saturate(180%) blur(16px);
+  background:var(--studio-surface);
+  backdrop-filter:none !important;
+  -webkit-backdrop-filter:none !important;
   border-bottom:1px solid var(--studio-border);
   overflow:visible !important;
 }

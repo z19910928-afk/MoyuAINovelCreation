@@ -7096,6 +7096,199 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             mock_srv.shutdown()
             mock_srv.server_close()
 
+    def test_v101_plot_digest_guard_empty_shelf_cleanup_and_compact_queue(self) -> None:
+        """v101 回归：本章已关联伏笔不误升 develop、空书架迁移后清僵尸防诈尸、禁同步 purged 目标、compact=1 精简队列。"""
+        import sqlite3
+
+        # 1. 本章已存在 setup 伏笔链接时，chapter-auto-digest 规则引擎不得将其强行升级为 develop
+        st_s, state = self.api("GET", "/api/state")
+        self.assertEqual(st_s, 200, state)
+        ch = state["chapters"][0]
+        ch_id = ch["id"]
+        plot_id = "plot_v101_seed"
+        body_text = "林岚握着那枚月牙铜匙走近旧闸门，守灯人抬头看了她一眼，压低声音叮嘱不要回头。" * 4
+        st_put, put_res = self.api("PUT", "/api/state", {
+            **state,
+            "chapters": [{**ch, "body": body_text}, *state["chapters"][1:]],
+            "plot": {
+                "setup": [{"id": plot_id, "text": "月牙铜匙在旧闸门救出守灯人"}],
+                "develop": [],
+                "payoff": [],
+            },
+        })
+        self.assertEqual(st_put, 200, put_res)
+        st_lk, lk_res = self.api("POST", "/api/story/foreshadow-links", {
+            "plot_id": plot_id,
+            "chapter_id": ch_id,
+            "role": "plant",
+            "note": "首章埋设",
+        })
+        self.assertEqual(st_lk, 201, lk_res)
+        st_dig, dig_res = self.api("POST", "/api/studio/chapter-auto-digest", {
+            "chapter_id": ch_id,
+            "body": body_text,
+            "use_ai": False,
+        })
+        self.assertEqual(st_dig, 200, dig_res)
+        fs_updates = ((dig_res.get("ledger_updates") or {}).get("foreshadow_updates") or [])
+        self.assertEqual(fs_updates, [], f"离线规则摘要不得在同章已埋伏笔上生成无证据推进项: {fs_updates!r}")
+
+        st_s2, state2 = self.api("GET", "/api/state")
+        self.assertEqual(st_s2, 200, state2)
+        if len(state2["chapters"]) < 2:
+            st_add, add_res = self.api("PUT", "/api/state", {
+                **state2,
+                "chapters": [
+                    *state2["chapters"],
+                    {"id": "ch_v101_second", "title": "第二章 雨夜旧闸", "body": "", "status": "草稿"},
+                ],
+            })
+            self.assertEqual(st_add, 200, add_res)
+            state2 = add_res.get("state") if isinstance(add_res.get("state"), dict) else add_res
+        self.assertGreaterEqual(len(state2["chapters"]), 2)
+        ch2_id = state2["chapters"][1]["id"]
+        st_dig2, dig_res2 = self.api("POST", "/api/studio/chapter-auto-digest", {
+            "chapter_id": ch2_id,
+            "body": "她在雨夜路过旧闸门，听见守灯人远远咳嗽了一声，随后转身离开。" * 4,
+            "use_ai": False,
+        })
+        self.assertEqual(st_dig2, 200, dig_res2)
+        fs_updates2 = ((dig_res2.get("ledger_updates") or {}).get("foreshadow_updates") or [])
+        self.assertEqual(fs_updates2, [], f"后续章节顺带提及伏笔关键字时，离线规则不得误插无证据推进项: {fs_updates2!r}")
+
+        # 2. 造 12 条已完成且已 accepted 的历史任务，验证 GET /api/ai/queue?compact=1 裁剪旧大包且默认查询保持完整
+        db_file = self.temp / "studio.sqlite3"
+        with sqlite3.connect(db_file) as conn:
+            now_s = "2026-12-26T00:00:00+00:00"
+            for i in range(12):
+                rid = f"run_v101_{i:02d}"
+                jid = f"job_v101_{i:02d}"
+                ts = f"2026-12-26T00:{i:02d}:00+00:00"
+                conn.execute(
+                    "INSERT INTO ai_run(id,project_id,branch_id,mode,provider,model,model_snapshot,system_prompt_hash,prompt_hash,input_hash,output_hash,sampling_json,tool_calls_json,seed,started_at,ended_at,status,error,context_item_ids_json,token_json,latency_ms,cost_json,author_decision,consent_json) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (rid, "default-project", "main", "online", "fixture", "m1", "m1", "sys", "p", "in", None, "{}", "[]", None, ts, ts, "success", None, "[]", "{}", 10, "{}", "accepted", "{}"),
+                )
+                big_res = json.dumps({"mode": "online", "task": "continue", "text": "正" * 4000, "completion_state": "complete", "billing_state": "usage_reported", "returned_model": "m1"}, ensure_ascii=False)
+                conn.execute(
+                    "INSERT INTO app_ai_job(id,project_id,branch_id,ai_run_id,task,chapter_id,instruction,context_json,response_format,max_tokens,status,attempt,retry_of,cancel_requested,error,result_json,created_at,started_at,finished_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (jid, "default-project", "main", rid, "continue", ch_id, "x", "{}", "text", 2000, "success", 1, None, 0, None, big_res, ts, ts, ts, ts),
+                )
+            conn.commit()
+        st_qc, qc = self.api("GET", "/api/ai/queue?limit=20&compact=1")
+        self.assertEqual(st_qc, 200, qc)
+        omitted = [j for j in qc["jobs"] if (j.get("result") or {}).get("compact_omitted")]
+        self.assertGreaterEqual(len(omitted), 4, f"compact=1 应裁剪第 8 条之后的已决策旧任务: {len(omitted)}")
+        self.assertNotIn("text", omitted[0]["result"])
+        self.assertEqual(omitted[0]["result"]["chars"], 4000)
+        self.assertEqual(omitted[0]["result"]["billing_state"], "usage_reported")
+
+        st_qf, qf = self.api("GET", "/api/ai/queue?limit=20")
+        self.assertEqual(st_qf, 200, qf)
+        self.assertFalse(any((j.get("result") or {}).get("compact_omitted") for j in qf["jobs"]))
+
+        # 3. 空书架迁移到首本书后必须清除 purged default-project 僵尸模型行，且禁止向 purged 目标同步
+        class FakeV101Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+            def do_GET(self):
+                body = json.dumps({"data": [{"id": "m-old-1"}, {"id": "m-old-2"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def do_POST(self):
+                body = json.dumps({
+                    "id": "chatcmpl-v101", "model": "m-old-1",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "连接正常"}, "finish_reason": "stop"}],
+                }, ensure_ascii=False).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeV101Handler)
+        threading.Thread(target=mock_srv.serve_forever, daemon=True).start()
+        try:
+            mock_base = f"http://127.0.0.1:{mock_srv.server_port}/v1"
+            st_d0, _ = self.api("DELETE", "/api/studio/projects/default-project", {"confirm_delete": True, "force_delete": True}, headers={"X-Moyu-Project": "default-project"})
+            self.assertEqual(st_d0, 200)
+            # 校验真正空书架状态下（全部作品已删光）恢复备份预览不再触发 500 project not found
+            st_bk_empty, bk_empty_res = self.api("POST", "/api/backups/import/preview", {}, headers={"X-Moyu-Project": "default-project"})
+            self.assertEqual(st_bk_empty, 400, f"空书架恢复备份预览应走业务校验而非 500 project not found: {(st_bk_empty, bk_empty_res)!r}")
+            st_p, p_res = self.api("POST", "/api/ai/connections/probe", {"name": "旧模型", "base_url": mock_base, "model": "m-old-1", "api_key": "zombie-secret-v101"}, headers={"X-Moyu-Project": "default-project"})
+            self.assertEqual(st_p, 200, p_res)
+            st_save, _ = self.api("POST", "/api/ai/connections", {"verification_token": p_res["verification_token"], "name": "旧模型", "use_as_default": True}, headers={"X-Moyu-Project": "default-project"})
+            self.assertEqual(st_save, 200)
+
+            # 创建首本书 A 并迁移：应同步成功且清理 default-project 僵尸记录
+            st_a, res_a = self.api("POST", "/api/projects", {"title": "书A", "genre": "都市"})
+            self.assertEqual(st_a, 201, res_a)
+            pid_a = str(res_a["project"]["id"])
+            st_sync, sync_res = self.api("POST", "/api/studio/model-connections/sync-to-project", {"target_project_id": pid_a, "overwrite": False}, headers={"X-Moyu-Project": pid_a})
+            self.assertEqual(st_sync, 200, sync_res)
+            self.assertTrue(sync_res.get("synced"))
+            with sqlite3.connect(db_file) as conn:
+                leftover = conn.execute("SELECT COUNT(*) FROM app_model_settings WHERE project_id='default-project'").fetchone()[0]
+            self.assertEqual(leftover, 0, "空书架迁入首本书后必须清除已 purged default-project 残留模型行")
+
+            # 校验 POST /api/studio/role-routing 保留未改动的既有未重验默认/角色连接，同时拒绝新选未验证连接
+            with sqlite3.connect(db_file) as conn:
+                row_ms = conn.execute("SELECT settings_json FROM app_model_settings WHERE project_id=?", (pid_a,)).fetchone()
+                ms_obj = json.loads(row_ms[0])
+                conns_ms = ms_obj.get("connections") or []
+                self.assertGreaterEqual(len(conns_ms), 1)
+                def_cid_old = str(ms_obj.get("default_connection_id") or conns_ms[0]["id"])
+                orig_sig_saved = ""
+                for c in conns_ms:
+                    if str(c.get("id")) == def_cid_old:
+                        orig_sig_saved = str(c.get("_verified_signature") or "")
+                        c["_verified_signature"] = ""
+                conn.execute("UPDATE app_model_settings SET settings_json=? WHERE project_id=?", (json.dumps(ms_obj, ensure_ascii=False), pid_a))
+                conn.commit()
+            st_rr_keep, rr_keep = self.api("POST", "/api/studio/role-routing", {
+                "default_connection_id": def_cid_old,
+                "pass_score": 85,
+            }, headers={"X-Moyu-Project": pid_a})
+            self.assertEqual(st_rr_keep, 200, rr_keep)
+            self.assertEqual(rr_keep.get("default_connection_id"), def_cid_old)
+            self.assertEqual((rr_keep.get("role_routing") or {}).get("pass_score"), 85)
+            st_rr_bad, _ = self.api("POST", "/api/studio/role-routing", {
+                "writer_connection_id": def_cid_old,
+            }, headers={"X-Moyu-Project": pid_a})
+            self.assertEqual(st_rr_bad, 400, "新指定未重验连接仍应被严格拦截")
+            with sqlite3.connect(db_file) as conn:
+                for c in conns_ms:
+                    if str(c.get("id")) == def_cid_old:
+                        c["_verified_signature"] = orig_sig_saved
+                conn.execute("UPDATE app_model_settings SET settings_json=? WHERE project_id=?", (json.dumps(ms_obj, ensure_ascii=False), pid_a))
+                conn.commit()
+
+            # 禁止向已 purged 的 default-project 同步写入
+            st_bad_dst, _ = self.api("POST", "/api/studio/model-connections/sync-to-project", {"target_project_id": "default-project", "overwrite": True}, headers={"X-Moyu-Project": pid_a})
+            self.assertEqual(st_bad_dst, 400, "不应允许向已 purged 的目标项目写入模型配置")
+
+            # 清空书A的模型后再建书B，不应从僵尸 default-project 诈尸旧模型
+            with sqlite3.connect(db_file) as conn:
+                conn.execute("DELETE FROM app_model_settings WHERE project_id=?", (pid_a,))
+                conn.commit()
+            st_b, res_b = self.api("POST", "/api/projects", {"title": "书B", "genre": "都市"})
+            self.assertEqual(st_b, 201, res_b)
+            pid_b = str(res_b["project"]["id"])
+            st_sync_b, sync_b = self.api("POST", "/api/studio/model-connections/sync-to-project", {"target_project_id": pid_b, "overwrite": False}, headers={"X-Moyu-Project": pid_b})
+            self.assertEqual(st_sync_b, 200, sync_b)
+            self.assertFalse(sync_b.get("synced"), f"已删僵尸模型不得诈尸继承到新书 B: {sync_b!r}")
+
+            # 校验空书架白名单已包含 /api/studio/app-update/status（携带已 purged 旧头仍返回 200）
+            st_upd, upd_res = self.api("GET", "/api/studio/app-update/status", headers={"X-Moyu-Project": "default-project"})
+            self.assertEqual(st_upd, 200, upd_res)
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
