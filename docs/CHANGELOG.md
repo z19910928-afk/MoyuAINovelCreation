@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2026-12-26 · 墨屿 v0.1.15 桌面安装包发布（CI 33/33 全绿、两轮三路红队复审全部归零收口）
+
+- 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.15`（同步 `backend/moyu_studio_ext.py` 与 `frontend/author-workspace.js` 默认版本回退值），新增 [v0.1.15 发布说明](releases/v0.1.15.md)，同步更新 `README.md` 与 `docs/desktop-packaging.md`（修正历史条目升级指向）。
+- **修复全部 4 项原失败 CI 浏览器回归与前端交互缺陷**：阅读设置弹窗改用视口动态固定定位并支持靠顶/矮屏翻转避让与主内容区滚动重算；恢复光标位置前先同步三栏宽度与选区胶囊，同步更新划词悬浮工具条字数与摘录并在点击「原位改这段」时重算位置；清理失效选择器；`authorDuplicateProject` 兜底读取书架缓存与当前作品标题防止退化为「作品 · 副本」；自动闭环返修增加 `audit.ai_powered === true` 门禁防止离线启发式审稿后台偷发重写。
+- **收紧模型协议安全与真库配置口径全仓统一**：`ft:` 及网关前缀 `openrouter:ft:...`（含 `/`、`@`）在斜杠和 `@` 逻辑前早返保真；强化多段斜杠尾部元信息判定（涵盖 `v2.0-beta`、`20250101-preview`）与网关冒号剥离拦截（涵盖 `openrouter:chat-v2`、`bedrock:base-v1`、`openrouter:model-v2`、`ark:r1-0528`）；将 `prover`、`coder` 纳入专用档位词表并支持字母数字连写分词；严格校验空尾帧 `usage` / `moderation` 字典类型，统一覆盖 Anthropic 非流式及流式全部事件与嵌套 `model` 字段；在 `moyu_studio_ext.py`、`moyu_studio_partner.py`、`moyu_studio_outline.py` 全仓 16 处检查统一改为直查 `app_model_settings` 表（`_has_saved_db_model_settings`），`list_partner_models` 对纯合成测试环境跳过默认对话模型注入并与 `partner/chat`/`finalize` 同口径。
+- **加固流式并发、任务点击竞态与空书架/伏笔边界**：超长终态流满 `2000` 条继续排空后再发 `done`；历史任务点击监听在早退分支前即递增序号且成功/失败提示均校验仍在 `tasks` 视图且作用域未变；非紧凑路径校验失败不再残留打开候选标记；提取共用 `authorParsePrivateSSEBlock` 统一 4 处私有流兼容 `\r\n\r\n` 与尾缓冲冲洗；活动卡片首次渲染写入 `data-trace-step-sig`；空书架备份恢复保留 HTTP `409`；`sync-to-project` 提前拦截已删目标且仅在至少成功同步 1 部新书时清理僵尸旧记录；`chapter-auto-digest` 拦截幻觉 `plot_id`+空文本及超 80 字长伏笔截断重复。
+- 静态资源缓存号升至 `?v=20261226-studio-v102`；严格未修改 22 个核心清单锁定文件的当前字节，GitHub Actions「墨屿检查」33/33 绿灯通过，两轮三路独立只读红队复审全部归零（`P0: 0, P1: 0, P2: 0`）。
+
 ## 2026-12-26 · 墨屿 v0.1.14 桌面安装包发布（三轮独立复审加固、内存防爆深化、伏笔证据链与空书架恢复修复）
 
 - 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.14`（同步 `backend/moyu_studio_ext.py` 与 `frontend/author-workspace.js` 默认版本回退值），新增 [v0.1.14 发布说明](releases/v0.1.14.md)，同步更新 `README.md` 与 `docs/desktop-packaging.md`（修正旧历史条目中的升级指向）。

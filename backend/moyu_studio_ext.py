@@ -14247,7 +14247,7 @@ def install(service: Any) -> None:
                 return ver
         except Exception:
             pass
-        return "0.1.14"
+        return "0.1.15"
 
     def _parse_semver_tuple(raw: str) -> tuple[int, int, int] | None:
         m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(raw or "").strip())
