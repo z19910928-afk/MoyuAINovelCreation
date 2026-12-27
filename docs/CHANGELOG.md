@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2026-12-27 · 墨屿 v0.1.16 桌面安装包发布（修复桌面端自动更新 302 跳转中断）
+
+- 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.16`（同步 `backend/moyu_studio_ext.py` 与 `frontend/author-workspace.js` 默认版本回退值），新增 [v0.1.16 发布说明](releases/v0.1.16.md)，同步更新 `README.md` 与 `docs/desktop-packaging.md`（修正历史条目升级指向并提醒旧版需手动覆盖安装一次）。
+- **根治桌面端自动更新下载失败（`b0a2c98`）**：此前 `desktop/main.cjs` 传入 `net.fetch.bind(net)`，在 Electron 中调用 `net.fetch(url, { redirect: 'manual' })` 遇到 GitHub 下载资源的 `302` 跳转会直接抛出 `TypeError: Redirect was cancelled`，导致界面能查到新版本却立刻报“未能完成与 GitHub 的更新通信”。现改为在 `desktop/updater.cjs` 实现并导出 `createElectronFetch(netModule)`（基于 `net.request`，设 `useSessionCookies: false` 并继续继承系统代理），完整支持手动处理 `302` 跳转并逐跳交由白名单校验、`redirect: 'error'` 返回 `UPDATE_UNEXPECTED_REDIRECT`、`304` 无正文响应、流式背压与 `AbortSignal` 取消清理。
+- **补齐下载超时、瞬时重试与清晰报错**：检查版本接口超时放宽至 `15s`；校验清单增加 `20s` 超时，安装包流式下载增加 `45s` 空闲超时（防止半途卡死挂起）；可重试的网络/流超时错误自动重试 1 次（退避 `1200ms`）；按 HTTP 状态、超时、跳转与安全错误码细分中文提示。
+- **设置页下载失败直出「重试下载」按钮**：在 `frontend/author-workspace.js` 更新卡片中，当已发现新版本（`latest_tag` 非空）但下载或校验失败时，主按钮直接切换为 `🔄 重试下载 <版本>`；静态资源缓存号升至 `?v=20261227-studio-v103`。
+- 严格未修改 22 个核心清单锁定文件的当前字节，新增 Electron 真实 `302` 跳转与非可信跳转拦截端到端测试；`npm run test:desktop` 15/15 通过、`npm run test:desktop-smoke` 10/10 通过、真实 Electron 直连 GitHub `v0.1.15/SHA256SUMS-macos-arm64.txt` 校验成功。
+
 ## 2026-12-26 · 墨屿 v0.1.15 桌面安装包发布（CI 33/33 全绿、两轮三路红队复审全部归零收口）
 
 - 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.15`（同步 `backend/moyu_studio_ext.py` 与 `frontend/author-workspace.js` 默认版本回退值），新增 [v0.1.15 发布说明](releases/v0.1.15.md)，同步更新 `README.md` 与 `docs/desktop-packaging.md`（修正历史条目升级指向）。
