@@ -5,7 +5,7 @@ const {spawn} = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const runtime = require('./runtime.cjs');
-const {createDesktopUpdater} = require('./updater.cjs');
+const {createDesktopUpdater, createElectronFetch} = require('./updater.cjs');
 
 protocol.registerSchemesAsPrivileged([{scheme: 'moyu', privileges: {
   standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true,
@@ -284,7 +284,7 @@ function initUpdater() {
     platform: process.platform,
     arch: process.arch,
     execPath: process.execPath,
-    fetchImpl: net.fetch.bind(net),
+    fetchImpl: createElectronFetch(net),
     onStatusChange: () => {
       if (app.isReady()) installMenu();
     },

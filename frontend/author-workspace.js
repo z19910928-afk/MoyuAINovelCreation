@@ -22389,8 +22389,9 @@ var MoyuStudioAppUpdater=(()=>{
    primaryBtn=`<button type="button" class="primary-btn" data-upd-install ${busyAction?'disabled':''}>🚀 立即更新并重启（${esc(st.latest_tag)}）</button>`;
   }else if(isDesktop&&showProgress){
    primaryBtn='<button type="button" class="ghost-btn" data-upd-cancel>⏹ 取消下载</button>';
-  }else if(canAutoSelf&&st.state==='available'){
-   primaryBtn=`<button type="button" class="primary-btn" data-upd-download ${busyAction?'disabled':''}>⬇️ 立即下载并校验 ${esc(st.latest_tag)}</button>`;
+  }else if(canAutoSelf&&(st.state==='available'||(st.state==='error'&&st.latest_tag))){
+   const dlLabel=st.state==='error'?`🔄 重试下载 ${st.latest_tag}`:`⬇️ 立即下载并校验 ${st.latest_tag}`;
+   primaryBtn=`<button type="button" class="primary-btn" data-upd-download ${busyAction?'disabled':''}>${esc(dlLabel)}</button>`;
   }
   const modeHint=isDesktop
    ?(st.self_update_block_reason==='readonly-volume'

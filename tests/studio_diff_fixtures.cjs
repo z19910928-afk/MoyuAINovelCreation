@@ -1523,8 +1523,8 @@ assert.ok(fullSource.includes('force_delete:true'), '支持直接强制删除任
 assert.ok(fullSource.includes('authorHubLoadedFromServer') && fullSource.includes('authorResetToEmptyShelf'), '清空书架后应清理本地指针并杜绝幽灵卡片');
 assert.ok(fullSource.includes('<button type="button" class="ghost-btn danger-btn" data-project-purge='), '已有写作项目均应直接显示删除按钮');
 const idxSrc = fs.readFileSync(path.resolve(__dirname, '..', 'frontend', 'index.html'), 'utf8');
-assert.equal((idxSrc.match(/\?v=20261226-studio-v102/g) || []).length, 18, 'index.html 全部 18 处静态资源应升至 v102');
-assert.equal((idxSrc.match(/\?v=20261226-studio-v101/g) || []).length, 0, 'index.html 不应残留 v101');
+assert.equal((idxSrc.match(/\?v=20261227-studio-v103/g) || []).length, 18, 'index.html 全部 18 处静态资源应升至 v103');
+assert.equal((idxSrc.match(/\?v=20261226-studio-v102/g) || []).length, 0, 'index.html 不应残留 v102');
 
 // Case 60: v99 模型连接页内嵌默认/正文/大纲/编辑/灵感助手模型分工与一级隔离护栏
 const hubSettingsMatch = fullSource.match(/views\.settings=\(\)=>\{[\s\S]*?if\(authorIsHubConnectionsMode\(\)\)\{[\s\S]*?return\s+`([\s\S]*?)`;/);

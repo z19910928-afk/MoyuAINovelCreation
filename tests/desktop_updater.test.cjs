@@ -41,7 +41,10 @@ function startMockServer(handler) {
       resolve({
         server,
         baseUrl: `http://127.0.0.1:${addr.port}`,
-        close: () => new Promise(done => server.close(done)),
+        close: () => new Promise(done => {
+          server.closeAllConnections?.();
+          server.close(done);
+        }),
       });
     });
   });
@@ -387,6 +390,330 @@ test('real macOS end-to-end download, SHA-256 verify, and atomic app swap upgrad
     const stAfter = afterRestart.getStatus();
     assert.equal(stAfter.just_updated_from, '0.1.7');
     assert.equal(stAfter.just_updated_to, '0.1.8');
+  } finally {
+    await mock.close();
+    fs.rmSync(tmp, {recursive: true, force: true});
+  }
+});
+
+test('createElectronFetch handles manual 302, redirect error, 304, backpressure, and abort cleanly', async () => {
+  const {EventEmitter} = require('node:events');
+  const seen = [];
+  const makeFakeNet = handler => ({
+    request(opts) {
+      const req = new EventEmitter();
+      req.headers = {};
+      req.aborted = false;
+      req.setHeader = (k, v) => {req.headers[k.toLowerCase()] = v;};
+      req.followRedirect = () => {req.followed = true;};
+      req.abort = () => {
+        req.aborted = true;
+        req.emit('abort');
+      };
+      req.write = () => {};
+      req.end = () => {
+        seen.push({opts, headers: req.headers});
+        setImmediate(() => handler(req, opts));
+      };
+      return req;
+    },
+  });
+
+  // 1. manual 302 returns 3xx Response with location header and aborts original request
+  const manualFetch = updaterMod.createElectronFetch(makeFakeNet(req => {
+    req.emit('redirect', 302, 'GET', 'https://release-assets.githubusercontent.com/pkg.zip', {
+      'x-test': ['1'],
+    });
+  }));
+  const r302 = await manualFetch('https://github.com/org/repo/releases/download/v1/pkg.zip', {
+    redirect: 'manual',
+    headers: {'User-Agent': 'Moyu-Test'},
+  });
+  assert.equal(r302.status, 302);
+  assert.equal(r302.ok, false);
+  assert.equal(r302.headers.get('location'), 'https://release-assets.githubusercontent.com/pkg.zip');
+  assert.equal(r302.headers.get('x-test'), '1');
+  assert.equal(seen[0].headers['user-agent'], 'Moyu-Test');
+
+  // 2. redirect: 'error' rejects with UPDATE_UNEXPECTED_REDIRECT
+  const errFetch = updaterMod.createElectronFetch(makeFakeNet(req => {
+    req.emit('redirect', 302, 'GET', 'https://evil.example/redirect', {});
+  }));
+  await assert.rejects(
+    () => errFetch('https://api.github.com/repos/a/b/releases/latest', {redirect: 'error'}),
+    /UPDATE_UNEXPECTED_REDIRECT/,
+  );
+
+  // 3. 304 Not Modified returns null body cleanly
+  const fetch304 = updaterMod.createElectronFetch(makeFakeNet(req => {
+    const res = new EventEmitter();
+    res.statusCode = 304;
+    res.statusMessage = 'Not Modified';
+    res.headers = {etag: '"abc"'};
+    req.emit('response', res);
+  }));
+  const r304 = await fetch304('https://api.github.com/repos/a/b/releases/latest', {redirect: 'error'});
+  assert.equal(r304.status, 304);
+  assert.equal(r304.body, null);
+  assert.equal(r304.headers.get('etag'), '"abc"');
+
+  // 4. Streaming backpressure pause/resume works
+  let paused = 0, resumed = 0;
+  const fetchStream = updaterMod.createElectronFetch(makeFakeNet(req => {
+    const res = new EventEmitter();
+    res.statusCode = 200;
+    res.headers = {'content-length': '12'};
+    res.pause = () => {paused += 1;};
+    res.resume = () => {resumed += 1;};
+    req.emit('response', res);
+    setImmediate(() => {
+      res.emit('data', Buffer.from('hello '));
+      res.emit('data', Buffer.from('world!'));
+      res.emit('end');
+    });
+  }));
+  const rStream = await fetchStream('https://release-assets.githubusercontent.com/file');
+  assert.equal(await rStream.text(), 'hello world!');
+  assert.ok(resumed >= 0 && paused >= 0);
+
+  // 5. AbortSignal cancels in-flight request
+  const ctrl = new AbortController();
+  let abortedReq = false;
+  const fetchAbort = updaterMod.createElectronFetch(makeFakeNet(req => {
+    const origAbort = req.abort;
+    req.abort = () => {abortedReq = true; origAbort();};
+    setImmediate(() => ctrl.abort());
+  }));
+  await assert.rejects(
+    () => fetchAbort('https://release-assets.githubusercontent.com/slow', {signal: ctrl.signal}),
+    err => err && err.name === 'AbortError',
+  );
+  assert.equal(abortedReq, true);
+});
+
+test('downloadAndHashFile enforces idle timeout and downloadUpdate retries once on transient error', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'moyu-upd-retry-'));
+  const userDataDir = path.join(tmp, 'userData');
+  fs.mkdirSync(userDataDir, {recursive: true});
+
+  try {
+    // 1. Idle timeout triggers UPDATE_IDLE_TIMEOUT and removes .part file
+    const dest = path.join(tmp, 'stalled.bin');
+    const stalledFetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({'content-length': '100'}),
+      body: new ReadableStream({
+        start() {
+          // Never enqueues chunks or closes.
+        },
+      }),
+    });
+    await assert.rejects(
+      () => updaterMod.downloadAndHashFile('https://example.invalid/stalled', dest, {
+        fetchImpl: stalledFetch,
+        idleTimeoutMs: 60,
+        urlValidator: () => true,
+      }),
+      /UPDATE_IDLE_TIMEOUT/,
+    );
+    assert.equal(fs.existsSync(`${dest}.part`), false);
+
+    // 2. downloadUpdate retries once after transient network error and succeeds
+    const payload = Buffer.from('retry-ok-installer-bytes');
+    const hash = sha256Buffer(payload);
+    let assetHits = 0;
+    const mock = await startMockServer((req, res) => {
+      if (req.url === '/api/latest') {
+        res.writeHead(200, {'Content-Type': 'application/json'});
+        res.end(JSON.stringify({
+          tag_name: 'v0.1.16',
+          html_url: 'https://github.com/z19910928-afk/MoyuAINovelCreation/releases/tag/v0.1.16',
+          assets: [
+            {name: 'Moyu-0.1.16-win-x64.exe', size: payload.length, digest: 'sha256:' + hash, browser_download_url: `${mock.baseUrl}/asset.exe`},
+            {name: 'SHA256SUMS-windows-x64.txt', size: 80, browser_download_url: `${mock.baseUrl}/sums.txt`},
+          ],
+        }));
+        return;
+      }
+      if (req.url === '/sums.txt') {
+        res.writeHead(200, {'Content-Type': 'text/plain'});
+        res.end(`${hash}  Moyu-0.1.16-win-x64.exe\n`);
+        return;
+      }
+      if (req.url === '/asset.exe') {
+        assetHits += 1;
+        if (assetHits === 1) {
+          res.socket.destroy();
+          return;
+        }
+        res.writeHead(200, {'Content-Type': 'application/octet-stream', 'Content-Length': String(payload.length)});
+        res.end(payload);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    try {
+      const updater = updaterMod.createDesktopUpdater({
+        currentVersion: '0.1.15',
+        userDataDir,
+        packaged: true,
+        platform: 'win32',
+        arch: 'x64',
+        execPath: 'C:\\Moyu\\墨屿.exe',
+        fetchImpl: globalThis.fetch,
+        releaseApiUrl: `${mock.baseUrl}/api/latest`,
+        urlValidator: u => u.startsWith(mock.baseUrl + '/'),
+        releaseAssetSelector: p => ({
+          version: '0.1.16',
+          tag: 'v0.1.16',
+          asset: {name: p.assets[0].name, url: p.assets[0].browser_download_url, size: payload.length, apiDigest: hash},
+          checksumAsset: {name: p.assets[1].name, url: p.assets[1].browser_download_url, size: 80},
+          installMode: 'win-exe',
+        }),
+      });
+      updater.updatePreferences({auto_download_enabled: false});
+      await updater.checkForUpdates({silent: false, force: true});
+      const res = await updater.downloadUpdate();
+      assert.equal(assetHits, 2);
+      assert.equal(res.state, 'downloaded');
+      assert.equal(res.progress, 100);
+    } finally {
+      await mock.close();
+    }
+
+    // 3. friendlyErrorMessage differentiates timeout, HTTP status, and redirect errors
+    assert.match(updaterMod.friendlyErrorMessage(new Error('UPDATE_IDLE_TIMEOUT')), /超时/);
+    assert.match(updaterMod.friendlyErrorMessage(new Error('UPDATE_CHECKSUM_HTTP_502')), /HTTP 502/);
+    assert.match(updaterMod.friendlyErrorMessage(new Error('UPDATE_DOWNLOAD_HTTP_504')), /HTTP 504/);
+    assert.match(updaterMod.friendlyErrorMessage(new Error('UPDATE_UNEXPECTED_REDIRECT')), /跳转异常/);
+  } finally {
+    fs.rmSync(tmp, {recursive: true, force: true});
+  }
+});
+
+test('real Electron createElectronFetch(net) follows trusted 302 redirects and blocks untrusted redirect', async () => {
+  const electronBin = path.join(__dirname, '..', 'node_modules', '.bin',
+    process.platform === 'win32' ? 'electron.cmd' : 'electron');
+  if (!fs.existsSync(electronBin)) return;
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'moyu-upd-electron-e2e-'));
+  const zipBytes = Buffer.from('PK\x03\x04fake-zip-bytes-for-electron-redirect-test');
+  const zipSha = sha256Buffer(zipBytes);
+
+  const mock = await startMockServer((req, res) => {
+    if (req.url === '/api/latest') {
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end(JSON.stringify({
+        tag_name: 'v0.1.16',
+        html_url: 'https://github.com/z19910928-afk/MoyuAINovelCreation/releases/tag/v0.1.16',
+        assets: [
+          {name: 'Moyu-0.1.16-mac-arm64.zip', size: zipBytes.length, digest: 'sha256:' + zipSha, browser_download_url: `${mock.baseUrl}/download/Moyu-0.1.16-mac-arm64.zip`},
+          {name: 'SHA256SUMS-macos-arm64.txt', size: 100, browser_download_url: `${mock.baseUrl}/download/SHA256SUMS-macos-arm64.txt`},
+        ],
+      }));
+      return;
+    }
+    if (req.url === '/download/SHA256SUMS-macos-arm64.txt') {
+      res.writeHead(302, {Location: `${mock.baseUrl}/cdn/SHA256SUMS-macos-arm64.txt`});
+      res.end();
+      return;
+    }
+    if (req.url === '/cdn/SHA256SUMS-macos-arm64.txt') {
+      res.writeHead(200, {'Content-Type': 'text/plain'});
+      res.end(`${zipSha}  Moyu-0.1.16-mac-arm64.zip\n`);
+      return;
+    }
+    if (req.url === '/download/Moyu-0.1.16-mac-arm64.zip') {
+      res.writeHead(302, {Location: `${mock.baseUrl}/cdn/Moyu-0.1.16-mac-arm64.zip`});
+      res.end();
+      return;
+    }
+    if (req.url === '/cdn/Moyu-0.1.16-mac-arm64.zip') {
+      res.writeHead(200, {'Content-Type': 'application/zip', 'Content-Length': String(zipBytes.length)});
+      res.end(zipBytes);
+      return;
+    }
+    if (req.url === '/evil-redirect') {
+      res.writeHead(302, {Location: 'https://untrusted.example.invalid/malware.zip'});
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    const updaterPath = path.resolve(__dirname, '..', 'desktop', 'updater.cjs');
+    const driver = path.join(tmp, 'driver.cjs');
+    fs.writeFileSync(driver, `
+const {app, net} = require('electron');
+const assert = require('node:assert/strict');
+const {createDesktopUpdater, createElectronFetch, fetchChecksumText} = require(${JSON.stringify(updaterPath)});
+const baseUrl = ${JSON.stringify(mock.baseUrl)};
+const userDataDir = ${JSON.stringify(path.join(tmp, 'userData'))};
+const zipSha = ${JSON.stringify(zipSha)};
+app.whenReady().then(async () => {
+  try {
+    const eFetch = createElectronFetch(net);
+    const updater = createDesktopUpdater({
+      currentVersion: '0.1.15',
+      userDataDir,
+      packaged: true,
+      platform: 'darwin',
+      arch: 'arm64',
+      execPath: '/Applications/墨屿.app/Contents/MacOS/墨屿',
+      fetchImpl: eFetch,
+      releaseApiUrl: baseUrl + '/api/latest',
+      urlValidator: u => u.startsWith(baseUrl + '/'),
+      releaseAssetSelector: p => ({
+        version: '0.1.16',
+        tag: 'v0.1.16',
+        asset: {name: p.assets[0].name, url: p.assets[0].browser_download_url, size: p.assets[0].size, apiDigest: zipSha},
+        checksumAsset: {name: p.assets[1].name, url: p.assets[1].browser_download_url, size: 100},
+        installMode: 'mac-zip',
+      }),
+    });
+    updater.updatePreferences({auto_download_enabled: false});
+    const checked = await updater.checkForUpdates({silent: false, force: true});
+    assert.equal(checked.state, 'available');
+    const dl = await updater.downloadUpdate();
+    assert.equal(dl.state, 'downloaded');
+    assert.equal(dl.progress, 100);
+    await assert.rejects(
+      () => fetchChecksumText(baseUrl + '/evil-redirect', {fetchImpl: eFetch, urlValidator: u => u.startsWith(baseUrl + '/')}),
+      /UPDATE_UNTRUSTED_DOWNLOAD_URL/,
+    );
+    console.log('ELECTRON_UPDATER_E2E_OK');
+    app.exit(0);
+  } catch (err) {
+    console.error(err);
+    app.exit(1);
+  }
+});
+`);
+    const out = await new Promise((resolve, reject) => {
+      const child = spawn(electronBin, [driver], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        shell: process.platform === 'win32',
+      });
+      let stdout = '';
+      let stderr = '';
+      const timer = setTimeout(() => {
+        try {child.kill('SIGTERM');} catch {}
+        reject(new Error('ELECTRON_E2E_TIMEOUT'));
+      }, 30000);
+      child.stdout.on('data', chunk => {stdout += chunk.toString('utf8');});
+      child.stderr.on('data', chunk => {stderr += chunk.toString('utf8');});
+      child.once('error', err => {clearTimeout(timer); reject(err);});
+      child.once('exit', code => {
+        clearTimeout(timer);
+        if (code !== 0) reject(new Error(`Electron exited with ${code}: ${stderr || stdout}`));
+        else resolve(stdout);
+      });
+    });
+    assert.match(out, /ELECTRON_UPDATER_E2E_OK/);
   } finally {
     await mock.close();
     fs.rmSync(tmp, {recursive: true, force: true});

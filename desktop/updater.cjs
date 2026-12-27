@@ -141,6 +141,267 @@ function singleQuotePosix(value) {
   return "'" + String(value).replace(/'/g, "'\\''") + "'";
 }
 
+function makeAbortError(message = 'The operation was aborted.') {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function toHeaders(rawHeaders) {
+  const headers = new Headers();
+  if (rawHeaders && typeof rawHeaders === 'object') {
+    for (const [key, value] of Object.entries(rawHeaders)) {
+      if (Array.isArray(value)) {
+        for (const item of value) headers.append(key, String(item));
+      } else if (value !== undefined && value !== null) {
+        headers.set(key, String(value));
+      }
+    }
+  }
+  return headers;
+}
+
+function setRequestHeaders(req, rawHeaders) {
+  if (!rawHeaders) return;
+  if (typeof rawHeaders.forEach === 'function') {
+    rawHeaders.forEach((value, key) => req.setHeader(key, String(value)));
+    return;
+  }
+  for (const [key, value] of Object.entries(rawHeaders)) {
+    if (value !== undefined && value !== null) req.setHeader(key, String(value));
+  }
+}
+
+async function readStreamToBuffer(body) {
+  if (!body || typeof body.getReader !== 'function') return new ArrayBuffer(0);
+  const reader = body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      const u8 = value instanceof Uint8Array ? value : new Uint8Array(value);
+      chunks.push(u8);
+      total += u8.byteLength;
+    }
+  } finally {
+    try {reader.releaseLock();} catch {}
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const part of chunks) {
+    merged.set(part, offset);
+    offset += part.byteLength;
+  }
+  return merged.buffer;
+}
+
+function buildFetchResponse({status, statusText = '', url = '', headers, body = null}) {
+  const ok = status >= 200 && status < 300;
+  const arrayBuffer = async () => readStreamToBuffer(body);
+  const text = async () => Buffer.from(await arrayBuffer()).toString('utf8');
+  const json = async () => JSON.parse(await text());
+  return {ok, status, statusText, url, headers, body, arrayBuffer, text, json};
+}
+
+function createElectronFetch(netModule) {
+  if (!netModule || typeof netModule.request !== 'function') {
+    throw new TypeError('Electron net.request is required');
+  }
+  return (inputUrl, options = {}) => new Promise((resolve, reject) => {
+    const url = String(inputUrl || '');
+    const method = String(options.method || 'GET').toUpperCase();
+    const redirectMode = options.redirect || 'manual';
+    const signal = options.signal || null;
+
+    if (signal?.aborted) {
+      reject(makeAbortError());
+      return;
+    }
+
+    let req;
+    try {
+      req = netModule.request({
+        method,
+        url,
+        redirect: redirectMode,
+        useSessionCookies: false,
+      });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+
+    try {
+      setRequestHeaders(req, options.headers);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+
+    let settled = false;
+    let streamErrorSink = null;
+    let abortListener = null;
+
+    const cleanupAbort = () => {
+      if (signal && abortListener) {
+        try {signal.removeEventListener('abort', abortListener);} catch {}
+        abortListener = null;
+      }
+    };
+
+    const failRequest = error => {
+      if (settled) return;
+      settled = true;
+      cleanupAbort();
+      reject(error);
+    };
+
+    abortListener = () => {
+      const abortErr = makeAbortError();
+      if (streamErrorSink) {
+        streamErrorSink(abortErr);
+      }
+      failRequest(abortErr);
+      try {req.abort();} catch {}
+    };
+    if (signal) {
+      signal.addEventListener('abort', abortListener, {once: true});
+    }
+
+    req.on('redirect', (statusCode, _method, redirectUrl, responseHeaders) => {
+      if (redirectMode === 'error') {
+        failRequest(new Error('UPDATE_UNEXPECTED_REDIRECT'));
+        try {req.abort();} catch {}
+        return;
+      }
+      if (redirectMode === 'manual') {
+        if (settled) return;
+        settled = true;
+        cleanupAbort();
+        const headers = toHeaders(responseHeaders);
+        if (redirectUrl) headers.set('location', String(redirectUrl));
+        try {req.abort();} catch {}
+        resolve(buildFetchResponse({
+          status: Number(statusCode || 302),
+          statusText: '',
+          url,
+          headers,
+          body: null,
+        }));
+        return;
+      }
+      req.followRedirect();
+    });
+
+    req.on('response', res => {
+      if (settled) return;
+      settled = true;
+      const status = Number(res.statusCode || 0);
+      const statusText = String(res.statusMessage || '');
+      const headers = toHeaders(res.headers);
+      if (status === 204 || status === 304 || method === 'HEAD') {
+        cleanupAbort();
+        resolve(buildFetchResponse({status, statusText, url, headers, body: null}));
+        return;
+      }
+      let closed = false;
+      const body = new ReadableStream({
+        start(controller) {
+          const finishError = err => {
+            if (closed) return;
+            closed = true;
+            streamErrorSink = null;
+            cleanupAbort();
+            try {controller.error(err);} catch {}
+          };
+          streamErrorSink = finishError;
+          res.on('data', chunk => {
+            if (closed) return;
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            try {
+              controller.enqueue(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
+              if (controller.desiredSize !== null && controller.desiredSize <= 0 && typeof res.pause === 'function') {
+                res.pause();
+              }
+            } catch (err) {
+              finishError(err);
+            }
+          });
+          res.on('end', () => {
+            if (closed) return;
+            closed = true;
+            streamErrorSink = null;
+            cleanupAbort();
+            try {controller.close();} catch {}
+          });
+          res.on('error', err => finishError(err));
+          res.on('aborted', () => {
+            finishError(signal?.aborted ? makeAbortError() : new Error('UPDATE_STREAM_ABORTED'));
+          });
+        },
+        pull() {
+          if (!closed && typeof res.resume === 'function') res.resume();
+        },
+        cancel() {
+          if (closed) return;
+          closed = true;
+          streamErrorSink = null;
+          cleanupAbort();
+          try {req.abort();} catch {}
+        },
+      });
+      resolve(buildFetchResponse({status, statusText, url, headers, body}));
+    });
+
+    req.on('error', err => failRequest(err));
+    req.on('abort', () => {
+      failRequest(signal?.aborted ? makeAbortError() : new Error('UPDATE_REQUEST_ABORTED'));
+    });
+
+    if (options.body !== undefined && options.body !== null) {
+      req.write(options.body);
+    }
+    req.end();
+  });
+}
+
+function combineSignals(parentSignal, timeoutMs) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!parentSignal) return timeoutSignal;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([parentSignal, timeoutSignal]);
+  }
+  const controller = new AbortController();
+  const forward = sig => {
+    if (!controller.signal.aborted) controller.abort(sig.reason);
+  };
+  if (parentSignal.aborted) forward(parentSignal);
+  else parentSignal.addEventListener('abort', () => forward(parentSignal), {once: true});
+  if (timeoutSignal.aborted) forward(timeoutSignal);
+  else timeoutSignal.addEventListener('abort', () => forward(timeoutSignal), {once: true});
+  return controller.signal;
+}
+
+function shouldRetryDownloadError(error) {
+  const code = String(error?.message || error || '');
+  if (error?.name === 'AbortError' || code.includes('Abort') || code.includes('UPDATE_ABORTED')) return false;
+  if (
+    code.includes('UPDATE_CHECKSUM_MISMATCH') ||
+    code.includes('UPDATE_CHECKSUM_MISSING') ||
+    code.includes('UPDATE_UNTRUSTED_DOWNLOAD_URL') ||
+    code.includes('UPDATE_DOWNLOAD_TOO_LARGE') ||
+    code.includes('UPDATE_CHECKSUM_TOO_LARGE') ||
+    code.includes('HTTP_404') ||
+    code.includes('HTTP_403') ||
+    code.includes('HTTP_429')
+  ) {
+    return false;
+  }
+  return true;
+}
+
 async function fetchWithTrustedRedirects(initialUrl, {
   fetchImpl,
   headers = {},
@@ -174,41 +435,92 @@ async function downloadAndHashFile(url, destinationPath, {
   headers = {},
   signal,
   maxBytes = MAX_RELEASE_ASSET_BYTES,
+  idleTimeoutMs = 45000,
   urlValidator = runtime.isTrustedDownloadRedirectURL,
   onProgress,
 } = {}) {
   fs.mkdirSync(path.dirname(destinationPath), {recursive: true, mode: 0o700});
   const partPath = `${destinationPath}.part`;
   safeRemove(partPath);
-  const response = await fetchWithTrustedRedirects(url, {fetchImpl, headers, signal, urlValidator});
-  if (!response.ok) {
-    throw new Error('UPDATE_DOWNLOAD_HTTP_' + response.status);
-  }
-  const contentLength = Number(response.headers.get('content-length') || '0');
-  const totalBytes = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0;
-  if (totalBytes > maxBytes) {
-    throw new Error('UPDATE_DOWNLOAD_TOO_LARGE');
-  }
-  const hasher = crypto.createHash('sha256');
-  const writer = fs.createWriteStream(partPath, {mode: 0o600});
-  let downloadedBytes = 0;
-  let lastProgressAt = 0;
-
-  const writeChunk = chunk => new Promise((resolve, reject) => {
-    if (!writer.write(chunk)) {
-      writer.once('drain', resolve);
-      writer.once('error', reject);
-    } else {
-      resolve();
+  const idleController = new AbortController();
+  let timedOut = false;
+  let idleTimer = null;
+  const resetIdleTimer = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    if (idleTimeoutMs > 0) {
+      idleTimer = setTimeout(() => {
+        timedOut = true;
+        idleController.abort(new Error('UPDATE_IDLE_TIMEOUT'));
+      }, idleTimeoutMs);
     }
-  });
-
+  };
+  const clearIdleTimer = () => {
+    if (idleTimer) {clearTimeout(idleTimer); idleTimer = null;}
+  };
+  let mergedSignal = idleController.signal;
+  const onParentAbort = () => {
+    if (!idleController.signal.aborted) idleController.abort(signal.reason || makeAbortError());
+  };
+  if (signal) {
+    if (signal.aborted) onParentAbort();
+    else signal.addEventListener('abort', onParentAbort, {once: true});
+  }
+  resetIdleTimer();
+  let writer = null;
   try {
+    const response = await fetchWithTrustedRedirects(url, {
+      fetchImpl, headers, signal: mergedSignal, urlValidator,
+    });
+    if (!response.ok) {
+      throw new Error('UPDATE_DOWNLOAD_HTTP_' + response.status);
+    }
+    const contentLength = Number(response.headers.get('content-length') || '0');
+    const totalBytes = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0;
+    if (totalBytes > maxBytes) {
+      throw new Error('UPDATE_DOWNLOAD_TOO_LARGE');
+    }
+    const hasher = crypto.createHash('sha256');
+    writer = fs.createWriteStream(partPath, {mode: 0o600});
+    let downloadedBytes = 0;
+    let lastProgressAt = 0;
+
+    const writeChunk = chunk => new Promise((resolve, reject) => {
+      if (!writer.write(chunk)) {
+        writer.once('drain', resolve);
+        writer.once('error', reject);
+      } else {
+        resolve();
+      }
+    });
+
     if (response.body && typeof response.body.getReader === 'function') {
       const reader = response.body.getReader();
+      const readWithAbort = () => new Promise((resolve, reject) => {
+        if (mergedSignal.aborted) {
+          reader.cancel().catch(() => {});
+          reject(mergedSignal.reason || makeAbortError());
+          return;
+        }
+        const onAbort = () => {
+          reader.cancel().catch(() => {});
+          reject(mergedSignal.reason || makeAbortError());
+        };
+        mergedSignal.addEventListener('abort', onAbort, {once: true});
+        reader.read().then(
+          result => {
+            mergedSignal.removeEventListener('abort', onAbort);
+            resolve(result);
+          },
+          error => {
+            mergedSignal.removeEventListener('abort', onAbort);
+            reject(error);
+          },
+        );
+      });
       while (true) {
-        const {done, value} = await reader.read();
+        const {done, value} = await readWithAbort();
         if (done) break;
+        resetIdleTimer();
         const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
         downloadedBytes += buf.length;
         if (downloadedBytes > maxBytes) {
@@ -225,6 +537,7 @@ async function downloadAndHashFile(url, destinationPath, {
       }
     } else {
       const buf = Buffer.from(await response.arrayBuffer());
+      resetIdleTimer();
       downloadedBytes = buf.length;
       if (downloadedBytes > maxBytes) throw new Error('UPDATE_DOWNLOAD_TOO_LARGE');
       hasher.update(buf);
@@ -242,9 +555,15 @@ async function downloadAndHashFile(url, destinationPath, {
       bytes: downloadedBytes,
     };
   } catch (error) {
-    try {writer.destroy();} catch {}
+    if (writer) {try {writer.destroy();} catch {}}
     safeRemove(partPath);
+    if (timedOut) throw new Error('UPDATE_IDLE_TIMEOUT');
     throw error;
+  } finally {
+    clearIdleTimer();
+    if (signal) {
+      try {signal.removeEventListener('abort', onParentAbort);} catch {}
+    }
   }
 }
 
@@ -252,9 +571,11 @@ async function fetchChecksumText(url, {
   fetchImpl,
   headers = {},
   signal,
+  timeoutMs = 20000,
   urlValidator = runtime.isTrustedDownloadRedirectURL,
 } = {}) {
-  const response = await fetchWithTrustedRedirects(url, {fetchImpl, headers, signal, urlValidator});
+  const mergedSignal = combineSignals(signal, timeoutMs);
+  const response = await fetchWithTrustedRedirects(url, {fetchImpl, headers, signal: mergedSignal, urlValidator});
   if (!response.ok) throw new Error('UPDATE_CHECKSUM_HTTP_' + response.status);
   const buf = Buffer.from(await response.arrayBuffer());
   if (buf.length > MAX_CHECKSUM_BYTES) throw new Error('UPDATE_CHECKSUM_TOO_LARGE');
@@ -369,10 +690,31 @@ function friendlyErrorMessage(error) {
   if (code.includes('UPDATE_NOT_PACKAGED')) {
     return '当前为本地开发运行模式，不支持原地覆盖更新；请前往 GitHub 发布页查看安装包。';
   }
+  if (code.includes('UPDATE_IDLE_TIMEOUT') || error?.name === 'TimeoutError' || code.includes('TimeoutError')) {
+    return '连接或下载 GitHub 更新超时，请检查网络或代理状态后重试。';
+  }
+  const checksumHttpMatch = code.match(/UPDATE_CHECKSUM_HTTP_(\d{3})/);
+  if (checksumHttpMatch) {
+    return `获取官方 SHA-256 校验文件失败（HTTP ${checksumHttpMatch[1]}），请稍后重试。`;
+  }
+  const downloadHttpMatch = code.match(/UPDATE_DOWNLOAD_HTTP_(\d{3})/);
+  if (downloadHttpMatch) {
+    return `下载新版安装包失败（HTTP ${downloadHttpMatch[1]}），请稍后重试或前往发布页下载。`;
+  }
+  if (
+    code.includes('UPDATE_UNEXPECTED_REDIRECT') ||
+    code.includes('UPDATE_TOO_MANY_REDIRECTS') ||
+    code.includes('UPDATE_REDIRECT_MISSING_LOCATION')
+  ) {
+    return '更新下载跳转异常，已安全中止；请稍后重试或前往发布页下载。';
+  }
   if (code.includes('AbortError') || code.includes('UPDATE_ABORTED')) {
     return '已取消本次更新下载。';
   }
-  return '未能完成与 GitHub 的更新通信，请检查网络连接后重试。';
+  const safeCodeMatch = code.match(/\b(UPDATE_[A-Z0-9_]{1,40}|ERR_[A-Z0-9_]{1,40})\b/);
+  return safeCodeMatch
+    ? `未能完成与 GitHub 的更新通信（${safeCodeMatch[1]}），请检查网络连接后重试。`
+    : '未能完成与 GitHub 的更新通信，请检查网络连接后重试。';
 }
 
 function createDesktopUpdater({
@@ -529,7 +871,7 @@ function createDesktopUpdater({
         const response = await fetchImpl(releaseApiUrl, {
           headers,
           redirect: 'error',
-          signal: AbortSignal.timeout(12000),
+          signal: AbortSignal.timeout(15000),
         });
         let payload;
         if (response.status === 304 && prefs.cachedRelease) {
@@ -659,34 +1001,53 @@ function createDesktopUpdater({
 
     const reqHeaders = {'User-Agent': 'Moyu-Desktop/' + state.current_version};
     try {
-      const checksumText = await fetchChecksumText(checksumAsset.url, {
-        fetchImpl,
-        headers: reqHeaders,
-        signal: downloadController.signal,
-        urlValidator,
-      });
-      const sums = runtime.parseSha256Sums(checksumText);
-      const expectedSha256 = sums.get(asset.name);
-      if (!expectedSha256) {
-        throw new Error('UPDATE_CHECKSUM_MISSING');
-      }
-      if (asset.apiDigest && !sha256EqualHex(asset.apiDigest, expectedSha256)) {
-        throw new Error('UPDATE_CHECKSUM_MISMATCH');
-      }
+      let downloaded = null;
+      let expectedSha256 = '';
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        try {
+          const checksumText = await fetchChecksumText(checksumAsset.url, {
+            fetchImpl,
+            headers: reqHeaders,
+            signal: downloadController.signal,
+            urlValidator,
+          });
+          const sums = runtime.parseSha256Sums(checksumText);
+          expectedSha256 = sums.get(asset.name) || '';
+          if (!expectedSha256) {
+            throw new Error('UPDATE_CHECKSUM_MISSING');
+          }
+          if (asset.apiDigest && !sha256EqualHex(asset.apiDigest, expectedSha256)) {
+            throw new Error('UPDATE_CHECKSUM_MISMATCH');
+          }
 
-      const downloaded = await downloadAndHashFile(asset.url, destPath, {
-        fetchImpl,
-        headers: reqHeaders,
-        signal: downloadController.signal,
-        urlValidator,
-        onProgress: ({downloadedBytes, totalBytes}) => {
-          state.downloaded_bytes = downloadedBytes;
-          state.total_bytes = totalBytes || asset.size || downloadedBytes;
-          state.progress = state.total_bytes > 0 ?
-            Math.min(99, Math.round((downloadedBytes / state.total_bytes) * 100)) : 0;
+          downloaded = await downloadAndHashFile(asset.url, destPath, {
+            fetchImpl,
+            headers: reqHeaders,
+            signal: downloadController.signal,
+            urlValidator,
+            onProgress: ({downloadedBytes, totalBytes}) => {
+              state.downloaded_bytes = downloadedBytes;
+              state.total_bytes = totalBytes || asset.size || downloadedBytes;
+              state.progress = state.total_bytes > 0 ?
+                Math.min(99, Math.round((downloadedBytes / state.total_bytes) * 100)) : 0;
+              emit();
+            },
+          });
+          break;
+        } catch (attemptError) {
+          safeRemove(stagingDir);
+          if (attempt >= 2 || downloadController.signal.aborted || !shouldRetryDownloadError(attemptError)) {
+            throw attemptError;
+          }
+          state.downloaded_bytes = 0;
+          state.progress = 0;
           emit();
-        },
-      });
+          await new Promise(resolve => setTimeout(resolve, 1200));
+          if (downloadController.signal.aborted) {
+            throw makeAbortError();
+          }
+        }
+      }
 
       state.state = 'verifying';
       state.progress = 99;
@@ -939,6 +1300,8 @@ module.exports = {
   MAX_RELEASE_ASSET_BYTES,
   DEFAULT_CHECK_INTERVAL_MS,
   sha256EqualHex,
+  createElectronFetch,
+  shouldRetryDownloadError,
   fetchWithTrustedRedirects,
   downloadAndHashFile,
   fetchChecksumText,
