@@ -9,6 +9,7 @@ module.exports=async function exercise({page,editor,app,child,identity,tmp,mode,
  const completed=()=>traces().filter(e=>e.event==='done'&&e.state==='completed').length;
  const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
  const tmpR=path.resolve(tmp),out=path.join(tmpR,'out'),box=page.locator('#desktopRecovery');
+ const holdCase=path.basename(tmpR).startsWith('moyu-cell-02-')&&version==='old'&&profile==='raw'&&mode==='native';
  const fAutoTxt=path.join(out,'auto.txt'),fAutoJson=path.join(out,'auto.json');
  const fNativeTxt=path.join(out,'native.txt'),fNativeJson=path.join(out,'native.json');
  const fErr=path.join(out,'error.txt'),fOw=path.join(out,'overwrite.txt');
@@ -36,6 +37,7 @@ module.exports=async function exercise({page,editor,app,child,identity,tmp,mode,
  const isDlg=l=>{if(!/^[A-Za-z0-9_ .:=+-]+$/.test(l)||!/^[A-Z]/.test(l))return false;const m=l.match(/^[A-Z][A-Z0-9_]*/);if(!m)return false;
   return /^(?:ACTION_(?:SAVE|CANCEL|YES|NO|OK)|TIMING_CLOSED|TIMING_ERROR_CLOSED|NEXT_DIALOG|WINDOW_ERROR|EVIDENCE|WINDOW_OVERWRITE|EXIT|FAIL_[A-Z0-9_]+|UNKNOWN_EVIDENCE|CTRL_COUNTS|STAGE_START)$/.test(m[0])};
  const runDialog=(action,full)=>new Promise(resolve=>{
+  const realHoldCell=holdCase&&action==='error';
   need(path.dirname(full)===out&&(full.endsWith('.txt')||full.endsWith('.json')),'BAD_PATH');
   const start=Date.now(),MAX=4096;let chunks=[],size=0,truncated=false,procClosed=false,settled=false,timedOut=false,spawnError=false,timer=null,p=null;
   const finish=code=>{if(settled)return;settled=true;if(timer){clearTimeout(timer);timer=null}const at=Date.now();
@@ -46,16 +48,18 @@ module.exports=async function exercise({page,editor,app,child,identity,tmp,mode,
    if(!truncated)for(const l of lines)if(l&&isDlg(l))console.log('H DLG '+l);
    resolve({ok,code,next:n,end:at})};
   const killOwned=()=>{if(!p||procClosed||settled||!p.pid||p.exitCode!==null||p.signalCode!==null)return;try{p.kill('SIGKILL')}catch(e){}};
-  try{p=spawn('python',['-u',path.join(__dirname,'dialog.py'),String(identity.mainPid),String(identity.hwnd),action,full],{cwd:tmpR,env:process.env,stdio:['ignore','pipe','pipe']})}
+  try{p=spawn('python',['-u',path.join(__dirname,'dialog.py'),String(identity.mainPid),String(identity.hwnd),action,full],{cwd:tmpR,env:{...process.env,MOYU_REAL_HOLD:realHoldCell?'1':'0'},stdio:['ignore','pipe','pipe']})}
   catch(e){spawnError=true;finish(-2);return}
   p.stdout.on('data',d=>{const b=Buffer.isBuffer(d)?d:Buffer.from(String(d));if(size+b.length>MAX){truncated=true;const room=MAX-size;if(room>0){chunks.push(b.subarray(0,room));size=MAX}}else{chunks.push(b);size+=b.length}});
   p.stderr.on('data',()=>{});
   p.once('error',()=>{spawnError=true;if(!p.pid&&!procClosed&&!settled){procClosed=true;finish(-3)}});
   p.once('close',code=>{procClosed=true;finish(timedOut?-4:spawnError?-3:(code===null?-1:code))});
-  timer=setTimeout(()=>{if(procClosed||settled)return;timedOut=true;killOwned()},27000)});
- const clickSafe=async loc=>{try{await loc.click({timeout:18000});return null}catch(e){return (e&&e.name)||'Error'}};
- const trigger=async(action,file,loc)=>{clickEv=action==='auto'?-1:traces().length;const dp=runDialog(action,file),ce=await clickSafe(loc),d=await dp;
-  if(ce){const en=(typeof ce==='string'&&/^[A-Za-z][A-Za-z0-9_]*$/.test(ce))?ce:'Error';console.log('H CLICK_FAIL action='+action+' error='+en)}return {d,ce}};
+  timer=setTimeout(()=>{if(procClosed||settled)return;timedOut=true;killOwned()},realHoldCell?90000:27000)});
+ const clickSafe=async(loc,action)=>{try{await loc.click({timeout:holdCase&&action==='error'?90000:18000});return null}catch(e){return (e&&e.name)||'Error'}};
+ const trigger=async(action,file,loc)=>{clickEv=action==='auto'?-1:traces().length;const dp=runDialog(action,file),clickStart=Date.now(),ce=await clickSafe(loc,action),clickMs=Date.now()-clickStart,d=await dp;
+  const clickCompleted=!ce,clickDoneMs=clickCompleted?clickMs:0,clickOver30000=clickCompleted&&clickMs>30000,realHoldCell=holdCase&&action==='error';
+  if(realHoldCell)console.log('H STATE hold=1 click_completed='+(clickCompleted?1:0)+' click_done_ms='+clickDoneMs+' click_over_30000='+(clickOver30000?1:0));
+  if(ce){const en=(typeof ce==='string'&&/^[A-Za-z][A-Za-z0-9_]*$/.test(ce))?ce:'Error';console.log('H CLICK_FAIL action='+action+' error='+en)}return {d,ce,clickMs,clickCompleted,clickDoneMs,clickOver30000}};
  const closeRecovery=async()=>{if(await page.evaluate(()=>!!document.querySelector('#desktopRecovery[open]')))
   await box.locator('[data-stay]').click({timeout:6000})};
  const openRecovery=async()=>{await closeRecovery();await page.locator('#saveState').click({timeout:6000});
@@ -109,17 +113,21 @@ module.exports=async function exercise({page,editor,app,child,identity,tmp,mode,
   expectedBuf=Buffer.from([snapshot.project.title,...snapshot.chapters.map(c=>c.title+'\n\n'+c.body)].join('\n\n'),'utf8');
   console.log('H STATE chapters='+snapshot.chapters.length+' ok=1');
   if(version==='old'&&profile==='raw'){
+   const realHoldCell=holdCase;
    stage='oldraw';const before=ls(),r=await trigger('error',fErr,box.locator('[data-save="txt"]'));
    need(!r.ce,'ERR_CLICK');need(r.d.ok,'ERR_DIALOG');const next=r.d.next;need(next===0||next===1,'ERR_NEXT');
    let rec=false;const he=Date.now()+4000;
    while(Date.now()<he){check();if(!rec&&traces().some(e=>e.event==='heartbeat'&&e.time>=r.d.end))rec=true;await sleep(25)}
    if(!rec&&traces().some(e=>e.event==='heartbeat'&&e.time>=r.d.end))rec=true;
-   const ev=traces(),u=ev.find(e=>e.event==='uncaught'&&e.download===true&&Number(e.line)>0);
+   const ev=traces().slice(clickEv),u=ev.find(e=>e.event==='uncaught'&&e.download===true&&Number(e.line)>0);
    const entered=ev.some(e=>e.event==='entered');
    const hb=ev.filter(e=>e.event==='heartbeat').map(e=>e.time).sort((a,b)=>a-b);let gap=0;
    for(let i=1;i<hb.length;i++)gap=Math.max(gap,hb[i]-hb[i-1]);
+   let firstRecover=null;if(realHoldCell&&u)for(let i=ev.indexOf(u)+1;i<ev.length;i++)if(ev[i].event==='heartbeat'){firstRecover=ev[i].time;break}
+   const recoverGap=realHoldCell&&u&&firstRecover!==null?firstRecover-u.time:0;
+   if(realHoldCell)console.log('H STATE uncaught_to_heartbeat_ms='+recoverGap+' recover_over_30000='+(recoverGap>30000?1:0));
    console.log('H EVIDENCE uncaught='+(u?1:0)+' download='+(u&&u.download?1:0)+' line='+(u?Number(u.line):-1)+' entered='+(entered?1:0)+' helper='+(r.d.ok?1:0)+' click='+(r.ce?0:1)+' next_dialog='+(next===null?-1:next)+' only_error='+(next===0?1:0)+' max_gap_ms='+gap+' heartbeat_recovered='+(rec?1:0));
-   need(u,'ERR_UNCAUGHT');need(!entered,'ERR_ENTERED');need(rec,'ERR_HEARTBEAT');need(completed()===0,'ERR_DONE');
+   need(u,'ERR_UNCAUGHT');need(!entered,'ERR_ENTERED');need(rec,'ERR_HEARTBEAT');if(realHoldCell)need(recoverGap>30000,'ERR_RECOVER_GAP');need(completed()===0,'ERR_DONE');
    need(!fs.existsSync(fErr)&&JSON.stringify(ls())===JSON.stringify(before),'ERR_FILE');
    need(await editor.inputValue()===offline,'ERR_EDIT');check();
    console.log('H VERIFY kind=oldraw ok=1');return;

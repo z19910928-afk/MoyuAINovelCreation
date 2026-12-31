@@ -62,14 +62,41 @@ def uia_texts(h):
    except Exception:pass
   return ts
  except Exception:return []
+def uia_btn_named(h,lab):
+ try:
+  from pywinauto import Desktop
+  w=Desktop(backend="uia").window(handle=h); a=[]
+  for c in w.descendants():
+   try:
+    if (getattr(c.element_info,"control_type","") or "").lower()=="button" and c.is_visible() and c.is_enabled() and norm(c.window_text())==lab:a.append(c)
+   except Exception:pass
+  return a
+ except Exception:return []
+def uia_yes_no(h):return uia_btn_named(h,"yes"),uia_btn_named(h,"no")
+def uiacid(c):
+ try:return int(getattr(c.element_info,"control_id",0) or 0)
+ except Exception:return 0
+def over_flags(h,p):
+ if not p or os.path.basename(p).lower()!="overwrite.txt":return False,False
+ xs=[text(h) or ""]+[text(c,4096) or "" for c in kids(h)]+uia_texts(h)
+ t="\n".join(normtxt(x).replace("\u201c",chr(34)).replace("\u201d",chr(34)) for x in xs if x)
+ ex=re.search(r"^(?:confirm save as[ \t]+)?(?:(?:the|a)[ \t]+file[ \t]+(?:named[ \t]+)?)?(?:\x22overwrite(?:\.txt)?\x22|'overwrite(?:\.txt)?'|overwrite(?:\.txt)?)[ \t]+already exists\b",t,re.M) is not None
+ qu=re.search(r"\bdo you want to (?:replace|overwrite) it\b",t) is not None
+ return ex,qu
 def over_sem(h,p):
- if not p or os.path.basename(p).lower()!="overwrite.txt":return False
- xs=[text(h) or ""]+[text(c,4096) or "" for c in kids(h)]+uia_texts(h); ex=qu=False
- for x in xs:
-  t=normtxt(x).replace("\u201c",'"').replace("\u201d",'"')
-  if re.search(r"(?:^|[^a-z0-9_.-])(?:a\s+)?(?:the\s+)?(?:file\s+)?(?:named\s+)?[\x22']?overwrite\.txt[\x22']?\s+already exists\b",t):ex=True
-  if re.search(r"\bdo you want to (?:replace|overwrite) it\b",t):qu=True
- return ex and qu
+ ex,qu=over_flags(h,p); return ex and qu
+def ctrl_counts(h,p,y,n):
+ ff,pf=over_flags(h,p); wy=btn(h,(6,),"yes"); wn=btn(h,(7,),"no")
+ cy=cid(wy) if wy else (uiacid(y[0]) if len(y)==1 else 0); cn=cid(wn) if wn else (uiacid(n[0]) if len(n)==1 else 0)
+ log("CTRL_COUNTS",ctrl_yes=cy,ctrl_no=cn,has_yes=int(bool(y)),has_no=int(bool(n)),yes_n=len(y),no_n=len(n),has_file=int(ff),has_replace=int(pf))
+def inv_uia_el(c):
+ try:c.invoke(); return True
+ except Exception:return False
+def click_uia_btn(h,lab,tag,p,reval):
+ reval(); a=uia_btn_named(h,lab)
+ if len(a)!=1:
+  y,n=uia_yes_no(h); ctrl_counts(h,p,y,n); fail("FAIL_BUTTON")
+ b=a[0]; fail("FAIL_BUTTON") if not inv_uia_el(b) else None; log(tag,ctrl_id=uiacid(b))
 def err_info(h):
  t=classic(h); ev=evof(t); ok=btn(h,(1,2),"ok"); uok=0
  if not (ev[2] and (ev[0] or ev[1]) and ok): ut,oks=uia_parts(h); ev=evof(t+" "+ut); uok=len(oks)
@@ -90,7 +117,10 @@ def scan(tgt=""):
  for h in hs:
   if h in sv:continue
   oc=owners(h); bs=[s for s in sv if s in oc]
-  if len(bs)==1 and btn(h,(6,),"yes") and btn(h,(7,),"no") and over_sem(h,tgt):ov.append((h,bs[0])); continue
+  if len(bs)==1 and tgt and os.path.basename(tgt).lower()=="overwrite.txt":
+   y,n=uia_yes_no(h); ok=over_sem(h,tgt)
+   if len(y)==1 and len(n)==1 and ok:ov.append((h,bs[0])); continue
+   ctrl_counts(h,tgt,y,n)
   if oc and BROWSER not in oc:un.append(h); continue
   ev,ok,uok=err_info(h)
   if ev[2] and (ev[0] or ev[1]) and ((ok and uok<=1) or (not ok and uok==1)):er.append((h,ev,ok,uok)); continue
@@ -211,17 +241,18 @@ def do_cancel(dl,p):
 def do_over(dl,p,yes):
  fi=fid(p); fail("FAIL_PATH") if not fi else None
  h=wait_save(dl,p); ed=set_target(h,p); click_btn(h,(1,),"save","ACTION_SAVE",lambda:reval_save(h,ed,p)); oh=wait_over(dl,h,p)
- reval_over(oh,h,ed,p,fi); y=btn(oh,(6,),"yes"); n=btn(oh,(7,),"no"); fail("FAIL_BUTTON") if not y or not n else None
- log("WINDOW_OVERWRITE",ctrl_yes=cid(y),ctrl_no=cid(n))
+ reval_over(oh,h,ed,p,fi); y,n=uia_yes_no(oh)
+ if len(y)!=1 or len(n)!=1:ctrl_counts(oh,p,y,n); fail("FAIL_BUTTON")
+ log("WINDOW_OVERWRITE",ctrl_yes=uiacid(y[0]),ctrl_no=uiacid(n[0]))
  if yes:
-  click_btn(oh,(6,),"yes","ACTION_YES",lambda:reval_over(oh,h,ed,p,fi)); wait_closed(oh); wait_closed(h)
+  click_uia_btn(oh,"yes","ACTION_YES",p,lambda:reval_over(oh,h,ed,p,fi)); wait_closed(oh); wait_closed(h)
  else:
-  click_btn(oh,(7,),"no","ACTION_NO",lambda:reval_over(oh,h,ed,p,fi)); wait_closed(oh); time.sleep(.1); reval_save(h,ed,p)
+  click_uia_btn(oh,"no","ACTION_NO",p,lambda:reval_over(oh,h,ed,p,fi)); wait_closed(oh); time.sleep(.1); reval_save(h,ed,p)
   click_btn(h,(2,),"cancel","ACTION_CANCEL",lambda:reval_save(h,ed,p)); wait_closed(h); fail("FAIL_REVALIDATE") if fid(p)!=fi else None
  log("TIMING_CLOSED",closed=1)
 def do_error(dl,p):
  (h,ev,ok,uok),_=wait_error(dl,p); log("WINDOW_ERROR",ctrl_id=cid(ok) if ok else 0,pid_match=1,owner_present=int(bool(owners(h))),uia=int(not ok and uok==1)); log("EVIDENCE",js=ev[0],uncaught=ev[1],downloads=ev[2])
- time.sleep(2.0); h,ev,ok,uok=reval_error(h,p)
+ time.sleep(32.0 if os.environ.get("MOYU_REAL_HOLD")=="1" else 2.0); h,ev,ok,uok=reval_error(h,p)
  if ok:
   b=btn(h,(1,2),"ok"); fail("FAIL_BUTTON") if not b or b!=ok else None; log("ACTION_OK",ctrl_id=cid(b)); click(b)
  else:
