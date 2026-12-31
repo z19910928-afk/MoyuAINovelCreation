@@ -1,0 +1,105 @@
+name: windows-native-save
+on:
+  push:
+    branches: [codex/windows-native-save-1231]
+    paths:
+      - .github/workflows/windows-native-save.yml
+      - diagnostics/moyu-win/matrix.py
+      - diagnostics/moyu-win/case.cjs
+      - diagnostics/moyu-win/dialog.py
+      - diagnostics/moyu-win/exercise.cjs
+permissions:
+  contents: read
+jobs:
+  windows-native-save:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout isolated diagnostic branch
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify isolated diagnostic baseline
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          try {
+            $base = '807cb168f1e5b221564ac34907e2345dd6137879'
+            $expected = @(
+              '.github/workflows/windows-native-save.yml',
+              'diagnostics/moyu-win/matrix.py',
+              'diagnostics/moyu-win/case.cjs',
+              'diagnostics/moyu-win/dialog.py',
+              'diagnostics/moyu-win/exercise.cjs'
+            )
+
+            git cat-file -e "${base}^{commit}" 2>$null
+            if ($LASTEXITCODE -ne 0) { throw 'base' }
+
+            git merge-base --is-ancestor $base HEAD 2>$null
+            if ($LASTEXITCODE -ne 0) { throw 'ancestor' }
+
+            $raw = @(git -c core.abbrev=40 diff --raw --no-abbrev --full-index --no-renames --no-ext-diff $base HEAD 2>$null)
+            if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 5) { throw 'diff' }
+
+            $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            foreach ($line in $raw) {
+              if ($line -notmatch '^:000000 100644 [0-9a-f]{40} [0-9a-f]{40} A\t(.+)$') { throw 'mode-or-status' }
+              if (-not $seen.Add($matches[1])) { throw 'duplicate' }
+            }
+            if ($seen.Count -ne $expected.Count) { throw 'count' }
+            foreach ($path in $expected) {
+              if (-not $seen.Contains($path)) { throw 'path' }
+              $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+              if ($item.PSIsContainer) { throw 'container' }
+              if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'reparse' }
+            }
+
+            $worktree = @(git status --porcelain=v1 --untracked-files=all 2>$null)
+            if ($LASTEXITCODE -ne 0 -or $worktree.Count -ne 0) { throw 'worktree' }
+
+            Write-Output 'WIN_BASELINE_CHECK=1'
+          } catch {
+            Write-Output 'WIN_BASELINE_CHECK=0'
+            exit 1
+          }
+
+      - name: Record interactive Windows session
+        shell: pwsh
+        run: |
+          $sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+          $userInteractive = [int][Environment]::UserInteractive
+          Write-Output "WIN_SESSION_ID=$sessionId"
+          Write-Output "WIN_USER_INTERACTIVE=$userInteractive"
+
+      - name: Set up Python 3.11 x64
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          architecture: x64
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          python -m pip install -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          python -m pip install pywinauto==0.6.9 pywin32==311 psutil==7.0.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run isolated Windows native save matrix
+        shell: pwsh
+        run: |
+          python diagnostics/moyu-win/matrix.py
+          exit $LASTEXITCODE

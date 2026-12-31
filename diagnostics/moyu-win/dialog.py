@@ -1,0 +1,184 @@
+import os,sys,time,re,stat,ctypes,win32gui,win32con,win32process
+from ctypes import wintypes
+START=time.monotonic(); MAIN=0; BROWSER=0
+U=ctypes.WinDLL("user32",use_last_error=True)
+U.SendMessageTimeoutW.argtypes=[wintypes.HWND,wintypes.UINT,wintypes.WPARAM,ctypes.c_void_p,wintypes.UINT,wintypes.UINT,ctypes.POINTER(ctypes.c_size_t)]
+U.SendMessageTimeoutW.restype=ctypes.c_size_t
+def now_ms(): return int((time.monotonic()-START)*1000)
+def log(tag,**kv): print(f"{tag} ms={now_ms()}"+("" if not kv else " "+" ".join(f"{k}={int(v)}" for k,v in kv.items())),flush=True)
+def fail(tag): print(f"{tag} ms={now_ms()}",flush=True); raise SystemExit(1)
+def msg(h,m,w=0,l=0,ms=700): r=ctypes.c_size_t(); ok=U.SendMessageTimeoutW(h,m,w,l,3,ms,ctypes.byref(r)); return r.value if ok else None
+def text(h,lim=4096):
+ n=msg(h,0x000E); b=ctypes.create_unicode_buffer(max(2,min(n+1,lim))) if n is not None else None; g=msg(h,0x000D,len(b),ctypes.cast(b,ctypes.c_void_p).value) if b is not None else None; return b.value if g is not None else None
+def settext(h,s): b=ctypes.create_unicode_buffer(s); r=msg(h,0x000C,0,ctypes.cast(b,ctypes.c_void_p).value,1200); return r is not None and r!=0
+def cls(h): return win32gui.GetClassName(h) if win32gui.IsWindow(h) else ""
+def pidof(h): return win32process.GetWindowThreadProcessId(h)[1] if h and win32gui.IsWindow(h) else 0
+def cid(h): return win32gui.GetDlgCtrlID(h) if h and win32gui.IsWindow(h) else 0
+def kids(h): a=[]; win32gui.EnumChildWindows(h,lambda c,p:(a.append(c),True)[1],None); return a
+def norm(t): return re.sub(r"\s+"," ",(t or "").replace("&","")).strip().lower()
+def btn(h,ids,lab): a=[c for c in kids(h) if win32gui.IsWindowVisible(c) and win32gui.IsWindowEnabled(c) and cls(c).lower()=="button" and cid(c) in ids and norm(text(c,128))==lab]; return a[0] if len(a)==1 else 0
+def anc(c,n=6): p=win32gui.GetParent(c) if c and n>0 else 0; return False if not p else (True if cls(p).lower()=="comboboxex32" and cid(p)==1148 else anc(p,n-1))
+def file_edit(h): a=[c for c in kids(h) if win32gui.IsWindowVisible(c) and win32gui.IsWindowEnabled(c) and cls(c).lower()=="edit" and not (win32gui.GetWindowLong(c,win32con.GWL_STYLE)&0x0800) and (cid(c) in (1152,1001) or anc(c))]; return a[0] if len(a)==1 else 0
+def owners(h): return [] if not (o:=win32gui.GetWindow(h,win32con.GW_OWNER)) else [o]+owners(o)
+def tops(): a=[]; win32gui.EnumWindows(lambda h,p:(a.append(h) if win32gui.IsWindowVisible(h) and cls(h)=="#32770" and pidof(h)==MAIN else None,True)[1],None); return a
+def normtxt(t): return re.sub(r"\s+"," ",(t or "").replace("\u2019","'").replace("\u2018","'")).strip().lower()
+def evof(t):
+ t=normtxt(t); return (int("javascript error" in t),int("uncaught exception" in t),int(re.search(r"failed to get ['\"]?downloads['\"]? path",t) is not None))
+def classic(h): return " ".join([text(h) or ""]+[t for c in kids(h) if (t:=text(c,4096))])
+def uia_parts(h):
+ try:
+  from pywinauto import Desktop
+  w=Desktop(backend="uia").window(handle=h); ts=[w.window_text() or ""]; ok=[]
+  for c in w.descendants():
+   try:
+    t=c.window_text() or ""
+    if t:ts.append(t)
+    if (getattr(c.element_info,"control_type","") or "").lower()=="button" and norm(t)=="ok":ok.append(c)
+   except Exception:pass
+  return " ".join(ts),ok
+ except Exception:return "",[]
+def over_sem(h,p):
+ if not p or os.path.basename(p).lower()!="overwrite.txt":return False
+ ut=uia_parts(h)[0]
+ t=normtxt(classic(h)+" "+ut).replace("\u201c",'"').replace("\u201d",'"')
+ if not re.search(r"(?:(?P<q>[\"'])overwrite(?:\.txt)?(?P=q)|(?:^|[^a-z0-9_.\-\s])\s*overwrite(?:\.txt)?)\s+already exists",t):return False
+ return re.search(r"\bdo you want to replace it\b",t) is not None or re.search(r"\bdo you want to overwrite it\b",t) is not None
+def err_info(h):
+ t=classic(h); ev=evof(t); ok=btn(h,(1,2),"ok"); uok=0
+ if not (ev[2] and (ev[0] or ev[1]) and ok): ut,oks=uia_parts(h); ev=evof(t+" "+ut); uok=len(oks)
+ return ev,ok,uok
+def invoke_uia(h):
+ try:
+  ut,oks=uia_parts(h)
+  if len(oks)!=1:return False
+  try:oks[0].invoke()
+  except Exception:oks[0].iface_invoke.Invoke()
+  return True
+ except Exception:return False
+def click(h): win32gui.PostMessage(h,0x00F5,0,0)
+def scan(tgt=""):
+ hs=tops(); sv=[]; er=[]; ov=[]; un=[]
+ for h in hs:
+  if BROWSER in owners(h) and file_edit(h) and btn(h,(1,),"save") and btn(h,(2,),"cancel"):sv.append(h)
+ for h in hs:
+  if h in sv:continue
+  oc=owners(h); bs=[s for s in sv if s in oc]
+  if len(bs)==1 and btn(h,(6,),"yes") and btn(h,(7,),"no") and over_sem(h,tgt):ov.append((h,bs[0])); continue
+  if oc and BROWSER not in oc:un.append(h); continue
+  ev,ok,uok=err_info(h)
+  if ev[2] and (ev[0] or ev[1]) and ((ok and uok<=1) or (not ok and uok==1)):er.append((h,ev,ok,uok)); continue
+  un.append(h)
+ return sv,er,ov,un
+def unk_fail(h):
+ k=kids(h); s=btn(h,(1,),"save"); e=file_edit(h); c=btn(h,(2,),"cancel"); y=btn(h,(6,),"yes"); n=btn(h,(7,),"no"); oc=owners(h); ev=err_info(h)[0]
+ log("CTRL_COUNTS",total=len(k),edit=sum(cls(c).lower()=="edit" for c in k),button=sum(cls(c).lower()=="button" for c in k))
+ log("UNKNOWN_EVIDENCE",pid_match=int(pidof(h)==MAIN),owner_present=int(bool(oc)),owner_browser=int(BROWSER in oc),owner_main=int(any(pidof(o)==MAIN for o in oc)),owner_depth=len(oc),save=int(bool(s)),save_id=cid(s),edit=int(bool(e)),edit_id=cid(e),cancel=int(bool(c)),cancel_id=cid(c),yes=int(bool(y)),no=int(bool(n)),err_js=ev[0],err_uncaught=ev[1],err_downloads=ev[2])
+ fail("FAIL_UNKNOWN_DIALOG")
+def unk_wait(un,t0):
+ if not un:return None
+ t=time.monotonic() if t0 is None else t0
+ unk_fail(un[0]) if time.monotonic()-t>1.5 else None
+ return t
+def loop(dl,fn,tgt=""):
+ t0=None
+ while time.monotonic()<dl:
+  sv,er,ov,un=scan(tgt); r=fn(sv,er,ov,un)
+  if r is not None:return r
+  t0=unk_wait(un,t0); time.sleep(.1)
+ fail("FAIL_TIMEOUT")
+def wait_save(dl,tgt=""): return loop(dl,lambda sv,er,ov,un:fail("FAIL_UNEXPECTED_DIALOG") if (er or ov or len(sv)>1) else (sv[0] if len(sv)==1 and not un else None),tgt)
+def wait_error(dl,tgt=""): return loop(dl,lambda sv,er,ov,un:fail("FAIL_AMBIGUOUS_DIALOG") if (ov or len(sv)>1 or len(er)>1) else ((er[0],sv[0] if sv else 0) if len(er)==1 and not un else None),tgt)
+def wait_over(dl,sh,tgt): return loop(dl,lambda sv,er,ov,un:fail("FAIL_REVALIDATE") if (er or len(sv)>1 or len(ov)>1 or (sv and sv[0]!=sh)) else (ov[0][0] if (not un and sv==[sh] and len(ov)==1 and ov[0][1]==sh) else None),tgt)
+def same(a,b): return os.path.normcase(os.path.normpath(a.strip().strip('"')))==os.path.normcase(os.path.normpath(b))
+def reval_save(h,ed=0,p=None): sv,er,ov,un=scan(p or ""); e=file_edit(h); fail("FAIL_REVALIDATE") if (er or ov or un or sv!=[h] or not e or (ed and e!=ed) or (p is not None and not same(text(e,2048) or "",p))) else None; return e
+def reval_error(h,tgt=""): sv,er,ov,un=scan(tgt); fail("FAIL_REVALIDATE") if (ov or un or len(er)!=1 or er[0][0]!=h) else None; return er[0]
+def reval_over(oh,sh,ed,p,fi): sv,er,ov,un=scan(p); fail("FAIL_REVALIDATE") if (er or un or sv!=[sh] or len(ov)!=1 or ov[0]!=(oh,sh) or file_edit(sh)!=ed or not same(text(ed,2048) or "",p) or not over_sem(oh,p) or fid(p)!=fi) else None
+def set_target(h,p):
+ ed=file_edit(h); fail("FAIL_EDIT") if not ed or not settext(ed,p) else None; time.sleep(.15); g=text(ed,2048)
+ fail("FAIL_EDIT") if g is None or not os.path.isabs(g.strip().strip('"')) or not same(g,p) else None; return ed
+def wait_closed(h,to=8):
+ end=time.monotonic()+to
+ while time.monotonic()<end and win32gui.IsWindow(h) and win32gui.IsWindowVisible(h):time.sleep(.08)
+ fail("FAIL_CLOSE") if win32gui.IsWindow(h) and win32gui.IsWindowVisible(h) else None
+def click_btn(h,ids,lab,tag,reval):
+ b=btn(h,ids,lab); fail("FAIL_BUTTON") if not b else None; reval(); b2=btn(h,ids,lab); fail("FAIL_BUTTON") if b2!=b else None; log(tag,ctrl_id=cid(b2)); click(b2)
+def lf(p):
+ try:st=os.lstat(p)
+ except OSError:return None
+ return None if stat.S_ISLNK(st.st_mode) or (getattr(st,"st_file_attributes",0)&0x400) else st
+def fid(p):
+ st=lf(p)
+ if not st or not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or not st.st_ino:return None
+ return (int(st.st_dev),int(st.st_ino),int(st.st_nlink),int(st.st_size),int(st.st_mtime_ns),int(st.st_ctime_ns))
+def path_ok(p,act):
+ base=os.environ.get("RUNNER_TEMP")
+ if not base or not os.path.isabs(base) or not os.path.isabs(p):return False
+ if any(x in ("",".","..") for x in p.replace("/","\\").split("\\")):return False
+ b=os.path.abspath(base); q=os.path.abspath(p)
+ try:parts=os.path.relpath(q,b).split(os.sep)
+ except Exception:return False
+ if len(parts)!=3 or not re.fullmatch(r"moyu-cell-\d{2}-[A-Za-z0-9_-]{4,32}",parts[0]) or parts[1].lower()!="out":return False
+ try:cwd=os.path.abspath(os.getcwd())
+ except Exception:return False
+ if os.path.normcase(os.path.basename(cwd))=="out":cwd=os.path.dirname(cwd)
+ try:cparts=os.path.relpath(cwd,b).split(os.sep)
+ except Exception:return False
+ if len(cparts)!=1 or os.path.normcase(cparts[0])!=os.path.normcase(parts[0]) or not re.fullmatch(r"moyu-cell-\d{2}-[A-Za-z0-9_-]{4,32}",cparts[0]):return False
+ nm={"save":{"native.txt","native.json"},"cancel":{"native.txt","native.json"},"error":{"error.txt"},"overwrite-no":{"overwrite.txt"},"overwrite-yes":{"overwrite.txt"}}
+ if parts[2].lower() not in nm.get(act,()):return False
+ cell=os.path.join(b,parts[0]); out=os.path.join(cell,"out"); bs=lf(b); cs=lf(cell); ds=lf(out)
+ if not bs or not cs or not ds or not all(stat.S_ISDIR(x.st_mode) for x in (bs,cs,ds)):return False
+ t=os.path.join(out,parts[2]); ex=os.path.lexists(t)
+ if ex:
+  st=lf(t)
+  if not st or not stat.S_ISREG(st.st_mode) or st.st_nlink!=1:return False
+ return ex if act in ("overwrite-no","overwrite-yes") else not ex
+def do_save(dl,p):
+ h=wait_save(dl,p); ed=set_target(h,p); click_btn(h,(1,),"save","ACTION_SAVE",lambda:reval_save(h,ed,p)); wait_closed(h); log("TIMING_CLOSED",closed=1)
+def do_cancel(dl,p):
+ h=wait_save(dl,p); click_btn(h,(2,),"cancel","ACTION_CANCEL",lambda:reval_save(h)); wait_closed(h); log("TIMING_CLOSED",closed=1)
+def do_over(dl,p,yes):
+ fi=fid(p); fail("FAIL_PATH") if not fi else None
+ h=wait_save(dl,p); ed=set_target(h,p); click_btn(h,(1,),"save","ACTION_SAVE",lambda:reval_save(h,ed,p)); oh=wait_over(dl,h,p)
+ reval_over(oh,h,ed,p,fi); y=btn(oh,(6,),"yes"); n=btn(oh,(7,),"no"); fail("FAIL_BUTTON") if not y or not n else None
+ log("WINDOW_OVERWRITE",ctrl_yes=cid(y),ctrl_no=cid(n))
+ if yes:
+  click_btn(oh,(6,),"yes","ACTION_YES",lambda:reval_over(oh,h,ed,p,fi)); wait_closed(oh); wait_closed(h)
+ else:
+  click_btn(oh,(7,),"no","ACTION_NO",lambda:reval_over(oh,h,ed,p,fi)); wait_closed(oh); time.sleep(.1); reval_save(h,ed,p)
+  click_btn(h,(2,),"cancel","ACTION_CANCEL",lambda:reval_save(h,ed,p)); wait_closed(h); fail("FAIL_REVALIDATE") if fid(p)!=fi else None
+ log("TIMING_CLOSED",closed=1)
+def do_error(dl,p):
+ (h,ev,ok,uok),_=wait_error(dl,p); log("WINDOW_ERROR",ctrl_id=cid(ok) if ok else 0,pid_match=1,owner_present=int(bool(owners(h))),uia=int(not ok and uok==1)); log("EVIDENCE",js=ev[0],uncaught=ev[1],downloads=ev[2])
+ time.sleep(2.0); h,ev,ok,uok=reval_error(h,p)
+ if ok:
+  b=btn(h,(1,2),"ok"); fail("FAIL_BUTTON") if not b or b!=ok else None; log("ACTION_OK",ctrl_id=cid(b)); click(b)
+ else:
+  fail("FAIL_BUTTON") if uok!=1 or not invoke_uia(h) else None; log("ACTION_OK",ctrl_id=0)
+ wait_closed(h); ec=now_ms(); end=time.monotonic()+4.0; t0=None; sh=0; un=[]
+ while time.monotonic()<end:
+  sv,er,ov,un=scan(p); fail("FAIL_UNEXPECTED_DIALOG") if er or ov or len(sv)>1 else None
+  if len(sv)==1 and not un:sh=sv[0]; break
+  t0=unk_wait(un,t0); time.sleep(.1)
+ if not sh and un:unk_fail(un[0])
+ log("NEXT_DIALOG",present=int(bool(sh)))
+ if sh:
+  click_btn(sh,(2,),"cancel","ACTION_CANCEL",lambda:reval_save(sh)); wait_closed(sh)
+ log("TIMING_ERROR_CLOSED",error_ms=ec,next_dialog=int(bool(sh)))
+def main():
+ global MAIN,BROWSER
+ if len(sys.argv)!=5:fail("FAIL_ARGS")
+ try:MAIN=int(sys.argv[1]); BROWSER=int(sys.argv[2])
+ except Exception:fail("FAIL_ARGS")
+ act=sys.argv[3]; p=sys.argv[4]
+ if act not in ("error","save","cancel","overwrite-no","overwrite-yes") or MAIN<=0 or BROWSER<=0 or not win32gui.IsWindow(BROWSER) or pidof(BROWSER)!=MAIN:fail("FAIL_ARGS")
+ if not path_ok(p,act):fail("FAIL_PATH")
+ log("STAGE_START"); dl=START+25.0
+ if act=="error":do_error(dl,p)
+ elif act=="save":do_save(dl,p)
+ elif act=="cancel":do_cancel(dl,p)
+ else:do_over(dl,p,act=="overwrite-yes")
+ log("EXIT",result=0)
+try:main()
+except SystemExit:raise
+except Exception:fail("FAIL_UNKNOWN")
