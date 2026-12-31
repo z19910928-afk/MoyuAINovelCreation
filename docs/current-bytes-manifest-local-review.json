@@ -11,8 +11,8 @@
     },
     {
       "path": ".github/workflows/desktop.yml",
-      "lines": 225,
-      "sha256": "7c4622a43f80bd085099df8d14417d6291ed618c62036b79761a319135d14b83"
+      "lines": 226,
+      "sha256": "e9d9f7983e100e15420d4d40bad8bdb5f012e0b7f3f205c493d3173d6f4c3dba"
     },
     {
       "path": "README.md",
@@ -366,8 +366,8 @@
     },
     {
       "path": "frontend/editor-preferences.css",
-      "lines": 17051,
-      "sha256": "0a3341fd0811754c9ab1e91b1e13e32865dfea2fd44c05f97bbcebf50065993e"
+      "lines": 17053,
+      "sha256": "1fa8aa11324e8869bf6004de51a5ca716697216d3d409c00bf850466e8ac6d40"
     },
     {
       "path": "frontend/editor-sync.js",
@@ -1051,8 +1051,8 @@
     },
     {
       "path": "tests/desktop_lifecycle.test.cjs",
-      "lines": 306,
-      "sha256": "10927eb911d3184166059725ea7c99914b6a1c0601502543ae411380ba48ad27"
+      "lines": 503,
+      "sha256": "35db3938483ae2de9bd6d3e0adae4ca7a53b551c2dfd53a946f29a84a6a06d2a"
     },
     {
       "path": "tests/desktop_queue_stop_fixtures.py",

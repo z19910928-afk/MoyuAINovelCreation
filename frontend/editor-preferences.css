@@ -16788,15 +16788,17 @@ body:not(.is-project-hub) .topbar #saveState:is([data-status="error"], [data-sta
     display: block;
     /* 参与整行宽度的计算，避免保存提示撑出预留宽度后将导出和主题按钮推到屏幕外。 */
     flex: 0 0 auto;
+    align-self: center;
     width: 12em;
     max-width: 12em;
-    height: 30px;
+    min-height: 30px;
+    height: auto;
     padding-inline: 4px;
-    line-height: 14px;
+    line-height: 15px;
     text-align: center;
     white-space: normal;
     overflow-wrap: anywhere;
-    overflow: auto;
+    overflow: visible;
   }
 }
 @media (min-width: 769px) and (max-width: 1280px) {
