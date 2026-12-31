@@ -6,6 +6,7 @@ import copy
 import json
 import os
 from pathlib import Path
+from typing import ClassVar
 import sys
 import tempfile
 import threading
@@ -32,7 +33,7 @@ def encode(value):
 
 
 class LocalProvider(BaseHTTPRequestHandler):
-    calls = []
+    calls: ClassVar[list[dict]] = []
     lock = threading.Lock()
 
     def do_POST(self):

@@ -20,7 +20,7 @@ const results = {
   cases: [],
   artifacts: temporary,
   source_files: [
-    'frontend/app.js', 'frontend/author-workspace.js', 'backend/server.py', 'backend/moyu_analysis.py',
+    'frontend/app.js', ...require('./_frontend_sources.cjs').workspaceFiles, 'backend/server.py', 'backend/moyu_analysis.py',
     'backend/moyu_workspace.py', 'backend/moyu_context.py', 'frontend/styles.css',
     'tests/author_workspace_lifecycle_browser_regressions.cjs',
   ].map(file => ({path: file, sha256: hash(fs.readFileSync(path.join(root, file)))})),
@@ -289,6 +289,50 @@ async function main() {
     headless: true, executablePath: process.env.MOYU_CHROME_PATH || undefined,
   });
 
+  await test('连续取消六次预览后仍可选择修订稿，切换版本保留章名调整', async () => {
+    const project = await createProject('外部修订往返');
+    const workspace = await openProject(project);
+    const {page} = workspace;
+    try {
+      const response = await fetch(base + '/api/export/markdown', {
+        headers: {'X-Moyu-Project': project.id, 'X-Moyu-Export-Override': 'Local import fixture'},
+      });
+      assert.equal(response.status, 200);
+      const source = await response.text();
+      const updated = source.replace('保留原稿', '外部修订');
+      assert.notEqual(updated, source);
+      for (let index = 0; index < 6; index++) {
+        await importPreview(page, '原稿.md', source);
+        assert.equal(await page.locator('#importBookVersion').count(), 0);
+        const cancelled = page.waitForResponse(r => r.url().endsWith('/api/import/cancel'));
+        await page.locator('.candidate-modal:has(#importBookTitle) [data-close]').click();
+        assert.equal((await (await cancelled).json()).cancelled, true);
+        await page.locator('[data-import-confirm]').waitFor({state: 'detached'});
+      }
+      await importPreview(page, '修订稿.md', updated);
+      const chooser = page.locator('#importBookVersion');
+      const confirm = page.locator('[data-import-confirm]');
+      assert.ok(await confirm.isDisabled());
+      await chooser.selectOption('revised');
+      assert.match(await page.locator('[data-import-body="0"]').inputValue(), /外部修订/);
+      await page.locator('[data-import-title="0"]').fill('修订后的第一章');
+      await chooser.selectOption('original');
+      assert.doesNotMatch(await page.locator('[data-import-body="0"]').inputValue(), /外部修订/);
+      await chooser.selectOption('revised');
+      assert.equal(await page.locator('[data-import-title="0"]').inputValue(), '修订后的第一章');
+      const applied = page.waitForResponse(r => r.url().endsWith('/api/import/apply'));
+      await confirm.click();
+      const result = await (await applied).json();
+      assert.notEqual(result.project.id, project.id);
+      await confirm.waitFor({state: 'detached'});
+      const saved = await api('/api/state', 'GET', undefined, result.project.id);
+      assert.match(saved.chapters[0].body, /外部修订/);
+      assert.equal(saved.chapters[0].title, '修订后的第一章');
+      assert.doesNotMatch((await api('/api/state', 'GET', undefined, project.id)).chapters[0].body, /外部修订/);
+      assert.deepEqual(workspace.errors, []);
+    } finally { await workspace.context.close(); }
+  });
+
   await test('五章规划归档首章仍五章，已有正文目标场景视角卷身份完整保留', async () => {
     const project = await createProject('五章规划归档');
     const blueprint = {
@@ -505,26 +549,29 @@ async function main() {
     page.on('request', request => {
       if (new URL(request.url()).pathname === '/api/import/apply' && request.method() === 'POST') posts += 1;
     });
+    // macOS 的 Home / End 在部分浏览器中用于滚动页面，使用系统行首和行尾快捷键。
+    const startKey = process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home';
+    const endKey = process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End';
     const name = '名'.repeat(198) + '😀' + '尾';
     const title = '章'.repeat(498) + '😀' + '尾';
     await page.locator('#importBookTitle').fill('名'.repeat(197) + '😀' + '尾');
-    await page.locator('#importBookTitle').press('Home');
+    await page.locator('#importBookTitle').press(startKey);
     await page.locator('#importBookTitle').press('ArrowRight');
     await page.keyboard.insertText('名');
     assert.equal(await page.locator('#importBookTitle').inputValue(), name);
     assert.equal(Array.from(await page.locator('#importBookTitle').inputValue()).length, 200);
     await page.locator('[data-import-title="0"]').fill('章'.repeat(497) + '😀' + '尾');
-    await page.locator('[data-import-title="0"]').press('Home');
+    await page.locator('[data-import-title="0"]').press(startKey);
     await page.locator('[data-import-title="0"]').press('ArrowRight');
     await page.keyboard.insertText('章');
     assert.equal(await page.locator('[data-import-title="0"]').inputValue(), title);
-    await page.locator('#importBookTitle').press('End');
+    await page.locator('#importBookTitle').press(endKey);
     await page.keyboard.insertText('超');
     await page.locator('[data-import-confirm]').click();
     await page.locator('.form-error').filter({hasText: '不能超过200字'}).waitFor();
     assert.equal(posts, 0);
     await page.locator('#importBookTitle').fill(name);
-    await page.locator('[data-import-title="0"]').press('End');
+    await page.locator('[data-import-title="0"]').press(endKey);
     await page.keyboard.insertText('超');
     await page.locator('[data-import-confirm]').click();
     await page.locator('.form-error').filter({hasText: '不能超过500字'}).waitFor();
@@ -627,10 +674,33 @@ async function main() {
     await page.screenshot({path: path.join(temporary, 'stale-review-author-explanation.png'), fullPage: false});
     await page.locator('.analysis-modal [data-close]').click();
     const nextId = (await api('/api/state', 'GET', undefined, project.id)).chapters[1].id;
-    await finish(page, nextId);
-    await page.locator(`[data-chapter="${project.firstId}"]`).click();
-    await page.locator('#chapterBody').fill('正文再改一次，之前的解释不能继续自动放行。'.repeat(5));
+    // 固定复现记忆入库成功、回执还在路上时，作者切回原章改稿的顺序。
+    const route = '**/api/studio/world-ledger/commit';
+    let resume;
+    const hold = new Promise(resolve => { resume = resolve; });
+    await page.route(route, async request => {
+      const response = await request.fetch();
+      await hold;
+      await request.fulfill({response});
+    });
+    const nextBody = '正文再改一次，之前的解释不能继续自动放行。'.repeat(5);
+    try {
+      await Promise.all([
+        page.waitForRequest(route, {timeout: 15000}),
+        page.locator('[data-action="finishChapter"]').click(),
+      ]);
+      await page.waitForFunction(id => authorFinishing === null && activeChapter === id, nextId);
+      await page.locator(`[data-chapter="${project.firstId}"]`).click();
+      await page.locator('#chapterBody').fill(nextBody);
+      assert.equal(await page.evaluate(() => independentWrite && isDirty()), true);
+    } finally {
+      resume();
+    }
     await waitSaved(page);
+    await page.unroute(route);
+    const saved = (await api('/api/state', 'GET', undefined, project.id)).chapters.find(c => c.id === project.firstId);
+    assert.equal(saved.body, nextBody);
+    assert.notEqual(saved.review_status, 'passed');
     await page.locator('[data-action="finishChapter"]').click();
     await page.waitForFunction(() => authorFinishing === null);
     assert.equal(await page.evaluate(() => activeChapter), project.firstId);

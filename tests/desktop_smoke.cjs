@@ -24,9 +24,10 @@ const screenshotDirectory = process.env.MOYU_DESKTOP_SCREENSHOTS_DIR ?
   path.resolve(process.env.MOYU_DESKTOP_SCREENSHOTS_DIR) : null;
 let temporary, dataDirectory, downloadDirectory, environment, executable, argumentsForApp;
 let application, page, trap, trapURL, trapRequests = 0, currentCase = 'initialization', helpRequested = false;
-let modelProvider;
+let modelProvider, clipboardRestorePending = false;
 let currentStep = 'initialization';
-const childServices = [];
+let interruptedClose, ownedService;
+const stoppedServices = new WeakSet();
 const modelProviderRequests = [];
 
 function options() {
@@ -73,7 +74,7 @@ async function bounded(promise, milliseconds, label) {
 function failureDetails(error) {
   const lines = String(error.message || error).split('\n').map(line => line.trim())
     .filter(Boolean);
-  const text = [...lines.slice(0, 4), ...lines.slice(-8)].join(' ')
+  const text = (lines.length <= 12 ? lines : [...lines.slice(0, 4), ...lines.slice(-8)]).join(' ')
     .replace(/\u001b\[[0-9;]*m/g, '');
   const location = String(error.stack || '').match(/tests[/\\]desktop_smoke\.cjs:\d+:\d+/)?.[0];
   return {case: currentCase, step: currentStep, location, message: text
@@ -96,8 +97,7 @@ async function test(name, action, {continueOnFailure = false} = {}) {
 }
 
 async function saved() {
-  await page.waitForFunction(() => backendOnline && confirmedState && !isDirty() &&
-    !syncInFlight && !independentWrite && !saveError && !mergePending);
+  await page.waitForFunction(() => backendOnline && confirmedState && !saveError && !shouldBlockWorkspaceClose());
 }
 
 async function readAPI(route) {
@@ -162,7 +162,7 @@ async function launch() {
   assert.ok(Number.isInteger(identity.backend?.pid) && Number.isInteger(identity.backend?.port),
     'DESKTOP_SMOKE_BACKEND_IDENTITY_MISSING');
   assert.notEqual(identity.backend.port, 4174, 'DESKTOP_MUST_NOT_USE_AUTHOR_SERVICE');
-  childServices.push(identity.backend);
+  ownedService = identity.backend;
   return identity.backend;
 }
 
@@ -189,9 +189,18 @@ function portOpen(port) {
   });
 }
 
+// Remember a confirmed exit even if the OS reuses that numeric ID later.
+function observedStop(identity) {
+  if (stoppedServices.has(identity)) return true;
+  if (processAlive(identity.pid)) return false;
+  stoppedServices.add(identity);
+  return true;
+}
+
 async function serviceStopped(identity) {
-  await until(async () => !processAlive(identity.pid) && !await portOpen(identity.port),
+  await until(async () => observedStop(identity) && !await portOpen(identity.port),
     'BACKEND_SHUTDOWN', 15000);
+  if (identity === ownedService) ownedService = null;
 }
 
 async function preserveClipboard() {
@@ -204,31 +213,109 @@ async function preserveClipboard() {
         [type, await item.getType(type)]))))));
     return entries.length - populated.length;
   });
+  clipboardRestorePending = true;
   report.clipboard_empty_entries = emptyEntries;
 }
 
 async function restoreClipboard() {
-  if (!application) return false;
-  return application.evaluate(async ({app, clipboard}) => {
+  // A late close timeout must not retry a completed restore on a dead connection.
+  if (!clipboardRestorePending) return false;
+  await application.evaluate(async ({app, clipboard}) => {
     const entries = app.__moyuSmokeOriginalClipboard;
-    if (!Array.isArray(entries)) return false;
+    if (!Array.isArray(entries)) throw new Error('ORIGINAL_CLIPBOARD_NOT_RESTORED');
     if (entries.length) await clipboard.write(entries);
     else await clipboard.clear();
     delete app.__moyuSmokeOriginalClipboard;
-    return true;
   });
+  clipboardRestorePending = false;
+  return true;
 }
 
 async function close() {
   const running = application;
   const child = running.process();
   await restoreClipboard();
-  await bounded(running.close(), 20000, 'APPLICATION_CLOSE');
+  const reasons = await page.evaluate(() => workspaceCloseReasons());
+  assert.deepEqual(reasons, [], 'CLOSE_WOULD_REQUIRE_AUTHOR_DECISION: ' + reasons.join(', '));
+  const timings = report.shutdown_timings ||= [];
+  const marker = path.join(temporary, 'quit-' + timings.length + '.json');
+  // The quit notification precedes shutdown of the native process and its helpers.
+  // This test-only marker never touches the author's profile.
+  await running.evaluate(({app}, file) => {
+    const io = process.getBuiltinModule('node:fs');
+    app.once('quit', (_, code) => {
+      try {io.writeFileSync(file, JSON.stringify({at: Date.now(), code}));} catch {}
+    });
+  }, marker);
+  const wallStart = Date.now();
+  const start = performance.now();
+  const timing = {};
+  const snapshot = () => {
+    const state = {...timing,
+      process_alive: child.exitCode === null && child.signalCode === null && processAlive(child.pid),
+      exit_code: child.exitCode, signal: child.signalCode};
+    try {
+      const {at, code} = JSON.parse(fs.readFileSync(marker, 'utf8'));
+      state.quit_wall_ms = at - wallStart;
+      state.quit_code = code;
+    } catch {} // Missing or incomplete while quitting. Retry after cleanup.
+    return state;
+  };
+  const closeLimitMs = 20000;
+  const onTime = new Set();
+  const mark = name => {
+    const elapsed = performance.now() - start;
+    timing[name] = Math.round(elapsed);
+    if (elapsed <= closeLimitMs) onTime.add(name);
+  };
+  page.once('close', () => mark('window_ms'));
+  child.once('exit', () => mark('process_ms'));
+  const pipesClosed = new Promise(resolve => {
+    child.once('close', () => {mark('pipes_ms'); resolve();});
+  });
+  const service = ownedService;
+  const monitor = setInterval(() => {
+    if (service && observedStop(service)) {mark('service_ms'); clearInterval(monitor);}
+  }, 20);
+  monitor.unref?.();
+  let closing;
+  const index = timings.push(timing) - 1;
+  try {
+    // Child 'close' follows process exit. Both the driver and the process
+    // must finish within the same limit, even if the driver returns first.
+    closing = Promise.all([running.close().then(() => mark('driver_ms')), pipesClosed]);
+    await bounded(closing, closeLimitMs, 'APPLICATION_CLOSE');
+    // A busy event loop can deliver completion before an already overdue timer.
+    // Check unrounded observations against the original shared start time.
+    if (!onTime.has('pipes_ms') || !onTime.has('driver_ms')) {
+      throw new Error('TIMEOUT_APPLICATION_CLOSE');
+    }
+    if (service && timing.service_ms == null && observedStop(service)) mark('service_ms');
+    Object.assign(timing, snapshot());
+    assert.equal(child.exitCode, 0, 'DESKTOP_EXIT_MUST_BE_CLEAN');
+  } catch (error) {
+    const abnormalExit = child.signalCode !== null || (child.exitCode !== null && child.exitCode !== 0);
+    const stage = abnormalExit ? 'PROCESS' :
+      !onTime.has('window_ms') ? 'WINDOW' : !onTime.has('service_ms') ? 'SERVICE' :
+      !onTime.has('process_ms') ? 'PROCESS' : !onTime.has('pipes_ms') ? 'PIPES' : 'DRIVER';
+    // Cleanup can trigger late exit and pipe events. Preserve the first failure.
+    mark('observed_ms');
+    timings[index] = {...snapshot(), failed_stage: stage};
+    interruptedClose = async () => {
+      // Preserve the failed snapshot while collecting late pipe and driver events.
+      if (closing && timing.process_ms != null) {
+        await bounded(closing, 1000, 'LATE_CLOSE').catch(() => {});
+      }
+      clearInterval(monitor);
+      mark('followup_ms');
+      return {cycle:index + 1, ...snapshot()};
+    };
+    throw new Error('CLOSE_STAGE_' + stage + ': ' + error.message, {cause:error});
+  } finally {
+    if (!interruptedClose) clearInterval(monitor);
+  }
   application = null;
   page = null;
-  await until(() => child.exitCode !== null || child.signalCode !== null,
-    'APPLICATION_PROCESS_EXIT', 5000);
-  assert.equal(child.exitCode, 0, 'DESKTOP_EXIT_MUST_BE_CLEAN');
 }
 
 async function prepareDownloadCapture() {
@@ -775,24 +862,35 @@ async function main() {
   });
 
   await test('clean-exit-stops-owned-service', async () => {
+    currentStep = 'check-first-launch-jobs';
     await assertNoModelJobs();
+    currentStep = 'first-close';
     await close();
+    currentStep = 'verify-first-service-and-port-stopped';
     await serviceStopped(firstBackend);
   });
 
   await test('restart-restores-manuscript-and-chat-draft', async () => {
+    currentStep = 'launch-second-instance';
     const secondBackend = await launch();
     assert.notEqual(secondBackend.pid, firstBackend.pid);
+    currentStep = 'read-back-manuscript';
     assert.equal(await page.locator('#chapterBody').inputValue(), manuscript);
+    currentStep = 'read-back-chat-draft';
     assert.equal(await page.locator('#agentChatInput').inputValue(), chatDraft);
+    currentStep = 'read-back-project-title';
     assert.equal((await readAPI('/api/state')).project.title, title);
+    report.restart_verified = true;
+    currentStep = 'check-second-launch-jobs-and-dialogs';
     await assertNoModelJobs();
     assert.equal(trapRequests, 0, 'DESKTOP_CONTACTED_EXTERNAL_TRAP');
     assert.equal(report.page_errors, 0, 'DESKTOP_RENDERER_ERRORS');
     assert.equal(report.unexpected_external_requests, 0, 'DESKTOP_EXTERNAL_REQUESTS');
     assert.equal(report.unexpected_dialogs || 0, 0, 'DESKTOP_UNEXPECTED_NATIVE_DIALOGS');
     assert.equal(report.dialog_dismiss_failed || false, false, 'DESKTOP_DIALOG_DISMISS_FAILED');
+    currentStep = 'second-close-after-restart-checks';
     await close();
+    currentStep = 'verify-second-service-and-port-stopped';
     await serviceStopped(secondBackend);
   });
   if (report.failures?.length) {
@@ -810,28 +908,53 @@ async function cleanup() {
       clipboardRestoreFailed = true;
       report.clipboard_restore_failed = true;
     });
-    await application.evaluate(({app, dialog}) => {
-      if (app.__moyuSmokeOriginalDialog) {
-        dialog.showMessageBoxSync = app.__moyuSmokeOriginalDialog;
-        delete app.__moyuSmokeOriginalDialog;
-      }
-    }).catch(() => {});
-    const process = application.process();
-    await bounded(application.close(), 10000, 'CLEANUP_CLOSE').catch(() => {process.kill();});
-    application = null;
-    await until(() => process.exitCode !== null || process.signalCode !== null,
-      'CLEANUP_PROCESS', 5000).catch(() => {});
-  }
-  for (const identity of childServices) {
-    if (processAlive(identity.pid)) {
-      try {process.kill(identity.pid);} catch {}
-      await until(() => !processAlive(identity.pid), 'CLEANUP_BACKEND', 5000).catch(() => {});
+    const child = application.process();
+    const ended = () => child.exitCode !== null || child.signalCode !== null;
+    const info = report.cleanup = {signal_sent:false};
+    if (!ended() && !page?.isClosed()) {
+      await bounded(application.evaluate(({app, dialog}) => {
+        if (app.__moyuSmokeOriginalDialog) {
+          dialog.showMessageBoxSync = app.__moyuSmokeOriginalDialog;
+          delete app.__moyuSmokeOriginalDialog;
+        }
+      }), 1500, 'RESTORE_TEST_DIALOG').catch(() => {info.dialog_unavailable = true;});
     }
+    // Once the window is gone allow the original close to finish. A second request
+    // can fail immediately on a disconnected driver and hide a late natural exit.
+    if (!ended()) {
+      info.waiting_for_exit = !!page?.isClosed();
+      if (!info.waiting_for_exit) {
+        await bounded(application.close(), 10000, 'CLEANUP_CLOSE')
+          .catch(() => {info.close_failed = true;});
+      } else {
+        await until(ended, 'LATE_EXIT', 10000).catch(() => {info.exit_delayed = true;});
+      }
+      if (!ended()) {
+        info.signal_sent = child.kill();
+        await until(ended, 'CLEANUP_PROCESS', 5000).catch(() => {});
+      }
+    }
+    info.process_alive = !ended();
+    application = null;
   }
+  if (ownedService) {
+    const identity = ownedService;
+    const service = report.remaining_service = {signal_sent:false};
+    // The service follows the app's parent pipe. Never signal a bare PID:
+    // it could already refer to a different process.
+    await until(() => observedStop(identity), 'CLEANUP_BACKEND', 5000).catch(() => {});
+    service.process_alive = !observedStop(identity);
+    service.port_open = await portOpen(identity.port);
+  }
+  if (interruptedClose) report.shutdown_followup = await interruptedClose();
   if (trap) await new Promise(resolve => trap.close(resolve));
   if (modelProvider) {
     modelProvider.closeAllConnections();
     await new Promise(resolve => modelProvider.close(resolve));
+  }
+  if (report.cleanup?.process_alive || report.remaining_service?.process_alive) {
+    report.temporary_retained = true;
+    throw new Error('DESKTOP_PROCESS_STILL_RUNNING');
   }
   if (temporary) fs.rmSync(temporary, {recursive: true, force: true, maxRetries: 10, retryDelay: 100});
   if (clipboardRestoreFailed) throw new Error('CLIPBOARD_RESTORE_FAILED');

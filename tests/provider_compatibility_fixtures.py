@@ -16,6 +16,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -29,8 +30,8 @@ SECRET = "synthetic-compatibility-credential"
 
 
 class ModelsHandler(BaseHTTPRequestHandler):
-    paths: list[str] = []
-    authorizations: list[str | None] = []
+    paths: ClassVar[list[str]] = []
+    authorizations: ClassVar[list[str | None]] = []
 
     def do_GET(self):
         self.paths.append(self.path)
@@ -39,7 +40,7 @@ class ModelsHandler(BaseHTTPRequestHandler):
         if self.path.startswith("/retry-budget/"):
             time.sleep(0.15 if attempt == 1 else 0.2)
         if (self.path.startswith("/disconnect/")
-                or self.path.startswith(("/recover/", "/retry-budget/")) and attempt == 1):
+                or (self.path.startswith(("/recover/", "/retry-budget/")) and attempt == 1)):
             self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
             self.connection.close()
@@ -157,6 +158,11 @@ class ProviderCompatibilityTests(unittest.TestCase):
         cls.provider.shutdown()
         cls.provider.server_close()
         cls.thread.join(timeout=3)
+
+    def setUp(self):
+        # 首次断开按路径统计。重复运行时，旧请求不能占用这一轮的首次尝试。
+        ModelsHandler.paths.clear()
+        ModelsHandler.authorizations.clear()
 
     def test_base_and_copied_endpoint_use_same_chat_url(self):
         for suffix in ("/v1", "/v1/", "/v1/chat/completions", "/v1/chat/completions/"):
@@ -661,7 +667,7 @@ class ProviderCompatibilityTests(unittest.TestCase):
         self.assertEqual(ModelsHandler.paths[count:], ["/retry-budget/models"] * 2)
 
     def test_models_deadline_wins_before_abort_timer_is_scheduled(self):
-        for phase in ("connect", "response", "error"):
+        def check_phase(phase):
             with self.subTest(phase=phase):
                 clock = {"now": 0.0}
 
@@ -686,6 +692,9 @@ class ProviderCompatibilityTests(unittest.TestCase):
                 self.assertEqual(raised.exception.code, "models_timeout")
                 self.assertNotIn(SECRET, str(raised.exception))
                 self.assertEqual(request.call_count, 1 if phase == "response" else 0)
+
+        for phase in ("connect", "response", "error"):
+            check_phase(phase)
 
     def test_models_http_errors_and_invalid_body_do_not_reconnect(self):
         for case in ("unauthorized", "forbidden", "rate-limited", "redirect",

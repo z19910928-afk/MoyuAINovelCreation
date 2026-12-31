@@ -17,7 +17,7 @@ const report = {passed: false, cases: [], artifacts: temporary, page_errors: [],
   scope: '真实桌面 Chrome、隔离数据库；逐章位置、阅读偏好、来源定位和浏览器存储失败',
   branch_identity_test: 'Synthetic frontend branch identity; no branch-management UI claim.',
   paid_provider_calls: 0, model_request_posts: 0, browser_mutations: [],
-  source_files: ['frontend/author-workspace.js', 'frontend/editor-preferences.css',
+  source_files: [...require('./_frontend_sources.cjs').workspaceFiles, 'frontend/editor-preferences.css',
     'tests/editor_preferences_browser_regressions.cjs'].map(file => ({
     path: file, sha256: hash(fs.readFileSync(path.join(root, file))),
   }))};
@@ -272,12 +272,17 @@ async function main() {
     await page.evaluate(({id, range}) => authorReviewSelectSource({chapter_id: id, range}), {id: first.id, range});
     assert.equal(await selected(), quote);
     await selectChapter(page, secondId);
-    await page.evaluate(async ({id, value, range}) => {
-      const c = chapter(id),button = document.createElement('button');
-      Object.assign(button.dataset, {searchJump: id, searchStart: String(range.start), searchEnd: String(range.end),
-        searchQuote: value, searchRevision: c.revision_id, searchBodyHash: await sha256(c.body)});
-      await openSearchEvidence(button);
-    }, {id: first.id, value: quote, range});
+    await openView(page, 'search');
+    await page.locator('#searchInput').fill(quote);
+    await page.locator('[data-action="search"]').click();
+    const jump = page.locator(`[data-search-jump="${first.id}"][data-search-quote="${quote}"]`);
+    await jump.waitFor();
+    // A result removed by a later search cannot overwrite the current reading position.
+    await jump.evaluate(button => openSearchEvidence(button.cloneNode(true)));
+    assert.equal(await page.evaluate(() => view), 'search');
+    assert.equal(await page.evaluate(() => activeChapter), secondId);
+    await jump.click();
+    await page.waitForFunction(id => view === 'editor' && activeChapter === id, first.id);
     assert.equal(await selected(), quote); await pause(250); assert.equal(await selected(), quote);
     await page.evaluate(() => render()); assert.equal(await selected(), quote);
   });

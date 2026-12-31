@@ -26,18 +26,19 @@ from unittest.mock import Mock, patch
 import warnings
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend import moyu_analysis as analysis
+from backend import moyu_backups as backups
+from backend import moyu_import as manuscript_import
+from backend import moyu_planning as planning
+from backend import moyu_portable as portable
+from backend import moyu_records as records
+from backend import moyu_workspace as workspace
+from backend import server
+
+
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-
-from backend import moyu_analysis as analysis  # noqa: E402
-from backend import moyu_backups as backups  # noqa: E402
-from backend import moyu_import as manuscript_import  # noqa: E402
-from backend import moyu_planning as planning  # noqa: E402
-from backend import moyu_records as records  # noqa: E402
-from backend import moyu_workspace as workspace  # noqa: E402
-from backend import server  # noqa: E402
-
-
 BASE_TABLES = {
     "project", "branch", "document_node", "document_revision", "event_log",
     "deletion_event", "source_span", "entity", "candidate_memory", "ai_run",
@@ -893,6 +894,60 @@ def expected_json(table, column, raw, mapping):
 
 
 class PortableBackupTests(unittest.TestCase):
+    def test_portable_backup_round_trip_redacts_and_preserves_local(self):
+        import json
+        from backend import moyu_provider, moyu_settings
+        cases = [
+            ({"base_url": "https://stub.invalid/v1", "model": "stub-model", "models": {"continue": "stub-model"}, "parameters": {"max_tokens": 128}, "daily_limit": 7, "connection_workflow": False, "_credential_ref": "synthetic-secret-ref"}, "restored-secret", True),
+            ({"base_url": "http://127.0.0.1:11434/v1", "model": "local-model", "models": {"continue": "local-model"}, "parameters": {"max_tokens": 64}, "daily_limit": 3, "connection_workflow": False}, "restored-local", False),
+        ]
+        src_name = "portable-source"
+        src_result = self.restore(project=src_name)
+        src_id = src_result["project_id"]
+        self.assertEqual(src_id, src_name)
+        def settings(pid):
+            row = self.conn.execute("SELECT settings_json FROM app_model_settings WHERE project_id=?", (pid,)).fetchone()
+            self.assertIsNotNone(row)
+            return json.loads(row[0])
+        for cfg, restored_name, redacted in cases:
+            self.conn.execute("UPDATE app_model_settings SET settings_json=? WHERE project_id=?", (json.dumps(cfg), src_id))
+            self.conn.commit()
+            source_before = settings(src_id)
+            payload = backups.capture(self.conn, src_id)
+            exported_raw = payload["tables"]["app_model_settings"][0]["settings_json"]
+            exported = json.loads(exported_raw)
+            self.assertIsNone(exported["_credential_ref"])
+            self.assertEqual(exported["model"], cfg["model"])
+            self.assertEqual(exported["models"], cfg["models"])
+            self.assertEqual(exported["parameters"]["max_tokens"], cfg["parameters"]["max_tokens"])
+            self.assertEqual(exported["daily_limit"], cfg["daily_limit"])
+            self.assertIs(exported["connection_workflow"], False)
+            if redacted:
+                self.assertEqual(exported["base_url"], "")
+                self.assertNotIn("synthetic-secret-ref", exported_raw)
+            else:
+                self.assertEqual(exported["base_url"], cfg["base_url"])
+            restored = self.restore(payload, project=restored_name)
+            rid = restored["project_id"]
+            self.assertEqual(rid, restored_name)
+            self.assertEqual(settings(src_id), source_before)
+            restored_cfg = settings(rid)
+            _request_cfg = moyu_settings.provider_settings(self.conn, rid)
+            self.assertIsNone(restored_cfg["_credential_ref"])
+            self.assertEqual(restored_cfg["model"], cfg["model"])
+            self.assertEqual(restored_cfg["models"], cfg["models"])
+            self.assertEqual(restored_cfg["parameters"]["max_tokens"], cfg["parameters"]["max_tokens"])
+            self.assertEqual(restored_cfg["daily_limit"], cfg["daily_limit"])
+            self.assertIs(restored_cfg["connection_workflow"], False)
+            self.assertNotIn("synthetic-secret-ref", json.dumps(restored_cfg))
+            if redacted:
+                self.assertEqual(restored_cfg["base_url"], "")
+                with self.assertRaises(moyu_provider.ProviderError):
+                    moyu_provider.prepare_chat_request(_request_cfg, [{"role": "user", "content": "synthetic"}], max_tokens=_request_cfg["max_tokens"])
+            else:
+                self.assertEqual(restored_cfg["base_url"], cfg["base_url"])
+                prepared = moyu_provider.prepare_chat_request(_request_cfg, [{"role": "user", "content": "synthetic"}], max_tokens=_request_cfg["max_tokens"])
+                self.assertIsInstance(prepared, dict)
     @classmethod
     def setUpClass(cls):
         cls.stack = ExitStack()
@@ -1093,7 +1148,7 @@ class PortableBackupTests(unittest.TestCase):
         result = self.restore()
         mapping = result["identity_map"]
         self.assertEqual(mapping[SOURCE_PROJECT], result["project_id"])
-        for table, rows in self.payload["tables"].items():
+        for rows in self.payload["tables"].values():
             for row in rows:
                 if row.get("id"):
                     self.assertNotEqual(mapping[row["id"]], row["id"])
@@ -1565,7 +1620,8 @@ class PortableBackupTests(unittest.TestCase):
         first = self.restore()
         first_payload = self.assert_all_rows(self.payload_copy, first)
         second = self.restore(first_payload, "portable-agent-second-copy")
-        for result in (first, second):
+
+        def check_restored_history(result):
             session = self.conn.execute(
                 "SELECT * FROM app_agent_session WHERE project_id=?",
                 (result["project_id"],),
@@ -1599,6 +1655,9 @@ class PortableBackupTests(unittest.TestCase):
                         operation()
                 load.assert_not_called()
             self.assertEqual(snapshot(self.conn), before)
+
+        for result in (first, second):
+            check_restored_history(result)
 
     def test_real_langgraph_checkpoints_restore_as_sealed_history(self):
         from backend.moyu_agent_checkpoint import ScopedCheckpointSaver
@@ -1660,6 +1719,120 @@ class PortableBackupTests(unittest.TestCase):
                     declaration
                 )
                 self.assert_invalid_payload(payload)
+
+    def _zip_preview(self, payload, *, cleanup=None):
+        raw = archive_bytes(payload)
+        scope = {"project_id": server.project_id(), "branch_id": server.branch_id()}
+        data = {"filename": "旧稿.zip", "data_base64": base64.b64encode(raw).decode()}
+        preview = portable.preview(self.conn, data, scope)
+        token = preview["preview_id"]
+        (cleanup or self.local).callback(portable.cancel, self.conn, {"preview_id": token}, scope)
+        request = {"preview_id": token, "archive_sha256": digest(raw),
+                   "title": "旧作副本", "confirm": True}
+        return preview, request, scope
+
+    def test_legacy_studio_columns_restore_in_cold_and_initialized_libraries(self):
+        payload = self.payload_copy
+        tables = payload["tables"]
+        tables["app_studio_voice_profile"] = [{
+            "project_id": SOURCE_PROJECT, "sample_text": "旧文风", "banned_words_json": "[]",
+            "style_preset": "旧预设", "preset_id": "旧编号", "platform_override": "",
+            "renwei_enabled": 0, "auto_temp_enabled": 0, "style_note": "旧备注", "updated_at": STAMP,
+        }]
+        tables["app_studio_project_profile"] = [{
+            "project_id": SOURCE_PROJECT, "channel": "旧频道", "pov": "我", "target_chapters": 30,
+            "protagonist": "旧主角", "tags_json": "[]", "cover_theme": "ink", "updated_at": STAMP,
+        }]
+        tables["app_studio_partner_prefs"] = [{
+            "project_id": SOURCE_PROJECT, "branch_id": SOURCE_BRANCH, "model_connection_id": "",
+            "thinking_enabled": 0, "updated_at": STAMP,
+        }]
+        untouched = copy.deepcopy(payload)
+        for initialized in (False, True):
+            with self.subTest(initialized=initialized):
+                if initialized:
+                    for table in ("app_studio_voice_profile", "app_studio_project_profile",
+                                  "app_studio_partner_prefs"):
+                        self.conn.execute(backups.STUDIO_TABLE_DDL[table])
+                    self.conn.commit()
+                before = snapshot(self.conn)
+                self.assertEqual("app_studio_voice_profile" in before["tables"], initialized)
+                preview, request, scope = self._zip_preview(payload)
+                self.assertEqual(snapshot(self.conn), before)
+                self.assertEqual(set(preview["compatibility"]["defaults_applied"]), {
+                    "app_studio_voice_profile.anti_ai_enabled",
+                    "app_studio_partner_prefs.execution_mode",
+                    *("app_studio_project_profile." + key for key in
+                      ("platform", "preset_id", "total_volumes", "words_per_chapter")),
+                })
+                status, result = portable.apply(self.conn, request, scope, {
+                    "response": server.portable_restore_response, "record": server.record_portable_restore,
+                })
+                self.assertEqual(status, 201)
+                new = backups.capture(self.conn, result["project_id"])
+                voice = new["tables"]["app_studio_voice_profile"][0]
+                self.assertEqual((voice["sample_text"], voice["anti_ai_enabled"], voice["renwei_enabled"],
+                                  voice["auto_temp_enabled"], voice["style_note"]), ("旧文风", 1, 0, 0, "旧备注"))
+                profile = new["tables"]["app_studio_project_profile"][0]
+                self.assertEqual((profile["channel"], profile["words_per_chapter"], profile["platform"]),
+                                 ("旧频道", 0, ""))
+                prefs = new["tables"]["app_studio_partner_prefs"][0]
+                self.assertEqual((prefs["execution_mode"], prefs["thinking_enabled"], prefs["branch_id"]),
+                                 ("propose", 0, result["branch_id"]))
+                self.assertEqual(backups.validate_payload(self.conn, new)["defaults_applied"], [])
+                self.assertEqual(payload, untouched)
+
+    def test_only_recognized_uniform_studio_column_sets_get_defaults(self):
+        tables = self.payload_copy["tables"]
+        profile = {"project_id": SOURCE_PROJECT, "sample_text": "旧文风", "banned_words_json": "[]",
+                   "style_preset": "旧预设", "updated_at": STAMP}
+        tables["app_studio_voice_profile"] = [profile]
+        self.assertEqual(len(backups.validate_payload(self.conn, self.payload_copy)["defaults_applied"]), 6)
+        for key in ("anti_ai_enabled", "future_setting"):
+            with self.subTest(key=key):
+                tables["app_studio_voice_profile"] = [{**profile, key: 1}]
+                self.assert_invalid_payload(self.payload_copy)
+        tables["app_studio_voice_profile"] = [profile]
+        prefs = {"project_id": SOURCE_PROJECT, "branch_id": SOURCE_BRANCH,
+                 "model_connection_id": "", "thinking_enabled": 1, "updated_at": STAMP}
+        tables["app_studio_partner_prefs"] = [prefs, {**prefs, "branch_id": ALTERNATE_BRANCH,
+                                                     "execution_mode": "propose"}]
+        self.assert_invalid_payload(self.payload_copy)
+
+    def test_preview_rejects_unopenable_books_and_missing_revision_relation_rows(self):
+        for table, field, value in (
+                ("app_candidate_revision", None, None), ("candidate_memory", "payload_json", "[]"),
+                ("app_chapter_meta", "review_json", "[]"), ("event_log", "event_type", "project.purged")):
+            with self.subTest(table=table):
+                payload = copy.deepcopy(self.payload)
+                if field is None:
+                    payload["tables"][table].clear()
+                else:
+                    payload["tables"][table][0][field] = value
+                before = snapshot(self.conn)
+                with self.assertRaises(ValueError):
+                    with ExitStack() as preview_cleanup:
+                        self._zip_preview(payload, cleanup=preview_cleanup)
+                self.assertEqual(snapshot(self.conn), before)
+                self.assert_invalid_payload(payload)
+
+    def test_candidate_revision_retries_share_the_first_job_relation(self):
+        payload = self.payload_copy
+        tables = payload["tables"]
+        job = next(row for row in tables["app_ai_job"] if row["id"] == "portable-child-job")
+        run = next(row for row in tables["ai_run"] if row["id"] == job["ai_run_id"])
+        for index in range(2):
+            job["status"] = run["status"] = "failed"
+            job_id, run_id = f"retry-job-{index}", f"retry-run-{index}"
+            consent = {**json.loads(run["consent_json"]), "job_id": job_id, "retry_of": run["id"]}
+            job = {**job, "id": job_id, "ai_run_id": run_id, "retry_of": run["id"]}
+            run = {**run, "id": run_id, "consent_json": json_text(consent)}
+            job["status"] = run["status"] = "success"
+            tables["app_ai_job"].append(job)
+            tables["ai_run"].append(run)
+        self.assertEqual(backups.validate_payload(self.conn, payload)["status"], "compatible")
+        job["retry_of"] = "portable-run-failed"
+        self.assert_invalid_payload(payload)
 
     def test_candidate_parent_and_request_hashes_must_match_the_saved_relation(self):
         for field, value in (("parent_hash", "0" * 64), ("request_hash", "0" * 64),
@@ -2329,7 +2502,7 @@ def main() -> int:
     )
     after = {name: digest((ROOT / name).read_bytes()) for name in files}
     report = {
-        "passed": result.wasSuccessful() and before == after,
+        "passed": result.testsRun > 0 and result.wasSuccessful() and before == after,
         "tests": result.testsRun,
         "executed_subtests": result.subtests,
         "failed_subtests": result.subtest_failures,
@@ -2344,9 +2517,9 @@ def main() -> int:
         "source_files_sha256_after": after,
         "source_unchanged": before == after,
         "synthetic_source_database_sha256_before": getattr(
-            PortableBackupTests, "source_file_hash", None),
+            PortableBackupTests, "source_file_hash", None) if result.testsRun else None,
         "synthetic_source_database_sha256_after": getattr(
-            PortableBackupTests, "source_file_hash_after", None),
+            PortableBackupTests, "source_file_hash_after", None) if result.testsRun else None,
         "scope": "temporary synthetic databases; strict portable complete-ZIP helpers",
         "claim_limit": "helper contracts only; not HTTP, browser, literary quality, or competitiveness",
     }

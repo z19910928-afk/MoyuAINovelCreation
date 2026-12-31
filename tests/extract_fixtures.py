@@ -17,8 +17,10 @@ import json
 import math
 import re
 import sys
+import tempfile
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -465,7 +467,9 @@ def test_rejected_carries_reason_and_payload() -> None:
         validate_assertion({"subject": "甲"})
     except Rejected as error:
         assert error.reason == "missing_key", error.reason
-        assert error.detail and "subject" in error.detail or True
+        missing = [key for key in ASSERTION_KEYS if key != "subject"]
+        assert error.detail == "缺少键：" + ", ".join(missing), error.detail
+        assert error.payload == {"subject": "甲"}, error.payload
     else:  # pragma: no cover
         raise AssertionError("缺键必须抛 Rejected")
 
@@ -680,6 +684,31 @@ def test_real_transport_sends_through_curl() -> None:
     assert handler.seen["path"] == "/chat/completions", handler.seen["path"]
     assert handler.seen["auth"] == "Bearer sk-local-test", handler.seen["auth"]
     assert b"temperature" in handler.seen["body"], handler.seen["body"][:80]
+
+
+def test_curl_paths_preserve_utf8_and_escape_quotes() -> None:
+    """curl 配置里的反斜杠和引号需转义，中文路径直接使用 UTF-8。"""
+    config = extract_module._curl_config(
+        "http://127.0.0.1", {}, r"C:\作者 甲\request.json", r"C:\作者 甲\response.txt", 20,
+    )
+    assert r'data-binary = "@C:\\作者 甲\\request.json"' in config
+    assert r'output = "C:\\作者 甲\\response.txt"' in config
+    if not curl_available():
+        return
+    prefix = "墨屿 临时目录 " if sys.platform == "win32" else '墨屿 "临时目录" \\资料 '
+    with tempfile.TemporaryDirectory(prefix=prefix) as directory:
+        server, handler = serve_chat(200, one_assertion_envelope())
+        body = '{"请求":"保留整段"}'.encode()
+        try:
+            with patch.object(tempfile, "tempdir", directory):
+                status, response = extract_module._curl_transport(
+                    f"http://127.0.0.1:{server.server_address[1]}/chat/completions", {}, body, timeout=20,
+                )
+        finally:
+            close_server(server)
+        assert status == 200 and response == one_assertion_envelope()
+        assert handler.seen["body"] == body
+        assert not list(Path(directory).iterdir()), "请求和响应文件应在完成后清理"
 
 
 def test_curl_403_is_visible_not_fake_success() -> None:
@@ -1338,6 +1367,7 @@ def main() -> None:
         test_timeout_is_validated_not_clamped,
         test_env_timeout_override,
         test_real_transport_sends_through_curl,
+        test_curl_paths_preserve_utf8_and_escape_quotes,
         test_curl_403_is_visible_not_fake_success,
         test_default_transport_prefers_curl_over_urllib,
         test_real_transport_falls_back_to_urllib_without_curl,

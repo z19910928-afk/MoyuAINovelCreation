@@ -16,7 +16,6 @@ import json
 import os
 import shutil
 import sqlite3
-import sys
 import tempfile
 import time
 import uuid
@@ -25,9 +24,9 @@ from typing import Any
 
 # Running as ``python scripts/recovery_drill.py`` puts scripts/ on sys.path.
 try:
-    from sqlite_backup import BackupError, CorruptDatabaseError, backup_database, restore_database, verify_backup, verify_database
+    from sqlite_backup import BackupError, CorruptDatabaseError, backup_database, restore_database, verify_database
 except ImportError:  # pragma: no cover - import path for package-style callers
-    from scripts.sqlite_backup import BackupError, CorruptDatabaseError, backup_database, restore_database, verify_backup, verify_database
+    from scripts.sqlite_backup import BackupError, CorruptDatabaseError, backup_database, restore_database, verify_database
 
 UTC_SUFFIX = "Z"
 

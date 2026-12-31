@@ -538,8 +538,8 @@ class OpenAIProvider:
         content = None
         try:
             content = envelope["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError):
-            raise ExtractProviderError("invalid_json", "响应缺少 choices[0].message.content")
+        except (KeyError, IndexError, TypeError) as error:
+            raise ExtractProviderError("invalid_json", "响应缺少 choices[0].message.content") from error
         if not isinstance(content, str):
             raise ExtractProviderError("invalid_json", "content 不是字符串")
         parsed = _parse_content(content)
@@ -731,8 +731,9 @@ def _curl_config(
         "silent",
         "show-error",
         f"max-time = {timeout:g}",
-        f"data-binary = {json.dumps('@' + body_path)}",
-        f"output = {json.dumps(output_path)}",
+        # curl 的配置解析器不支持 JSON 的 Unicode 转义。路径直接用 UTF-8，仍转义引号和反斜杠。
+        f"data-binary = {json.dumps('@' + body_path, ensure_ascii=False)}",
+        f"output = {json.dumps(output_path, ensure_ascii=False)}",
         'write-out = "%{http_code}"',
     ]
     for name, value in headers.items():

@@ -28,18 +28,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from backend import moyu_backups as backups  # noqa: E402
+from backend.moyu_assets import FRONTEND_FILES as STATIC_FILES  # noqa: E402
 from scripts import sqlite_backup  # noqa: E402
 
 
 BACKEND_COMMAND = [sys.executable, "-B", str(ROOT / "desktop" / "service_entry.py")]
-STATIC_FILES = (
-    "index.html", "app.js", "editor-sync.js", "author-workspace.js", "styles.css",
-    "knowledge-workspace.js", "writing-inbox.js", "knowledge-workspace.css",
-    "editor-preferences.css", "agent-chat.js", "agent-chat.css", "agent-settings.js",
-    "agent-settings.css", "model-picker.js", "model-picker.css",
-    "consistency-panel.js", "consistency-panel.css",
-    "prompt-workshop.js", "prompt-workshop.css",
-)
 BODY = "Desktop fixture manuscript. A door opens in the rain."
 
 
@@ -170,9 +163,9 @@ class Backend:
             reader.start()
         try:
             value = json.loads(self.lines.get(timeout=30))
-        except (queue.Empty, json.JSONDecodeError):
+        except (queue.Empty, json.JSONDecodeError) as exc:
             self.stop()
-            raise AssertionError("Desktop backend did not emit a valid ready receipt")
+            raise AssertionError("Desktop backend did not emit a valid ready receipt") from exc
         if (set(value) != {"type", "port", "pid"} or value["type"] != "moyu-ready"
                 or value["pid"] != self.process.pid
                 or not isinstance(value["port"], int) or not 0 < value["port"] < 65536):
@@ -748,7 +741,8 @@ class DesktopBackendFixtures(unittest.TestCase):
             project, branch = conn.execute(
                 "SELECT project_id,id FROM branch WHERE status='active' ORDER BY rowid LIMIT 1"
             ).fetchone()
-            for capture_fails in (False, True):
+
+            def check_capture(capture_fails):
                 with self.subTest(capture_fails=capture_fails):
                     opened = []
 
@@ -802,6 +796,9 @@ class DesktopBackendFixtures(unittest.TestCase):
                             conn.commit()
                     self.assertGreater(len(opened), 0)
 
+            for capture_fails in (False, True):
+                check_capture(capture_fails)
+
     def test_backup_snapshot_fsync_uses_writable_handle_and_propagates_failure(self):
         database = self.backend.data / "moyu.sqlite3"
         with closing(sqlite3.connect(database)) as conn:
@@ -810,7 +807,8 @@ class DesktopBackendFixtures(unittest.TestCase):
             ).fetchall()
         original_open = Path.open
         original_fsync = os.fsync
-        for method in ("online", "vacuum"):
+
+        def check_snapshot(method):
             with self.subTest(method=method):
                 snapshot_handles = {}
                 synchronized = []
@@ -871,6 +869,9 @@ class DesktopBackendFixtures(unittest.TestCase):
                                 self.assertFalse(target.exists())
                                 self.assertFalse(sqlite_backup.manifest_path(target).exists())
                             self.assertEqual(list(self.root.glob("*.sqlite.tmp")), [])
+
+        for method in ("online", "vacuum"):
+            check_snapshot(method)
 
     def test_credential_file_validation_stays_strict(self):
         status, _ = self.backend.json_request("PUT", "/api/ai/settings", {
@@ -933,11 +934,11 @@ class DesktopBackendFixtures(unittest.TestCase):
             {"MOYU_DESKTOP_PORT": "-1"},
             {"MOYU_DESKTOP_PORT": "65536"},
         )
-        for patch in changes:
-            with self.subTest(fields=list(patch)):
+        for overrides in changes:
+            with self.subTest(fields=list(overrides)):
                 result = subprocess.run(
                     BACKEND_COMMAND, cwd=self.root,
-                    env={**self.backend.environment, **patch},
+                    env={**self.backend.environment, **overrides},
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE, timeout=15,
                 )

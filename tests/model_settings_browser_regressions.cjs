@@ -15,7 +15,7 @@ const root=path.resolve(__dirname,'..');
 const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'moyu-settings-browser-'));
 const secret='synthetic-model-library-browser-key';
 const tasks=['continue','polish','outline','scene','summary','check','brainstorm','chapter_analysis','semantic_review'];
-const sources=['frontend/app.js','frontend/author-workspace.js','frontend/styles.css','backend/moyu_settings.py','backend/moyu_model_connections.py','backend/server.py'];
+const sources=['frontend/app.js',...require('./_frontend_sources.cjs').workspaceFiles,'frontend/styles.css','backend/moyu_settings.py','backend/moyu_model_connections.py','backend/server.py'];
 const fingerprint=()=>Object.fromEntries(sources.map(file=>[file,
  require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(root,file))).digest('hex')]));
 const report={passed:false,scope:'电脑模型库先测试后保存、用途分配与参数，免费本机模拟提供方',
@@ -375,22 +375,35 @@ async function main(){
   assert.equal(storage.includes(secret),false);assert.equal(serverLog.includes(secret),false);
  });
  await test('迟到用途保存不能覆盖重新读取的当前设置',async()=>{
-  let resume,observed;const held=new Promise(resolve=>observed=resolve);
-  await page.route('**/api/ai/settings',async route=>{
+  let resume,observed;
+  const held=new Promise(resolve=>observed=resolve),releaseSave=new Promise(resolve=>resume=resolve);
+  const intercept=async route=>{
    if(route.request().method()!=='PUT')return route.continue();
-   const response=await route.fetch();observed();await new Promise(resolve=>resume=resolve);
+   const response=await route.fetch();observed();await releaseSave;
    await route.fulfill({response});
-  });
+  };
+  await page.route('**/api/ai/settings',intercept);
   await page.locator('#modelTone').fill('旧保存响应');
-  const pending=submitSettings('lateSettingsSave');await held;
-  await api('/api/ai/settings','PUT',{styles:{tone:'当前最新风格',instructions:''}});
-  await reopenSettings();assert.equal(await page.locator('#modelTone').inputValue(),'当前最新风格');
-  resume();await pending;await page.unroute('**/api/ai/settings');
+  const pending=submitSettings('lateSettingsSave');
+  try{
+   await Promise.race([held,pending.then(()=>{throw new Error('未拦到保存请求')})]);
+   // 锁定后才送达的输入和失焦通知不应重建草稿。每个浏览器都重放一次。
+   const tone=page.locator('#modelTone');
+   assert.equal(await tone.isDisabled(),true);
+   await tone.dispatchEvent('input');
+   await tone.dispatchEvent('change');
+   await api('/api/ai/settings','PUT',{styles:{tone:'当前最新风格',instructions:''}});
+   await reopenSettings();assert.equal(await page.locator('#modelTone').inputValue(),'当前最新风格');
+  }finally{
+   resume();
+   try{await pending}finally{await page.unroute('**/api/ai/settings',intercept)}
+  }
   assert.equal(await page.locator('#modelTone').inputValue(),'当前最新风格');
   assert.equal((await saveSettings()).styles.tone,'当前最新风格');
  });
  await test('编辑已保存连接必须重新测试，闲置连接可删除，正在使用的连接保留',async()=>{
   const extra=await register('editable-fixture');await reopenSettings();
+  const other=await selectInOtherWindow(extra);
   await page.locator(`[data-connection-edit="${extra.id}"]`).click();
   assert.equal(await page.locator('#connectionModel').inputValue(),'editable-fixture');
   assert.equal(await page.locator('#connectionKey').inputValue(),'');
@@ -402,6 +415,7 @@ async function main(){
   const updated=await saveConnection();assert.equal(updated.id,extra.id);
   assert.equal(updated.model,'edited-fixture');assert.equal(updated.revision,extra.revision+1);
   assert.ok((await page.locator(`#modelDefault option[value="${extra.id}"]`).textContent()).includes('edited-fixture'));
+  await checkOtherWindowSelection(other,extra);
   await page.locator(`[data-connection-delete="${extra.id}"]`).click();
   await page.locator('.modal .confirmation-check input').check();
   await page.locator('.modal [type="submit"]').click();
@@ -560,3 +574,78 @@ main().catch(async error=>{
  fs.writeFileSync(path.join(temporary,'results.json'),JSON.stringify(report,null,2)+'\n');
  console.log(JSON.stringify(report,null,2));
 });
+
+async function selectInOtherWindow(extra){
+ // 同一编号下的连接可以重新测试并切换模型。另一个窗口仍看到旧模型时，不能把选择静默指向新模型。
+ const peer=await browser.newPage({viewport:{width:1280,height:900}});
+ peer.on('pageerror',error=>pageErrors.push(error.message));
+ try{
+  await peer.route('**/*',route=>new URL(route.request().url()).origin===base?route.continue():route.abort());
+  await peer.goto(base);await peer.waitForFunction(()=>backendOnline===true);
+  if(await peer.evaluate(()=>document.body.classList.contains('is-project-hub'))){
+   await peer.locator('#projectList [data-project-open="default-project"]').click();
+   await peer.waitForFunction(()=>!document.body.classList.contains('is-project-hub'));
+  }
+  await openView(peer,'settings');
+  const model=peer.locator('#modelDefault'),tone=peer.locator('#modelTone');
+  await model.selectOption(extra.id);
+  assert.ok((await model.locator('option:checked').textContent()).includes('editable-fixture'));
+  await tone.fill('另一页未提交的文风');
+  const before=(await api('/api/ai/settings')).settings;
+  return {peer,before};
+ }catch(error){await peer.close();throw error}
+}
+async function checkOtherWindowSelection({peer,before},extra){
+ try{
+  const model=peer.locator('#modelDefault'),tone=peer.locator('#modelTone');
+  const sent=calls.length;
+  assert.ok((await model.locator('option:checked').textContent()).includes('editable-fixture'));
+  const pending=peer.waitForResponse(r=>new URL(r.url()).pathname==='/api/ai/settings'&&r.request().method()==='PUT');
+  await peer.locator('#modelSettings [type="submit"]').click();
+  const reply=await pending;
+  assert.equal(reply.status(),409,'不能把先前选择的模型换成另一窗口后来登记的模型');
+  assert.equal(reply.request().postDataJSON().expected_connection_revisions[extra.id],extra.revision);
+  await peer.waitForFunction(()=>document.querySelector('#modelSettings .form-error')?.textContent.includes('重新读取'));
+  assert.equal(await tone.inputValue(),'另一页未提交的文风');
+  const after=(await api('/api/ai/settings')).settings;
+  assert.equal(after.connections.find(item=>item.id===extra.id).model,'edited-fixture');
+  assert.equal(after.default_connection_id,before.default_connection_id);
+  assert.deepEqual(after.task_connections,before.task_connections);
+  assert.deepEqual(after.styles,before.styles);
+  assert.equal(calls.length,sent,'设置冲突不应请求模型');
+  // 保存大纲分工同样会刷新连接列表。未保存的写作选择必须留给作者重新确认。
+  const editor=peer.locator('#studioRoleEditor'),saveRole=peer.locator('#studioRoleRoutingSave');
+  const assign=async value=>{
+   const ready=peer.locator('#studioRoleRoutingHost:not([aria-busy]) #studioRoleEditor');
+   await ready.waitFor();
+   const original=await ready.elementHandle();
+   await editor.selectOption(value);
+   const changed=peer.waitForResponse(r=>new URL(r.url()).pathname==='/api/studio/role-routing'&&r.request().method()==='POST');
+   await saveRole.click();
+   assert.equal((await changed).status(),200);
+   await peer.waitForFunction(el=>!el.isConnected,original);
+   await ready.waitFor();
+   assert.equal(await editor.inputValue(),value);
+  };
+  const initial=await editor.inputValue();
+  assert.equal(initial,'');
+  await assign(connectionB.id);
+  assert.equal(await tone.inputValue(),'另一页未提交的文风');
+  assert.ok(await peer.locator('[data-style-reselect]').isVisible());
+  assert.equal(await model.locator('option[data-reselect-choice]:checked').count(),1);
+  let attempts=0;
+  peer.on('request',r=>{if(new URL(r.url()).pathname==='/api/ai/settings'&&r.method()==='PUT')attempts++});
+  await peer.locator('#modelSettings [type="submit"]').click();
+  assert.equal(await model.evaluate(el=>el===document.activeElement),true);
+  assert.equal((await api('/api/ai/settings')).settings.default_connection_id,before.default_connection_id);
+  assert.equal(attempts,0);
+  await model.selectOption(extra.id);
+  assert.ok((await model.locator('option:checked').textContent()).includes('edited-fixture'));
+  assert.equal(await model.locator('option[data-reselect-choice]').count(),0);
+  assert.ok(await peer.locator('[data-style-reselect]').isHidden());
+  await assign(initial);
+  assert.equal(await model.inputValue(),extra.id);
+  assert.equal(await tone.inputValue(),'另一页未提交的文风');
+  assert.equal(calls.length,sent,'分工回填与重选不应请求模型');
+ }finally{await peer.close()}
+}

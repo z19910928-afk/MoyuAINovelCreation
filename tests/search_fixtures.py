@@ -47,7 +47,7 @@ def main() -> None:
                 break
             except Exception:
                 time.sleep(0.05)
-        state = call("/api/state")
+        call("/api/state")
         expect_error("/api/records", "POST", {"type": "人物", "name": "坏别名", "aliases": "不是列表"}, 400)
         expect_error("/api/records", "POST", {"type": "人物", "name": "过多别名", "aliases": [str(index) for index in range(21)]}, 400)
         chapter = call("/api/chapters", "POST", {"title": "雾港回声", "body": "钟声穿过雾港，沈砚握紧旧钥匙。", "status": "进行中"})

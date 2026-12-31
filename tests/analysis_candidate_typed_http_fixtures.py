@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+from typing import ClassVar
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +28,7 @@ SOURCES = (*reuse.SOURCES, "tests/analysis_candidate_typed_http_fixtures.py")
 
 
 class AnalysisCandidateTypedHTTP(unittest.TestCase):
-    observations = []
+    observations: ClassVar[list[dict]] = []
     process = reuse.AnalysisCandidateReuseHTTP.process
     preview = reuse.AnalysisCandidateReuseHTTP.preview
     body = reuse.AnalysisCandidateReuseHTTP.body
@@ -41,6 +42,12 @@ class AnalysisCandidateTypedHTTP(unittest.TestCase):
     complete = reuse.AnalysisCandidateReuseHTTP.complete
     confirm = reuse.AnalysisCandidateReuseHTTP.confirm
     assert_rejected_atomically = reuse.AnalysisCandidateReuseHTTP.assert_rejected_atomically
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        Provider.total_calls = 0
+        cls.observations = []
 
     def setUp(self):
         reuse.AnalysisCandidateReuseHTTP.setUp(self)
@@ -369,7 +376,7 @@ def main():
     after = fingerprints()
     after_capture = freeze_sources("after", after)
     report = reuse.safe_report({
-        "passed": result.wasSuccessful() and before == after,
+        "passed": result.testsRun > 0 and result.wasSuccessful() and before == after,
         "checks": result.testsRun, "cases": result.cases,
         "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
         "observations": copy.deepcopy(AnalysisCandidateTypedHTTP.observations),

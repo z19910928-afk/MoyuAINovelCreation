@@ -12,7 +12,10 @@ that workflow's stable ``thread_id`` for every invocation.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, TypedDict
+from typing import TYPE_CHECKING, Any, Callable, Mapping, TypedDict
+
+if TYPE_CHECKING:
+    from langchain_core.runnables import RunnableConfig
 
 try:  # LangGraph is an optional runtime dependency managed by the host app.
     from langgraph.graph import END, START, StateGraph
@@ -23,8 +26,8 @@ except ImportError:  # pragma: no cover - exercised only before dependency insta
     StateGraph = None
     Command = None
 
-    def interrupt(_value: Any, **_kwargs: Any) -> Any:
-        raise RuntimeError("LangGraph is not installed; writing agent is unavailable")
+    def interrupt(value: Any) -> Any:
+        raise WritingAgentDependencyError("LangGraph is not installed; writing agent is unavailable")
 
 
 class WritingAgentDependencyError(RuntimeError):
@@ -35,28 +38,36 @@ class WritingAgentContractError(ValueError):
     """Raised for malformed callback results or unsafe state."""
 
 
-class WritingAgentState(TypedDict, total=False):
-    """Small checkpoint-safe state; never place manuscript text or prompts here."""
+class _WorkflowFields(TypedDict):
+    """Every started or resumed workflow needs its original scope and budget."""
 
     workflow_id: str
     project_id: str
     branch_id: str
     chapter_id: str
     mode: str
+    max_calls: int
+    calls_used: int
+
+
+class _JobUpdate(TypedDict, total=False):
+    current_job_id: str
+    current_ai_run_id: str
+    current_candidate_hash: str
+    analysis_id: str
+
+
+class WritingAgentState(_WorkflowFields, _JobUpdate, total=False):
+    """Small checkpoint-safe state; never place manuscript text or prompts here."""
+
     status: str
     stage: str
     step_no: int
-    max_calls: int
-    calls_used: int
     authorized: bool
     source_revision_id: str
     source_hash: str
     current_step_id: str
     current_task: str
-    current_job_id: str
-    current_ai_run_id: str
-    current_candidate_hash: str
-    analysis_id: str
     adoption_run_id: str
     last_result_ref: str
     preflight_status: str
@@ -78,6 +89,11 @@ PROSE_MODES = {"continue", "polish"}
 SAFE_MODES = PROSE_MODES | {"inspect"}
 SAFE_TASKS = PROSE_MODES | {"chapter_analysis", "semantic_review"}
 TERMINAL_JOB_STATUSES = {"success", "failed", "canceled", "unknown"}
+
+
+def call_limit(mode: str) -> int:
+    """All workflows analyze and review. Prose workflows first draft a candidate."""
+    return 3 if mode in PROSE_MODES else 2
 
 
 def _text(value: Any, field: str, limit: int = 256) -> str:
@@ -108,12 +124,22 @@ def _int(value: Any, field: str, low: int, high: int) -> int:
 
 def _safe_state(raw: Mapping[str, Any]) -> WritingAgentState:
     """Validate and project a state returned by LangGraph or a callback."""
-    state: WritingAgentState = {}
+    mode = _text(raw.get("mode"), "mode", 20)
+    if mode not in SAFE_MODES:
+        raise WritingAgentContractError("invalid mode")
+    max_calls = _int(raw.get("max_calls"), "max_calls", 1, 3)
+    if max_calls != call_limit(mode):
+        raise WritingAgentContractError("max_calls must match the hard limit for this mode")
+    state: WritingAgentState = {
+        "workflow_id": _text(raw.get("workflow_id"), "workflow_id"),
+        "project_id": _text(raw.get("project_id"), "project_id"),
+        "branch_id": _text(raw.get("branch_id"), "branch_id"),
+        "chapter_id": _text(raw.get("chapter_id"), "chapter_id"),
+        "mode": mode,
+        "max_calls": max_calls,
+        "calls_used": _int(raw.get("calls_used"), "calls_used", 0, max_calls),
+    }
     for key in (
-        "workflow_id",
-        "project_id",
-        "branch_id",
-        "chapter_id",
         "source_revision_id",
         "source_hash",
         "current_step_id",
@@ -129,11 +155,6 @@ def _safe_state(raw: Mapping[str, Any]) -> WritingAgentState:
         value = raw.get(key)
         if value is not None:
             state[key] = _optional_text(value, key, 2048 if key in {"error", "last_result_ref"} else 256)
-    if raw.get("mode") is not None:
-        mode = _text(raw["mode"], "mode", 20)
-        if mode not in SAFE_MODES:
-            raise WritingAgentContractError("invalid mode")
-        state["mode"] = mode
     if raw.get("status") is not None:
         status = _text(raw["status"], "status", 40)
         if status not in SAFE_STATUS:
@@ -141,13 +162,8 @@ def _safe_state(raw: Mapping[str, Any]) -> WritingAgentState:
         state["status"] = status
     if raw.get("stage") is not None:
         state["stage"] = _text(raw["stage"], "stage", 64)
-    for key, low, high in (
-        ("step_no", 0, 10),
-        ("max_calls", 1, 3),
-        ("calls_used", 0, 3),
-    ):
-        if raw.get(key) is not None:
-            state[key] = _int(raw[key], key, low, high)
+    if raw.get("step_no") is not None:
+        state["step_no"] = _int(raw["step_no"], "step_no", 0, 10)
     if raw.get("authorized") is not None:
         state["authorized"] = _bool(raw["authorized"], "authorized")
     if raw.get("preflight_status") is not None:
@@ -181,7 +197,7 @@ def _require_callbacks(callbacks: WritingAgentCallbacks) -> None:
         raise WritingAgentContractError("callbacks must be WritingAgentCallbacks")
 
 
-def _job_result(state: WritingAgentState, job: Mapping[str, Any]) -> WritingAgentState:
+def _job_result(state: WritingAgentState, job: Mapping[str, Any]) -> _JobUpdate:
     status = _text(job.get("status"), "job.status", 32)
     if status not in TERMINAL_JOB_STATUSES | {"queued", "running"}:
         raise WritingAgentContractError("invalid job.status")
@@ -194,11 +210,13 @@ def _job_result(state: WritingAgentState, job: Mapping[str, Any]) -> WritingAgen
     for key in ("project_id", "branch_id", "chapter_id"):
         if job.get(key) is not None and job[key] != state.get(key):
             raise WritingAgentContractError("job scope changed")
-    patch: WritingAgentState = {"current_job_id": job_id}
-    if job.get("ai_run_id"):
-        if state.get("current_ai_run_id") and job["ai_run_id"] != state["current_ai_run_id"]:
+    patch: _JobUpdate = {"current_job_id": job_id}
+    run_id = job.get("ai_run_id")
+    if run_id:
+        expected_run_id = state.get("current_ai_run_id")
+        if expected_run_id and run_id != expected_run_id:
             raise WritingAgentContractError("job run identity changed")
-        patch["current_ai_run_id"] = _text(job["ai_run_id"], "job.ai_run_id")
+        patch["current_ai_run_id"] = _text(run_id, "job.ai_run_id")
     if result and result.get("candidate_hash"):
         patch["current_candidate_hash"] = _text(result["candidate_hash"], "candidate_hash", 128)
     return patch
@@ -242,10 +260,10 @@ def _job_wait_payload(state: WritingAgentState, job: Mapping[str, Any]) -> dict[
     return {
         "kind": "writing_agent_job",
         "workflow_id": state["workflow_id"],
-        "step_id": state["current_step_id"],
-        "job_id": state["current_job_id"],
+        "step_id": _text(state.get("current_step_id"), "current_step_id"),
+        "job_id": _text(state.get("current_job_id"), "current_job_id"),
         "ai_run_id": state.get("current_ai_run_id", ""),
-        "task": state["current_task"],
+        "task": _text(state.get("current_task"), "current_task"),
         "status": job.get("status"),
         "message": "任务尚未有最终结果；刷新可继续读取同一任务，费用未知时不会自动重试。",
     }
@@ -255,8 +273,8 @@ def _adoption_payload(state: WritingAgentState) -> dict[str, Any]:
     return {
         "kind": "writing_agent_adoption",
         "workflow_id": state["workflow_id"],
-        "step_id": state["current_step_id"],
-        "job_id": state["current_job_id"],
+        "step_id": _text(state.get("current_step_id"), "current_step_id"),
+        "job_id": _text(state.get("current_job_id"), "current_job_id"),
         "ai_run_id": state.get("current_ai_run_id", ""),
         "candidate_hash": state.get("current_candidate_hash", ""),
         "message": "候选已生成。请复用既有候选采纳接口完成采纳，再继续总管流程。",
@@ -268,7 +286,7 @@ def _memory_payload(state: WritingAgentState) -> dict[str, Any]:
         "kind": "writing_agent_memory",
         "workflow_id": state["workflow_id"],
         "chapter_id": state["chapter_id"],
-        "analysis_id": state["analysis_id"],
+        "analysis_id": _text(state.get("analysis_id"), "analysis_id"),
         "message": "请先决定本次章后资料的采用或不采用；全部保存后继续故事审稿。",
     }
 
@@ -297,7 +315,7 @@ def build_graph(callbacks: WritingAgentCallbacks, checkpointer: Any):
         )
     builder = StateGraph(WritingAgentState)
 
-    def prepare(state: Mapping[str, Any]) -> WritingAgentState:
+    def prepare(state: WritingAgentState) -> WritingAgentState:
         current = _safe_state(state)
         try:
             prepared = callbacks.prepare(current)
@@ -326,7 +344,7 @@ def build_graph(callbacks: WritingAgentCallbacks, checkpointer: Any):
     def route_prepare(state: Mapping[str, Any]) -> str:
         return "end" if state.get("status") == "requires_action" else "authorize"
 
-    def authorize(state: Mapping[str, Any]) -> WritingAgentState:
+    def authorize(state: WritingAgentState) -> WritingAgentState:
         current = _safe_state(state)
         answer = interrupt(_approval_payload(current))
         if not _is_approved(answer):
@@ -346,7 +364,7 @@ def build_graph(callbacks: WritingAgentCallbacks, checkpointer: Any):
         if current.get("authorized") is not True:
             return {**current, "status": "requires_action", "stage": stage,
                     "error": "本次有限流程尚未得到授权"}
-        if current.get("calls_used", 0) >= current.get("max_calls", 1):
+        if current["calls_used"] >= current["max_calls"]:
             return {**current, "status": "requires_action", "stage": stage,
                     "error": "已达到本次流程模型调用上限"}
         step_id = f"{current['workflow_id']}:{step_no}:{task}"
@@ -369,24 +387,24 @@ def build_graph(callbacks: WritingAgentCallbacks, checkpointer: Any):
             "current_job_id": job_id,
             "current_ai_run_id": run_id,
             "current_candidate_hash": "",
-            "calls_used": current.get("calls_used", 0) + 1,
+            "calls_used": current["calls_used"] + 1,
             "error": "",
         }
 
-    def enqueue_continue(state: Mapping[str, Any]) -> WritingAgentState:
-        task = state["mode"]
+    def enqueue_continue(state: WritingAgentState) -> WritingAgentState:
+        task = _text(state.get("mode"), "mode", 20)
         return enqueue_task(state, task, f"{task}_generation", 1)
 
     def route_enqueue_continue(state: Mapping[str, Any]) -> str:
         return "end" if state.get("status") == "requires_action" else "wait_continue"
 
-    def enqueue_analysis(state: Mapping[str, Any]) -> WritingAgentState:
+    def enqueue_analysis(state: WritingAgentState) -> WritingAgentState:
         return enqueue_task(state, "chapter_analysis", "chapter_analysis_generation", 2 if state.get("mode") in PROSE_MODES else 1)
 
     def route_enqueue_analysis(state: Mapping[str, Any]) -> str:
         return "end" if state.get("status") == "requires_action" else "wait_analysis"
 
-    def enqueue_review(state: Mapping[str, Any]) -> WritingAgentState:
+    def enqueue_review(state: WritingAgentState) -> WritingAgentState:
         return enqueue_task(state, "semantic_review", "semantic_review_generation", 3 if state.get("mode") in PROSE_MODES else 2)
 
     def route_enqueue_review(state: Mapping[str, Any]) -> str:
@@ -395,7 +413,9 @@ def build_graph(callbacks: WritingAgentCallbacks, checkpointer: Any):
     def wait_task(state: Mapping[str, Any], next_stage: str, task: str) -> WritingAgentState:
         current = _safe_state(state)
         try:
-            job = callbacks.get_job(current, current["current_job_id"])
+            if current.get("current_task") != task:
+                raise WritingAgentContractError("任务步骤与当前写作进度不一致。")
+            job = callbacks.get_job(current, _text(current.get("current_job_id"), "current_job_id"))
         except Exception as exc:
             return {**current, "status": "requires_action", "stage": current.get("stage", ""),
                     "error": str(exc)[:2048]}
@@ -430,8 +450,8 @@ def build_graph(callbacks: WritingAgentCallbacks, checkpointer: Any):
                            "awaiting_memory" if task == "chapter_analysis" else "running"),
                 "stage": next_stage, "error": ""}
 
-    def wait_continue(state: Mapping[str, Any]) -> WritingAgentState:
-        return wait_task(state, "candidate_adoption", state["mode"])
+    def wait_continue(state: WritingAgentState) -> WritingAgentState:
+        return wait_task(state, "candidate_adoption", _text(state.get("mode"), "mode", 20))
 
     def route_wait_continue(state: Mapping[str, Any]) -> str:
         if state.get("status") == "requires_action":
@@ -442,7 +462,7 @@ def build_graph(callbacks: WritingAgentCallbacks, checkpointer: Any):
             return "wait_continue"
         return "adopt"
 
-    def adopt_continue(state: Mapping[str, Any]) -> WritingAgentState:
+    def adopt_continue(state: WritingAgentState) -> WritingAgentState:
         current = _safe_state(state)
         answer = interrupt(_adoption_payload(current))
         action = _resume_action(answer)
@@ -486,7 +506,7 @@ def build_graph(callbacks: WritingAgentCallbacks, checkpointer: Any):
     def route_adopt(state: Mapping[str, Any]) -> str:
         return "end" if state.get("status") in {"requires_action", "canceled"} else "enqueue_analysis"
 
-    def wait_analysis(state: Mapping[str, Any]) -> WritingAgentState:
+    def wait_analysis(state: WritingAgentState) -> WritingAgentState:
         return wait_task(state, "memory_confirmation", "chapter_analysis")
 
     def route_wait_analysis(state: Mapping[str, Any]) -> str:
@@ -496,9 +516,10 @@ def build_graph(callbacks: WritingAgentCallbacks, checkpointer: Any):
             return "wait_analysis"
         return "wait_memory"
 
-    def wait_memory(state: Mapping[str, Any]) -> WritingAgentState:
+    def wait_memory(state: WritingAgentState) -> WritingAgentState:
         current = _safe_state(state)
-        answer = interrupt(_memory_payload(current))
+        payload = _memory_payload(current)
+        answer = interrupt(payload)
         if _resume_action(answer) == "cancel":
             return {**current, "status": "canceled", "error": "作者停止了章后确认"}
         if _resume_action(answer) != "advance":
@@ -509,7 +530,7 @@ def build_graph(callbacks: WritingAgentCallbacks, checkpointer: Any):
                 raise WritingAgentContractError("缺少章后资料确认校验，未启动审稿")
             verified = callbacks.verify_memory(current)
             if (not isinstance(verified, Mapping) or
-                    verified.get("analysis_id") != current["analysis_id"] or
+                    verified.get("analysis_id") != payload["analysis_id"] or
                     type(verified.get("ready")) is not bool):
                 raise WritingAgentContractError("章后资料确认回执与本次分析不一致")
         except Exception as exc:
@@ -523,7 +544,7 @@ def build_graph(callbacks: WritingAgentCallbacks, checkpointer: Any):
             return "end"
         return "wait_memory" if state.get("status") == "awaiting_memory" else "enqueue_review"
 
-    def wait_review(state: Mapping[str, Any]) -> WritingAgentState:
+    def wait_review(state: WritingAgentState) -> WritingAgentState:
         return wait_task(state, "review_ready", "semantic_review")
 
     def route_wait_review(state: Mapping[str, Any]) -> str:
@@ -533,7 +554,7 @@ def build_graph(callbacks: WritingAgentCallbacks, checkpointer: Any):
             return "wait_review"
         return "finish"
 
-    def finish(state: Mapping[str, Any]) -> WritingAgentState:
+    def finish(state: WritingAgentState) -> WritingAgentState:
         current = _safe_state(state)
         return {**current, "status": "review_ready", "stage": "review_ready", "error": ""}
 
@@ -575,7 +596,7 @@ def build_graph(callbacks: WritingAgentCallbacks, checkpointer: Any):
     return builder.compile(checkpointer=checkpointer)
 
 
-def graph_config(workflow_id: str, *, thread_id: str | None = None) -> dict[str, Any]:
+def graph_config(workflow_id: str, *, thread_id: str | None = None) -> RunnableConfig:
     """Return the stable LangGraph thread configuration for one workflow."""
     _text(workflow_id, "workflow_id", 256)
     return {"configurable": {"thread_id": _text(thread_id or workflow_id, "thread_id", 512)}}
@@ -591,14 +612,7 @@ def initial_state(
     max_calls: int,
 ) -> WritingAgentState:
     """Build the only state accepted for a new graph thread."""
-    for value, field in (
-        (workflow_id, "workflow_id"),
-        (project_id, "project_id"),
-        (branch_id, "branch_id"),
-        (chapter_id, "chapter_id"),
-    ):
-        _text(value, field)
-    result = _safe_state({
+    return _safe_state({
         "workflow_id": workflow_id,
         "project_id": project_id,
         "branch_id": branch_id,
@@ -611,17 +625,13 @@ def initial_state(
         "calls_used": 0,
         "authorized": False,
     })
-    if mode not in SAFE_MODES:
-        raise WritingAgentContractError("invalid mode")
-    if max_calls != (3 if mode in PROSE_MODES else 2):
-        raise WritingAgentContractError("max_calls must match the hard limit for this mode")
-    return result
 
 
 def invoke_start(graph: Any, state: WritingAgentState, *, thread_id: str | None = None) -> Mapping[str, Any]:
     """Start a workflow; it normally returns an authorization interrupt."""
+    current = _safe_state(state)
     return graph.invoke(
-        dict(_safe_state(state)), graph_config(state["workflow_id"], thread_id=thread_id),
+        dict(current), graph_config(current["workflow_id"], thread_id=thread_id),
         durability="sync",
     )
 
@@ -642,6 +652,7 @@ __all__ = [
     "WritingAgentContractError",
     "WritingAgentState",
     "build_graph",
+    "call_limit",
     "graph_config",
     "initial_state",
     "invoke_resume",

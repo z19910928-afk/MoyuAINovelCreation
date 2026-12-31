@@ -227,6 +227,145 @@ async function main(){
   await desktop.page.waitForFunction(()=>!document.querySelector('[data-apply]'));await waitSaved(desktop.page);
   assert.equal(await currentBody(firstId),'首段保留。😀同一句。第二处：改好的第二处。尾段保留。');
  });
+ await test('候选逐条选择，拒绝全部不写入，采纳一次可撤销并可重做',async()=>{
+  const page=desktop.page,body='……林岚向后退去。门外有风。\n\n守灯人垂着手。天将破晓。';
+  providerDelay=100;providerText='……林岚推开门。门外有风。\n\n守灯人抬起铜灯。天将破晓。';
+  await page.locator('#chapterBody').fill(body);await waitSaved(page);
+  await selectAiTask(page,'polish');await page.locator('#aiGenerate').click();
+  await page.waitForFunction(value=>aiDraft?.complete&&aiDraft.text===value,providerText);
+  await page.locator('#aiAdopt').click();
+  const modal=page.locator('[data-candidate-review]');
+  await modal.waitFor();
+  assert.equal(await modal.locator('.studio-diff-hunk').count(),2);
+  assert.equal(await modal.locator('[data-merged-preview]').textContent(),providerText);
+  await modal.locator('[data-diff-all="reject"]').click();
+  assert.equal(await modal.locator('[data-apply]').isDisabled(),true);
+  assert.equal(await modal.locator('[data-merged-preview]').textContent(),body);
+  await modal.locator('[data-hunk-choice="accept"]').last().click();
+  const expected='……林岚向后退去。门外有风。\n\n守灯人抬起铜灯。天将破晓。';
+  assert.equal(await modal.locator('[data-merged-preview]').textContent(),expected);
+  assert.equal(await currentBody(firstId),body);
+  await page.screenshot({path:path.join(temporary,'candidate-review-desktop.png')});
+  const desktopSize=page.viewportSize();
+  await page.setViewportSize({width:390,height:844});
+  await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+  const fit=await modal.evaluate(box=>[...box.querySelectorAll('.candidate-modal,.candidate-columns,.studio-diff-list,button')]
+   .every(el=>el.getBoundingClientRect().left>=0&&el.getBoundingClientRect().right<=innerWidth+1&&el.scrollWidth<=el.clientWidth+2));
+  assert.equal(fit,true);
+  await page.screenshot({path:path.join(temporary,'candidate-review-mobile.png')});
+  await page.setViewportSize(desktopSize);
+  await modal.locator('[data-apply]').dblclick();
+  await modal.waitFor({state:'hidden'});await waitSaved(page);
+  assert.equal(await currentBody(firstId),expected);
+  for(const [action,value] of [['undo',body],['redo',expected]]){
+   await page.locator('[data-editor-'+action+']').click();await waitSaved(page);
+   assert.equal(await currentBody(firstId),value);
+  }
+ });
+ await test('候选比较期间改字会阻断旧预览，续写保留行首标点，已采纳任务不重复出现',async()=>{
+  const page=desktop.page;
+  const body=await currentBody(firstId);
+  providerText='！是谁？\n……别出声。';providerDelay=90;
+  await selectAiTask(page,'continue');await page.locator('#aiGenerate').click();
+  await page.waitForFunction(value=>aiDraft?.complete&&aiDraft.text===value,providerText);
+  await page.locator('#aiAdopt').click();
+  const modal=page.locator('[data-candidate-review]');
+  await modal.waitFor();
+  assert.equal(await modal.locator('[data-merged-preview]').textContent(),providerText);
+  const changed=providerText+'她停住脚。';
+  await page.evaluate(value=>{aiDraft.text=value},changed);
+  await modal.locator('[data-apply]').click();
+  await modal.locator('[data-result-note][data-issue="true"]').waitFor();
+  assert.equal(await currentBody(firstId),body);
+  await page.keyboard.press('Escape');await modal.waitFor({state:'hidden'});
+  await page.evaluate(()=>displayCandidate(activeCandidate()));
+  await page.locator('#aiAdopt').click();await modal.waitFor();
+  await modal.locator('[data-apply]').click();await modal.waitFor({state:'hidden'});await waitSaved(page);
+  assert.equal(await currentBody(firstId),body+'\n\n'+changed);
+  assert.equal(await page.locator('#aiAdopt').isDisabled(),true);
+ });
+ await test('采纳已经写进书库但回执丢失时，先刷新队列再核对，只写一次并可撤销',async()=>{
+  const page=desktop.page,before=await currentBody(firstId);
+  providerText='回执丢失后也只能保留一次的句子。';providerDelay=90;
+  // 让这一次真实评分恰好在按住采纳按钮时返回。
+  let releaseAudit;
+  const auditGate=new Promise(resolve=>{releaseAudit=resolve});
+  const auditPath='**/api/studio/editorial-audit';
+  const delayAudit=async route=>{
+   if(route.request().postDataJSON().text!==providerText)return route.continue();
+   const response=await route.fetch();
+   await auditGate;
+   await route.fulfill({response});
+  };
+  await page.route(auditPath,delayAudit);
+  await selectAiTask(page,'continue');await page.locator('#aiGenerate').click();
+  await page.waitForFunction(value=>aiDraft?.complete&&aiDraft.text===value,providerText);
+  const id=await page.evaluate(()=>aiDraft.ai_run_id),applyPath='**/api/ai/runs/'+id+'/apply';
+  const receiptPath=applyPath+'-receipt',received=[];
+  // 首次采纳真实写入，但不让窗口收到回执。第二次只能读取，禁止重发一次写入。
+  const dropReceipt=async route=>{
+   const response=await route.fetch();
+   const data=await response.json();
+   received.push([route.request().url().split('/').pop(),data.applied,data.idempotent,data.chapter?.revision_id]);
+   if(received.length===1)return route.abort('failed');
+   await route.fulfill({response});
+  };
+  await page.route(applyPath,dropReceipt);
+  await page.route(receiptPath,dropReceipt);
+  try{
+   await page.waitForFunction(()=>MoyuStudioEditorialAudit.isServerAuditing(aiDraft));
+   const adopt=page.locator('#aiAdopt');
+   await adopt.hover();
+   const beforeAudit=await adopt.boundingBox();
+   await page.mouse.down();
+   try{
+    releaseAudit();
+    await page.waitForFunction(()=>!MoyuStudioEditorialAudit.isServerAuditing(aiDraft));
+    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    assert.ok(Math.abs((await adopt.boundingBox()).y-beforeAudit.y)<1,'读取评分时不能移走采纳按钮');
+   }finally{await page.mouse.up()}
+   const modal=page.locator('[data-candidate-review]');
+   await modal.locator('[data-apply]').click();
+   await modal.locator('[data-result-note][data-issue="true"]').waitFor();
+   assert.equal(await currentBody(firstId),before+'\n\n'+providerText);
+   await page.evaluate(()=>refreshQueue());
+   await page.waitForFunction(run=>candidateStore.get(run)?.decision==='accepted',id);
+   assert.equal(await modal.locator('[data-apply]').textContent(),'核对采纳结果');
+   assert.ok(await modal.locator('[data-apply]').isEnabled());
+   await modal.locator('[data-apply]').click();await modal.waitFor({state:'hidden'});await waitSaved(page);
+   assert.equal(received.length,2);
+   assert.ok(received[0][3]);
+   assert.deepEqual(received,[['apply',true,false,received[0][3]],['apply-receipt',true,true,received[0][3]]]);
+   assert.equal(await currentBody(firstId),before+'\n\n'+providerText);
+   await page.locator('[data-editor-undo]').click();await waitSaved(page);
+   assert.equal(await currentBody(firstId),before);
+  }finally{
+   releaseAudit();
+   await page.unroute(auditPath,delayAudit);
+   await page.unroute(applyPath,dropReceipt);
+   await page.unroute(receiptPath,dropReceipt);
+  }
+ });
+ await test('划词改写真实轮询到预览，一键替换只动选区，保留标点并可撤销',async()=>{
+  const page=desktop.page,body='江面上有雾。😀原文。渡船靠岸了。';
+  await page.locator('#chapterBody').fill(body);await waitSaved(page);
+  providerText='……灯下有一封信。';providerDelay=140;
+  await page.locator('#chapterBody').evaluate(el=>{
+   const start=el.value.indexOf('😀原文。');el.focus();el.setSelectionRange(start,start+'😀原文。'.length);
+   el.dispatchEvent(new Event('select'));
+  });
+  await page.locator('[data-sel-ai="expand"]').click();
+  const apply=page.locator('[data-inline-sel-apply]');
+  await apply.waitFor({timeout:14000});
+  assert.equal(await currentBody(firstId),body);
+  await apply.click();
+  await page.waitForFunction(()=>!adopting&&chapter().body.includes('灯下有一封信'),null,{timeout:12000});
+  await waitSaved(page);
+  assert.equal(await currentBody(firstId),body.replace('😀原文。',providerText));
+  await page.locator('[data-editor-undo]').click();await waitSaved(page);
+  assert.equal(await currentBody(firstId),body);
+ });
+
  await test('连续20轮写作、切章、实际生成与单次采纳保持完整',async()=>{
   providerDelay=80;
   const rounds=[];
@@ -256,11 +395,24 @@ async function main(){
   await fresh.page.waitForFunction(()=>queueJobs.some(job=>job.author_decision==='accepted'));
   const runId=await fresh.page.evaluate(()=>queueJobs.find(job=>job.author_decision==='accepted').ai_run_id);
   const body=await currentBody(firstId);
-  await fresh.page.locator(`[data-task-open="${runId}"]`).click();
+  // 在按下和松开之间重读未发生变化的任务列表，仍应由浏览器发出原生点击。
+  const record=fresh.page.locator(`[data-task-open="${runId}"]`);
+  await fresh.page.waitForFunction(()=>{
+   if(queueLoading)return false;
+   clearTimeout(queueTimer);return true;
+  });
+  await record.hover();
+  await fresh.page.mouse.down();
+  try{
+   const response=fresh.page.waitForResponse(r=>new URL(r.url()).pathname==='/api/ai/queue');
+   await fresh.page.evaluate(()=>refreshQueue());
+   assert.equal((await response).status(),200);
+  }finally{await fresh.page.mouse.up()}
   await fresh.page.waitForFunction(()=>view==='editor');
   assert.equal(await fresh.page.locator('#aiAdopt').isEnabled(),false);
   assert.match(await fresh.page.locator('#aiStatus').innerText(),/已采纳/);
   assert.ok(await fresh.page.locator('#aiOutput').inputValue());
+  assert.ok(await fresh.page.locator('#aiOutput').isVisible(),'主动打开的已采纳记录不能藏在折叠区内');
   assert.equal(await fresh.page.locator('#aiOutput').evaluate(el=>el.readOnly),true);
   assert.equal(await fresh.page.locator('#aiClear').isEnabled(),false);
   assert.equal(await currentBody(firstId),body);
@@ -280,16 +432,82 @@ async function main(){
   assert.equal(jobs.find(job=>job.ai_run_id===runId).author_decision,'accepted');
  });
  await test('真实流式任务停止后刷新仍为已停止且迟到内容不落正文',async()=>{
-  const before=await currentBody(firstId);providerDelay=4000;providerText='取消任务不准进入正文。';
-  await selectAiTask(desktop.page, 'continue');await desktop.page.locator('#aiGenerate').click();
-  await desktop.page.waitForFunction(()=>aiDraft?.job_id&&!aiDraft.complete&&aiDraft.text,null,{timeout:15000});
-  const {jobId,runId}=await desktop.page.evaluate(()=>({jobId:aiDraft.job_id,runId:aiDraft.ai_run_id}));
-  assert.equal(await desktop.page.locator('#aiOutput').evaluate(el=>el.readOnly),true);
-  await desktop.page.locator('#aiClear').click();
-  await desktop.page.waitForFunction(({jobId,runId})=>queueJobs.some(job=>job.id===jobId&&job.status==='canceled')&&
-   candidateStore.get(runId)?.text&&(candidateStore.get(runId).terminal_snapshot||candidateStore.get(runId).terminal_replay_complete),
-   {jobId,runId},{timeout:15000});
+  {
+   // 按下空格时按钮用于停止生成。回复在松开前自然完成，不应触发新动作“拒绝候选”。
+   const page=desktop.page,clear=page.locator('#aiClear'),original=await currentBody(firstId);
+   providerText='尚未决定是否采纳的句子。';providerDelay=0;
+   let release,run;
+   providerStreamGate=new Promise(resolve=>{release=resolve});
+   try{
+    await selectAiTask(page,'continue');
+    await page.locator('#aiGenerate').click();
+    await page.waitForFunction(()=>aiDraft?.job_id&&aiDraft.text&&!aiDraft.complete&&!aiBusy);
+    run=await page.evaluate(()=>aiDraft.ai_run_id);
+    await clear.focus();
+    await page.keyboard.down('Space');
+    try{
+     release();
+     await page.waitForFunction(id=>aiDraft?.ai_run_id===id&&aiDraft.complete,run);
+    }finally{await page.keyboard.up('Space')}
+   }finally{release();providerStreamGate=null}
+   await waitSaved(page);
+   assert.equal(await page.evaluate(()=>aiDraft?.decision),'pending');
+   assert.equal((await api('/api/ai/queue')).jobs.find(job=>job.ai_run_id===run)?.author_decision,'pending');
+   await rejectCandidate(page);
+   assert.equal(await currentBody(firstId),original);
+  }
+
+  const before=await currentBody(firstId);providerDelay=0;providerText='取消任务不准进入正文。';
+  const firstText=providerText.slice(0,Math.floor(providerText.length/2));
+  await selectAiTask(desktop.page, 'continue');
+  // 真实提交只发一次。暂缓向业务层交还本页的入队回执，让列表先读到同一任务的首段。
+  const releaseReceipt=await desktop.page.evaluateHandle(()=>{
+   const read=Response.prototype.json;
+   let release;
+   const gate=new Promise(resolve=>{release=resolve});
+   Response.prototype.json=async function(...args){
+    const body=await read.apply(this,args);
+    if(this.status===202&&new URL(this.url).pathname==='/api/ai/queue')await gate;
+    return body;
+   };
+   return ()=>{Response.prototype.json=read;release()};
+  });
+  let releaseTail,jobId,runId;
+  providerStreamGate=new Promise(resolve=>{releaseTail=resolve});
+  try{
+   try{
+    const submitted=desktop.page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/ai/queue');
+    await desktop.page.locator('#aiGenerate').click();
+    const receipt=await submitted;
+    assert.equal(receipt.status(),202);
+    const data=await receipt.json(),job=data.job||data;
+    jobId=job.id;runId=job.ai_run_id;
+    await desktop.page.waitForFunction(async id=>{
+     if(queueLoading)return false;
+     await refreshQueue();
+     return queueJobs.some(row=>row.id===id&&row.task==='continue'&&['queued','running'].includes(row.status));
+    },jobId);
+    await desktop.page.waitForFunction(({id,text})=>{
+     const first=candidateStore.get(id);
+     if(!first||first.text!==text||first.complete)return false;
+     window.firstStreamCandidate=first;
+     return true;
+    },{id:runId,text:firstText},{timeout:15000});
+   }finally{await releaseReceipt.evaluate(release=>release());await releaseReceipt.dispose()}
+   await desktop.page.waitForFunction(()=>!aiBusy);
+   assert.equal(await desktop.page.evaluate(()=>aiDraft===window.firstStreamCandidate),true,'提交回执不能清空已收到的首段');
+   await desktop.page.waitForFunction(()=>aiDraft?.job_id&&!aiDraft.complete&&aiDraft.text,null,{timeout:15000});
+   assert.equal(await desktop.page.locator('#aiOutput').evaluate(el=>el.readOnly),true);
+   await desktop.page.locator('#aiClear').click();
+   await desktop.page.waitForFunction(({jobId,runId})=>queueJobs.some(job=>job.id===jobId&&job.status==='canceled')&&
+    candidateStore.get(runId)?.text&&(candidateStore.get(runId).terminal_snapshot||candidateStore.get(runId).terminal_replay_complete),
+    {jobId,runId},{timeout:15000});
+  }finally{
+   // 收到停止确认后才放行尾段，慢机器上也不让续写抢先完成。
+   releaseTail();providerStreamGate=null;
+  }
   const partial=await desktop.page.evaluate(id=>candidateStore.get(id).text,runId);
+  assert.equal(partial,firstText);
   await desktop.page.reload();await desktop.page.waitForFunction(()=>typeof backendOnline!=='undefined'&&backendOnline);
   await openView(desktop.page, 'tasks');
   await desktop.page.waitForFunction(value=>queueJobs.some(job=>job.id===value&&job.status==='canceled'),jobId);
@@ -537,7 +755,10 @@ async function main(){
    if(reads===1){await route.abort('failed');readFailed();return}
    return route.continue();
   });
-  await page.goto(base);await page.waitForFunction(()=>typeof backendOnline!=='undefined'&&backendOnline);await failed;
+  await page.goto(base);await page.waitForFunction(()=>typeof backendOnline!=='undefined'&&backendOnline);
+  const deadline=AbortSignal.timeout(15000);
+  await Promise.race([failed,new Promise((_,reject)=>deadline.addEventListener('abort',
+   ()=>reject(new Error('打开书架后没有自动读取未完成任务的分片')), {once:true}))]);
   await page.waitForFunction(id=>!streamReaders.has(id)&&!queueLoading,jobId);
   assert.equal(await page.evaluate(id=>!!candidateStore.get(id).terminal_replay_complete,runId),false);
   await page.evaluate(()=>refreshQueue());
@@ -548,9 +769,25 @@ async function main(){
    await openBtn.waitFor({timeout:15000});await openBtn.click();
    await page.waitForFunction(()=>!document.body.classList.contains('is-project-hub'),null,{timeout:15000});
   }
+  // 延迟顶部用量的真实回执，直到鼠标已经按在“查看片段”上再放行。
+  let release;
+  const quotaGate=new Promise(resolve=>{release=resolve});
+  await page.route('**/api/ai/quota',async route=>{
+   const response=await route.fetch();
+   await quotaGate;
+   await route.fulfill({response});
+  },{times:1});
   await openView(page, 'tasks');
   assert.equal(await page.locator(`[data-task-retry="${jobId}"]`).count(),0);
-  await page.locator(`[data-task-open="${runId}"]`).click();
+  const fragment=page.locator(`[data-task-open="${runId}"]`);
+  await fragment.hover();
+  const beforeQuota=await fragment.boundingBox();
+  await page.mouse.down();
+  try{
+   release();
+   await page.locator('#studioTasksQuotaHost #studioQuotaCard').waitFor();
+   assert.ok(Math.abs((await fragment.boundingBox()).y-beforeQuota.y)<1,'读取用量时任务按钮不能移位');
+  }finally{await page.mouse.up()}
   assert.equal(await page.locator('#aiOutput').inputValue(),text);
   assert.equal(await page.locator('#aiOutput').evaluate(el=>el.readOnly),true);
   assert.equal(await page.locator('#aiAdopt').isEnabled(),false);
@@ -565,7 +802,9 @@ async function main(){
  await test('未完成的结构分析和JSON正文保留原始片段，只读复制且无法整理或采纳',async()=>{
   const before=await currentBody(firstId),calls=providerRequests.length;
   await desktop.page.evaluate(()=>{
-   const source={...aiDraft.source};
+   // A previous case explicitly clears the preview. Use this chapter's actual
+   // source instead of relying on a background poll to repopulate aiDraft.
+   const source=candidateSource('continue',chapter());
    for(const [task,text] of [['chapter_analysis','{"summary":"未完成的分析片段'],['continue','{"content":"未完成的正文片段']]){
     const id=`browser_fragment_${task}`;
     const draft=receiveCandidateJob({id,ai_run_id:id,task,source,status:'failed',error:'回复被截断',
@@ -775,14 +1014,18 @@ async function main(){
    input.focus();input.setSelectionRange(position,position);
   });
   const cdp=await desktop.context.newCDPSession(desktop.page);
-  await cdp.send('Input.imeSetComposition',{text:'lin',selectionStart:3,selectionEnd:3});await observed;
-  await held.route.fulfill({response:held.response});await waitSaved(desktop.page);
+  await cdp.send('Input.imeSetComposition',{text:'lin',selectionStart:3,selectionEnd:3});
+  // 未选字的拼音不应先写入书库再触发冲突。主动读回另一页已经保存的段落。
+  const reading=await desktop.page.evaluateHandle(()=>({done:hydrate()}));
+  await observed;await held.route.fulfill({response:held.response});
+  await reading.evaluate(t=>t.done);await waitSaved(desktop.page);
   assert.match(await desktop.page.locator('#chapterBody').inputValue(),/输入位置：lin。/);
   assert.doesNotMatch(await desktop.page.locator('#chapterBody').inputValue(),/另一页保留段落/);
   assert.match(await desktop.page.evaluate(()=>chapter().body),/另一页保留段落/);
   await cdp.send('Input.imeSetComposition',{text:'linlan',selectionStart:6,selectionEnd:6});await waitSaved(desktop.page);
   assert.match(await desktop.page.locator('#chapterBody').inputValue(),/输入位置：linlan。/);
   assert.match(await currentBody(firstId),/另一页保留段落/);
+  assert.equal(await currentBody(firstId),original.replace('远端段落。','另一页保留段落。'));
   await cdp.send('Input.insertText',{text:'林岚'});
   const expected=original.replace('输入位置：','输入位置：林岚').replace('远端段落。','另一页保留段落。');
   await desktop.page.waitForFunction(value=>document.querySelector('#chapterBody').value===value,expected);
@@ -1078,17 +1321,18 @@ async function main(){
   assert.equal(await desktop.page.locator('[data-original-text]').innerText(),parentText);
   await desktop.page.locator('[data-original-candidate] [data-close]').click();
   await desktop.page.screenshot({path:path.join(temporary,'desktop-revised-candidate.png'),fullPage:true});
+  // 重载时会立即读取任务列表。先过滤父子候选，防止已经发出的旧请求在清除缓存后重新填回原文。
+  await desktop.page.route('**/api/ai/queue*',async route=>{
+   const response=await route.fetch(),data=await response.json();
+   data.jobs=(data.jobs||[]).filter(job=>job.ai_run_id!==parentRun&&job.ai_run_id!==childRun);
+   await route.fulfill({response,json:data});
+  });
   await desktop.page.reload();await desktop.page.waitForFunction(()=>typeof backendOnline!=='undefined'&&backendOnline);
   await openView(desktop.page, 'editor');
   await desktop.page.waitForFunction(child=>aiDraft?.complete&&aiDraft.ai_run_id===child,childRun);
   assert.equal(await desktop.page.locator('#aiOutput').inputValue(),revised);
   assert.equal(await currentBody(firstId),body);
   const originalReads=[];
-  await desktop.page.route('**/api/ai/queue*',async route=>{
-   const response=await route.fetch(),data=await response.json();
-   data.jobs=(data.jobs||[]).filter(job=>job.ai_run_id!==parentRun&&job.ai_run_id!==childRun);
-   await route.fulfill({response,json:data});
-  });
   await desktop.page.route(`**/api/ai/runs/${parentRun}`,async route=>{
    originalReads.push(route.request().url());await route.continue();
   });
@@ -1386,15 +1630,24 @@ async function main(){
   await workspace.page.locator('.author-form [type="submit"]').click();
   await workspace.page.locator('[data-planning-start]').waitFor();
   const workflowId=await workspace.page.evaluate(()=>authorPlanning.id);
+  const nextStart=()=>workspace.page.waitForRequest(request=>
+   request.method()==='POST'&&new URL(request.url()).pathname==='/api/planning-workflows/'+workflowId+'/start');
   for(const stage of ['overview','volumes','chapters','scenes']){
    assert.equal(await workspace.page.evaluate(()=>authorPlanning.stage),stage);
    if(stage==='chapters')planningFailure=true;
+   const first=nextStart();
    await workspace.page.locator('[data-planning-start]').click();
+   assert.deepEqual((await first).postDataJSON(),{expected_stage:stage,
+    expected_version:['overview','volumes','chapters','scenes'].indexOf(stage),attempt_id:null,expected_attempt_status:null});
    if(stage==='chapters'){
     await workspace.page.waitForFunction(()=>authorPlanning.attempt?.status==='failed',null,{timeout:15000});
     const failures=await workspace.page.evaluate(()=>authorPlanning.attempts.filter(a=>a.status==='failed').length);
     assert.equal(failures,1);assert.equal(await workspace.page.locator('[data-planning-start]').innerText(),'重做当前阶段');
+    const failedId=await workspace.page.evaluate(()=>authorPlanning.attempt.id);
+    const retry=nextStart();
     await workspace.page.locator('[data-planning-start]').click();
+    assert.deepEqual((await retry).postDataJSON(),{expected_stage:stage,
+     expected_version:2,attempt_id:failedId,expected_attempt_status:'failed'});
    }
    await workspace.page.locator('[data-planning-confirm]').waitFor({timeout:15000});
    assert.equal(await workspace.page.evaluate(()=>authorPlanning.attempt.status),'complete');
@@ -1931,7 +2184,18 @@ async function main(){
  });
  await test('设定的揭晓章节和知情人物经页面保存刷新后仍限制实际写作材料',async()=>{
   const page=workspace.page,project=await page.evaluate(()=>requestedProject),providerBefore=providerRequests.length;
-  await api('/api/studio/model-connections/sync-to-project','POST',{target_project_id:project,overwrite:false},project);
+  {
+    if (project !== 'default-project') {
+      const __sync = await api('/api/studio/model-connections/sync-to-project', 'POST', {
+        source_project_id: 'default-project',
+        target_project_id: project,
+        overwrite: true
+      }, project);
+      if (!__sync || __sync.synced !== true) throw new Error('sync-to-project failed');
+    }
+    const __settings = await api('/api/ai/settings', 'GET', undefined, project);
+    if (!__settings || !__settings.settings || !__settings.settings.task_connections || !__settings.settings.task_connections.continue) throw new Error('continue task connection not configured');
+  }
   await openView(page, 'world');
   const createPerson=async name=>{
    await page.locator('[data-action="newRecord"]').click();

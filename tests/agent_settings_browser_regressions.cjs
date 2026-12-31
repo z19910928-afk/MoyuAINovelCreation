@@ -128,6 +128,37 @@ async function main(){
   const settings=(await api('/api/agent-chat/settings')).settings;
   assert.equal(settings.mode,'library');assert.equal(settings.connection_id,secondary.id);assert.equal(settings.configured,true);
   assert.equal(await page.locator('.agent-independent-fields').isVisible(),false);assert.equal(modelCalls(),before);
+  // 初读残缺时绝不能把原有的模型库选项当成默认模型保存。
+  const endpoint=base+'/api/agent-chat/settings',posted=[];
+  let damaged=true;
+  const interrupt=async route=>{
+   if(route.request().method()==='POST'){
+    posted.push(route.request().postDataJSON());
+    assert.equal((await route.fetch()).status(),200);
+   }else if(!damaged)return route.continue();
+   await route.fulfill({status:200,contentType:'application/json',body:'{"sett'});
+  };
+  await page.locator('#studioRoleRoutingHost:not([aria-busy])').waitFor({state:'attached'});
+  await page.route(endpoint,interrupt);
+  try{
+   await page.evaluate(()=>MoyuAgentSettings.mount(document.querySelector('#agentSettingsHost')));
+   const retry=page.locator('[data-agent-settings-retry]');
+   await retry.waitFor();assert.equal(await page.locator('#agentConnectionSave').count(),0);
+   assert.equal((await api('/api/agent-chat/settings')).settings.connection_id,secondary.id);
+   assert.equal(posted.length,0);damaged=false;await retry.click();
+   await page.locator('[name="agentConnectionMode"][value="library"]:checked').waitFor({state:'attached'});
+   assert.equal(await page.locator('#agentLibraryConnection').inputValue(),secondary.id);
+   // 真写入后中断回复，只读核对，不重复提交，不显示已保存。
+   await page.locator('[name="agentConnectionMode"][value="inherit"]').check();
+   await page.locator('#agentConnectionSave').click();
+   const notice=page.locator('#agentProbeStatus').filter({hasText:'书库当前使用默认写作模型'});
+   await notice.waitFor();assert.doesNotMatch(await notice.textContent(),/已保存/);
+   assert.equal((await api('/api/agent-chat/settings')).settings.mode,'inherit');
+   assert.deepEqual(posted,[{mode:'inherit',expected_mode:'library',expected_connection_id:secondary.id}]);
+  }finally{await page.unroute(endpoint,interrupt)}
+  await page.locator('[name="agentConnectionMode"][value="library"]').check();
+  await page.locator('#agentLibraryConnection').selectOption(secondary.id);await save();
+  assert.equal((await api('/api/agent-chat/settings')).settings.connection_id,secondary.id);
  });
  await test('独立连接必须先测试，选择服务商与自动清单不会激活草稿',async()=>{
   await page.locator('[name="agentConnectionMode"][value="independent"]').check();
@@ -261,6 +292,36 @@ async function main(){
   const storage=await page.evaluate(()=>[...Object.values(localStorage),...Object.values(sessionStorage)].join('\n'));
   for(const key of [secret,draftSecret]){assert.equal(storage.includes(key),false);assert.equal(serverLog.includes(key),false)}
   assert.equal(modelCalls(),before);
+  // 丢失保存回复且回读也失败时，手填内容仍在，密钥和测试凭证清空。
+  const endpoint=base+'/api/agent-chat/settings',name='unsaved-connection-browser-fixture';
+  await page.locator('#agentModel').fill(name);await page.locator('#agentModel').press('Escape');
+  await page.locator('#agentApiKey').fill(draftSecret);await probeSuccess();
+  let writes=0,offline=true;
+  const interrupt=async route=>{
+   if(route.request().method()==='POST'){
+    writes++;return route.fulfill({status:200,json:{}});
+   }
+   if(offline)return route.fulfill({status:503,json:{error:'本次回读失败'}});
+   return route.continue();
+  };
+  await page.route(endpoint,interrupt);
+  try{
+   await page.locator('#agentConnectionSave').click();
+   const retry=page.locator('[data-agent-read-retry]');
+   await retry.waitFor();assert.equal(writes,1);
+   assert.equal(await page.locator('#agentModel').inputValue(),name);
+   assert.equal(await page.locator('#agentApiKey').inputValue(),'');
+   assert.equal(await page.locator('#agentConnectionSave').isDisabled(),true);
+   assert.match(await page.locator('#agentConnectionSettings .form-error').textContent(),/待核对/);
+   offline=false;await retry.click();await retry.waitFor({state:'detached'});
+   assert.equal(await page.locator('#agentModel').inputValue(),name);
+   assert.equal(await page.locator('#agentApiProtocol').inputValue(),'responses');
+   assert.equal(await page.locator('#agentConnectionSave').isDisabled(),true);
+   assert.equal(await page.locator('#agentConnectionProbe').isEnabled(),true);
+   assert.match(await page.locator('#agentProbeStatus').textContent(),/请核对/);
+   assert.equal((await api('/api/agent-chat/settings')).settings.mode,'inherit');
+   assert.equal(writes,1);assert.equal(modelCalls(),before+1);
+  }finally{await page.unroute(endpoint,interrupt)}
  });
  await test('常见桌面宽度下总管设置不横向溢出',async()=>{
   for(const width of [1100,1280,1440]){

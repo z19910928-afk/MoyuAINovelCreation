@@ -13,6 +13,7 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,7 +28,7 @@ class ProviderHandler(BaseHTTPRequestHandler):
     finished = threading.Event()
     first_chunk_observed = threading.Event()
     observation_timed_out = threading.Event()
-    payload: dict = {}
+    payload: ClassVar[dict] = {}
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
         length = int(self.headers.get("Content-Length", "0"))
@@ -55,9 +56,8 @@ class ProviderHandler(BaseHTTPRequestHandler):
         for position, event in enumerate(events):
             self.wfile.write(event)
             self.wfile.flush()
-            if position == 3:
-                if not type(self).first_chunk_observed.wait(timeout=5):
-                    type(self).observation_timed_out.set()
+            if position == 3 and not type(self).first_chunk_observed.wait(timeout=5):
+                type(self).observation_timed_out.set()
         type(self).finished.set()
 
     def log_message(self, *_args: object) -> None:

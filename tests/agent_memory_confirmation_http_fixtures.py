@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import ClassVar
 import unittest
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
@@ -173,7 +174,12 @@ class LoopbackModel:
 
 
 class MemoryConfirmationHTTP(unittest.TestCase):
-    observations = []
+    observations: ClassVar[list[dict]] = []
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.observations = []
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="moyu-agent-memory-http-")
@@ -740,11 +746,12 @@ class MemoryConfirmationHTTP(unittest.TestCase):
 
 def main():
     before = fingerprints()
+    MemoryConfirmationHTTP.observations = []
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(MemoryConfirmationHTTP)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     after = fingerprints()
     report = {
-        "passed": result.wasSuccessful() and before == after,
+        "passed": result.testsRun > 0 and result.wasSuccessful() and before == after,
         "source_unchanged": before == after, "checks": result.testsRun,
         "methods": MemoryConfirmationHTTP.observations,
         "source_files_sha256_before": before, "source_files_sha256_after": after,

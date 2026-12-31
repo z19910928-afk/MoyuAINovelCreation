@@ -10,11 +10,15 @@
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import sqlite3
 import threading
 import uuid
+from copy import deepcopy
 from datetime import datetime, timezone
+from typing import TypedDict
 
 TABLE = "app_prompt_template"
 BUILTIN_PREFIX = "pt_builtin_"
@@ -184,7 +188,8 @@ _COLUMNS = "id,action,name,body,is_builtin,version,created_at,updated_at"
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    # 切换套装后可能立即改写更早创建的自定义行。保留小数部分，避免同秒按创建顺序误选。
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def builtin_id(action: str) -> str:
@@ -197,7 +202,7 @@ def _fetchall(conn: sqlite3.Connection, sql: str,
     """不依赖 conn.row_factory 的查询：调用方可能传入未设置 Row 的连接。"""
     cursor = conn.execute(sql, params)
     names = [column[0] for column in cursor.description]
-    return [dict(zip(names, row)) for row in cursor.fetchall()]
+    return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
 
 
 def _fetchone(conn: sqlite3.Connection, sql: str,
@@ -205,7 +210,7 @@ def _fetchone(conn: sqlite3.Connection, sql: str,
     cursor = conn.execute(sql, params)
     names = [column[0] for column in cursor.description]
     row = cursor.fetchone()
-    return dict(zip(names, row)) if row is not None else None
+    return dict(zip(names, row, strict=True)) if row is not None else None
 
 
 def _effective_bodies() -> dict[str, str]:
@@ -306,7 +311,26 @@ def _public(row: dict[str, object]) -> dict[str, object]:
 def list_templates(conn: sqlite3.Connection) -> dict[str, object]:
     rows = _fetchall(
         conn, f"SELECT {_COLUMNS} FROM {TABLE} ORDER BY is_builtin DESC,rowid")
-    return {"templates": [_public(row) for row in rows]}
+    # 从同一批行产生列表和版本，包含排序、标识、正文和内置标志。
+    # 模板由整库共用，套装和导入一次可替换多个动作。仅比较某一行的 version 不足以发现新增覆盖。
+    digest = hashlib.sha256()
+    for row in rows:
+        digest.update(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    return {"templates": [_public(row) for row in rows], "prompt_revision": digest.hexdigest()}
+
+
+def prompt_revision(conn: sqlite3.Connection) -> str:
+    return str(list_templates(conn)["prompt_revision"])
+
+
+def check_prompt_revision(conn: sqlite3.Connection, expected: str | None) -> None:
+    """调用方在同一写事务中接着修改。旧客户端未提供校验标识时保留原行为。"""
+    if expected is None:
+        return
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    if expected != prompt_revision(conn):
+        raise PromptTemplateConflict("书库提示词已有其他修改。请先保留本次输入，再重新读取并核对。")
 
 
 def get_template(conn: sqlite3.Connection, template_id: str) -> dict[str, object]:
@@ -420,7 +444,13 @@ def reset_template(conn: sqlite3.Connection, template_id: str) -> dict[str, obje
     return get_template(conn, template_id)
 
 
-ACTION_VARIABLE_SPECS: dict[str, dict[str, object]] = {
+class _ActionVariableSpec(TypedDict):
+    usage: str
+    allowed_vars: list[str]
+    required_vars: list[str]
+
+
+ACTION_VARIABLE_SPECS: dict[str, _ActionVariableSpec] = {
     "ai.system": {
         "usage": "所有写作、大纲、润色、审稿任务的最底层系统人设与全局创作铁律（每次生成都会最先注入）。",
         "allowed_vars": [], "required_vars": [],
@@ -676,8 +706,20 @@ CRAFT_SNIPPETS: list[dict[str, object]] = [
     },
 ]
 
+
+class _PromptSuite(TypedDict):
+    id: str
+    name: str
+    badge: str
+    channel: str
+    tags: list[str]
+    sources: list[str]
+    summary: str
+    templates: dict[str, str]
+
+
 # 8 套全链路大师创作提示词套装（均经过占位符安全校核：ai.task.* / ai.system 无多余占位符，planning.stage 含 {{stage_label}}）
-CURATED_PROMPT_SUITES: list[dict[str, object]] = [
+CURATED_PROMPT_SUITES: list[_PromptSuite] = [
     {
         "id": "flagship-deslop-serial",
         "name": "墨屿旗舰 · 深度去 AI 味长篇大师套",
@@ -1126,8 +1168,8 @@ def validate_template_variables(action: str, body: str) -> dict[str, object]:
     found = list(dict.fromkeys(_PLACEHOLDER.findall(str(body or ""))))
     if spec is None:
         return {"known_action": False, "found": found, "allowed": [], "required": [], "unknown": [], "missing": []}
-    allowed = list(spec.get("allowed_vars") or [])
-    required = list(spec.get("required_vars") or [])
+    allowed = list(spec["allowed_vars"])
+    required = list(spec["required_vars"])
     unknown = [var for var in found if var not in allowed]
     missing = [var for var in required if var not in found]
     return {
@@ -1165,7 +1207,6 @@ def prompt_workshop_catalog(conn: sqlite3.Connection) -> dict[str, object]:
     suites_public = []
     for suite in CURATED_PROMPT_SUITES:
         tpls = suite["templates"]
-        assert isinstance(tpls, dict)
         suites_public.append({
             "id": suite["id"],
             "name": suite["name"],
@@ -1182,7 +1223,7 @@ def prompt_workshop_catalog(conn: sqlite3.Connection) -> dict[str, object]:
         "active_suite_id": active_suite_id,
         "suites": suites_public,
         "snippets": [dict(item) for item in CRAFT_SNIPPETS],
-        "action_specs": {key: dict(val) for key, val in ACTION_VARIABLE_SPECS.items()},
+        "action_specs": deepcopy(ACTION_VARIABLE_SPECS),
     }
 
 
@@ -1197,7 +1238,6 @@ def apply_prompt_suite(
     if suite is None:
         raise ValueError("未找到指定的创作提示词套装。")
     suite_templates = suite["templates"]
-    assert isinstance(suite_templates, dict)
     if only_action is not None:
         clean_act = _clean_action(only_action)
         if clean_act not in suite_templates:
@@ -1254,8 +1294,9 @@ def restore_all_builtin_prompts(conn: sqlite3.Connection) -> dict[str, object]:
 
 def export_custom_pack(conn: sqlite3.Connection) -> dict[str, object]:
     """导出当前所有自定义提示词为可分享的 JSON 资产包。"""
+    # 同批导入会共用时间，按生效顺序导出才能在重新导入后选中同一条。
     rows = _fetchall(
-        conn, f"SELECT {_COLUMNS} FROM {TABLE} WHERE is_builtin=0 ORDER BY rowid"
+        conn, f"SELECT {_COLUMNS} FROM {TABLE} WHERE is_builtin=0 ORDER BY updated_at,rowid"
     )
     return {
         "format": "moyu-prompt-pack-v1",

@@ -20,7 +20,7 @@ const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const reportPath = process.env.MOYU_ANALYSIS_GUIDANCE_BROWSER_REPORT || path.join(temporary, 'results.json');
 if (fs.existsSync(reportPath)) throw new Error('Evidence exists; use a new report path');
 const sourceFiles = [
-  'frontend/app.js', 'frontend/author-workspace.js', 'backend/server.py', 'backend/moyu_analysis.py', 'backend/moyu_context.py',
+  'frontend/app.js', ...require('./_frontend_sources.cjs').workspaceFiles, 'backend/server.py', 'backend/moyu_analysis.py', 'backend/moyu_context.py',
   'backend/moyu_workspace.py', 'backend/moyu_materials.py', 'backend/moyu_records.py', 'frontend/styles.css',
   'tests/analysis_guidance_browser_regressions.cjs',
 ];
@@ -177,13 +177,20 @@ async function completeAnalysis(project, candidates = false) {
   return {job, analysis};
 }
 
-async function openProject(project, viewport) {
+async function openProject(project, viewport, {holdQueue = false} = {}) {
   const context = await browser.newContext({viewport});
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.route('**/*', route =>
-    route.request().url().startsWith(base) ? route.continue() : route.abort());
+  let releaseQueue;
+  const gate = new Promise(resolve => { releaseQueue = resolve; });
+  await page.route('**/*', async route => {
+    const req = route.request();
+    if (!req.url().startsWith(base)) return route.abort();
+    if (holdQueue && new URL(req.url()).pathname === '/api/ai/queue' &&
+        req.method() === 'GET' && req.headers()['x-moyu-project'] === project.id) await gate;
+    return route.continue();
+  });
   await page.goto(base);
   await page.waitForFunction(() => backendOnline, null, {timeout: 15000});
   if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
@@ -196,7 +203,7 @@ async function openProject(project, viewport) {
   await openView(page, 'editor');
   await page.locator(`[data-chapter="${project.chapterId}"]`).click();
   await waitSaved(page);
-  return {context, page, errors};
+  return {context, page, errors, releaseQueue};
 }
 
 async function openAnalysis(page) {
@@ -216,9 +223,24 @@ async function staleScenario(field, viewport, filename) {
   });
   assert.equal(saved.version, current.version + 1);
   assert.deepEqual((await api(project.id, '/api/state')).chapters, chapterBefore);
-  const workspace = await openProject(project, viewport);
+  const holdQueue = field === 'premise';
+  const workspace = await openProject(project, viewport, {holdQueue});
   try {
     const {page} = workspace;
+    if (holdQueue) {
+      // 菜单还未打开时按下标题，再返回章后分析。松开时必须仍是同一个入口。
+      const summary = page.locator('details.studio-toolbar-more > summary');
+      await summary.scrollIntoViewIfNeeded();
+      const before = await summary.boundingBox();
+      await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+      await page.mouse.down();
+      workspace.releaseQueue();
+      await page.waitForFunction(run => !queueLoading && aiDraft?.ai_run_id === run, analysis.run_id);
+      const after = await summary.boundingBox();
+      await page.mouse.up();
+      assert.ok(Math.abs(after.y - before.y) < 2, '收到章后分析不能移动正在按下的码字工具入口');
+      await page.locator('details.studio-toolbar-more[open]').waitFor();
+    }
     await openAnalysis(page);
     await page.screenshot({path: path.join(temporary, filename), fullPage: false});
     results.screenshots.push(filename);
@@ -274,17 +296,35 @@ async function staleScenario(field, viewport, filename) {
   }
 }
 
+async function openAnalysisDuringQueueRefresh({page, releaseQueue}, analysis) {
+  await page.locator('details.studio-toolbar-more > summary').click();
+  const item = page.locator('.studio-toolbar-more-panel [data-action="chapterAnalysis"]');
+  await item.waitFor();
+  assert.equal(await page.locator('#studioCenterDraftStage').isVisible(), false);
+  const before = await item.boundingBox();
+  await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+  await page.mouse.down();
+  releaseQueue();
+  await page.waitForFunction(run => !queueLoading && aiDraft?.ai_run_id === run, analysis.run_id);
+  const after = await item.boundingBox();
+  await page.mouse.up();
+  assert.ok(Math.abs(after.y - before.y) < 2, '任务恢复不应移动已展开的码字菜单');
+  await page.locator('.analysis-modal').waitFor();
+  await page.locator('#studioCenterDraftStage[data-stage-state="analysis"]').waitFor();
+}
+
 async function currentScenario() {
   const project = await createProject('当前章后分析分步确认');
   const {analysis} = await completeAnalysis(project, true);
   const original = (await api(project.id, '/api/state')).chapters[0];
   const calls = providerRequests.length;
-  const workspace = await openProject(project, {width: 1440, height: 1000});
+  const workspace = await openProject(project, {width: 1440, height: 1000}, {holdQueue: true});
   try {
     const {page} = workspace;
     const outcomes = [];
     for (const step of ['summary', 'handoff', 'candidate']) {
-      await openAnalysis(page);
+      if (step === 'summary') await openAnalysisDuringQueueRefresh(workspace, analysis);
+      else await openAnalysis(page);
       assert.equal(await page.locator('[data-confirm-analysis]').isEnabled(), true);
       assert.equal(await page.locator('[data-extract]').isEnabled(), true);
       if (step === 'summary') {
@@ -338,6 +378,7 @@ async function currentScenario() {
     assert.equal(providerRequests.length, calls);
     assert.deepEqual(workspace.errors, []);
   } finally {
+    workspace.releaseQueue();
     await workspace.context.close();
   }
 }

@@ -82,6 +82,45 @@ class AnalysisWorkflowTests(unittest.TestCase):
         self.assertEqual(tuple(self.conn.execute("SELECT recap,next_brief FROM app_chapter_meta").fetchone()), ("林岚交出钥匙。", "等子夜守灯人回来。"))
         self.assertEqual(list_analysis(self.conn, self.scope)[0]["handoff"]["status"], "accepted")
 
+    def test_same_source_different_results_are_isolated_and_decisions_stay_with_original(self):
+        first = save_analysis(self.conn, self.scope, self.chapter, "run1", self.raw)
+        changed = copy.deepcopy(self.raw)
+        changed["summary"]["text"] = "第二份提取。"
+        second = save_analysis(self.conn, self.scope, self.chapter, "run2", changed)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(second["summary"]["text"], "第二份提取。")
+        self.assertEqual(first["candidates"][0]["id"], second["candidates"][0]["id"])
+        edited = "作者改过的摘要。"
+        decide_analysis(self.conn, self.scope, first["id"], self.payload(
+            first, summary_text=edited, confirm_summary=True, handoff_decision="rejected"))
+        original = save_analysis(self.conn, self.scope, self.chapter, "run3", self.raw)
+        self.assertEqual(original["id"], first["id"])
+        self.assertEqual(original["summary"]["text"], edited)
+        self.assertEqual(original["handoff"]["status"], "rejected")
+        retry = save_analysis(self.conn, self.scope, self.chapter, "run4", changed)
+        self.assertEqual(retry["id"], second["id"])
+        self.assertEqual(retry["summary"]["status"], "pending")
+        with self.assertRaises(AnalysisConflict):
+            decide_analysis(self.conn, self.scope, second["id"], self.payload(second, confirm_summary=True))
+        self.assertEqual(self.conn.execute("SELECT recap FROM app_chapter_meta").fetchone()[0], edited)
+        changed["candidates"][0]["note"] = "同一句，另一份说明。"
+        third = save_analysis(self.conn, self.scope, self.chapter, "run5", changed)
+        self.assertNotIn(third["id"], {first["id"], second["id"]})
+        self.assertEqual(len(list_analysis(self.conn, self.scope)), 3)
+
+    def test_old_analysis_without_content_marker_keeps_identity(self):
+        first = save_analysis(self.conn, self.scope, self.chapter, "run1", self.raw)
+        first.pop("extracted_content_hash", None)
+        first.pop("previous_section_hashes", None)
+        self.conn.execute("UPDATE app_chapter_analysis SET payload_json=?", (json.dumps(first),))
+        repeated = save_analysis(self.conn, self.scope, self.chapter, "run2", self.raw)
+        self.assertEqual(first["id"], repeated["id"])
+        changed = copy.deepcopy(self.raw)
+        changed["handoff"]["text"] = "等林岚回来。"
+        second = save_analysis(self.conn, self.scope, self.chapter, "run3", changed)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(len(list_analysis(self.conn, self.scope)), 2)
+
     def test_same_revision_generation_and_decision_retry_are_idempotent(self):
         first = save_analysis(self.conn, self.scope, self.chapter, "run1", self.raw)
         repeated = save_analysis(self.conn, self.scope, self.chapter, "run2", self.raw)
@@ -429,6 +468,75 @@ class AnalysisWorkflowTests(unittest.TestCase):
         self.assertFalse(handled["literary_quality_verified"])
         self.assertEqual(list_reviews(self.conn, self.scope)[0]["status"], "needs_revision")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM document_revision").fetchone()[0], 1)
+
+    def long_review(self, size):
+        opening = "林岚🧭在海边，"
+        body = opening + "潮" * (size - len(opening) - 4) + "🚢入港。"
+        self.assertEqual(len(body), size)
+        revision = f"rev-{size}"
+        self.conn.execute("INSERT INTO document_revision VALUES(?,?,?,?)", (revision, "chapter", "main", body.encode()))
+        chapter = {"id": "chapter", "body": body, "source_revision_id": revision}
+        scope = {**self.scope, "sent_context": {
+            "current_chapter": {**chapter, "source_range": {"start": 0, "end": len(body)}},
+        }}
+        raw = {"findings": [{
+            "category": "style", "severity": "suggestion", "message": "说明船只的来处。",
+            "evidence": [{"source_quote": body[-4:]}],
+        }], "uncertainties": []}
+        return chapter, scope, raw
+
+    def test_review_full_sent_chapter_at_and_above_single_quote_limit(self):
+        for size in (3000, 3001, 4500):
+            with self.subTest(size=size):
+                chapter, scope, raw = self.long_review(size)
+                result = save_review(self.conn, scope, chapter, None, raw)
+                quote = result["findings"][0]["evidence"][0]
+                self.assertTrue(result["evidence_scope_verified"])
+                self.assertEqual(quote["source_quote"], "🚢入港。")
+                self.assertEqual((quote["source_start"], quote["source_end"]), (size - 4, size))
+                self.assertEqual(quote["source_start_utf8"], len(chapter["body"][:-4].encode()))
+                self.assertEqual(quote["source_end_utf8"], len(chapter["body"].encode()))
+                self.assertEqual(result["source_dependencies"], [{
+                    "chapter_id": "chapter", "revision_id": chapter["source_revision_id"],
+                    "chapter_hash": text_hash(chapter["body"]),
+                }])
+
+    def test_review_long_chapter_does_not_raise_model_quote_limit(self):
+        chapter, scope, raw = self.long_review(3001)
+        evidence = raw["findings"][0]["evidence"][0]
+        evidence["source_quote"] = chapter["body"]
+        with self.assertRaisesRegex(ValueError, "at most 3000"):
+            save_review(self.conn, scope, chapter, None, raw)
+        self.assertFalse(list_reviews(self.conn, scope))
+        evidence["source_quote"] = chapter["body"][:3000]
+        accepted = save_review(self.conn, scope, chapter, None, raw)
+        self.assertEqual(accepted["findings"][0]["evidence"][0]["source_end"], 3000)
+
+    def test_review_rejects_changed_or_unrelated_long_sent_material_even_outside_quote(self):
+        chapter, scope, raw = self.long_review(4500)
+        prior = "风" * 3100 + "📜"
+        self.conn.execute("INSERT INTO document_node VALUES(?,?,?,?,?,?)", ("prior", "book", "main", "chapter", "先前", 0))
+        self.conn.execute("INSERT INTO document_revision VALUES(?,?,?,?)", ("r0", "prior", "main", prior.encode()))
+        span = {"source_chapter_id": "prior", "source_revision_id": "r0", "source_start": 0,
+                "source_end": len(prior), "excerpt": prior}
+        sent = scope["sent_context"]
+        sent["retrieved_chapters"] = [span]
+        original = sent["current_chapter"]["body"]
+        sent["current_chapter"]["body"] = original[:3100] + "雾" + original[3101:]
+        with self.assertRaises(AnalysisConflict):
+            save_review(self.conn, scope, chapter, None, raw)
+        sent["current_chapter"]["body"] = original
+        for changed in ({"excerpt": prior[:-1] + "帆"}, {"source_revision_id": "another-revision"},
+                        {"source_chapter_id": "unrelated"}, {"source_chapter_id": "chapter"},
+                        {"source_start": 1, "source_end": len(prior) + 1}):
+            with self.subTest(changed=tuple(changed)):
+                sent["retrieved_chapters"] = [{**span, **changed}]
+                with self.assertRaises(AnalysisConflict):
+                    save_review(self.conn, scope, chapter, None, raw)
+        self.assertFalse(list_reviews(self.conn, scope))
+        sent["retrieved_chapters"] = [span]
+        stored = save_review(self.conn, scope, chapter, None, raw)
+        self.assertEqual({item["chapter_id"] for item in stored["source_dependencies"]}, {"chapter", "prior"})
 
 
 if __name__ == "__main__":

@@ -102,9 +102,12 @@ def _complete_guidance_source(marker, chapter_id):
 
 def _require_guidance_source(conn, scope, chapter_id, marker):
     from . import moyu_workspace
-    if not _complete_guidance_source(marker, chapter_id) or dict(marker) != moyu_workspace.guidance_source(
-            conn, *_scope(scope), chapter_id):
+    if not _complete_guidance_source(marker, chapter_id):
         raise AnalysisConflict("创作约定或章节计划已经改变，请按当前指南重新生成。")
+    source = dict(marker)
+    if source != moyu_workspace.guidance_source(conn, *_scope(scope), chapter_id):
+        raise AnalysisConflict("创作约定或章节计划已经改变，请按当前指南重新生成。")
+    return source
 
 
 def _require_item_guidance(conn, scope, item, *, decision_source=False):
@@ -203,6 +206,43 @@ def _require_current(
     return chapter, chapters, revisions
 
 
+def _review_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """合并同一报告内完全重复的未决项。旧库只在内存处理，作者决定逐条保留。"""
+    if len({item["id"] for item in findings}) == len(findings):
+        return findings
+    decision_fields = {
+        "decision", "reason", "reviewed_at", "reviewed_by", "author_resolution",
+        "stale_resolution", "accepted_after_review_id",
+    }
+
+    def pending(item: Mapping[str, Any]) -> bool:
+        return item.get("status") == "pending" and decision_fields.isdisjoint(item)
+
+    positions: dict[str, int] = {}
+    result: list[dict[str, Any]] = []
+    for item in findings:
+        key = _json({k: v for k, v in item.items() if k != "status" and k not in decision_fields})
+        if key not in positions:
+            positions[key] = len(result)
+            result.append(item)
+        elif not pending(item):
+            pos = positions[key]
+            if pending(result[pos]):
+                result[pos] = item
+            else:
+                result.append(item)
+    return result
+
+
+def _review_issue(item: Mapping[str, Any], issue_id: str) -> dict[str, Any]:
+    matches = [finding for finding in item["findings"] if finding["id"] == issue_id]
+    if not matches:
+        raise ValueError("审稿问题不存在。")
+    if len(matches) != 1:
+        raise AnalysisConflict("原报告存在同号的不同问题或决定，无法确定目标，请重新审稿。")
+    return matches[0]
+
+
 def _row(conn: sqlite3.Connection, table: str, scope: Mapping[str, Any], item_id: str) -> dict[str, Any]:
     if table not in {"app_chapter_analysis", "app_story_review"}:
         raise ValueError("invalid analysis table")
@@ -214,6 +254,13 @@ def _row(conn: sqlite3.Connection, table: str, scope: Mapping[str, Any], item_id
     if row is None:
         raise ValueError("分析记录不存在。")
     payload = json.loads(row[0])
+    if table == "app_story_review":
+        original = payload["findings"]
+        payload["findings"] = _review_findings(original)
+        if len(payload["findings"]) < len(original) and payload.get("status") == "pending_author_review" and all(
+            issue["status"] in {"ignored", "explained"} for issue in payload["findings"]
+        ):
+            payload.update(status="resolved_by_author", review_required=False)
     payload.update({"created_at": row[1], "updated_at": row[2], "run_id": row[3]})
     return payload
 
@@ -224,6 +271,38 @@ def _save_payload(conn: sqlite3.Connection, table: str, scope: Mapping[str, Any]
         f"UPDATE {table} SET payload_json=?,updated_at=? WHERE id=? AND project_id=? AND branch_id=?",
         (_json(item), _now(), item["id"], project_id, branch_id),
     )
+
+
+def _analysis_content(item: Mapping[str, Any]) -> str:
+    """只比较实际提取结果，不把作者后续处理状态算作模型输出。"""
+    status_fields = {"status", "reviewed_at", "reviewed_by", "review_required", "artifacts"}
+    return text_hash(_json([
+        [{k: v for k, v in entry.items() if k not in status_fields} for entry in items]
+        for items in ([item["summary"], item["handoff"]], item["candidates"])
+    ]))
+
+
+def _original_analysis_content(conn: sqlite3.Connection, item: Mapping[str, Any]) -> str:
+    if item.get("extracted_content_hash"):
+        return item["extracted_content_hash"]
+    # 早期书库未保存内容编号，优先从同书同分支的原任务中取得作者编辑前的版本。
+    if item.get("run_id") and conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_ai_job'"
+    ).fetchone():
+        row = conn.execute(
+            "SELECT result_json FROM app_ai_job WHERE project_id=? AND branch_id=? AND ai_run_id=? "
+            "AND task='chapter_analysis' AND chapter_id=?",
+            (item["project_id"], item["branch_id"], item["run_id"], item["chapter_id"]),
+        ).fetchone()
+        if row and row[0]:
+            try:
+                result = json.loads(row[0])
+                saved = result.get("analysis") if isinstance(result, dict) else None
+                if isinstance(saved, dict) and saved.get("id") == item["id"]:
+                    return _analysis_content(saved)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                pass
+    return _analysis_content(item)
 
 
 @_transactional
@@ -258,17 +337,36 @@ def save_analysis(
         validated["material_source"] = copy.deepcopy(marker)
         dependencies["material_source"] = marker
     if "_guidance_source" in sent_context:
-        _require_guidance_source(conn, scope, str(chapter["id"]), guidance)
-        validated["guidance_source"] = copy.deepcopy(dict(guidance))
-        dependencies["guidance_source"] = guidance
+        checked = _require_guidance_source(conn, scope, str(chapter["id"]), guidance)
+        validated["guidance_source"] = copy.deepcopy(checked)
+        dependencies["guidance_source"] = checked
     if len(dependencies) > 1:
         validated["analysis_key"] = text_hash(_json(dependencies))
     existing = conn.execute(
         "SELECT id FROM app_chapter_analysis WHERE project_id=? AND branch_id=? AND analysis_key=?",
         (project_id, branch_id, validated["analysis_key"]),
     ).fetchone()
+    content_hash = _analysis_content(validated)
     if existing:
-        return _row(conn, "app_chapter_analysis", scope, existing[0])
+        first = _row(conn, "app_chapter_analysis", scope, existing[0])
+        if _original_analysis_content(conn, first) == content_hash:
+            return first
+        # 保留同稿首份报告及旧书的编号，只有提取内容不同才创建独立记录。
+        validated["analysis_key"] = text_hash(_json([validated["analysis_key"], content_hash]))
+        repeat = conn.execute(
+            "SELECT id FROM app_chapter_analysis WHERE project_id=? AND branch_id=? AND analysis_key=?",
+            (project_id, branch_id, validated["analysis_key"]),
+        ).fetchone()
+        if repeat:
+            return _row(conn, "app_chapter_analysis", scope, repeat[0])
+    validated["extracted_content_hash"] = content_hash
+    saved_meta = conn.execute(
+        "SELECT recap,next_brief FROM app_chapter_meta WHERE chapter_id=?", (chapter["id"],)
+    ).fetchone()
+    if saved_meta is not None:
+        validated["previous_section_hashes"] = {
+            "summary": text_hash(saved_meta[0] or ""), "handoff": text_hash(saved_meta[1] or ""),
+        }
     analysis_id = "chapter_analysis_" + validated["analysis_key"][:28]
     validated.update({"id": analysis_id, "run_id": run_id, "decisions": [], "status": "pending"})
     for name in ("summary", "handoff"):
@@ -469,6 +567,13 @@ def decide_analysis(
             if requested_decision == "accepted":
                 for evidence in section["evidence"]:
                     validate_source_quote(evidence, chapter, item["source_revision_id"])
+                expected = item.get("previous_section_hashes", {}).get(name)
+                if expected:
+                    saved_meta = conn.execute(
+                        f"SELECT {field} FROM app_chapter_meta WHERE chapter_id=?", (item["chapter_id"],)
+                    ).fetchone()
+                    if saved_meta is None or (saved_meta[0] != text and text_hash(saved_meta[0] or "") != expected):
+                        raise AnalysisConflict("本章回顾或下一章任务已被修改，请核对后在章节资料中编辑。")
                 cursor = conn.execute(f"UPDATE app_chapter_meta SET {field}=?,updated_at=? WHERE chapter_id=?", (text, _now(), item["chapter_id"]))
                 if cursor.rowcount != 1:
                     raise ValueError("章节资料不存在，无法保存摘要或交接。")
@@ -522,10 +627,14 @@ def save_review(
         source_id = evidence["source_chapter_id"]
         if source_id not in chapters:
             raise AnalysisConflict("审稿材料的来源章节已删除，请重新审稿。")
-        try:
-            validate_source_quote(evidence, chapters[source_id], revisions[source_id])
-        except ValueError as exc:
-            raise AnalysisConflict("审稿材料已经改变，请重新审稿。") from exc
+        # sent_evidence_ranges 可包含整章。模型逐条引文已由 validate_story_review 限长，
+        # 这里按实际发送的范围核对完整原文，不把整章当成一条引文。
+        body = chapters[source_id]["body"]
+        start, end = evidence["source_start"], evidence["source_end"]
+        quote = evidence["source_quote"]
+        if (evidence["source_revision_id"] != revisions[source_id] or not quote.strip()
+                or not 0 <= start < end <= len(body) or body[start:end] != quote):
+            raise AnalysisConflict("审稿材料已经改变，请重新审稿。")
         source_ids.add(source_id)
     for finding in validated["findings"]:
         source_ids.update(evidence["source_chapter_id"] for evidence in finding["evidence"])
@@ -541,12 +650,13 @@ def save_review(
                              or _materials_required(conn, scope, run_id, sent_context)):
         raise AnalysisConflict("审稿结果缺少完整创作指南记录，请按当前指南重新审稿。")
     if "_guidance_source" in sent_context:
-        _require_guidance_source(conn, scope, str(chapter["id"]), guidance)
-        validated["guidance_source"] = copy.deepcopy(dict(guidance))
+        checked = _require_guidance_source(conn, scope, str(chapter["id"]), guidance)
+        validated["guidance_source"] = copy.deepcopy(checked)
     if "_material_source" in sent_context:
         marker = sent_context["_material_source"]
         _require_material_source(conn, scope, marker)
         validated["material_source"] = copy.deepcopy(marker)
+    validated["findings"] = _review_findings(validated["findings"])
     review_key = text_hash(_json({
         "project_id": project_id, "branch_id": branch_id, "chapter_id": chapter["id"],
         "revision_id": revision_id, "findings": validated["findings"], "uncertainties": validated["uncertainties"],
@@ -618,6 +728,50 @@ def _review_current(
     return True
 
 
+def _legacy_copy_origin(scope: Mapping[str, Any], item: Mapping[str, Any]) -> str | None:
+    """旧版先复制再导出的书，资料清单里的作品编号可能仍是原书。"""
+    marker = item.get("material_source")
+    if (not re.fullmatch(r"app_story_review_[a-f0-9]{32}", str(item.get("id")))
+            or not isinstance(marker, Mapping) or not isinstance(marker.get("dependencies"), list)):
+        return None
+    project, branch = _scope(scope)
+    if any(record.get("project_id") != project or record.get("branch_id") != branch for record in (item, marker)):
+        return None
+    books = [dep.get("id") for dep in marker["dependencies"]
+             if isinstance(dep, Mapping) and dep.get("kind") == "project"]
+    if len(books) == 1 and isinstance(books[0], str) and books[0] and books[0] != project:
+        return books[0]
+    return None
+
+
+def _legacy_copy_successor(
+    conn: sqlite3.Connection, scope: Mapping[str, Any], item: Mapping[str, Any], missing: str,
+) -> str | None:
+    """原编号由审稿键生成。只认旧副本内同章同稿、唯一且明确在后的对应报告。"""
+    if not re.fullmatch(r"story_review_[a-f0-9]{28}", missing) or not _legacy_copy_origin(scope, item):
+        return None
+    matches = conn.execute(
+        "SELECT id,review_key FROM app_story_review WHERE project_id=? AND branch_id=? AND chapter_id=? "
+        "AND substr(review_key,1,28)=? LIMIT 2",
+        (*_scope(scope), item["chapter_id"], missing.removeprefix("story_review_")),
+    ).fetchall()
+    if len(matches) != 1 or matches[0][0] == item["id"] or not re.fullmatch(r"[a-f0-9]{64}", matches[0][1]):
+        return None
+    later = _row(conn, "app_story_review", scope, matches[0][0])
+    if (later["id"] != matches[0][0] or later.get("review_key") != matches[0][1]
+            or not _legacy_copy_origin(scope, later) or any(item.get(key) != later.get(key) for key in (
+                "chapter_id", "source_revision_id", "chapter_hash", "source_dependencies",
+                "guidance_source", "material_source",
+            ))):
+        return None
+    try:
+        if datetime.fromisoformat(later["created_at"]) <= datetime.fromisoformat(item["created_at"]):
+            return None
+    except (TypeError, ValueError):
+        return None
+    return later["id"]
+
+
 def _resolution_source(
     conn: sqlite3.Connection, scope: Mapping[str, Any], item: Mapping[str, Any],
     chapters: Mapping[str, Mapping[str, Any]], revisions: Mapping[str, str],
@@ -641,9 +795,20 @@ def _resolution_source(
         from . import moyu_workspace
         source["guidance_source"] = moyu_workspace.guidance_source(conn, project_id, branch_id, item["chapter_id"])
     if item.get("material_source") is not None:
+        marker = item["material_source"]
+        if _legacy_copy_origin(scope, item):
+            # 只为作者说明核对副本资料，不覆盖历史、不授权采用旧报告或调用模型。
+            marker = copy.deepcopy(marker)
+            for dep in marker["dependencies"]:
+                if isinstance(dep, dict) and dep.get("kind") == "project":
+                    dep["id"] = project_id
+            if any(isinstance(dep, Mapping) and dep.get("kind") in ("record", "foreshadowing", "plot_thread")
+                   for dep in marker["dependencies"]):
+                source["legacy_material_source"] = moyu_materials.author_resolution_snapshot(
+                    conn, project_id, branch_id)
         try:
             source["material_source"] = moyu_materials.author_resolution_materials(
-                conn, project_id, branch_id, item["material_source"])
+                conn, project_id, branch_id, marker)
         except ValueError:
             return None
     elif _item_sources_required(conn, scope, item):
@@ -673,25 +838,79 @@ def _annotate_review(
     return item
 
 
+def _reopened_findings(
+    conn: sqlite3.Connection, scope: Mapping[str, Any], item: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """旧报告被替代后，只保留作者明确要求修订的问题。"""
+    chosen = [finding for finding in item["findings"] if finding.get("status") == "needs_revision"]
+    if not item.get("stale"):
+        return chosen
+    successor = item["superseded_by"]
+    kept = []
+    later = None
+    for finding in chosen:
+        if "accepted_after_review_id" in finding:
+            if finding["accepted_after_review_id"] == successor:
+                kept.append(finding)
+            continue
+        # 0.1.16 无重新采纳标记。副本会因资料需复核而标旧，不能抹去同稿重审后的作者决定。
+        when = finding.get("reviewed_at")
+        entries = item.get("decision_log")
+        if finding.get("decision") != "accepted" or not isinstance(entries, list) or not any(
+            isinstance(entry, Mapping) and entry.get("issue_id") == finding["id"]
+            and entry.get("decision") == "accepted" and entry.get("at") == when
+            for entry in entries
+        ):
+            continue
+        if later is None:
+            later = _row(conn, "app_story_review", scope, successor)
+        if any(item.get(key) != later.get(key) for key in (
+            "chapter_id", "source_revision_id", "chapter_hash", "source_dependencies",
+            "guidance_source", "material_source",
+        )):
+            continue
+        # 时间只用于排除明确在先的决定。时间缺失或相同且上述证据一致时，保留供作者确认。
+        try:
+            if datetime.fromisoformat(when) < datetime.fromisoformat(later["created_at"]):
+                continue
+        except (TypeError, ValueError):
+            pass
+        kept.append(finding)
+    return kept
+
+
 def review_publication_gate(
     conn: sqlite3.Connection, scope: Mapping[str, Any], chapter_id: str | None = None,
+    *, read_sources: Callable[[], tuple[dict[str, dict[str, Any]], dict[str, str]]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Consume saved author decisions without requesting a model or reusing old evidence."""
     ensure_tables(conn)
     project_id, branch_id = _scope(scope)
-    chapters, revisions = _current_sources(conn, scope)
-    rows = conn.execute(
-        "SELECT id,chapter_id,rowid FROM app_story_review WHERE project_id=? AND branch_id=? ORDER BY rowid DESC",
-        (project_id, branch_id),
-    ).fetchall()
-    sequence = {row[0]: row[2] for row in rows}
+    # Chapter fingerprints call this once per reviewed chapter. The manuscript
+    # is only needed when a report for this scope actually has to be checked.
+    query = "SELECT id,chapter_id,rowid FROM app_story_review WHERE project_id=? AND branch_id=?"
+    args = [project_id, branch_id]
+    if chapter_id is not None:
+        query += " AND chapter_id=?"
+        args.append(chapter_id)
+    rows = conn.execute(query + " ORDER BY rowid DESC", args).fetchall()
+    if not rows:
+        return {"issues": [], "dependencies": []}
+    chapters, revisions = read_sources() if read_sources else _current_sources(conn, scope)
+    sequence = {(row[1], row[0]): row[2] for row in rows}
     issues, dependencies = [], []
     for row in rows:
         if row[1] not in chapters or (chapter_id is not None and row[1] != chapter_id):
             continue
         item = _annotate_review(conn, scope, _row(conn, "app_story_review", scope, row[0]), chapters, revisions)
         successor = item.get("superseded_by")
-        superseded = bool(successor in sequence and sequence[successor] > row[2])
+        # 只有同书、同分支、同一章的后续报告可以替代旧报告。
+        superseded = isinstance(successor, str) and sequence.get((row[1], successor), -1) > row[2]
+        if isinstance(successor, str) and (row[1], successor) not in sequence:
+            linked = _legacy_copy_successor(conn, scope, item, successor)
+            if linked is not None:
+                item["superseded_by"] = successor = linked
+                superseded = True
         dependencies.append({
             "id": item["id"], "chapter_id": item["chapter_id"], "status": item["status"],
             "stale": bool(item.get("stale")), "superseded_by": successor if superseded else None,
@@ -701,14 +920,17 @@ def review_publication_gate(
                 for finding in item["findings"]
             ],
         })
+        findings = item["findings"]
         if superseded:
-            continue
+            # 同稿重审后，作者仍可明确采纳旧报告的某一条。仅跟踪选中的问题，
+            # 改稿后须复核，直至解释或由改稿后的新报告替代。旧书可能还没有选中标记。
+            findings = _reopened_findings(conn, scope, item)
         if item.get("stale"):
-            unresolved = [finding for finding in item["findings"] if not finding["author_resolution_current"]]
+            unresolved = [finding for finding in findings if not finding["author_resolution_current"]]
             code = "semantic_review_stale"
             message = "故事审稿依据已改变，请重新审稿，或结合当前稿件逐项说明忽略/解释理由。"
         else:
-            unresolved = [finding for finding in item["findings"] if finding.get("status") in {"pending", "needs_revision"}]
+            unresolved = [finding for finding in findings if finding.get("status") in {"pending", "needs_revision"}]
             needs_revision = any(finding.get("status") == "needs_revision" for finding in unresolved)
             code = "semantic_review_needs_revision" if needs_revision else "semantic_review_pending"
             message = "故事审稿仍有作者确认需要修订的问题，请改稿后重新审稿，或说明解释/忽略理由。" if needs_revision else "故事审稿仍有待作者处理的问题，请逐项决定并说明理由。"
@@ -768,9 +990,7 @@ def review_repair_source(
     chapters, revisions = _current_sources(conn, scope)
     if item.get("stale") or item.get("status") == "stale" or not _review_current(item, chapters, revisions, conn=conn, scope=scope):
         raise AnalysisConflict("审稿依据已经改变，请重新检查当前稿件。")
-    finding = next((finding for finding in item["findings"] if finding["id"] == issue_id), None)
-    if finding is None:
-        raise ValueError("审稿问题不存在。")
+    finding = _review_issue(item, issue_id)
     if evidence_index >= len(finding["evidence"]):
         raise ValueError("所选原句不属于这条审稿问题。")
     target = _review_repair_target(scope, finding["evidence"][evidence_index], chapters, revisions, evidence_index)
@@ -804,7 +1024,12 @@ def list_reviews(conn: sqlite3.Connection, scope: Mapping[str, Any], chapter_id:
                 for index, evidence in enumerate(finding["evidence"])
             ] if current else []
         result.append(item)
-    blocked = {issue["review_id"] for issue in review_publication_gate(conn, scope, chapter_id)["issues"]}
+    gate = review_publication_gate(conn, scope, chapter_id)
+    blocked = {issue["review_id"] for issue in gate["issues"]}
+    links = {row["id"]: row["superseded_by"] for row in gate["dependencies"] if row["superseded_by"]}
+    for item in result:
+        if item["id"] in links:
+            item["superseded_by"] = links[item["id"]]
     result.sort(key=lambda item: item["id"] not in blocked)
     return result
 
@@ -828,9 +1053,7 @@ def decide_review(
         item = _row(conn, "app_story_review", scope, review_id)
         chapters, revisions = _current_sources(conn, scope)
         current = not item.get("stale") and item.get("status") != "stale" and _review_current(item, chapters, revisions, conn=conn, scope=scope)
-        issue = next((finding for finding in item["findings"] if finding["id"] == issue_id), None)
-        if issue is None:
-            raise ValueError("审稿问题不存在。")
+        issue = _review_issue(item, issue_id)
         if not current:
             source = _resolution_source(conn, scope, item, chapters, revisions)
             if data["decision"] == "accepted" or source is None or data.get("resolution_source") != source:
@@ -865,6 +1088,8 @@ def decide_review(
             "status": "needs_revision" if data["decision"] == "accepted" else data["decision"],
             "reviewed_by": str(scope.get("actor_id") or "local-user"), "reviewed_at": _now(),
         })
+        if data["decision"] == "accepted" and item.get("superseded_by"):
+            issue["accepted_after_review_id"] = item["superseded_by"]
         if data["decision"] in {"ignored", "explained"}:
             source = _resolution_source(conn, scope, item, chapters, revisions)
             if source is None:

@@ -13,14 +13,19 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Mapping, Sequence, TypeAlias
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from backend.moyu_provider import prepare_chat_request
+from backend.moyu_provider import prepare_chat_request, usage_accounting
 from scripts.literary_evaluation import now, write_json
 
 
-def describe(value, secret: str):
+# A description contains metadata only, never message or error text.
+ShapeValue: TypeAlias = str | int | Sequence["ShapeValue"] | Mapping[str, "ShapeValue"]
+
+
+def describe(value, secret: str) -> dict[str, ShapeValue]:
     if isinstance(value, str):
         return {"type": "string", "chars": len(value)}
     if value is None:
@@ -33,13 +38,18 @@ def describe(value, secret: str):
     return {"type": type(value).__name__}
 
 
-def event_shape(value, secret: str) -> dict:
+def event_shape(value, secret: str) -> dict[str, ShapeValue]:
     result = describe(value, secret)
     if not isinstance(value, dict):
         return result
-    result["model"] = str(value.get("model", "")).replace(secret, "[hidden]")[:200] if secret else str(value.get("model", ""))[:200]
-    result["choices"] = []
-    for choice in value.get("choices", []) if isinstance(value.get("choices"), list) else []:
+    model = value.get("model", "")
+    if isinstance(model, str):
+        result["model"] = (model.replace(secret, "[hidden]") if secret else model)[:200]
+    else:
+        result["model_shape"] = describe(model, secret)
+    choices: list[dict[str, ShapeValue]] = []
+    raw_choices = value.get("choices")
+    for choice in raw_choices if isinstance(raw_choices, list) else []:
         row = describe(choice, secret)
         if isinstance(choice, dict):
             finish = choice.get("finish_reason")
@@ -50,17 +60,21 @@ def event_shape(value, secret: str) -> dict:
             for field in ("delta", "message"):
                 if field in choice:
                     item = choice[field]
-                    row[field] = describe(item, secret)
+                    details = describe(item, secret)
                     if isinstance(item, dict):
-                        row[field]["fields"] = {
+                        details["fields"] = {
                             str(key).replace(secret, "[hidden]")[:80] if secret else str(key)[:80]:
                             describe(content, secret) for key, content in item.items()}
-        result["choices"].append(row)
+                    row[field] = details
+        choices.append(row)
+    result["choices"] = choices
     usage = value.get("usage")
     if isinstance(usage, dict):
-        result["usage"] = {key: usage[key] for key in
-                            ("prompt_tokens", "completion_tokens", "total_tokens")
-                            if isinstance(usage.get(key), int) and not isinstance(usage[key], bool)}
+        result["usage"] = {
+            key: count for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+            if type(count := usage.get(key)) is int and count >= 0
+        }
+        result["usage_state"] = usage_accounting(usage)["state"]
         result["usage_shape"] = describe(usage, secret)
     if "error" in value:
         result["error_shape"] = describe(value["error"], secret)
@@ -88,7 +102,14 @@ def main() -> int:
               "status": "reserved", "billing_state": "unknown",
               "request_audit": prepared["request_audit"], "events": [], "response_bytes": 0,
               "done_received": False}
-    write_json(args.output, record)
+    # Reserve the output exclusively. A concurrent invocation must not
+    # overwrite this record or make a second request through the same path.
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with args.output.open("x", encoding="utf-8") as handle:
+            json.dump(record, handle, ensure_ascii=False, allow_nan=False)
+    except FileExistsError as exc:
+        raise ValueError("诊断记录已存在，禁止覆盖或自动重试。") from exc
     connection = (http.client.HTTPSConnection(
         prepared["host"], prepared["port"], timeout=180, context=ssl.create_default_context())
         if prepared["endpoint"].startswith("https:") else
@@ -127,7 +148,7 @@ def main() -> int:
         connection.request("POST", prepared["path"], body=prepared["body"], headers=headers)
         response = connection.getresponse()
         record["http_status"] = response.status
-        record["content_type"] = response.getheader("Content-Type", "").split(";", 1)[0]
+        record["content_type"] = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
         if response.status != 200:
             record["status"] = "http_error"
         elif record["content_type"] == "text/event-stream":
@@ -151,7 +172,7 @@ def main() -> int:
                         break
                     shape(data)
             if record["status"] == "reserved":
-                record["status"] = "observed"
+                record["status"] = "observed" if record["done_received"] else "stream_incomplete"
         else:
             data = response.read(1_000_001)
             record["response_bytes"] = len(data)
@@ -167,7 +188,17 @@ def main() -> int:
     finally:
         record["latency_ms"] = round((time.monotonic() - started) * 1000)
         record["ended_at"] = now()
-        record["billing_state"] = "usage_reported" if any(item.get("usage") for item in record["events"]) else "unknown"
+        events = record["events"]
+        if record["status"] in {"observed", "stream_incomplete"}:
+            if any(item.get("invalid_json") for item in events):
+                record["status"] = "invalid_json"
+            elif any("error_shape" in item and item["error_shape"]["type"] != "null" for item in events):
+                record["status"] = "provider_error"
+            elif not events:
+                record["status"] = "empty_response"
+        evidence = [item["usage_state"] for item in events if "usage_state" in item]
+        if evidence and evidence[-1] == "reported" and "inconsistent" not in evidence:
+            record["billing_state"] = "usage_reported"
         finished.set()
         connection.close()
         if response is not None:
@@ -177,7 +208,7 @@ def main() -> int:
     print(json.dumps({key: record[key] for key in
         ("status", "http_status", "latency_ms", "response_bytes", "done_received", "billing_state")
         if key in record}, ensure_ascii=False))
-    return 0
+    return 0 if record["status"] == "observed" else 1
 
 
 if __name__ == "__main__":
@@ -185,4 +216,4 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except (ValueError, OSError) as error:
         print(str(error), file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from error

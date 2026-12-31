@@ -1,6 +1,6 @@
 {
   "name": "moyu",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "private": false,
   "description": "墨屿桌面小说创作软件",
   "author": "Moyu",
@@ -11,7 +11,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test:desktop": "node --test tests/desktop_runtime.test.cjs tests/desktop_updater.test.cjs",
+    "test:desktop": "node --test --test-concurrency=1 tests/desktop_runtime.test.cjs tests/desktop_updater.test.cjs tests/desktop_lifecycle.test.cjs tests/desktop_draft_flush.test.cjs tests/desktop_update_shutdown.test.cjs tests/desktop_close_deadline.test.cjs tests/desktop_draft_reopen.test.cjs tests/desktop_form_close.test.cjs",
     "test:desktop-smoke": "node tests/desktop_smoke.cjs",
     "build:desktop": "python scripts/build_desktop.py"
   },

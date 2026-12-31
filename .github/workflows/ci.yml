@@ -2,7 +2,12 @@ name: 墨屿检查
 
 on:
   push:
+    branches:
+      - "**"
+    tags-ignore:
+      - "v*"
   pull_request:
+  workflow_call:
 
 jobs:
   checks:
@@ -20,140 +25,54 @@ jobs:
         with:
           node-version: '24'
       - name: Install Python runtime
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt ruff==0.17.8
       - name: Syntax checks
         run: |
           python -m py_compile *.py backend/*.py desktop/*.py scripts/*.py tests/*.py
-          for source in frontend/*.js desktop/*.cjs scripts/*.cjs tests/*.cjs; do
+          ruff check --isolated --select E9,F601,F632,F811,F821,F822,F823 server.py backend desktop scripts tests
+          for source in frontend/*.js frontend/workspace/*.js desktop/*.cjs scripts/*.cjs tests/*.cjs; do
             node --check "$source"
           done
       - name: Contract fixtures
         run: |
-          set -e
+          set -eo pipefail
           for fixture in tests/*_fixtures.py; do
             echo "== $fixture"
-            python "$fixture"
+            python "$fixture" 2>&1 | node scripts/release_output.cjs "$fixture"
           done
       - name: Evaluation fixtures
         run: python scripts/evaluation_runner.py --fixtures-dir tests/fixtures --output /tmp/moyu-evaluation.json
       - name: Editor merge regressions
-        run: node tests/editor_sync_fixtures.cjs
+        run: |
+          node tests/editor_sync_fixtures.cjs
+          node tests/studio_diff_fixtures.cjs
+          node --test tests/import_receipt_fixtures.cjs tests/shelf_profile_form_fixtures.cjs
+          node --test tests/desktop_close_deadline.test.cjs tests/desktop_draft_reopen.test.cjs tests/desktop_form_close.test.cjs
+      - name: Verify release log handling
+        run: node tests/release_output_fixtures.cjs
       - name: Install browser regression runtime
         run: |
-          npm install --prefix "$RUNNER_TEMP/moyu-browser-runtime" --no-audit --no-fund --package-lock=false playwright@1.62.1
+          npm install --prefix "$RUNNER_TEMP/moyu-browser-runtime" --no-audit --no-fund --package-lock=false playwright@1.62.1 eslint@10.17.0 globals@17.15.1 acorn@8.19.2 eslint-scope@9.1.3 pyright@1.1.414
           "$RUNNER_TEMP/moyu-browser-runtime/node_modules/.bin/playwright" install --with-deps chromium
-      - name: Real browser regressions
+      - name: Verify backend types and extended code rules
+        run: |
+          for platform in Darwin Linux Windows; do
+            "$RUNNER_TEMP/moyu-browser-runtime/node_modules/.bin/pyright" --pythonpath "$(command -v python)" --pythonversion 3.11 --pythonplatform "$platform" --level error backend desktop/*.py server.py scripts/*.py
+          done
+          ruff check --isolated --target-version py311 --select E9,F,B,A001,ASYNC,PLE,PLW0602,PLW2901,RET506,RET507,RUF012,RUF019,RUF021,SIM101,SIM102,SIM103,SIM107,SIM201,SIM220,SIM221,SIM222,SIM223,UP031 backend desktop/*.py server.py scripts/*.py tests
+      - name: Verify frontend scopes and desktop code
+        env:
+          NODE_PATH: ${{ runner.temp }}/moyu-browser-runtime/node_modules
+        run: |
+          node tests/javascript_scope_fixtures.cjs
+          node tests/javascript_dependencies_fixtures.cjs
+      - name: Browser regressions
         env:
           MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
           MOYU_TEST_PYTHON: python
-        run: node tests/frontend_browser_regressions.cjs
-      - name: Search browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/search_browser_regressions.cjs
-      - name: Planning browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/planning_browser_regressions.cjs
-      - name: Model settings browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/model_settings_browser_regressions.cjs
-      - name: Model connection compatibility regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/model_connections_browser_regressions.cjs
-      - name: Automatic model discovery regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/model_discovery_browser_regressions.cjs
-      - name: Five chapter author flow
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/desktop_author_flow_regressions.cjs
-      - name: Writing agent browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/writing_agent_browser_regressions.cjs
-      - name: Persistent writing chat browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/agent_chat_browser_regressions.cjs
-      - name: Writing chat workflow browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/agent_chat_flow_browser_regressions.cjs
-      - name: Chapter transition browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/chapter_transition_browser_regressions.cjs
-      - name: Writing chat settings browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/agent_settings_browser_regressions.cjs
-      - name: Workbench scope browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/workbench_scope_browser_regressions.cjs
-      - name: Knowledge and writing inbox browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/knowledge_inbox_browser_regressions.cjs
-      - name: Editor position and reading preferences
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/editor_preferences_browser_regressions.cjs
-      - name: Instruction draft browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/instruction_draft_browser_regressions.cjs
-      - name: Reference passage browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/reference_passages_browser_regressions.cjs
-      - name: Portable complete backup browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/portable_backup_browser_regressions.cjs
-      - name: Author lifecycle browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/author_workspace_lifecycle_browser_regressions.cjs
-      - name: Export override browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/export_override_browser_regressions.cjs
-      - name: Material dependency browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/material_dependency_browser_regressions.cjs
-      - name: Analysis guidance browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/analysis_guidance_browser_regressions.cjs
-      - name: Prompt workshop browser regressions
-        env:
-          MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
-          MOYU_TEST_PYTHON: python
-        run: node tests/prompt_workshop_browser_regressions.cjs
+        run: |
+          set -e
+          for test in tests/*regressions.cjs; do
+            echo "== $test"
+            node "$test"
+          done

@@ -9,6 +9,7 @@ import stat
 import sys
 import tempfile
 import threading
+from typing import ClassVar
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -29,8 +30,8 @@ AGENT_KEY = "synthetic-agent-connection-private-key"
 
 
 class Provider(BaseHTTPRequestHandler):
-    calls: list[dict] = []
-    model_gets: list[dict] = []
+    calls: ClassVar[list[dict]] = []
+    model_gets: ClassVar[list[dict]] = []
     database: Path | None = None
     started = threading.Event()
     release = threading.Event()
@@ -433,7 +434,8 @@ class AgentSettingsTests(unittest.TestCase):
         self.save_verified()
         before = self.raw()
         count = len(Provider.calls)
-        for dispatched in (False, True):
+
+        def check_interruption(dispatched):
             with self.subTest(dispatched=dispatched):
                 def interrupt(config, messages, **kwargs):
                     if dispatched:
@@ -458,6 +460,9 @@ class AgentSettingsTests(unittest.TestCase):
                 self.assertEqual(record["quota"], "unknown" if dispatched else "released")
                 self.assertEqual(json.loads(record["consent_json"])["request_audit"]["dispatched"], dispatched)
                 self.assertEqual(self.raw(), before)
+
+        for dispatched in (False, True):
+            check_interruption(dispatched)
         self.assertEqual(len(Provider.calls), count)
 
     def test_partial_usage_verifies_connection_but_keeps_charge_unknown(self):

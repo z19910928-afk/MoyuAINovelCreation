@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+from typing import ClassVar
 import sys
 import tempfile
 import threading
@@ -21,7 +22,7 @@ from backend import server
 
 
 class Provider(BaseHTTPRequestHandler):
-    received = []
+    received: ClassVar[list[dict]] = []
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -48,8 +49,7 @@ def main():
         environment = {"MOYU_AI_BASE_URL": f"http://127.0.0.1:{provider.server_port}/v1",
                        "MOYU_AI_MODEL": "record-scope-fixture", "MOYU_AI_API_KEY": "",
                        "MOYU_SECRET_KEY": "", "MOYU_CREDENTIALS_DIR": str(Path(tmp) / "credentials")}
-        with patch.dict(os.environ, environment):
-            server.DB_PATH = Path(tmp) / "book.sqlite3"
+        with patch.dict(os.environ, environment), patch.object(server, "DB_PATH", Path(tmp) / "book.sqlite3"):
             server.init_db()
             http = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
             threading.Thread(target=http.serve_forever, daemon=True).start()
@@ -131,6 +131,16 @@ def main():
                 status, edited = call("PATCH", "/api/records/" + card["id"], {"description": "铜盒里仍是蓝纸。"})
                 assert status == 200 and edited["knowledge_scope"] == card["knowledge_scope"], edited
                 assert edited["known_by"] == card["known_by"]
+                original = {key: card[key] for key in ("name", "type", "description", "aliases")}
+                status, rejected = call("PATCH", "/api/records/" + card["id"],
+                                        {"expected_record": original, "name": "过时的名称"})
+                assert status == 409 and "已有其他修改" in rejected["error"], rejected
+                original["description"] = edited["description"]
+                status, edited = call("PATCH", "/api/records/" + card["id"],
+                                      {"expected_record": original, "name": "复核过的名称"})
+                assert status == 200 and edited["description"] == original["description"], edited
+                assert edited["name"] == "复核过的名称"
+                checks += 2
                 with server.connect() as conn:
                     before = server.review_fingerprint(conn, chapter_id)
                 status, edited = call("PATCH", "/api/records/" + card["id"], {

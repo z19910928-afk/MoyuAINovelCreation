@@ -6,17 +6,17 @@
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, ExitStack, closing, contextmanager
+from datetime import datetime, timedelta
 import hashlib
 import json
 import re
 import sqlite3
 import threading
 import time
-import uuid
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, NamedTuple
 
-from . import moyu_studio_outline
+from . import moyu_studio_outline, moyu_workspace
 from . import moyu_studio_partner_tools as _tools
 
 PARTNER_TABLES = (
@@ -36,6 +36,9 @@ enrich_prose_edits = _tools.enrich_prose_edits
 partner_capabilities = _tools.partner_capabilities_summary
 
 
+_DbSessionFactory = Callable[[], AbstractContextManager[sqlite3.Connection]]
+
+
 @contextmanager
 def _partner_project_scope(
     service: Any,
@@ -43,71 +46,45 @@ def _partner_project_scope(
     bid: str,
     *,
     conn: sqlite3.Connection | None = None,
-    db_session_factory: Callable[[], sqlite3.Connection] | None = None,
+    db_session_factory: _DbSessionFactory | None = None,
 ):
     """确保任何脱离 HTTP scoped_request 的直调入口都绑定到真实目标 (pid, bid, actor_id) 上。"""
-    use_scope_fn = None
-    cur_scope_fn = None
+    if not pid or not bid:
+        yield
+        return
+
+    default_pid = str(getattr(service, "PROJECT_ID", "default") or "default")
+    target_actor = str(getattr(service, "ACTOR_ID", "author") or "author") if pid == default_pid else f"author_{pid}"
+
+    def lookup_actor(db: sqlite3.Connection) -> str:
+        row = db.execute(
+            "SELECT id FROM actor WHERE project_id=? AND kind='user' ORDER BY rowid LIMIT 1",
+            (pid,),
+        ).fetchone()
+        return str(row[0]) if row and row[0] else target_actor
+
     try:
-        from . import moyu_workspace as _mws_p
-        use_scope_fn = getattr(_mws_p, "use_scope", None)
-        cur_scope_fn = getattr(_mws_p, "current_scope", None)
-    except Exception:
-        use_scope_fn = None
-    if callable(use_scope_fn) and pid and bid:
-        default_pid = str(getattr(service, "PROJECT_ID", "default") or "default")
-        target_actor = str(getattr(service, "ACTOR_ID", "author") or "author") if pid == default_pid else f"author_{pid}"
-        try:
-            if conn is not None:
-                row = conn.execute(
-                    "SELECT id FROM actor WHERE project_id=? AND kind='user' ORDER BY rowid LIMIT 1",
-                    (pid,),
-                ).fetchone()
-                if row and row["id"]:
-                    target_actor = str(row["id"])
-            else:
-                opener = db_session_factory if callable(db_session_factory) else getattr(service, "connect", None)
-                if callable(opener):
-                    _ac_conn = None
-                    try:
-                        with opener() as _ac_conn:
-                            row = _ac_conn.execute(
-                                "SELECT id FROM actor WHERE project_id=? AND kind='user' ORDER BY rowid LIMIT 1",
-                                (pid,),
-                            ).fetchone()
-                            if row and row["id"]:
-                                target_actor = str(row["id"])
-                    finally:
-                        if _ac_conn is not None and callable(getattr(_ac_conn, "close", None)):
-                            try:
-                                _ac_conn.close()
-                            except Exception:
-                                pass
-                        _ac_conn = None
-        except Exception:
-            pass
-        need_switch = True
-        try:
-            cur_scope = cur_scope_fn() if callable(cur_scope_fn) else None
-            if cur_scope:
-                need_switch = (
-                    cur_scope[0] != pid
-                    or cur_scope[1] != bid
-                    or cur_scope[2] != target_actor
-                )
-            else:
-                need_switch = (
-                    service.project_id() != pid
-                    or service.branch_id() != bid
-                    or (callable(getattr(service, "actor_id", None)) and service.actor_id() != target_actor)
-                )
-        except Exception:
-            need_switch = True
-        if need_switch:
-            with use_scope_fn(pid, bid, target_actor):
-                yield
-            return
-    yield
+        if conn is not None:
+            target_actor = lookup_actor(conn)
+        else:
+            opener: _DbSessionFactory | None = db_session_factory or getattr(service, "connect", None)
+            if opener is not None:
+                session = opener()
+                # 原生 SQLite 连接退出时只结束事务。包装器则自管连接，不能关闭借来的连接。
+                with closing(session) if isinstance(session, sqlite3.Connection) else session as db:
+                    target_actor = lookup_actor(db)
+    except sqlite3.Error:
+        # 建库初期可能还没有 actor 表，沿用作品的默认作者。
+        pass
+    current = moyu_workspace.current_scope()
+    if current is None and callable(getattr(service, "project_id", None)) and callable(getattr(service, "branch_id", None)):
+        actor_id = getattr(service, "actor_id", None)
+        current = (service.project_id(), service.branch_id(), actor_id() if callable(actor_id) else target_actor)
+    if current == (pid, bid, target_actor):
+        yield
+        return
+    with moyu_workspace.use_scope(pid, bid, target_actor):
+        yield
 
 
 def ensure_partner_schema(conn: sqlite3.Connection) -> None:
@@ -225,6 +202,31 @@ def _read_state_version(conn: sqlite3.Connection, pid: str) -> int:
     return int(row["version"]) if row and row["version"] is not None else 0
 
 
+class _PartnerWriteCanceled(Exception):
+    """停止当前尚未完成的工具，保留前序改动及其撤销记录。"""
+
+
+@contextmanager
+def _partner_write_unit(conn: sqlite3.Connection, *, cancel_event: threading.Event | None = None):
+    """调用方可捕获单项失败继续处理，业务写入与撤销记录必须一起生效。"""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    conn.execute("SAVEPOINT partner_write")
+    try:
+        if cancel_event is not None and cancel_event.is_set():
+            raise _PartnerWriteCanceled
+        yield
+        if cancel_event is not None and cancel_event.is_set():
+            raise _PartnerWriteCanceled
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK TO partner_write")
+            conn.execute("RELEASE partner_write")
+        raise
+    else:
+        conn.execute("RELEASE partner_write")
+
+
 # ---------------------------------------------------------------------------
 # 1. 每本书偏好、模式与快捷模型列表
 # ---------------------------------------------------------------------------
@@ -251,6 +253,12 @@ def read_partner_prefs(conn: sqlite3.Connection, pid: str, bid: str) -> dict[str
     }
 
 
+class PartnerPrefsConflict(ValueError):
+    def __init__(self, prefs: dict[str, Any]):
+        super().__init__("本书助手设置已有变化，未覆盖较新的设置。")
+        self.prefs = prefs
+
+
 def save_partner_prefs(
     conn: sqlite3.Connection,
     pid: str,
@@ -258,8 +266,29 @@ def save_partner_prefs(
     payload: Mapping[str, Any],
     now_iso: str,
 ) -> dict[str, Any]:
-    ensure_partner_schema(conn)
+    # 将核对与写入放在同一把写锁下。旧客户端不带版本，仍沿用原保存方式。
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     cur = read_partner_prefs(conn, pid, bid)
+    if "expected_updated_at" in payload:
+        expected = payload["expected_updated_at"]
+        if not isinstance(expected, str):
+            raise ValueError("助手设置版本无效，请重新读取")
+        if expected != cur["updated_at"]:
+            keys = ("execution_mode", "thinking_enabled", "model_connection_id")
+            changes = {key: payload[key] for key in keys if key in payload}
+            if changes and all(cur[key] == value for key, value in changes.items()):
+                return cur  # 收到重复请求，内容已生效，无需重写。
+            raise PartnerPrefsConflict(cur)
+    # 服务时间只精确到秒。连续点击、改回原值也必须能区分先后。
+    if cur["updated_at"]:
+        try:
+            previous = datetime.fromisoformat(cur["updated_at"])
+            if datetime.fromisoformat(now_iso) <= previous:
+                now_iso = (previous + timedelta(microseconds=1)).isoformat()
+        except (TypeError, ValueError, OverflowError):
+            # 旧备份时间格式无法比较时，使用本次服务时间。
+            pass
     if "model_connection_id" in payload:
         cur["model_connection_id"] = str(payload.get("model_connection_id") or "").strip()[:160]
     if "thinking_enabled" in payload:
@@ -419,15 +448,18 @@ def _resolve_partner_runtime_config(
             if isinstance(acfg, Mapping) and acfg.get("base_url") and acfg.get("model"):
                 cfg = dict(acfg)
                 display_name = _friendly_model_label(
-                    conn_name_by_model.get(str(acfg.get("model") or "")) or str(acfg.get("name") or acfg.get("model") or ""),
+                    conn_name_by_id.get(str(acfg.get("connection_id") or ""))
+                    or str(acfg.get("name") or acfg.get("model") or ""),
                     fallback="AI 助手模型",
                 )
         except Exception:
             cfg = None
+    if cfg is None and chosen_id == "__agent_chat__":
+        raise ValueError("写作总管连接不可用，请重新测试或为写作搭档重新选择模型。")
     if cfg is None:
         role_routing = read_role_routing(conn, pid, settings_payload)
         first_conn_id = str(raw_conns[0].get("id") or "") if (isinstance(raw_conns, list) and raw_conns and isinstance(raw_conns[0], Mapping)) else ""
-        pref_id = "" if chosen_id == "__agent_chat__" else (chosen_id or role_routing.get("editor_connection_id", "") or first_conn_id)
+        pref_id = chosen_id or role_routing.get("editor_connection_id", "") or first_conn_id
         resolved = resolve_role_cfg(
             conn, pid, settings_payload, pref_id, "assistant_chat", moyu_model_connections
         )
@@ -442,6 +474,8 @@ def _resolve_partner_runtime_config(
                 fallback="AI 助手模型",
             )
     if cfg is None:
+        if chosen_id:
+            raise ValueError("写作搭档所选连接已失效，请重新测试或重新选择模型。")
         return None, ""
     if not thinking_enabled:
         cfg["thinking_mode"] = "disabled"
@@ -449,7 +483,7 @@ def _resolve_partner_runtime_config(
 
 
 def _compute_partner_max_tokens(moyu_provider: Any, cfg: Mapping[str, Any]) -> int:
-    """根据模型能力动态计算输出上限（8K-12K），不再硬编码 4096 导致长工具输出截断。"""
+    """在作者配置的输出上限内，根据模型能力分配工具调用预算。"""
     default_cap = 8192
     model = str(cfg.get("model") or "")
     base_url = str(cfg.get("base_url") or "")
@@ -462,17 +496,18 @@ def _compute_partner_max_tokens(moyu_provider: Any, cfg: Mapping[str, Any]) -> i
         max_out = int((caps or {}).get("max_output_tokens") or 0)
         if max_out >= 16_384:
             default_cap = 12_288
-        elif 4_096 <= max_out < 16_384:
+        elif 0 < max_out < 16_384:
             default_cap = max_out
     except Exception:
         pass
     try:
         learned = moyu_provider._lookup_learned_output_ceiling(base_url, model)
-        if isinstance(learned, int) and 1_024 <= learned < default_cap:
+        if isinstance(learned, int) and 0 < learned < default_cap:
             default_cap = learned
     except Exception:
         pass
-    return default_cap
+    user_max = (cfg.get("task_max_tokens") or {}).get("assistant_chat", cfg.get("max_tokens"))
+    return min(default_cap, int(user_max)) if user_max is not None else default_cap
 
 
 # ---------------------------------------------------------------------------
@@ -486,9 +521,13 @@ def apply_prose_patches_to_chapter(
     bid: str,
     chapter_id: str,
     patches: list[Mapping[str, Any]],
+    *,
+    review: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     with _partner_project_scope(service, pid, bid, conn=conn):
-        return _apply_prose_patches_to_chapter_impl(conn, service, pid, bid, chapter_id, patches)
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        return _apply_prose_patches_to_chapter_impl(conn, service, pid, bid, chapter_id, patches, review=review)
 
 
 def _apply_prose_patches_to_chapter_impl(
@@ -498,45 +537,53 @@ def _apply_prose_patches_to_chapter_impl(
     bid: str,
     chapter_id: str,
     patches: list[Mapping[str, Any]],
+    *,
+    review: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     chapters = service.chapter_rows(conn)
     ch = next((c for c in chapters if str(c.get("id") or "") == chapter_id), None)
     if ch is None:
         raise LookupError("未找到目标正文章节")
     before_body = str(ch.get("body") or "")
-    cur_body = before_body
-    results: list[dict[str, Any]] = []
-    applied_count = 0
-    for idx, patch in enumerate(patches):
-        old_text = _tools.strip_line_number_prefixes(str(patch.get("old_text") or ""))
-        new_text = _tools.strip_line_number_prefixes(str(patch.get("new_text") or ""))
-        loc = locate_prose_patch(
-            cur_body,
-            old_text,
-            str(patch.get("context_before") or ""),
-            str(patch.get("context_after") or ""),
-        )
-        if not loc["found"]:
-            results.append({"index": idx, "id": patch.get("id", ""), "applied": False, "reason": "未在当前正文中定位到原文"})
-            continue
-        s, e = loc["start"], loc["end"]
-        matched_seg = cur_body[s:e]
-        rep_text = new_text
-        if matched_seg.startswith("\u3000\u3000") and not rep_text.startswith("\u3000") and rep_text.strip():
-            rep_text = "\u3000\u3000" + rep_text.lstrip(" ")
-        elif matched_seg.startswith("\u3000") and not rep_text.startswith("\u3000") and rep_text.strip():
-            rep_text = "\u3000" + rep_text.lstrip(" ")
-        cur_body = cur_body[:s] + rep_text + cur_body[e:]
-        applied_count += 1
-        results.append({"index": idx, "id": patch.get("id", ""), "applied": True, "tier": loc["tier"]})
-
-    if patches and applied_count == 0:
-        raise ValueError("未能定位任何待修改原文（可能正文已被修改），本次未写入。")
-
-    if applied_count > 0:
-        ok = service.update_chapter(conn, chapter_id, {"body": cur_body})
-        if not ok:
-            raise LookupError("更新章节正文失败")
+    review = review or {}
+    revision = review.get("source_revision_id", "")
+    digest = review.get("source_body_hash", "")
+    reviewed = review.get("reviewed_body_hash", "")
+    if any((revision, digest, reviewed)) and not all((revision, digest, reviewed)):
+        raise ValueError("缺少审阅版本或正文核对信息，请重新审阅。")
+    cur_body, results = _tools.reviewed_prose_changes(
+        ch, patches, source_revision_id=revision, source_body_hash=digest, reviewed_body_hash=reviewed,
+    )
+    prop_id = str(review.get("proposal_id") or "").strip()
+    tx_id = ""
+    if prop_id:
+        row = conn.execute(
+            "SELECT * FROM app_studio_partner_proposal WHERE id=? AND project_id=? AND branch_id=?",
+            (prop_id, pid, bid),
+        ).fetchone()
+        if row is None or row["kind"] != "prose_edits" or row["target_id"] != chapter_id or row["status"] != "pending":
+            raise ValueError("改稿提案已处理或与章节不符，请刷新后重新审阅。")
+        payload = _json_loads(row["payload_json"], {})
+        if not isinstance(payload, Mapping):
+            raise ValueError("改稿提案内容无效，请重新生成。")
+        # 先按整卡采纳的规则校验原提案，避免未选中的损坏条目造成内部错误。
+        by_id = {edit["id"]: edit for edit in _tools.selected_prose_edits(payload, None)}
+        accepted_ids = [patch.get("id") for patch in patches]
+        if len(set(accepted_ids)) != len(patches) or any(
+            patch.get("id") not in by_id or any(
+                patch.get(key) != by_id[patch["id"]].get(key)
+                for key in ("old_text", "new_text", "context_before", "context_after")
+            ) for patch in patches
+        ):
+            raise ValueError("所选改稿与原提案不符，请重新审阅。")
+        # Reuse the same claim, session read-only checks and undo record as whole-card acceptance.
+        applied = apply_partner_proposal(conn, service, pid, bid, prop_id, options={
+            "accepted_ids": accepted_ids, "reviewed_body_hash": service.hash_text(cur_body),
+        })
+        tx_id = applied["tx_id"]
+    elif not service.update_chapter(conn, chapter_id, {"body": cur_body}):
+        raise LookupError("更新章节正文失败")
+    applied_count = len(results)
     updated = next((c for c in service.chapter_rows(conn) if str(c.get("id") or "") == chapter_id), None)
     br_row = conn.execute("SELECT head_revision FROM branch WHERE id=? AND project_id=?", (bid, pid)).fetchone()
     return {
@@ -545,6 +592,7 @@ def _apply_prose_patches_to_chapter_impl(
         "applied_count": applied_count,
         "total_count": len(patches),
         "before_body": before_body,
+        "tx_id": tx_id,
         "results": results,
         "chapter": updated,
         "chapters": service.chapter_rows(conn),
@@ -594,8 +642,10 @@ def _read_latest_review_for_chapter(
     pid: str,
     bid: str,
     chapter_id: str,
+    *,
+    chapter: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    return _tools._read_latest_review(conn, pid, bid, chapter_id)
+    return _tools._read_latest_review(conn, pid, bid, chapter_id, chapter=chapter)
 
 
 def _slice_clean_prose(text: str, max_chars: int = 8500) -> str:
@@ -603,6 +653,62 @@ def _slice_clean_prose(text: str, max_chars: int = 8500) -> str:
     if len(src) <= max_chars:
         return src
     return src[:max_chars].rstrip() + "\n\n…（后续正文已按预算省略，可调用 read_chapter_text 按行号或关键词继续查阅）"
+
+
+def _volume_plans(volume: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    plans = volume.get("chapters")
+    return [plan for plan in plans if isinstance(plan, Mapping)] if isinstance(plans, list) else []
+
+
+def _selection_text(ref: Mapping[str, Any]) -> str:
+    rng = ref.get("range")
+    selected = rng.get("quote") if isinstance(rng, Mapping) else None
+    if not isinstance(selected, str) or not selected.strip():
+        selected = ref.get("quote")
+    return selected if isinstance(selected, str) else ""
+
+
+def _selection_bounds(ref: Mapping[str, Any], chapter: Mapping[str, Any], text: str) -> tuple[int, int] | None:
+    """浏览器传入按字符计数的原文坐标。只有缺少坐标的老引用才可按唯一引文定位。"""
+    for key, field in (("project_id", "project_id"), ("branch_id", "branch_id"),
+                       ("source_revision_id", "revision_id"), ("source_body_hash", "body_hash")):
+        if key in ref and ref[key] != chapter.get(field):
+            return None
+    body = chapter["body"]
+    span = ref.get("range")
+    if isinstance(span, Mapping) and ("start" in span or "end" in span):
+        start, end = span.get("start"), span.get("end")
+        if (type(start) is int and type(end) is int and 0 <= start < end <= len(body)
+                and body[start:end] == text):
+            return start, end
+        return None
+    start = body.find(text)
+    if start < 0 or body.find(text, start + 1) >= 0:
+        return None
+    return start, start + len(text)
+
+
+def _within_selection(ctx: Mapping[str, Any], prepared: Mapping[str, Any]) -> bool:
+    """有划选时，模型返回的每处正文改动必须落在发送时同章同版的某个选区内。"""
+    if not ctx.get("quoted_refs"):
+        return True
+    payload = prepared["payload"]
+    if prepared["kind"] != "prose_edits":
+        if prepared["kind"] == "chapter_op":
+            return prepared["action"] not in {"append_prose", "replace_body", "soft_delete", "create", "restore"}
+        return prepared.get("target_kind") != "replace_across_book"
+    spans = ctx["selection_spans"]
+    if len(spans) != len(ctx["quoted_refs"]):
+        return False
+    for edit in payload["edits"]:
+        start = edit.get("source_start")
+        if type(start) is not int or not isinstance(edit.get("old_text"), str):
+            return False
+        end = start + len(edit["old_text"])
+        if not any(cid == payload.get("chapter_id") and revision == payload.get("source_revision_id")
+                   and left <= start < end <= right for cid, revision, left, right in spans):
+            return False
+    return True
 
 
 def build_partner_context(
@@ -716,7 +822,8 @@ def build_partner_context(
     layers: list[str] = []
 
     # Layer 1: 全书目录树（显式标注总数 + 活体台账计数，不再静默截断）
-    vols = bp.get("volumes") if isinstance(bp.get("volumes"), list) else []
+    raw_volumes = bp.get("volumes")
+    vols = [v for v in raw_volumes if isinstance(v, Mapping)] if isinstance(raw_volumes, list) else []
     tree_lines = [f"《{proj_title}》（题材：{proj_genre or bp.get('genre') or '未设'}）"]
     if prof_row:
         meta_bits = [
@@ -757,8 +864,6 @@ def build_partner_context(
 
     vol_limit = 16
     for vi, v in enumerate(vols[:vol_limit]):
-        if not isinstance(v, Mapping):
-            continue
         vid = str(v.get("id") or "")
         star = " ⭐" if (f_kind == "volume" and f_id == vid) else ""
         tree_lines.append(f"- 分卷[{vid}] {v.get('title') or f'第{vi+1}卷'}{star}")
@@ -766,10 +871,8 @@ def build_partner_context(
         for st in stages[:10]:
             st_star = " ⭐" if (f_kind == "stage" and f_id == st["id"]) else ""
             tree_lines.append(f"  · 阶段[{st['id']}] {st['stage_name']}（第{st['start_chapter']}-{st['end_chapter']}章）{st_star}")
-        plans = v.get("chapters") or []
+        plans = _volume_plans(v)
         for idx_p, pc in enumerate(plans[:28], 1):
-            if not isinstance(pc, Mapping):
-                continue
             pc_id = str(pc.get("id") or "")
             pc_star = " ⭐" if (f_kind == "chapter_plan" and f_id == pc_id) else ""
             linked_cid = str(pc.get("chapter_id") or "").strip()
@@ -837,7 +940,7 @@ def build_partner_context(
             f"创作约定(contract)：{bp.get('contract') or ''}"
         )
     elif f_kind == "volume":
-        vol = next((v for v in vols if isinstance(v, Mapping) and str(v.get("id") or "") == f_id), None)
+        vol = next((v for v in vols if str(v.get("id") or "") == f_id), None)
         if vol:
             focus_label = f"分卷卷纲 · {vol.get('title') or f_id}"
             g = outline_meta["volume_guides"].get(f_id) or {}
@@ -876,9 +979,13 @@ def build_partner_context(
                 f"阶段末实体快照(target_entity_snapshot)：{_tools._format_val(st_found['target_entity_snapshot'])}"
             )
     elif f_kind == "chapter_plan":
-        vol = next((v for v in vols if isinstance(v, Mapping) and (not f_vol_id or str(v.get("id") or "") == f_vol_id) and any(str(pc.get("id") or "") == f_id for pc in (v.get("chapters") or []) if isinstance(pc, Mapping))), None)
-        pc = next((c for c in ((vol or {}).get("chapters") or []) if isinstance(c, Mapping) and str(c.get("id") or "") == f_id), None)
-        if pc and vol:
+        match = next((
+            (volume, plan) for volume in vols
+            if not f_vol_id or str(volume.get("id") or "") == f_vol_id
+            for plan in _volume_plans(volume) if str(plan.get("id") or "") == f_id
+        ), None)
+        if match is not None:
+            vol, pc = match
             f_vol_id = str(vol.get("id") or "")
             ext = outline_meta["chapter_plan_exts"].get(f_id) or {}
             focus_label = f"章纲 · {pc.get('title') or f_id}"
@@ -933,15 +1040,15 @@ def build_partner_context(
         mid = str(ref.get("id") or "").strip()
         mname = str(ref.get("name") or ref.get("label") or "").strip()
         if mkind in {"record", "entity", "character", "world"} or any(r["id"] == mid for r in records):
-            rec = next((r for r in records if r["id"] == mid or (mname and r["name"] == mname)), None)
+            rec = next((r for r in records if r["id"] == mid or (not mid and mname and r["name"] == mname)), None)
             if rec:
                 mention_blocks.append(f"@{rec['name']}（{rec['type']} · ID:{rec['id']}）\n{rec['description'][:4000]}")
         elif mkind == "chapter" or any(str(c.get("id") or "") == mid for c in chapters):
-            ch = next((c for c in chapters if str(c.get("id") or "") == mid or (mname and str(c.get("title") or "") == mname)), None)
+            ch = next((c for c in chapters if str(c.get("id") or "") == mid or (not mid and mname and str(c.get("title") or "") == mname)), None)
             if ch:
                 mention_blocks.append(f"@{ch.get('title')}（正文 · ID:{ch['id']}）\n{_slice_clean_prose(str(ch.get('body') or ''), 4500)}")
         elif mkind == "volume":
-            v = next((x for x in vols if isinstance(x, Mapping) and str(x.get("id") or "") == mid), None)
+            v = next((x for x in vols if str(x.get("id") or "") == mid), None)
             if v:
                 mention_blocks.append(f"@{v.get('title')}（分卷 · ID:{mid}）\n{str(v.get('summary') or '')[:3000]}")
         elif mname and ref.get("snippet"):
@@ -953,14 +1060,24 @@ def build_partner_context(
 
     # Layer 4: 划选正文片段
     quote_blocks: list[str] = []
+    quoted_refs: list[str] = []
+    selection_spans: list[tuple[str, str, int, int]] = []
+    active_quote = ""
     for qi, qref in enumerate((references or [])[:4]):
         if not isinstance(qref, Mapping):
             continue
-        rng = qref.get("range") if isinstance(qref.get("range"), Mapping) else {}
-        quote = str(rng.get("quote") or qref.get("quote") or "").strip()
+        selected = _selection_text(qref)
+        quote = selected.strip()
         if quote:
+            quoted_refs.append(quote)
             q_cid = str(qref.get("chapter_id") or chapter_id or "")
             q_ch = next((c for c in chapters if str(c.get("id") or "") == q_cid), None)
+            bounds = _selection_bounds(qref, q_ch, selected) if q_ch else None
+            if bounds and q_ch:
+                selection_spans.append((q_cid, q_ch["revision_id"], *bounds))
+            if (bounds and len(quoted_refs) == 1 and active_ch is not None and q_cid == str(active_ch["id"])
+                    and str(active_ch.get("body") or "").count(quote) == 1):
+                active_quote = quote
             quote_blocks.append(f"选区 #{qi+1}（《{(q_ch or {}).get('title') or '正文'}》 ID:{q_cid}）：\n{quote[:2500]}")
     q_text = "\n\n".join(quote_blocks)
     if q_text:
@@ -973,7 +1090,7 @@ def build_partner_context(
     if isinstance(audit_context, Mapping) and audit_context:
         raw_rev_obj = audit_context
     elif active_ch and f_kind == "chapter":
-        rev = _read_latest_review_for_chapter(conn, pid, bid, str(active_ch["id"]))
+        rev = _read_latest_review_for_chapter(conn, pid, bid, str(active_ch["id"]), chapter=active_ch)
         if rev and isinstance(rev.get("data"), Mapping):
             raw_rev_obj = rev["data"]
     if isinstance(raw_rev_obj, Mapping):
@@ -1080,11 +1197,13 @@ def build_partner_context(
             og_p = moyu_studio_outline.build_chapter_anti_spoiler_and_guide(conn, pid, bid, active_ch, chapters, bp)
             guard_parts: list[str] = []
             nb_p = og_p.get("next_chapter_boundary")
-            has_next_boundary = isinstance(nb_p, Mapping) and bool(nb_p.get("title") or nb_p.get("goal"))
+            next_title = str(nb_p.get("title") or "") if isinstance(nb_p, Mapping) else ""
+            next_goal = str(nb_p.get("goal") or "") if isinstance(nb_p, Mapping) else ""
+            has_next_boundary = bool(next_title or next_goal)
             has_sealed_climax = False
             if has_next_boundary:
                 guard_parts.append(
-                    f"【下一章防剧透红线】下章《{nb_p.get('title') or ''}》规划：{str(nb_p.get('goal') or '')[:180]}（写稿/改稿严禁抢跑下章剧情）。"
+                    f"【下一章防剧透红线】下章《{next_title}》规划：{next_goal[:180]}（写稿/改稿严禁抢跑下章剧情）。"
                 )
             csg_p = og_p.get("current_stage_guidance")
             if isinstance(csg_p, Mapping) and csg_p.get("stage_name"):
@@ -1122,9 +1241,9 @@ def build_partner_context(
                 anti_spoiler_block = "\n".join(guard_parts) + "\n"
             anti_spoiler_active = bool(has_next_boundary or has_sealed_climax)
             if has_next_boundary and has_sealed_climax:
-                anti_spoiler_label = f"已开防剧透：护航下章《{str(nb_p.get('title') or '下章')[:16]}》边界 · 已封存卷末高潮"
+                anti_spoiler_label = f"已开防剧透：护航下章《{next_title[:16] or '下章'}》边界 · 已封存卷末高潮"
             elif has_next_boundary:
-                anti_spoiler_label = f"已开防剧透：禁止抢跑下章《{str(nb_p.get('title') or '下章')[:16]}》"
+                anti_spoiler_label = f"已开防剧透：禁止抢跑下章《{next_title[:16] or '下章'}》"
             elif has_sealed_climax:
                 anti_spoiler_label = "已开防剧透：非末阶段已封存卷末高潮与末态快照"
         except Exception:
@@ -1221,11 +1340,9 @@ def build_partner_context(
         "style_sampling_ctx": style_sampling_ctx,
         "focus_detail": focus_detail,
         "active_chapter_id": str(active_ch["id"]) if active_ch else "",
-        "quoted_refs": [
-            str((q.get("range") or {}).get("quote") or q.get("quote") or "").strip()
-            for q in (references or [])
-            if isinstance(q, Mapping) and str((q.get("range") or {}).get("quote") or q.get("quote") or "").strip()
-        ][:4],
+        "quoted_refs": quoted_refs,
+        "selection_spans": selection_spans,
+        "active_quote": active_quote,
     }
 
 
@@ -1278,6 +1395,11 @@ def _public_proposal_row(row: sqlite3.Row | None) -> dict[str, Any]:
         return {}
     payload = _json_loads(row["payload_json"], {})
     result = _json_loads(row["result_json"], {})
+    if row["kind"] == "chapter_op" and isinstance(payload, dict) and payload.get("action") == "update_meta":
+        try:
+            payload["diffs"] = _tools.chapter_meta_diffs(payload.get("changes"), payload.get("diffs"))
+        except ValueError as exc:
+            payload["diffs"] = [{"field": "error", "label": "无法确认写入", "before": "", "after": str(exc)}]
     return {
         "id": str(row["id"]),
         "session_id": str(row["session_id"]),
@@ -1360,8 +1482,13 @@ def _append_tx_op(
     before_snap: Mapping[str, Any],
     after_snap: Mapping[str, Any],
     now_iso: str,
+    proposal_id: str = "",
 ) -> dict[str, Any]:
     op_id = _short_uid("op_")
+    fingerprint = _tools.chapter_undo_fingerprint(conn, pid, bid, before_snap)
+    after_snap = {**after_snap, "_undo_fingerprint": fingerprint}
+    if proposal_id:
+        after_snap["_proposal_id"] = proposal_id
     conn.execute(
         """
         INSERT INTO app_studio_partner_op
@@ -1475,6 +1602,77 @@ def list_session_partner_bundle(
 # 5. 安全提案确认写入、批量应用、放弃与一键回滚
 # ---------------------------------------------------------------------------
 
+def _require_writable_partner_history(
+    conn: sqlite3.Connection, pid: str, bid: str, row: sqlite3.Row,
+) -> None:
+    """恢复的提案和撤销快照只能回看，不能重放。"""
+    # 旧版移植会生成“表名 + UUID4”的编号，但无会话的记录没有只读标志。
+    # 本机原生编号是 prop_ 或 tx_ 加 14 位，不能按缺会话一概拒绝。
+    detached_copy = not row["session_id"] and re.fullmatch(
+        r"app_studio_partner_(?:proposal|tx)_[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}", row["id"]
+    )
+    if str(row["status"]).startswith("restored_") or detached_copy:
+        raise ValueError("从备份恢复的历史记录只读，请新建对话继续。")
+    if not row["session_id"]:
+        return
+    session = conn.execute(
+        "SELECT restored_read_only FROM app_agent_chat_session WHERE id=? AND project_id=? AND branch_id=?",
+        (row["session_id"], pid, bid),
+    ).fetchone()
+    if session is None or session["restored_read_only"]:
+        raise ValueError("对话只读或已不存在，请新建对话继续。")
+
+
+def _check_saved_selection(
+    conn: sqlite3.Connection,
+    service: Any,
+    row: sqlite3.Row,
+    payload: Mapping[str, Any],
+    options: Mapping[str, Any] | None = None,
+) -> None:
+    """旧卡生成时可能没有限制写入范围。确认时只相信发出请求时存下的原文选区。"""
+    kind = row["kind"]
+    if not row["turn_id"] or not row["session_id"]:
+        return  # 不属于对话的本机操作由原有的草稿版本核对保护。
+    if kind not in {"prose_edits", "chapter_op"} and row["target_kind"] != "replace_across_book":
+        return
+    turn = conn.execute(
+        "SELECT chapter_id, references_json, context_json FROM app_agent_chat_turn "
+        "WHERE id=? AND session_id=? AND project_id=? AND branch_id=?",
+        (row["turn_id"], row["session_id"], row["project_id"], row["branch_id"]),
+    ).fetchone()
+    message = "无法确认原选区，或本次修改超出选区。请重新选择原文并生成提案。"
+    if turn is None:
+        if str(row["turn_id"]).startswith("chatturn_"):
+            raise ValueError(message)
+        return  # 早期本机直接生成的操作未关联对话轮次。
+    refs = _json_loads(turn["references_json"], None)
+    context = _json_loads(turn["context_json"], None)
+    if (not isinstance(refs, list) or not isinstance(context, Mapping)
+            or context.get("quoted_manuscript", refs) != refs):
+        raise ValueError(message)
+    if not refs:
+        return
+    spans = []
+    checked = dict(payload)
+    if kind == "prose_edits":
+        chapters = {ch["id"]: ch for ch in service.chapter_rows(conn)}
+        for ref in refs:
+            if not isinstance(ref, Mapping):
+                raise ValueError(message)
+            cid = str(ref.get("chapter_id") or turn["chapter_id"] or "")
+            chapter = chapters.get(cid)
+            selected = _selection_text(ref)
+            bounds = _selection_bounds(ref, chapter, selected) if chapter and selected.strip() else None
+            if not bounds or not chapter:
+                raise ValueError(message)
+            spans.append((cid, chapter["revision_id"], *bounds))
+        checked["edits"] = _tools.selected_prose_edits(payload, options)
+    prepared = {"kind": kind, "target_kind": row["target_kind"], "action": payload.get("action"), "payload": checked}
+    if not _within_selection({"quoted_refs": refs, "selection_spans": spans}, prepared):
+        raise ValueError(message)
+
+
 def apply_partner_proposal(
     conn: sqlite3.Connection,
     service: Any,
@@ -1483,7 +1681,7 @@ def apply_partner_proposal(
     proposal_id: str,
     options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    with _partner_project_scope(service, pid, bid, conn=conn):
+    with _partner_project_scope(service, pid, bid, conn=conn), _partner_write_unit(conn):
         return _apply_partner_proposal_impl(conn, service, pid, bid, proposal_id, options=options)
 
 
@@ -1496,24 +1694,20 @@ def _apply_partner_proposal_impl(
     options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     ensure_partner_schema(conn)
-    if not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")
     row = conn.execute(
         "SELECT * FROM app_studio_partner_proposal WHERE id=? AND project_id=? AND branch_id=?",
         (proposal_id, pid, bid),
     ).fetchone()
     if row is None:
         raise LookupError("未找到这条修改提案")
-    sess_ro = conn.execute(
-        "SELECT restored_read_only FROM app_agent_chat_session WHERE id=? AND project_id=? AND branch_id=?",
-        (str(row["session_id"]), pid, bid),
-    ).fetchone()
-    if sess_ro is not None and int(sess_ro["restored_read_only"] or 0):
-        raise ValueError("该提案来自备份恢复的只读历史对话，请新建对话后再发起修改")
+    _require_writable_partner_history(conn, pid, bid, row)
     if row["status"] == "applied":
         return {"ok": True, "already_applied": True, "proposal": _public_proposal_row(row)}
     if row["status"] == "dismissed":
         raise ValueError("该提案已放弃，如需采纳请重新发起讨论")
+    payload = _json_loads(row["payload_json"], {})
+    if row["status"] == "pending":
+        _check_saved_selection(conn, service, row, payload, options)
     claimed = conn.execute(
         "UPDATE app_studio_partner_proposal SET status='applying' "
         "WHERE id=? AND project_id=? AND branch_id=? AND status='pending'",
@@ -1529,7 +1723,6 @@ def _apply_partner_proposal_impl(
         raise ValueError("该提案正在处理中或状态已变化，请刷新后再试")
 
     kind = str(row["kind"])
-    payload = _json_loads(row["payload_json"], {})
     now_iso = service.now()
     result_info, before_snap, after_snap = _tools.execute_structured_operation(
         conn, service, pid, bid, kind, payload, now_iso, options=options
@@ -1548,7 +1741,7 @@ def _apply_partner_proposal_impl(
             "risk_level": str(payload.get("_risk_level") or "L1"),
             "title": str(row["title"]),
         },
-        before_snap, after_snap, now_iso,
+        before_snap, after_snap, now_iso, proposal_id=proposal_id,
     )
     result_info["tx_id"] = tx_id
     conn.execute(
@@ -1572,7 +1765,7 @@ def batch_apply_partner_proposals(
     bid: str,
     proposal_ids: list[str],
 ) -> dict[str, Any]:
-    with _partner_project_scope(service, pid, bid, conn=conn):
+    with _partner_project_scope(service, pid, bid, conn=conn), _partner_write_unit(conn):
         return _batch_apply_partner_proposals_impl(conn, service, pid, bid, proposal_ids)
 
 
@@ -1588,8 +1781,6 @@ def _batch_apply_partner_proposals_impl(
     clean_ids = list(dict.fromkeys(str(x).strip() for x in proposal_ids if str(x).strip()))
     if not clean_ids:
         raise ValueError("请选择至少一条待应用提案")
-    if not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")
     now_iso = service.now()
     rows = []
     seen_sids: set[str] = set()
@@ -1598,15 +1789,17 @@ def _batch_apply_partner_proposals_impl(
             "SELECT * FROM app_studio_partner_proposal WHERE id=? AND project_id=? AND branch_id=?",
             (prop_id, pid, bid),
         ).fetchone()
-        if r is not None and r["status"] == "pending":
-            rows.append(r)
-            seen_sids.add(str(r["session_id"]))
-    if not rows:
-        raise ValueError("没有处于待确认状态的提案")
-    for sid_check in seen_sids:
-        srow = conn.execute("SELECT restored_read_only FROM app_agent_chat_session WHERE id=?", (sid_check,)).fetchone()
-        if srow is not None and int(srow["restored_read_only"] or 0):
-            raise ValueError("恢复的历史只读对话中的提案不允许批量写入，请新建对话继续")
+        if r is None or r["status"] != "pending":
+            raise ValueError("部分提案已失效或已处理，本次未写入，请刷新核对。")
+        if _json_loads(r["payload_json"], {}).get("_risk_level") not in {"L1", "L2"}:
+            raise ValueError("高风险或风险等级不明的提案需要逐条确认，本次未批量写入。")
+        rows.append(r)
+        seen_sids.add(str(r["session_id"]))
+    if len(seen_sids) != 1 or len({r["turn_id"] for r in rows}) != 1:
+        raise ValueError("请分开确认不同轮次的提案。")
+    for row in rows:
+        _require_writable_partner_history(conn, pid, bid, row)
+        _check_saved_selection(conn, service, row, _json_loads(row["payload_json"], {}))
     sess_id = str(rows[0]["session_id"])
     turn_id = str(rows[0]["turn_id"])
     tx_id = _create_tx_row(conn, pid, bid, sess_id, turn_id, "propose", f"批量确认 {len(rows)} 项改动", now_iso)
@@ -1618,7 +1811,7 @@ def _batch_apply_partner_proposals_impl(
             (now_iso, prop_id),
         )
         if lock_cur.rowcount != 1:
-            continue
+            raise ValueError("提案状态已变化，本次未批量写入。")
         kind = str(row["kind"])
         payload = _json_loads(row["payload_json"], {})
         result_info, before_snap, after_snap = _tools.execute_structured_operation(
@@ -1634,7 +1827,7 @@ def _batch_apply_partner_proposals_impl(
                 "risk_level": str(payload.get("_risk_level") or "L1"),
                 "title": str(row["title"]),
             },
-            before_snap, after_snap, now_iso,
+            before_snap, after_snap, now_iso, proposal_id=prop_id,
         )
         result_info["tx_id"] = tx_id
         conn.execute(
@@ -1652,15 +1845,97 @@ def _batch_apply_partner_proposals_impl(
     }
 
 
+def _op_proposal_id(op: sqlite3.Row) -> str:
+    after = _json_loads(op["after_snapshot_json"], {})
+    return str(after.get("_proposal_id") or "") if isinstance(after, Mapping) else ""
+
+
+def _proposal_matches_op(proposal: sqlite3.Row, op: sqlite3.Row) -> bool:
+    return bool(str(proposal["title"] or "").strip()) and all(
+        str(op[key] or "") == str(proposal[key] or "")
+        for key in ("target_kind", "target_id", "title")
+    )
+
+
+def _same_proposal_turn(proposal: sqlite3.Row, tx: sqlite3.Row) -> bool:
+    return all(
+        not (proposal[key] and tx[key]) or str(proposal[key]) == str(tx[key])
+        for key in ("session_id", "turn_id")
+    )
+
+
+def _tx_proposal_candidates(
+    conn: sqlite3.Connection, pid: str, bid: str, tx: sqlite3.Row,
+) -> list[sqlite3.Row]:
+    if tx["session_id"] and tx["turn_id"]:
+        rows = conn.execute(
+            "SELECT * FROM app_studio_partner_proposal "
+            "WHERE project_id=? AND branch_id=? AND status='applied' AND session_id=? AND turn_id=?",
+            (pid, bid, tx["session_id"], tx["turn_id"]),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM app_studio_partner_proposal "
+            "WHERE project_id=? AND branch_id=? AND status='applied'",
+            (pid, bid),
+        ).fetchall()
+    return [row for row in rows if _same_proposal_turn(row, tx)]
+
+
+def _tx_proposal_owners(
+    conn: sqlite3.Connection, pid: str, bid: str, tx: sqlite3.Row, ops: list[sqlite3.Row],
+) -> set[str]:
+    """以事务内记录为准确认提案归属；旧记录独立核对同轮同目标同标题的已采纳候选。"""
+    if tx["mode"] != "propose":
+        return set()
+    markers = [(op, _op_proposal_id(op)) for op in ops]
+    if any(prop_id for _, prop_id in markers):
+        grouped: dict[str, list[sqlite3.Row]] = {}
+        for op, prop_id in markers:
+            if prop_id:
+                grouped.setdefault(prop_id, []).append(op)
+        owners: set[str] = set()
+        for prop_id, matched in grouped.items():
+            if len(matched) != 1:
+                raise ValueError("事务与提案的归属存在歧义，已保留当前内容，本次未撤销。")
+            pr = conn.execute(
+                "SELECT * FROM app_studio_partner_proposal WHERE id=? AND project_id=? AND branch_id=?",
+                (prop_id, pid, bid),
+            ).fetchone()
+            if pr is None or pr["status"] != "applied":
+                continue
+            if not _same_proposal_turn(pr, tx) or not _proposal_matches_op(pr, matched[0]):
+                raise ValueError("事务与提案的归属不一致，已保留当前内容，本次未撤销。")
+            owners.add(prop_id)
+        return owners
+
+    candidates = _tx_proposal_candidates(conn, pid, bid, tx)
+    owners = set()
+    for op in ops:
+        matched = [pr for pr in candidates if _proposal_matches_op(pr, op)]
+        if len(matched) > 1:
+            raise ValueError("无法唯一确认提案与事务的归属，已保留当前内容，本次未撤销。")
+        if not matched:
+            continue
+        prop_id = str(matched[0]["id"])
+        if prop_id in owners:
+            raise ValueError("同一提案对应多项改动，归属存在歧义，已保留当前内容，本次未撤销。")
+        owners.add(prop_id)
+    return owners
+
+
 def rollback_partner_tx(
     conn: sqlite3.Connection,
     service: Any,
     pid: str,
     bid: str,
     tx_id: str,
+    *,
+    expected_op_count: int | None = None,
+    proposal_id: str = "",
 ) -> dict[str, Any]:
-    with _partner_project_scope(service, pid, bid, conn=conn):
-        return _rollback_partner_tx_impl(conn, service, pid, bid, tx_id)
+    with _partner_project_scope(service, pid, bid, conn=conn), _partner_write_unit(conn):
+        return _rollback_partner_tx_impl(conn, service, pid, bid, tx_id, expected_op_count, proposal_id)
 
 
 def _rollback_partner_tx_impl(
@@ -1669,46 +1944,60 @@ def _rollback_partner_tx_impl(
     pid: str,
     bid: str,
     tx_id: str,
+    expected_op_count: int | None,
+    proposal_id: str,
 ) -> dict[str, Any]:
     ensure_partner_schema(conn)
-    if not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")
     tx = conn.execute(
         "SELECT * FROM app_studio_partner_tx WHERE id=? AND project_id=? AND branch_id=?",
         (tx_id, pid, bid),
     ).fetchone()
     if tx is None:
         raise LookupError("未找到该笔改动记录")
-    if tx["status"] == "rolled_back":
-        return {"ok": True, "already_rolled_back": True, "tx_id": tx_id, "version": _read_state_version(conn, pid)}
-
+    _require_writable_partner_history(conn, pid, bid, tx)
     ops = conn.execute(
         "SELECT * FROM app_studio_partner_op WHERE tx_id=? AND project_id=? AND branch_id=? ORDER BY seq DESC",
         (tx_id, pid, bid),
     ).fetchall()
+    owners: set[str] | None = None
+    if proposal_id:
+        owners = _tx_proposal_owners(conn, pid, bid, tx, ops)
+        if proposal_id not in owners:
+            raise ValueError("提案与事务的归属不一致，已保留当前内容，本次未撤销。")
+    if expected_op_count is not None and (
+        type(expected_op_count) is not int or expected_op_count != tx["op_count"]
+    ):
+        raise ValueError(f"本批共 {tx['op_count']} 项改动，请刷新后核对整批内容再撤销。")
+    if tx["status"] == "rolled_back":
+        return {"ok": True, "already_rolled_back": True, "tx_id": tx_id, "version": _read_state_version(conn, pid)}
+    if not ops or len(ops) != tx["op_count"]:
+        raise ValueError("撤销记录不完整，为保护现稿已停止操作。")
+    if owners is None:
+        owners = _tx_proposal_owners(conn, pid, bid, tx, ops)
     now_iso = service.now()
     for op in ops:
         snap = _json_loads(op["before_snapshot_json"], {})
-        if isinstance(snap, Mapping) and snap:
-            _tools.rollback_single_snapshot(conn, service, pid, bid, snap, now_iso)
+        if not isinstance(snap, Mapping) or not snap.get("kind") or op["status"] != "applied":
+            raise ValueError("撤销记录不完整，为保护现稿已停止操作。")
+        after = _json_loads(op["after_snapshot_json"], {})
+        if not isinstance(after, Mapping) or not after.get("_undo_fingerprint"):
+            raise ValueError("旧记录缺少写入后的版本信息，无法安全撤销，已保留当前内容。")
+        current = _tools.chapter_undo_fingerprint(conn, pid, bid, snap)
+        if current != after["_undo_fingerprint"]:
+            raise ValueError("相关内容在写入后有新改动，已保留当前内容，本次未撤销。")
+        _tools.rollback_single_snapshot(conn, service, pid, bid, snap, now_iso)
         conn.execute("UPDATE app_studio_partner_op SET status='rolled_back' WHERE id=?", (op["id"],))
 
     conn.execute(
         "UPDATE app_studio_partner_tx SET status='rolled_back', rolled_back_at=? WHERE id=?",
         (now_iso, tx_id),
     )
-    # 同步把关联该 tx_id 的提案标为 rolled_back
-    prop_rows = conn.execute(
-        "SELECT id, result_json FROM app_studio_partner_proposal WHERE project_id=? AND branch_id=? AND status='applied'",
-        (pid, bid),
-    ).fetchall()
-    for pr in prop_rows:
-        res = _json_loads(pr["result_json"], {})
-        if isinstance(res, dict) and str(res.get("tx_id") or "") == tx_id:
-            conn.execute(
-                "UPDATE app_studio_partner_proposal SET status='rolled_back', updated_at=? WHERE id=?",
-                (now_iso, pr["id"]),
-            )
+    for prop_id in owners:
+        conn.execute(
+            "UPDATE app_studio_partner_proposal SET status='rolled_back', updated_at=? "
+            "WHERE id=? AND project_id=? AND branch_id=? AND status='applied'",
+            (now_iso, prop_id, pid, bid),
+        )
     return {
         "ok": True,
         "tx_id": tx_id,
@@ -1737,18 +2026,21 @@ def _rollback_partner_proposal_impl(
 ) -> dict[str, Any]:
     ensure_partner_schema(conn)
     row = conn.execute(
-        "SELECT id, status, result_json FROM app_studio_partner_proposal WHERE id=? AND project_id=? AND branch_id=?",
+        "SELECT id, status, result_json, session_id FROM app_studio_partner_proposal WHERE id=? AND project_id=? AND branch_id=?",
         (proposal_id, pid, bid),
     ).fetchone()
     if row is None:
         raise LookupError("未找到该提案")
+    _require_writable_partner_history(conn, pid, bid, row)
     if row["status"] == "rolled_back":
         return {"ok": True, "already_rolled_back": True, "proposal_id": proposal_id}
+    if row["status"] != "applied":
+        raise ValueError("该提案尚未确认写入，无法撤销。")
     res = _json_loads(row["result_json"], {})
     tx_id = str(res.get("tx_id") or "") if isinstance(res, dict) else ""
     if not tx_id:
         raise ValueError("该提案缺少可撤销的事务快照记录（可能为旧版本写入）")
-    rb = rollback_partner_tx(conn, service, pid, bid, tx_id)
+    rb = rollback_partner_tx(conn, service, pid, bid, tx_id, expected_op_count=1, proposal_id=proposal_id)
     updated = conn.execute("SELECT * FROM app_studio_partner_proposal WHERE id=?", (proposal_id,)).fetchone()
     return {**rb, "proposal": _public_proposal_row(updated)}
 
@@ -1761,18 +2053,27 @@ def dismiss_partner_proposal(
     now_iso: str,
 ) -> dict[str, Any]:
     ensure_partner_schema(conn)
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     row = conn.execute(
-        "SELECT id, status FROM app_studio_partner_proposal WHERE id=? AND project_id=? AND branch_id=?",
+        "SELECT * FROM app_studio_partner_proposal WHERE id=? AND project_id=? AND branch_id=?",
         (proposal_id, pid, bid),
     ).fetchone()
     if row is None:
         raise LookupError("未找到这条修改提案")
+    _require_writable_partner_history(conn, pid, bid, row)
+    if row["status"] == "dismissed":
+        return {"ok": True, "proposal": _public_proposal_row(row)}
     if row["status"] == "applied":
         raise ValueError("该提案已确认写入，如需还原请点击「撤销」")
-    conn.execute(
-        "UPDATE app_studio_partner_proposal SET status='dismissed', updated_at=? WHERE id=?",
-        (now_iso, proposal_id),
+    # 旧页的放弃按钮不能改写已撤销的历史或正在处理的提案。
+    changed = conn.execute(
+        "UPDATE app_studio_partner_proposal SET status='dismissed', updated_at=? "
+        "WHERE id=? AND project_id=? AND branch_id=? AND status='pending'",
+        (now_iso, proposal_id, pid, bid),
     )
+    if changed.rowcount != 1:
+        raise ValueError("提案状态已变化，请刷新后核对，本次未放弃。")
     updated = conn.execute("SELECT * FROM app_studio_partner_proposal WHERE id=?", (proposal_id,)).fetchone()
     return {"ok": True, "proposal": _public_proposal_row(updated)}
 
@@ -1806,6 +2107,7 @@ def ensure_chat_session(
                 "updated_at": str(row["updated_at"]),
                 "restored_read_only": bool(row["restored_read_only"]),
             }
+        raise ValueError("该对话已不存在，请刷新历史或新建对话。")
     new_id = service.uid("chat_")
     req_id = service.uid("req_")
     now_iso = service.now()
@@ -1861,6 +2163,98 @@ def rename_partner_session(
     }
 
 
+# Streamed turns have no job row until the last fragment is persisted.
+# A database write lock protects the initial handoff, never the network call.
+_reply_lock = threading.Lock()
+_active_replies: set[tuple[str, str, str]] = set()
+
+
+# Use the session supplied when sending, even if a new chat acquires an ID later.
+_StreamKey = tuple[str, str, str, str]
+_streams: dict[_StreamKey, threading.Event] = {}
+_early_stops: dict[_StreamKey, float] = {}
+
+
+def partner_stream_key(service: Any, pid: str, bid: str, data: Mapping[str, Any]) -> _StreamKey:
+    sid, rid = data.get("session_id", ""), data.get("request_id")
+    if not isinstance(sid, str) or not isinstance(rid, str) or not rid:
+        raise ValueError("请指定本次回复的会话和请求编号。")
+    if sid:
+        service.checked_id(sid, "session_id")
+    return pid, bid, sid, service.checked_id(rid, "request_id")
+
+
+def _expire_stops() -> None:
+    now = time.monotonic()
+    while _early_stops:
+        first = next(iter(_early_stops))
+        if _early_stops[first] > now:
+            break
+        del _early_stops[first]
+
+
+@contextmanager
+def register_partner_stream(key: _StreamKey | None, *, event: threading.Event | None = None):
+    if event is None:
+        event = threading.Event()
+    if key is None:  # Older callers can still disconnect without sending an ID.
+        yield event
+        return
+    with _reply_lock:
+        _expire_stops()
+        if key in _streams:
+            raise ValueError("本次回复正在处理，请勿重复发送。")
+        if _early_stops.pop(key, None) is not None:
+            event.set()
+        _streams[key] = event
+    try:
+        yield event
+    finally:
+        with _reply_lock:
+            del _streams[key]
+
+
+def cancel_partner_stream(key: _StreamKey, *, before_headers: bool) -> dict[str, str]:
+    # The two local HTTP requests can reach different handler threads out of order.
+    # Remember only an early ID for a bounded time, never a prompt or a manuscript.
+    status = "not_active"
+    with _reply_lock:
+        _expire_stops()
+        event = _streams.get(key)
+        if event is not None:
+            event.set()
+            status = "signaled"
+        elif before_headers and (key in _early_stops or len(_early_stops) < 256):
+            _early_stops.setdefault(key, time.monotonic() + 30)
+            status = "queued"
+    return {"status": status, "session_id": key[2], "request_id": key[3]}
+
+
+@contextmanager
+def _reserve_reply(pid: str, bid: str, session_id: str):
+    key = (pid, bid, session_id)
+    with _reply_lock:
+        if key in _active_replies:
+            raise ValueError("助手正在回复，请等待当前回复完成。")
+        _active_replies.add(key)
+    try:
+        yield
+    finally:
+        with _reply_lock:
+            _active_replies.discard(key)
+
+
+def _check_chat_deletion(conn: sqlite3.Connection, pid: str, bid: str, session_id: str) -> None:
+    with _reply_lock:
+        streaming = (pid, bid, session_id) in _active_replies
+    if streaming or conn.execute(
+        "SELECT 1 FROM app_agent_chat_turn t JOIN app_ai_job j ON j.id=t.job_id "
+        "WHERE t.session_id=? AND t.project_id=? AND t.branch_id=? AND j.status IN ('queued','running')",
+        (session_id, pid, bid),
+    ).fetchone():
+        raise ValueError("助手正在回复，请先停止或等待回复完成再删除。")
+
+
 def delete_partner_session(
     conn: sqlite3.Connection,
     pid: str,
@@ -1868,6 +2262,8 @@ def delete_partner_session(
     session_id: str,
 ) -> dict[str, Any]:
     ensure_partner_schema(conn)
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     row = conn.execute(
         "SELECT id, restored_read_only FROM app_agent_chat_session WHERE id=? AND project_id=? AND branch_id=?",
         (session_id, pid, bid),
@@ -1876,6 +2272,7 @@ def delete_partner_session(
         raise LookupError("未找到该对话会话")
     if int(row["restored_read_only"] or 0):
         raise ValueError("从备份恢复的历史对话为只读记录，不能删除")
+    _check_chat_deletion(conn, pid, bid, session_id)
     tx_ids = [str(r["id"]) for r in conn.execute("SELECT id FROM app_studio_partner_tx WHERE session_id=? AND project_id=? AND branch_id=?", (session_id, pid, bid)).fetchall()]
     for tid in tx_ids:
         conn.execute("DELETE FROM app_studio_partner_op WHERE tx_id=? AND project_id=? AND branch_id=?", (tid, pid, bid))
@@ -1894,6 +2291,8 @@ def delete_partner_turn(
     turn_id: str,
 ) -> dict[str, Any]:
     ensure_partner_schema(conn)
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     base_id = str(turn_id or "").strip()
     for suffix in ("_user", "_assistant"):
         if base_id.endswith(suffix):
@@ -1909,6 +2308,7 @@ def delete_partner_turn(
         raise LookupError("未找到该条对话轮次")
     if int(row["restored_read_only"] or 0):
         raise ValueError("从备份恢复的历史对话为只读记录，不能删除单轮记录")
+    _check_chat_deletion(conn, pid, bid, str(row["session_id"]))
     tx_ids = [str(r["id"]) for r in conn.execute("SELECT id FROM app_studio_partner_tx WHERE turn_id=? AND project_id=? AND branch_id=?", (base_id, pid, bid)).fetchall()]
     for tid in tx_ids:
         conn.execute("DELETE FROM app_studio_partner_op WHERE tx_id=? AND project_id=? AND branch_id=?", (tid, pid, bid))
@@ -1948,9 +2348,11 @@ def _persist_partner_turn(
     error_text: str | None = None,
     actual_prompt_chars: int = 0,
     elapsed_ms: int = 0,
-) -> None:
+    recorded_run_id: str = "",
+    output_limit: int = 8192,
+) -> dict[str, str]:
     job_id = service.uid("job_")
-    ai_run_id = service.uid("run_")
+    ai_run_id = recorded_run_id or service.uid("run_")
     req_hash = hashlib.sha256(f"{session_id}:{request_id}:{user_content}".encode("utf-8")).hexdigest()
     result_payload = {
         "mode": "partner_stream",
@@ -1961,8 +2363,8 @@ def _persist_partner_turn(
         "tool_events": tool_events,
         "model": model_name,
         "focus_label": focus_label,
-        "complete": True,
-        "completion_state": "complete",
+        "complete": turn_status == "success",
+        "completion_state": "complete" if turn_status == "success" else turn_status,
     }
     ctx_payload: dict[str, Any] = {
         "project_materials_included": True,
@@ -1974,25 +2376,6 @@ def _persist_partner_turn(
     }
     if chapter_id:
         ctx_payload["current_chapter"] = {"id": chapter_id}
-    hash_fn = getattr(service, "hash_text", lambda s: hashlib.sha256(str(s).encode("utf-8")).hexdigest())
-    ai_mode = "offline" if model_name in {"", "offline", "本机离线助手"} else "provider"
-    prompt_chars = int(actual_prompt_chars) if actual_prompt_chars > 0 else len(user_content)
-    completion_chars = len(reply_text)
-    def _mix_tok(n_chars: int, txt: str = "") -> int:
-        if txt:
-            na = sum(1 for c in txt if ord(c) > 127)
-            return max(1, int(round(na * 0.72 + (len(txt) - na) * 0.28)))
-        return max(1, int(round(n_chars * 0.62)))
-    est_p = _mix_tok(prompt_chars)
-    est_c = _mix_tok(completion_chars, reply_text)
-    token_data = {
-        "prompt_chars": prompt_chars,
-        "estimated_prompt_tokens": est_p,
-        "completion_chars": completion_chars,
-        "estimated_completion_tokens": est_c,
-        "estimated_total_tokens": est_p + est_c,
-        "estimator": "partner_mixed_cjk_estimate",
-    }
     consent_data = {
         "author_review_required": execution_mode != "agent",
         "task": "assistant_chat",
@@ -2000,30 +2383,65 @@ def _persist_partner_turn(
         "execution_mode": execution_mode,
         "focus_label": focus_label,
     }
-    conn.execute(
-        "INSERT INTO ai_run("
-        "  id, project_id, branch_id, mode, provider, model, model_snapshot, "
-        "  system_prompt_hash, prompt_hash, input_hash, output_hash, "
-        "  sampling_json, tool_calls_json, seed, started_at, ended_at, "
-        "  status, error, context_item_ids_json, token_json, latency_ms, "
-        "  cost_json, author_decision, consent_json"
-        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (
-            ai_run_id, pid, bid, ai_mode, ai_mode, model_name or "partner", model_name or "",
-            hash_fn("partner_stream_system"), req_hash, hash_fn(_json_dumps(ctx_payload)),
-            hash_fn(reply_text) if reply_text else None,
-            _json_dumps({"max_tokens": 8192, "response_format": "text"}),
-            _json_dumps([ev.get("name") for ev in tool_events if isinstance(ev, Mapping)]),
-            None, now_iso, now_iso, turn_status, error_text, "[]", _json_dumps(token_data), max(0, int(elapsed_ms)), "{}",
-            "accepted", _json_dumps(consent_data),
-        ),
-    )
+    tool_calls_json = _json_dumps([ev.get("name") for ev in tool_events if isinstance(ev, Mapping)])
+    # Attach the turn to its final real request, keeping tool metadata and usage
+    # without generating a second charge for persisting the conversation.
+    if recorded_run_id:
+        run = conn.execute(
+            "SELECT consent_json FROM ai_run WHERE id=? AND project_id=? AND branch_id=?",
+            (recorded_run_id, pid, bid),
+        ).fetchone()
+        if run is None:
+            raise ValueError("未找到本次对话的模型调用记录。")
+        metadata = {**_json_loads(run["consent_json"], {}), **consent_data}
+        conn.execute(
+            "UPDATE ai_run SET consent_json=?,tool_calls_json=? WHERE id=?",
+            (_json_dumps(metadata), tool_calls_json, recorded_run_id),
+        )
+    else:
+        hash_fn = getattr(service, "hash_text", lambda s: hashlib.sha256(str(s).encode("utf-8")).hexdigest())
+        ai_mode = "offline" if model_name in {"", "offline", "本机离线助手"} else "provider"
+        prompt_chars = int(actual_prompt_chars) if actual_prompt_chars > 0 else len(user_content)
+        completion_chars = len(reply_text)
+        def _mix_tok(n_chars: int, txt: str = "") -> int:
+            if txt:
+                na = sum(1 for c in txt if ord(c) > 127)
+                return max(1, int(round(na * 0.72 + (len(txt) - na) * 0.28)))
+            return max(1, int(round(n_chars * 0.62)))
+        est_p = _mix_tok(prompt_chars)
+        est_c = _mix_tok(completion_chars, reply_text)
+        token_data = {
+            "prompt_chars": prompt_chars,
+            "estimated_prompt_tokens": est_p,
+            "completion_chars": completion_chars,
+            "estimated_completion_tokens": est_c,
+            "estimated_total_tokens": est_p + est_c,
+            "estimator": "partner_mixed_cjk_estimate",
+        }
+        conn.execute(
+            "INSERT INTO ai_run("
+            "  id, project_id, branch_id, mode, provider, model, model_snapshot, "
+            "  system_prompt_hash, prompt_hash, input_hash, output_hash, "
+            "  sampling_json, tool_calls_json, seed, started_at, ended_at, "
+            "  status, error, context_item_ids_json, token_json, latency_ms, "
+            "  cost_json, author_decision, consent_json"
+            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                ai_run_id, pid, bid, ai_mode, ai_mode, model_name or "partner", model_name or "",
+                hash_fn("partner_stream_system"), req_hash, hash_fn(_json_dumps(ctx_payload)),
+                hash_fn(reply_text) if reply_text else None,
+                _json_dumps({"max_tokens": output_limit, "response_format": "text"}),
+                tool_calls_json,
+                None, now_iso, now_iso, turn_status, error_text, "[]", _json_dumps(token_data), max(0, int(elapsed_ms)), "{}",
+                "accepted", _json_dumps(consent_data),
+            ),
+        )
     job_cols = [r["name"] for r in conn.execute("PRAGMA table_info(app_ai_job)").fetchall()]
     row_map: dict[str, Any] = {
         "id": job_id, "project_id": pid, "branch_id": bid, "ai_run_id": ai_run_id,
         "task": "assistant_chat", "chapter_id": chapter_id if chapter_id else None,
         "instruction": user_content[:4000], "context_json": _json_dumps(ctx_payload),
-        "response_format": "text", "max_tokens": 8192, "status": turn_status,
+        "response_format": "text", "max_tokens": output_limit, "status": turn_status,
         "attempt": 1, "retry_of": None, "cancel_requested": 0, "error": error_text,
         "result_json": _json_dumps(result_payload),
         "created_at": now_iso, "started_at": now_iso, "finished_at": now_iso, "updated_at": now_iso,
@@ -2044,6 +2462,7 @@ def _persist_partner_turn(
     cur_sess = conn.execute("SELECT title FROM app_agent_chat_session WHERE id=?", (session_id,)).fetchone()
     next_title = user_content.strip().splitlines()[0][:32] if (cur_sess and cur_sess["title"] == "新对话") else (cur_sess["title"] if cur_sess else "新对话")
     conn.execute("UPDATE app_agent_chat_session SET title=?, updated_at=? WHERE id=?", (next_title or "灵感讨论", now_iso, session_id))
+    return {"job_id": job_id, "created_at": now_iso}
 
 
 # ---------------------------------------------------------------------------
@@ -2119,8 +2538,21 @@ class _ToolTagStreamFilter:
 
     def __init__(self, emit_token: Callable[[str], None]) -> None:
         self._emit = emit_token
+        self.received_text = False
         self._buf = ""
         self._in_tag = False
+        self._closed = False
+        self._lock = threading.Lock()
+
+    def on_chunk(self, chunk: dict[str, Any]) -> None:
+        with self._lock:
+            if not self._closed and chunk.get("text"):
+                self.received_text = True
+                self.feed(str(chunk["text"]))
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
 
     def feed(self, piece: str) -> None:
         if not piece:
@@ -2166,6 +2598,15 @@ class _ToolTagStreamFilter:
 # 9. 干净诚实的离线模式（彻底移除假武侠硬编码数据与盲弹提案）
 # ---------------------------------------------------------------------------
 
+def _offline_compact_quote(text: str) -> str:
+    """只生成可对照的局部精简建议，不把离线说明拼入作者正文。"""
+    compact = re.sub(r"再一次(?!性)", "再次", text).replace("在这个时候", "此时").replace("在那个时候", "那时")
+    return re.sub(
+        r"^把([\u4e00-\u9fff]{1,8})(写|画|放|留|挂|贴|刻|摆)在(这里|那里)([。！!]?)$",
+        r"在\3\2\1\4", compact,
+    )
+
+
 def _offline_partner_turn(
     conn: sqlite3.Connection,
     service: Any,
@@ -2176,46 +2617,66 @@ def _offline_partner_turn(
     user_content: str,
     ctx: Mapping[str, Any],
     emit: Callable[[str, dict[str, Any]], None],
+    *, cancel_event: threading.Event | None = None,
 ) -> tuple[str, str, list[dict[str, Any]], list[dict[str, Any]]]:
+    def stopped() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
+
     tool_events: list[dict[str, Any]] = []
-    proposals: list[dict[str, Any]] = []
+    if stopped():
+        return "", "", tool_events, []
     call_id = _short_uid("tc_")
     emit("tool_start", {"call_id": call_id, "name": "search_project", "label": "检索全书真实资料", "args_preview": user_content[:24]})
+    if stopped():
+        return "", "", tool_events, []
     s_res = _tools.execute_read_tool(conn, service, pid, bid, "search_project", {"query": user_content[:24], "limit": 6}, ctx["active_chapter_id"])
     ev = {"call_id": call_id, "name": "search_project", "label": "检索全书真实资料", "ok": True, "summary": s_res["summary"]}
     tool_events.append(ev)
     emit("tool_end", ev)
 
+    if stopped():
+        return "", "", tool_events, []
     hits = (s_res.get("result") or {}).get("hits") or []
     hit_lines = "\n".join(f"- **{h['title']}**（{h['kind']}）：{h['snippet'][:70]}" for h in hits[:4])
 
-    # 若作者明确划选了当前正文真实片段且非只读咨询模式，生成仅针对该选区的局部改稿演示提案
-    quoted_refs = [q for q in (ctx.get("quoted_refs") or []) if str(q).strip()]
-    exec_mode = str(ctx.get("execution_mode") or "propose")
-    if quoted_refs and ctx.get("active_chapter_id") and exec_mode != "consult" and any(k in user_content for k in ("改", "润色", "重写", "紧凑", "优化", "修")):
-        quote_raw = str(quoted_refs[0]).strip()
-        refined = quote_raw + "（已按指令收束节奏，待接入真实 AI 模型深度润色）"
-        prepared = _tools.prepare_write_operation(
-            conn, service, pid, bid, "edit_chapter_prose",
-            {
-                "chapter_id": ctx["active_chapter_id"],
-                "summary": f"仅针对所选片段局部改写（共 {len(quote_raw)} 字）",
-                "edits": [{"old_text": quote_raw, "new_text": refined, "reason": f"按作者指令「{user_content[:24]}」局部改写"}],
-            },
-            ctx["active_chapter_id"], ctx["focus_kind"], ctx["focus_id"], ctx["focus_volume_id"],
-        )
-        if prepared.get("ok"):
-            prop = _insert_proposal_from_prepared(conn, pid, bid, session_id, turn_id, prepared, service.now())
-            proposals.append(prop)
-            emit("proposal", {"proposal": prop})
-
+    proposals: list[dict[str, Any]] = []
+    quote = str(ctx.get("active_quote") or "")
+    if (quote and ctx["execution_mode"] in {"propose", "agent"}
+            and re.search(r"(?:改|写|变)[得的]?(?:更|再|稍微)?紧凑|精简|缩短|压缩", user_content)
+            and not _NO_WRITE_DISCUSSION_RE.search(user_content)
+            and not _PURE_ANALYSIS_ONLY_RE.search(user_content)):
+        refined = _offline_compact_quote(quote)
+        if refined != quote:
+            prepared = _tools.prepare_write_operation(
+                conn, service, pid, bid, "edit_chapter_prose",
+                {
+                    "chapter_id": ctx["active_chapter_id"],
+                    "summary": f"本地规则精简选区（{len(quote)} 字 → {len(refined)} 字）",
+                    "edits": [{"old_text": quote, "new_text": refined, "reason": "离线精简建议，请核对语义与语气。"}],
+                },
+                ctx["active_chapter_id"], ctx["focus_kind"], ctx["focus_id"], ctx["focus_volume_id"],
+            )
+            if prepared.get("ok") and _within_selection(ctx, prepared):
+                try:
+                    with _partner_write_unit(conn, cancel_event=cancel_event):
+                        prop = _insert_proposal_from_prepared(conn, pid, bid, session_id, turn_id, prepared, service.now())
+                except _PartnerWriteCanceled:
+                    return "", "", tool_events, []
+                proposals.append(prop)
+                emit("proposal", {"proposal": prop})
+    outcome = (
+        "已按本地规则生成 1 份精简建议，未改动正文，请核对后再采纳。"
+        if proposals else "本次仅检索本地资料，未改动正文，也未生成改稿提案。"
+    )
     reply = (
-        f"当前尚未连接可用 AI 模型（本机离线模式）。已结合你的当前焦点「**{ctx['focus_label']}**」完成本地检索：\n\n"
+        f"本次使用本机离线模式。已结合你的当前焦点「**{ctx['focus_label']}**」完成本地检索：\n\n"
         + (f"**全书相关条目**：\n{hit_lines}\n\n" if hit_lines else "暂未在全书资料中检索到直接匹配条目。\n\n")
-        + (f"- 已按你划选的正文片段生成 1 份精确局部改稿提案，请在下方核对。\n\n" if proposals else "")
+        + outcome + "\n\n"
         + "> 请在输入框下方选择已连接的模型，或在右上角「··· → 模型与风格设置」中配置模型后，即可使用全项目读写、局部改稿与自动执行功能。"
     )
     for i in range(0, len(reply), 36):
+        if stopped():
+            break
         emit("token", {"delta": reply[i:i + 36]})
         time.sleep(0.005)
     return reply, "", tool_events, proposals
@@ -2231,7 +2692,7 @@ def _looks_like_unsupported_tools_error(exc: Exception) -> bool:
         "stream_options", "include_usage", "thinking", "reasoning_effort", "reasoning.effort", "enable_thinking",
     )):
         return False
-    return any(k in detail for k in ("tool", "function", "unsupported", "unknown", "extra_forbidden", "invalid", "not allowed")) or status == 422
+    return bool(re.search(r"\b(?:tools?|tool_choice|tool_calls?|functions?|function_call)\b", detail))
 
 
 def _partner_exc_err_blob(exc: Exception) -> str:
@@ -2247,7 +2708,7 @@ def _partner_is_stream_options_error(exc: Exception) -> bool:
     if status not in {400, 422, None}:
         return False
     return bool(re.search(
-        r"stream_options|include_usage|extra_forbidden|unexpected\s+keyword.*stream_options",
+        r"stream_options|include_usage",
         _partner_exc_err_blob(exc),
         flags=re.IGNORECASE,
     ))
@@ -2299,9 +2760,7 @@ def _looks_like_explicit_write_intent(user_text: str) -> bool:
         return False
     if _PURE_ANALYSIS_ONLY_RE.search(txt) and not re.search(r"(?:并|然后|直接|顺便|立刻).{0,6}(?:改|写|加|删|补|建)", txt):
         return False
-    if _EXPLICIT_WRITE_INTENT_RE.search(txt):
-        return True
-    return False
+    return bool(_EXPLICIT_WRITE_INTENT_RE.search(txt))
 
 
 def _should_nudge_unexecuted_write(user_text: str, reply_text: str) -> bool:
@@ -2313,14 +2772,19 @@ def _should_nudge_unexecuted_write(user_text: str, reply_text: str) -> bool:
     if _REFUSAL_OR_TABLE_EXCUSE_RE.search(rep):
         return True
     # 若模型只回了一句简短澄清提问且未找借口推脱，允许等待作者答复
-    if len(rep) < 160 and (rep.endswith("？") or rep.endswith("?")):
-        return False
-    return True
+    return not (len(rep) < 160 and rep.endswith(("？", "?")))
+
+
+class _PreparedTurn(NamedTuple):
+    session: dict[str, Any]
+    context: dict[str, Any]
+    config: dict[str, Any] | None
+    model_name: str
 
 
 def stream_partner_turn(
     *,
-    db_session_factory: Callable[[], Any],
+    db_session_factory: _DbSessionFactory,
     service: Any,
     moyu_provider: Any,
     moyu_model_connections: Any,
@@ -2333,8 +2797,9 @@ def stream_partner_turn(
     emit: Callable[[str, dict[str, Any]], None],
     cancel_event: threading.Event | None = None,
 ) -> None:
-    with _partner_project_scope(service, pid, bid, db_session_factory=db_session_factory):
+    with _partner_project_scope(service, pid, bid, db_session_factory=db_session_factory), ExitStack() as active:
         return _stream_partner_turn_impl(
+            active=active,
             db_session_factory=db_session_factory,
             service=service,
             moyu_provider=moyu_provider,
@@ -2352,7 +2817,8 @@ def stream_partner_turn(
 
 def _stream_partner_turn_impl(
     *,
-    db_session_factory: Callable[[], Any],
+    active: ExitStack,
+    db_session_factory: _DbSessionFactory,
     service: Any,
     moyu_provider: Any,
     moyu_model_connections: Any,
@@ -2365,6 +2831,8 @@ def _stream_partner_turn_impl(
     emit: Callable[[str, dict[str, Any]], None],
     cancel_event: threading.Event | None = None,
 ) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        return
     user_content = str(data.get("content") or "").strip()
     if not user_content:
         emit("error", {"error": "请输入想讨论的内容"})
@@ -2374,12 +2842,14 @@ def _stream_partner_turn_impl(
         return
 
     req_session_id = str(data.get("session_id") or "").strip()
-    request_id = str(data.get("request_id") or service.uid("req_")).strip()
+    request_id = str(data.get("request_id") or "").strip() or service.uid("req_")
     focus = data.get("focus") if isinstance(data.get("focus"), Mapping) else {}
     chapter_id = str(data.get("chapter_id") or "").strip()
     include_chapter = bool(data.get("include_chapter", True))
-    mention_refs = data.get("mention_refs") if isinstance(data.get("mention_refs"), list) else []
-    references = data.get("references") if isinstance(data.get("references"), list) else []
+    mentions = data.get("mention_refs")
+    mention_refs = [m for m in mentions if isinstance(m, Mapping)] if isinstance(mentions, list) else []
+    raw_references = data.get("references")
+    references = [r for r in raw_references if isinstance(r, Mapping)] if isinstance(raw_references, list) else []
     audit_context = data.get("audit_context") if isinstance(data.get("audit_context"), Mapping) else None
     requested_conn_id = str(data.get("model_connection_id") or "").strip()
     thinking_enabled = bool(data.get("thinking_enabled", True))
@@ -2390,24 +2860,32 @@ def _stream_partner_turn_impl(
 
     # Stage A: 短事务初始化会话、幂等重放检查、加载 7 层上下文与运行时配置
     replay_payload: dict[str, Any] | None = None
+    prepared_turn: _PreparedTurn | None = None
     with db_session_factory() as conn:
         service.ensure_seed(conn)
         ensure_partner_schema(conn)
         moyu_studio_outline.ensure_outline_schema(conn)
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
         sess = ensure_chat_session(conn, service, pid, bid, req_session_id, initial_title=user_content[:32])
         session_id = sess["id"]
+        active.enter_context(_reserve_reply(pid, bid, session_id))
         if request_id:
             dup = conn.execute(
-                "SELECT id, reply, job_id FROM app_agent_chat_turn "
+                "SELECT id, content, reply, job_id, status FROM app_agent_chat_turn "
                 "WHERE project_id=? AND branch_id=? AND session_id=? AND request_id=?",
                 (pid, bid, session_id, request_id),
             ).fetchone()
             if dup is not None:
+                if dup["content"] != user_content:
+                    raise ValueError("同一次消息的内容已变化，请创建新的消息。")
                 job_res = {}
                 if dup["job_id"]:
                     jrow = conn.execute("SELECT result_json FROM app_ai_job WHERE id=?", (dup["job_id"],)).fetchone()
                     if jrow and jrow["result_json"]:
-                        job_res = _json_loads(jrow["result_json"], {})
+                        saved_result = _json_loads(jrow["result_json"], {})
+                        if isinstance(saved_result, Mapping):
+                            job_res = saved_result
                 dup_props = [
                     _public_proposal_row(pr)
                     for pr in conn.execute(
@@ -2421,6 +2899,7 @@ def _stream_partner_turn_impl(
                     "session_id": session_id,
                     "session": sess,
                     "reply": str(dup["reply"] or ""),
+                    "status": str(dup["status"]),
                     "reasoning": str(job_res.get("reasoning") or ""),
                     "tool_events": job_res.get("tool_events") if isinstance(job_res.get("tool_events"), list) else [],
                     "proposals": dup_props,
@@ -2442,24 +2921,33 @@ def _stream_partner_turn_impl(
                 execution_mode=str(requested_mode) if requested_mode is not None else None,
                 user_intent_hint=user_content,
             )
-            execution_mode = ctx["execution_mode"]
-            cfg, model_name = _resolve_partner_runtime_config(
-                conn, pid, bid, requested_conn_id, thinking_enabled,
-                moyu_model_connections, resolve_role_cfg, read_role_routing,
-            )
-            has_saved = _has_saved_db_model_settings(conn, pid, include_agent=True)
-            use_ai = (not force_offline) and bool(cfg) and (not is_synthetic_cfg(cfg, has_saved_settings=has_saved))
+            if force_offline:
+                cfg, model_name = None, "本机离线助手"
+            else:
+                cfg, model_name = _resolve_partner_runtime_config(
+                    conn, pid, bid, requested_conn_id, thinking_enabled,
+                    moyu_model_connections, resolve_role_cfg, read_role_routing,
+                )
+                has_saved = _has_saved_db_model_settings(conn, pid, include_agent=True)
+                if not cfg or is_synthetic_cfg(cfg, has_saved_settings=has_saved):
+                    cfg, model_name = None, "本机离线助手"
+            prepared_turn = _PreparedTurn(sess, ctx, cfg, model_name)
 
+    # 事务结束后才向前端发消息。重放只读已存结果，不再生成或调用任何工具。
     if replay_payload is not None:
-        emit("session", {"session": sess})
+        emit("session", {"session": replay_payload["session"]})
         emit("done", replay_payload)
         return
-
+    if prepared_turn is None:
+        raise RuntimeError("写作搭档会话初始化未完成，未开始生成。")
+    sess, ctx, cfg, model_name = prepared_turn
+    session_id = sess["id"]
+    execution_mode = ctx["execution_mode"]
     emit("session", {"session": sess})
     emit("meta", {
         "turn_id": turn_id,
         "session_id": session_id,
-        "model": model_name if use_ai else "本机离线助手",
+        "model": model_name,
         "execution_mode": execution_mode,
         "focus_label": ctx["focus_label"],
         "context_chars": ctx["total_chars"],
@@ -2468,16 +2956,20 @@ def _stream_partner_turn_impl(
         "anti_spoiler_label": str(ctx.get("anti_spoiler_label") or ""),
     })
 
-    if not use_ai:
+    if cfg is None:
         with db_session_factory() as conn:
             reply, reasoning, tool_events, proposals = _offline_partner_turn(
-                conn, service, pid, bid, session_id, turn_id, user_content, ctx, emit
+                conn, service, pid, bid, session_id, turn_id, user_content, ctx, emit,
+                cancel_event=cancel_event,
             )
-            _persist_partner_turn(
+            offline_status = "canceled" if cancel_event is not None and cancel_event.is_set() else "success"
+            if offline_status == "canceled":
+                reply = "已停止本次离线处理。" + ("已生成的建议仍可查看。" if proposals else "")
+            turn_record = _persist_partner_turn(
                 conn, service, pid, bid, session_id, turn_id, request_id,
                 user_content, reply, reasoning, tool_events, references,
-                ctx["active_chapter_id"], ctx["focus_label"], "本机离线助手", service.now(),
-                execution_mode=execution_mode,
+                ctx["active_chapter_id"], ctx["focus_label"], model_name, service.now(),
+                execution_mode=execution_mode, turn_status=offline_status,
                 include_chapter=include_chapter,
             )
         emit("done", {
@@ -2489,15 +2981,20 @@ def _stream_partner_turn_impl(
             "tool_events": tool_events,
             "proposals": proposals,
             "execution_mode": execution_mode,
-            "model": "本机离线助手",
+            "model": model_name,
+            "status": offline_status,
             "source": "offline",
+            "turn_record": turn_record,
         })
         return
 
-    # Stage B: 真实 LLM 多步真流式对话循环（最多 8 步 + 原生 Function Calling 优先 + 自动降级兼容）
+    # Stage B: 真实 LLM 多步真流式对话循环（最多 10 步 + 原生 Function Calling 优先 + 自动降级兼容）
     active_tool_schemas = _tools.get_tool_schemas_for_mode(execution_mode)
     native_tools_supported = True
-    max_tokens_budget = _compute_partner_max_tokens(moyu_provider, cfg or {})
+    from .moyu_studio_ext import _can_remove_rejected_option, _studio_chat_completion
+    max_tokens_budget = _compute_partner_max_tokens(moyu_provider, cfg)
+    recorded_run_id = ""
+    recorded_limit = max_tokens_budget
 
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": ctx["system_prompt"]},
@@ -2517,7 +3014,8 @@ def _stream_partner_turn_impl(
     from . import moyu_trace, moyu_studio_style as _msty_p
 
     _wants_new_prose_turn, _, _wants_prose_write = _detect_partner_prose_intent(user_content)
-    _partner_style_ctx = ctx.get("style_sampling_ctx") if isinstance(ctx.get("style_sampling_ctx"), Mapping) else {}
+    style_sampling = ctx.get("style_sampling_ctx")
+    _partner_style_ctx = style_sampling if isinstance(style_sampling, Mapping) else {}
 
     def _prepare_run_cfg(
         *,
@@ -2525,7 +3023,7 @@ def _stream_partner_turn_impl(
         allow_disable_thinking: bool = True,
         strip_stale_thinking: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        run_cfg = dict(cfg or {})
+        run_cfg = dict(cfg)
         proto = str(run_cfg.get("api_protocol") or "chat_completions").strip().lower()
         cur_model = str(run_cfg.get("model") or model_name or "")
         fam_p = _msty_p._detect_model_family(cur_model, proto)
@@ -2639,6 +3137,7 @@ def _stream_partner_turn_impl(
 
     max_steps = 10
     seen_write_sigs: set[str] = set()
+    failed_auto_write = False
     empty_write_nudged = False
     partner_allow_usage = True
     partner_allow_disable_thinking = True
@@ -2647,38 +3146,33 @@ def _stream_partner_turn_impl(
         if cancel_event and cancel_event.is_set():
             break
 
-        step_emitted_any_token = False
+        # Keep only the visible stream, never incomplete tool text or internal reasoning.
+        visible_parts: list[str] = []
 
-        def _emit_token(delta: str) -> None:
-            nonlocal step_emitted_any_token
-            if delta:
-                step_emitted_any_token = True
+        def _emit_token(delta: str, *, parts: list[str] = visible_parts) -> None:
+            if delta and not (cancel_event is not None and cancel_event.is_set()):
+                parts.append(delta)
                 emit("token", {"delta": delta})
-
-        stream_filter = _ToolTagStreamFilter(_emit_token)
-
-        def _on_chunk(chunk: dict[str, Any]) -> None:
-            piece = str(chunk.get("text") or "")
-            if piece:
-                stream_filter.feed(piece)
 
         inner_trace = moyu_trace.begin_provider_trace(
             task="agent_chat",
             model=model_name,
-            api_protocol=str((cfg or {}).get("api_protocol") or "chat_completions"),
+            api_protocol=str(cfg.get("api_protocol") or "chat_completions"),
             messages=[m for m in messages if m.get("role") in {"system", "user", "assistant"}],
-            secret=str((cfg or {}).get("api_key") or ""),
+            secret=str(cfg.get("api_key") or ""),
             thinking_disabled=not thinking_enabled,
         )
         proxy = _PartnerStreamTraceProxy(
             inner_trace,
             lambda d: emit("reasoning", {"delta": d}),
             thinking_disabled=not thinking_enabled,
-            secret=str((cfg or {}).get("api_key") or ""),
+            secret=str(cfg.get("api_key") or ""),
         )
 
         try:
             for _attempt in range(4):
+                # 每次重试单独缓存未完成的工具标签，前一次的迟到片段不能混进本次回答。
+                stream_filter = _ToolTagStreamFilter(_emit_token)
                 run_cfg, call_params = _prepare_run_cfg(
                     allow_usage=partner_allow_usage,
                     allow_disable_thinking=partner_allow_disable_thinking,
@@ -2690,7 +3184,7 @@ def _stream_partner_turn_impl(
                     "max_tokens": max_tokens_budget,
                     "stream": True,
                     "parameters": call_params,
-                    "on_chunk": _on_chunk,
+                    "on_chunk": stream_filter.on_chunk,
                     "cancel_event": cancel_event,
                     "_trace_session": proxy,
                 }
@@ -2699,19 +3193,30 @@ def _stream_partner_turn_impl(
                     call_kwargs["tool_choice"] = "auto"
 
                 try:
-                    res = moyu_provider.call_chat_completion(run_cfg, messages, **call_kwargs)
+                    res = _studio_chat_completion(
+                        moyu_provider, run_cfg, messages, service=service, pid=pid, bid=bid,
+                        stage_label="agent_chat", **call_kwargs,
+                    )
+                    recorded_run_id = res["_studio_run_id"]
                     break
                 except Exception as exc_first:
-                    if not step_emitted_any_token:
-                        if partner_allow_usage and _partner_is_stream_options_error(exc_first):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise
+                    if not visible_parts:
+                        if (partner_allow_usage and _partner_is_stream_options_error(exc_first)
+                                and _can_remove_rejected_option(exc_first, "stream_options")):
                             partner_allow_usage = False
                             continue
-                        if (partner_allow_disable_thinking or not partner_strip_stale_thinking) and _partner_is_thinking_param_error(exc_first):
+                        if ((partner_allow_disable_thinking or not partner_strip_stale_thinking)
+                                and _partner_is_thinking_param_error(exc_first)
+                                and _can_remove_rejected_option(exc_first, "thinking", "reasoning", "reasoning_effort")):
                             partner_allow_disable_thinking = False
                             partner_strip_stale_thinking = True
                             continue
                         # 兼容不支持原生 tools 参数的老旧兼容代理：原地降级整个 messages 为严格交替纯文本模式并重发
-                        if native_tools_supported and _looks_like_unsupported_tools_error(exc_first):
+                        if (native_tools_supported and active_tool_schemas
+                                and _looks_like_unsupported_tools_error(exc_first)
+                                and _can_remove_rejected_option(exc_first, "tools")):
                             native_tools_supported = False
                             flattened: list[dict[str, Any]] = []
                             for m in messages:
@@ -2740,6 +3245,10 @@ def _stream_partner_turn_impl(
                             messages[:] = flattened
                             continue
                     raise
+                finally:
+                    stream_filter.close()
+            else:
+                raise RuntimeError("模型参数兼容重试已用尽，未收到有效回复。")
             proxy.flush_thinking()
             stream_filter.flush()
             if inner_trace is not None:
@@ -2753,11 +3262,21 @@ def _stream_partner_turn_impl(
                     inner_trace.finish(status="failed", error=str(exc))
                 except Exception:
                     pass
-            # 若前几步已经落盘提案或自动执行改动，必须把本轮作为 failed/partial 持久化，杜绝孤儿提案永久隐身
-            if all_proposals or turn_tx_ops or any(p.strip() for p in all_reply_parts):
+            # 已派发但尚未产生文字的中断也必须留回执，重放同一条消息不可再次发送。
+            partial = getattr(exc, "partial_result", None)
+            failed_run_id = partial.get("_studio_run_id") if isinstance(partial, Mapping) else None
+            if failed_run_id:
+                recorded_run_id = failed_run_id
+            if visible_parts:
+                all_reply_parts.append("".join(visible_parts))
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            if failed_run_id or all_proposals or turn_tx_ops or any(p.strip() for p in all_reply_parts):
                 partial_reply = "\n\n".join(p for p in all_reply_parts if p).strip()
                 if not partial_reply:
-                    partial_reply = f"生成过程中途中断（{str(exc)[:120]}），但前序已生成的 {len(all_proposals)} 份提案/改动已为你保留在下方。"
+                    retained = len(all_proposals) + len(turn_tx_ops)
+                    partial_reply = (f"生成中断，已保留此前的 {retained} 项提案或改动。" if retained else
+                                     "本次请求未正常完成，请核对调用记录后再发起新消息。")
                 try:
                     with db_session_factory() as conn_err:
                         _persist_partner_turn(
@@ -2766,19 +3285,25 @@ def _stream_partner_turn_impl(
                             all_tool_events, references, ctx["active_chapter_id"], ctx["focus_label"],
                             model_name, service.now(), execution_mode=execution_mode, tx_id=turn_tx_id,
                             include_chapter=include_chapter, turn_status="failed", error_text=str(exc)[:300],
+                            recorded_run_id=recorded_run_id, output_limit=recorded_limit,
                         )
                 except Exception:
                     pass
             emit("error", {"error": str(exc), "turn_id": turn_id, "preserved_proposals": len(all_proposals)})
             return
 
+        if cancel_event is not None and cancel_event.is_set():
+            if visible_parts:
+                all_reply_parts.append("".join(visible_parts))
+            break
         raw_text = str(res.get("text") or "")
         if proxy.reasoning_full.strip():
             all_reasoning_parts.append(proxy.reasoning_full.strip())
 
         # 同时合并原生 Function Calling 结果和兼容文本 <tool_call> 调用
         clean_text, text_tool_calls = parse_tool_calls(raw_text)
-        native_tool_calls = res.get("tool_calls") if isinstance(res.get("tool_calls"), list) else []
+        raw_tool_calls = res.get("tool_calls")
+        native_tool_calls = raw_tool_calls if isinstance(raw_tool_calls, list) else []
         used_native_this_step = bool(native_tool_calls)
         merged_calls: list[dict[str, Any]] = []
         for tc in native_tool_calls:
@@ -2809,7 +3334,7 @@ def _stream_partner_turn_impl(
                 empty_write_nudged = True
                 if clean_text:
                     messages.append({"role": "assistant", "content": clean_text})
-                    if step_emitted_any_token:
+                    if visible_parts:
                         emit("token", {"delta": "\n\n"})
                 elif messages and messages[-1].get("role") == "user":
                     messages.append({"role": "assistant", "content": "（正在核对修改目标并准备调用工具）"})
@@ -2836,6 +3361,8 @@ def _stream_partner_turn_impl(
             ensure_partner_schema(conn)
             now_iso = service.now()
             for call in merged_calls:
+                if cancel_event is not None and cancel_event.is_set():
+                    break
                 tname = call["name"]
                 targs = call["arguments"]
                 call_id = str(call.get("id") or _short_uid("tc_"))
@@ -2846,6 +3373,10 @@ def _stream_partner_turn_impl(
                     or targs.get("summary") or targs.get("action") or targs.get("id") or ""
                 )[:44]
                 emit("tool_start", {"call_id": call_id, "name": tname, "label": label, "args_preview": preview})
+
+                # 发送 tool_start 时也可能刚发现客户端已经停止。
+                if cancel_event is not None and cancel_event.is_set():
+                    break
 
                 # 0. 工具参数 JSON 解析失败兜底反馈（杜绝静默传空对象 {} 导致误报）
                 parse_err = str(call.get("arguments_parse_error") or "").strip()
@@ -2900,7 +3431,7 @@ def _stream_partner_turn_impl(
                         ))
                         continue
 
-                    write_sig = f"{tname}:{_json_dumps(targs)}"
+                    write_sig = tname + ":" + json.dumps(targs, ensure_ascii=False, sort_keys=True)
                     if write_sig in seen_write_sigs:
                         ev = {"call_id": call_id, "name": tname, "label": label, "ok": True, "summary": "该项改动本轮已提交，已自动去重"}
                         all_tool_events.append(ev)
@@ -2917,71 +3448,87 @@ def _stream_partner_turn_impl(
                             conn, service, pid, bid, tname, targs,
                             ctx["active_chapter_id"], ctx["focus_kind"], ctx["focus_id"], ctx["focus_volume_id"],
                         )
+                        if prepared.get("ok") and not _within_selection(ctx, prepared):
+                            prepared = {"ok": False, "error": "改动超出划选正文或原稿版本已变化，请核对选区后再修改。"}
                     except Exception as prep_exc:
                         prepared = {"ok": False, "error": f"写工具参数解析异常：{str(prep_exc)[:180]}"}
                     if not prepared.get("ok"):
                         had_failed_tool = True
+                        if execution_mode == "agent" and prepared.get("invalid_chapter_meta"):
+                            failed_auto_write = True
                         err_msg = str(prepared.get("error") or "参数校验未通过")
                         ev = {"call_id": call_id, "name": tname, "label": label, "ok": False, "summary": err_msg[:80]}
                         all_tool_events.append(ev)
                         emit("tool_end", ev)
                         tool_result_records.append((call_id, tname, _json_dumps(prepared)[:3000], is_native_call))
                         continue
-                    seen_write_sigs.add(write_sig)
-
                     risk = str(prepared.get("risk_level") or "L1")
-                    # 执行（agent）模式且风险为 L1/L2 -> 直接落盘 + 记录回滚快照
                     if execution_mode == "agent" and risk in {"L1", "L2"}:
                         try:
-                            res_info, before_snap, after_snap = _tools.execute_structured_operation(
-                                conn, service, pid, bid, str(prepared["kind"]), prepared["payload"], now_iso
-                            )
-                            if not turn_tx_id:
-                                turn_tx_id = _create_tx_row(
+                            with _partner_write_unit(conn, cancel_event=cancel_event):
+                                res_info, before_snap, after_snap = _tools.execute_structured_operation(
+                                    conn, service, pid, bid, str(prepared["kind"]), prepared["payload"], now_iso
+                                )
+                                tx_id = turn_tx_id or _create_tx_row(
                                     conn, pid, bid, session_id, turn_id, "agent",
                                     f"自动执行 · {prepared['title']}", now_iso,
                                 )
-                            turn_tx_seq += 1
-                            op_pub = _append_tx_op(conn, turn_tx_id, pid, bid, turn_tx_seq, prepared, before_snap, after_snap, now_iso)
-                            turn_tx_ops.append(op_pub)
-                            step_created_write_output = True
-                            ev = {
-                                "call_id": call_id, "name": tname, "label": label,
-                                "ok": True, "executed": True, "tx_id": turn_tx_id,
-                                "summary": f"已写入：{prepared['title']}",
-                            }
-                            all_tool_events.append(ev)
-                            emit("tool_end", ev)
-                            br_tx = conn.execute("SELECT head_revision FROM branch WHERE id=? AND project_id=?", (bid, pid)).fetchone()
-                            emit("tx_op", {
-                                "tx_id": turn_tx_id,
-                                "op": op_pub,
-                                "version": _read_state_version(conn, pid),
-                                "head_revision": str(br_tx["head_revision"]) if br_tx and br_tx["head_revision"] else None,
-                            })
-                            exec_tool_res: dict[str, Any] = {
-                                "executed": True, "tx_id": turn_tx_id, "title": prepared["title"], "result": res_info,
-                            }
-                            if prepared.get("payload", {}).get("skipped_unlocated"):
-                                had_missed_samples = True
-                                exec_tool_res["skipped_unlocated"] = prepared["payload"]["skipped_unlocated"]
-                                exec_tool_res["missed_samples"] = prepared["payload"].get("missed_samples") or []
-                                exec_tool_res["retry_hint"] = "有部分 old_text 未在正文中精确匹配被跳过，请调用 read_chapter_text 核对漏掉的原文后补发一次 edit_chapter_prose。"
-                            tool_result_records.append((
-                                call_id, tname,
-                                _json_dumps(exec_tool_res),
-                                is_native_call,
-                            ))
+                                op_pub = _append_tx_op(
+                                    conn, tx_id, pid, bid, turn_tx_seq + 1, prepared, before_snap, after_snap, now_iso,
+                                )
+                        except _PartnerWriteCanceled:
+                            break
                         except Exception as exec_err:
                             had_failed_tool = True
+                            failed_auto_write = True
                             ev = {"call_id": call_id, "name": tname, "label": label, "ok": False, "summary": f"执行失败：{str(exec_err)[:70]}"}
                             all_tool_events.append(ev)
                             emit("tool_end", ev)
                             tool_result_records.append((call_id, tname, _json_dumps({"error": str(exec_err)}), is_native_call))
+                            continue
+
+                        # 失败的调用可以重试，只有业务写入和撤销记录都完成才算已提交。
+                        seen_write_sigs.add(write_sig)
+                        turn_tx_id = tx_id
+                        turn_tx_seq += 1
+                        turn_tx_ops.append(op_pub)
+                        step_created_write_output = True
+                        ev = {
+                            "call_id": call_id, "name": tname, "label": label,
+                            "ok": True, "executed": True, "tx_id": turn_tx_id,
+                            "summary": f"已写入：{prepared['title']}",
+                        }
+                        all_tool_events.append(ev)
+                        emit("tool_end", ev)
+                        br_tx = conn.execute("SELECT head_revision FROM branch WHERE id=? AND project_id=?", (bid, pid)).fetchone()
+                        emit("tx_op", {
+                            "tx_id": turn_tx_id,
+                            "op": op_pub,
+                            "version": _read_state_version(conn, pid),
+                            "head_revision": str(br_tx["head_revision"]) if br_tx and br_tx["head_revision"] else None,
+                        })
+                        exec_tool_res: dict[str, Any] = {
+                            "executed": True, "tx_id": turn_tx_id, "title": prepared["title"], "result": res_info,
+                        }
+                        if prepared.get("payload", {}).get("skipped_unlocated"):
+                            had_missed_samples = True
+                            exec_tool_res["skipped_unlocated"] = prepared["payload"]["skipped_unlocated"]
+                            exec_tool_res["missed_samples"] = prepared["payload"].get("missed_samples") or []
+                            exec_tool_res["retry_hint"] = "有部分 old_text 未在正文中精确匹配被跳过，请调用 read_chapter_text 核对漏掉的原文后补发一次 edit_chapter_prose。"
+                        tool_result_records.append((
+                            call_id, tname,
+                            _json_dumps(exec_tool_res),
+                            is_native_call,
+                        ))
                         continue
 
                     # 改（propose）模式，或 agent 模式的 L3 高风险操作 -> 生成可视化安全提案卡片
-                    prop = _insert_proposal_from_prepared(conn, pid, bid, session_id, turn_id, prepared, now_iso)
+                    try:
+                        with _partner_write_unit(conn, cancel_event=cancel_event):
+                            prop = _insert_proposal_from_prepared(conn, pid, bid, session_id, turn_id, prepared, now_iso)
+                    except _PartnerWriteCanceled:
+                        break
+                    seen_write_sigs.add(write_sig)
                     all_proposals.append(prop)
                     step_created_write_output = True
                     ev = {
@@ -3018,6 +3565,9 @@ def _stream_partner_turn_impl(
                 emit("tool_end", ev)
                 tool_result_records.append((call_id, tname, _json_dumps({"error": f"unknown_tool:{tname}"}), is_native_call))
 
+        if cancel_event is not None and cancel_event.is_set():
+            break
+
         # 原生 Function Calling 模式下必须把工具结果回传给模型，允许其分批处理多章并自然收尾；
         # 仅在兼容文本 <tool_call> 降级模式下，若无读工具、无失败且已有正文输出，提前结束避免重复输出。
         if (not used_native_this_step) and (not had_read_tool) and (not had_failed_tool) and (not had_missed_samples) and step_created_write_output and clean_text:
@@ -3045,7 +3595,7 @@ def _stream_partner_turn_impl(
             non_native = [f"[{tn}] {rs}" for _, tn, rs, is_nat in tool_result_records if not is_nat]
             if non_native:
                 extra_txt = "\n\n补充工具执行结果：\n" + "\n".join(non_native)
-                cur_proto = str((cfg or {}).get("api_protocol") or "chat_completions").strip().lower()
+                cur_proto = str(cfg.get("api_protocol") or "chat_completions").strip().lower()
                 if cur_proto == "anthropic_messages" and last_tool_msg_idx >= 0:
                     messages[last_tool_msg_idx]["content"] = str(messages[last_tool_msg_idx].get("content") or "") + extra_txt
                 else:
@@ -3056,7 +3606,7 @@ def _stream_partner_turn_impl(
             retry_note = "注意：上方有工具校验失败，请务必根据 error/hint 修正参数后立即重试。" if had_failed_tool else "请基于上述真实工具结果，用清晰简洁的中文回复作者（若仍需修改项目内容请继续调用对应工具）。"
             messages.append({"role": "user", "content": f"工具执行结果如下：\n\n{summary_lines}\n\n{retry_note}"})
 
-        if step_emitted_any_token:
+        if visible_parts:
             emit("token", {"delta": "\n\n"})
 
     # 若工具循环结束但仍没有面向作者的自然语言总结，执行 1 次轻量无工具总结，杜绝冷冰冰的「已处理完成。」
@@ -3066,6 +3616,14 @@ def _stream_partner_turn_impl(
             digest_lines.append(f"- 本轮已在「执行」模式下自动写入 {len(turn_tx_ops)} 项改动（支持一键撤销）。")
         if all_proposals:
             digest_lines.append(f"- 本轮已生成 {len(all_proposals)} 份修改提案卡片等待作者核对确认。")
+        summary_parts: list[str] = []
+
+        def emit_summary(delta: str) -> None:
+            if delta and not (cancel_event is not None and cancel_event.is_set()):
+                summary_parts.append(delta)
+                emit("token", {"delta": delta})
+
+        summary_filter = _ToolTagStreamFilter(emit_summary)
         try:
             run_cfg, call_params = _prepare_run_cfg(
                 allow_usage=partner_allow_usage,
@@ -3076,16 +3634,30 @@ def _stream_partner_turn_impl(
                 {"role": "system", "content": "你是墨屿小说创作助手。请基于已完成的操作记录，用 2-4 句精炼友好的简体中文向作者汇报结果，不要输出 JSON 或标签。"},
                 {"role": "user", "content": f"作者请求：{user_content}\n\n本轮操作记录：\n" + "\n".join(digest_lines)},
             ]
-            sum_res = moyu_provider.call_chat_completion(
-                run_cfg, sum_msgs, task="assistant_chat", response_format="text",
-                max_tokens=1024, stream=True, parameters=call_params,
-                on_chunk=lambda c: emit("token", {"delta": str(c.get("text") or "")}) if c.get("text") else None,
-                cancel_event=cancel_event,
-            )
-            sum_text = str(sum_res.get("text") or "").strip()
-            if sum_text:
-                all_reply_parts.append(sum_text)
-        except Exception:
+            try:
+                sum_res = _studio_chat_completion(
+                    moyu_provider, run_cfg, sum_msgs, service=service, pid=pid, bid=bid,
+                    stage_label="agent_chat", task="assistant_chat", response_format="text",
+                    max_tokens=min(1024, max_tokens_budget), stream=True, parameters=call_params,
+                    on_chunk=summary_filter.on_chunk,
+                    cancel_event=cancel_event,
+                )
+            finally:
+                summary_filter.close()
+            recorded_run_id = sum_res["_studio_run_id"]
+            recorded_limit = min(1024, max_tokens_budget)
+            if cancel_event is None or not cancel_event.is_set():
+                if not summary_filter.received_text:
+                    summary_filter.feed(str(sum_res.get("text") or ""))
+                summary_filter.flush()
+        except Exception as exc:
+            record = getattr(exc, "partial_result", None)
+            if isinstance(record, Mapping) and record.get("_studio_run_id"):
+                recorded_run_id = record["_studio_run_id"]
+                recorded_limit = min(1024, max_tokens_budget)
+        if summary_parts:
+            all_reply_parts.append("".join(summary_parts))
+        elif cancel_event is None or not cancel_event.is_set():
             if turn_tx_ops:
                 fb = f"已完成 {len(turn_tx_ops)} 项修改并自动写入，如有需要可点击下方「撤销本轮改动」一键恢复。"
             elif all_proposals:
@@ -3096,7 +3668,11 @@ def _stream_partner_turn_impl(
             emit("token", {"delta": fb})
 
     was_canceled = bool(cancel_event and cancel_event.is_set())
-    final_status = "canceled" if was_canceled else "success"
+    failed_without_writes = failed_auto_write and not turn_tx_ops and not all_proposals and not was_canceled
+    final_status = "canceled" if was_canceled else "failed" if failed_without_writes else "success"
+    error_text = "自动修改未成功，作品未写入。请核对工具记录后重试。" if failed_without_writes else None
+    if error_text:
+        all_reply_parts = [error_text]
     final_reply = "\n\n".join(p for p in all_reply_parts if p).strip() or (
         "已按你的指令停止本次生成。" if was_canceled else "已为你完成处理，请查看上方工具记录与卡片。"
     )
@@ -3105,13 +3681,14 @@ def _stream_partner_turn_impl(
     actual_p_chars = sum(len(str(m.get("content") or "")) for m in messages)
     elapsed_ms_total = int(round((_ptime.monotonic() - turn_started_mono) * 1000))
     with db_session_factory() as conn:
-        _persist_partner_turn(
+        turn_record = _persist_partner_turn(
             conn, service, pid, bid, session_id, turn_id, request_id,
             user_content, final_reply, final_reasoning, all_tool_events, references,
             ctx["active_chapter_id"], ctx["focus_label"], model_name, service.now(),
             execution_mode=execution_mode, tx_id=turn_tx_id,
-            include_chapter=include_chapter, turn_status=final_status,
+            include_chapter=include_chapter, turn_status=final_status, error_text=error_text,
             actual_prompt_chars=actual_p_chars, elapsed_ms=elapsed_ms_total,
+            recorded_run_id=recorded_run_id, output_limit=recorded_limit,
         )
         sess_row = conn.execute("SELECT * FROM app_agent_chat_session WHERE id=?", (session_id,)).fetchone()
         if sess_row:
@@ -3146,6 +3723,7 @@ def _stream_partner_turn_impl(
         "session_id": session_id,
         "session": sess,
         "reply": final_reply,
+        "status": final_status,
         "reasoning": final_reasoning,
         "tool_events": all_tool_events,
         "proposals": all_proposals,
@@ -3155,6 +3733,7 @@ def _stream_partner_turn_impl(
         "version": state_ver,
         "model": model_name,
         "source": "ai",
+        "turn_record": turn_record,
     })
 
 
@@ -3240,12 +3819,15 @@ def _finalize_focus_from_session_impl(
     turn_id = service.uid("chatturn_")
     now_iso = service.now()
 
-    cfg, model_name = _resolve_partner_runtime_config(
-        conn, pid, bid, str(data.get("model_connection_id") or ""), True,
-        moyu_model_connections, resolve_role_cfg, read_role_routing,
+    cfg, model_name = None, "本机离线助手"
+    if not force_offline:
+        cfg, model_name = _resolve_partner_runtime_config(
+            conn, pid, bid, str(data.get("model_connection_id") or ""), True,
+            moyu_model_connections, resolve_role_cfg, read_role_routing,
+        )
+    use_ai = bool(cfg) and not is_synthetic_cfg(
+        cfg, has_saved_settings=_has_saved_db_model_settings(conn, pid, include_agent=True)
     )
-    has_saved = _has_saved_db_model_settings(conn, pid, include_agent=True)
-    use_ai = (not force_offline) and bool(cfg) and (not is_synthetic_cfg(cfg, has_saved_settings=has_saved))
 
     target_ch_obj = (
         next((c for c in service.chapter_rows(conn) if str(c["id"]) == ctx["active_chapter_id"]), None)
@@ -3260,6 +3842,7 @@ def _finalize_focus_from_session_impl(
     else:
         tool_name = "manage_outline"
     args_out: dict[str, Any] = {}
+    telemetry: dict[str, Any] = {}
 
     if use_ai:
         if f_kind == "record":
@@ -3308,7 +3891,7 @@ def _finalize_focus_from_session_impl(
             preferred_max_tokens=6144 if f_kind == "chapter" else 3072,
             temperature=float(fin_temp) if fin_temp is not None else 1.0,
             idle_timeout=90, total_timeout=180,
-            stage_label="partner_finalize",
+            stage_label="partner_finalize", telemetry_out=telemetry,
             task="polish" if f_kind == "chapter" else "outline",
             service=service, pid=pid, bid=bid,
         )
@@ -3378,6 +3961,7 @@ def _finalize_focus_from_session_impl(
         f"按本轮讨论整理定稿（{ctx['focus_label']}）",
         reply_text, "", [], [], ctx["active_chapter_id"], ctx["focus_label"],
         model_name if use_ai else "offline", now_iso,
+        recorded_run_id=telemetry.get("ai_run_id", ""), output_limit=telemetry.get("max_tokens", 8192),
     )
     return {
         "ok": True,

@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from . import moyu_settings
 from . import moyu_provider
+from . import moyu_quota
 from .moyu_provider import (
     ProviderError, call_chat_completion, prepare_chat_request, reasoning_field_counts,
     usage_accounting,
@@ -185,6 +186,7 @@ def public_settings(conn: sqlite3.Connection, project: str) -> dict[str, Any]:
     parameters = {**config["parameters"], "max_tokens": config["max_tokens"]}
     independent_key = _key(conn, project, saved)
     configured = bool(config["base_url"] and config["model"]
+                      and not config.get("_credential_missing")
                       and (saved["mode"] != "independent" or _independent_verified(saved, config))
                       and (saved["mode"] != "library" or config.get("connection_verified")))
     from . import moyu_model_connections as library
@@ -298,10 +300,52 @@ def _pending(saved: dict[str, Any]) -> list[dict[str, Any]]:
     return result[-12:]
 
 
+class AgentSelectionConflict(ValueError):
+    """分工卡展示的助手选择或连接版本已被其他窗口修改。"""
+
+
+def _checked_selection(conn: sqlite3.Connection, project: str, data: dict[str, Any],
+                       current: dict[str, Any]) -> dict[str, Any]:
+    from . import moyu_model_connections as library
+
+    mode = data.get("mode")
+    previous = data.get("expected_mode")
+    old_id = data.get("expected_connection_id")
+    if mode not in ("inherit", "library") or previous not in ("inherit", "independent", "library"):
+        raise ValueError("助手连接方式无效")
+    if not isinstance(old_id, str) or bool(old_id) != (previous == "library"):
+        raise ValueError("请核对助手原来的模型连接")
+    selected = data.get("connection_id", "")
+    if mode == "library":
+        if not isinstance(selected, str) or not selected:
+            raise ValueError("请选择助手模型连接")
+        revision = data.get("expected_connection_revision")
+        if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
+            raise ValueError("请核对助手模型连接的版本")
+        entry = library._find(library._payload(conn, project), selected)
+        if entry is None or entry.get("revision", 0) != revision:
+            raise AgentSelectionConflict("助手模型已变更或不再可用，请重新读取后核对")
+    elif "connection_id" in data or "expected_connection_revision" in data:
+        raise ValueError("跟随默认模型时请勿指定单独的连接")
+    saved_id = current.get("connection_id") if current["mode"] == "library" else ""
+    if (current["mode"], saved_id) not in ((previous, old_id), (mode, selected)):
+        raise AgentSelectionConflict("其他窗口已修改助手连接，请重新读取后核对")
+    return {k: v for k, v in data.items() if k not in _SELECTION_CHECKS}
+
+
+_SELECTION_CHECKS = frozenset({"expected_mode", "expected_connection_id", "expected_connection_revision"})
+
+
+
 def save_settings(conn: sqlite3.Connection, project: str, data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("写作总管设置必须为对象。")
+    checked = not _SELECTION_CHECKS.isdisjoint(data)
+    if checked and not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     current = _saved(conn, project)
+    if checked:
+        data = _checked_selection(conn, project, data, current)
     if "verification_token" in data:
         if set(data) - {"verification_token", "mode"} or data.get("mode", "independent") != "independent":
             raise ValueError("保存测试结果时请勿修改连接，请重新测试。")
@@ -430,13 +474,8 @@ def probe(conn: sqlite3.Connection, project: str, *, cancel_event=None,
     run_id = "agent_probe_" + uuid.uuid4().hex
     prepared = prepare_chat_request(config, messages, task="probe", max_tokens=moyu_settings.PROBE_MAX_TOKENS,
                                    parameters={"temperature": 0}, request_id=run_id)
-    day = datetime.now(timezone.utc).date().isoformat()
-    used = conn.execute(
-        "SELECT COUNT(*) FROM ai_run a LEFT JOIN app_quota_reservation q ON q.ai_run_id=a.id "
-        "WHERE a.project_id=? AND ((q.day=? AND q.status IN ('reserved','dispatched','consumed','unknown')) "
-        "OR (q.ai_run_id IS NULL AND a.started_at LIKE ? AND a.status IN ('success','queued','running','unknown')))",
-        (project, day, day + "%"),
-    ).fetchone()[0]
+    day, start, end = moyu_quota.day_window()
+    used = moyu_quota.used_count(conn, project, start, end)
     if config["daily_limit"] and used >= config["daily_limit"]:
         raise ValueError("已达到今日共享生成上限，连接测试未发送。")
     branch = conn.execute("SELECT id FROM branch WHERE project_id=? AND status='active' ORDER BY rowid LIMIT 1",

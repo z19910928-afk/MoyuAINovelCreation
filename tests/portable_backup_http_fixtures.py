@@ -36,7 +36,6 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from backend import moyu_backups as backups  # noqa: E402
 from backend import moyu_portable as portable  # noqa: E402
-from backend import moyu_workspace as workspace  # noqa: E402
 from backend import server  # noqa: E402
 from portable_backup_fixtures import (  # noqa: E402
     AGENT_TABLES, ALTERNATE_BRANCH, ALL_TABLES, CHAT_TABLES, SOURCE_ACTOR, SOURCE_BRANCH,
@@ -58,7 +57,7 @@ SOURCES = (
     "docs/schema-v1.sql", "docs/schema-v1.1-migration.sql",
     "tests/portable_backup_fixtures.py", "tests/portable_backup_http_fixtures.py",
 )
-REPORT = {
+_REPORT_TEMPLATE = {
     "passed": False, "synthetic_only": True,
     "scope": "Two isolated SQLite directories and real loopback HTTP handlers.",
     "claim_limit": "HTTP correctness only; no desktop, real data, literature or deployment claim.",
@@ -68,6 +67,12 @@ REPORT = {
     "attempted_provider_calls": 0, "attempted_worker_calls": 0,
     "cases": [], "observations": [], "http": [], "execution_sentinels": [],
 }
+REPORT = copy.deepcopy(_REPORT_TEMPLATE)
+
+
+def _reset_report():
+    global REPORT
+    REPORT = copy.deepcopy(_REPORT_TEMPLATE)
 
 
 def digest(raw):
@@ -463,10 +468,17 @@ def blueprint_expected(value, mapping):
 def json_expected(table, column, raw, mapping):
     """Use explicit owner paths; never call a product identity remapper."""
     value = json.loads(raw)
+    if table == "app_model_settings" and column == "settings_json":
+        # 本套真实导出样本带有每日上限和全局上限，没有分项设置。只在本机恢复行添加手填记录。
+        value["_manual_generation_fields"] = ["daily_limit", "max_tokens", "parameters"]
+        return value
     if column == "evidence_json" or (table == "candidate_memory" and column == "payload_json"):
         return evidence_expected(value, mapping)
     if table == "event_log" and column == "payload_json":
-        return replace_named(value, mapping, {"chapter_id", "revision_id", "job_id", "decision_id"})
+        return replace_named(value, mapping, {
+            "chapter_id", "revision_id", "job_id", "decision_id", "source_chapter_id",
+            "source_revision_id", "source_span_id", "old_source_span_id", "new_source_span_id",
+        })
     if table == "plot_thread" and column == "payload_json":
         return evidence_expected(value, mapping)
     if table == "app_timeline_event" and column == "entity_ids_json":
@@ -567,6 +579,7 @@ def json_expected(table, column, raw, mapping):
 class PortableBackupHTTP(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        _reset_report()
         cls.shared = ExitStack()
         cls.temp = Path(cls.shared.enter_context(
             tempfile.TemporaryDirectory(prefix="moyu-portable-http-")))
@@ -897,7 +910,7 @@ class PortableBackupHTTP(unittest.TestCase):
         self.assertEqual(list((self.path.parent / "backups").iterdir()), [])
         self.assertEqual(list(self.credentials.iterdir()), [])
         after = freeze_database(self.path)
-        for unused in range(2):
+        for _ in range(2):
             status, state = self.call(
                 "GET", "/api/state", project=result["project_id"], branch=result["branch_id"])
             self.assertEqual(status, 200, state)
@@ -914,7 +927,7 @@ class PortableBackupHTTP(unittest.TestCase):
         result, preview = self.restore()
         before = freeze_database(self.path)
         request = self.confirmation(preview)
-        for unused in range(3):
+        for _ in range(3):
             status, repeated = self.call("POST", "/api/backups/import/apply", request)
             self.assertEqual(status, 200, repeated)
             self.assertTrue(repeated["idempotent"])
@@ -963,7 +976,7 @@ class PortableBackupHTTP(unittest.TestCase):
         token = "restore_preview_" + "a" * 32
         first = self.preview(token=token)
         before = freeze_database(self.path)
-        for unused in range(3):
+        for _ in range(3):
             repeated = self.preview(token=token)
             for field in ("preview_id", "archive_sha256", "project_sha256",
                           "expires_at", "source", "row_counts"):
@@ -1911,7 +1924,15 @@ class PortableBackupHTTP(unittest.TestCase):
                 self.assertEqual(after_memory[field], previous[field], field)
             before_payload, after_payload = (
                 json.loads(previous["payload_json"]), json.loads(after_memory["payload_json"]))
-            self.assertEqual(after_payload, before_payload)
+            # Appending leaves the quotation and all author data untouched.
+            # Its two stored pointers must follow the new span and revision.
+            self.assertEqual(before_payload["source_span_id"], previous["source_span_id"])
+            self.assertEqual(before_payload["source_revision_id"], chapter["revision_id"])
+            self.assertEqual(after_payload, {
+                **before_payload,
+                "source_span_id": after_memory["source_span_id"],
+                "source_revision_id": new_chapter["revision_id"],
+            })
             self.assertNotEqual(after_memory["source_span_id"], previous["source_span_id"])
             old_span = conn.execute(
                 "SELECT status FROM source_span WHERE id=?", (previous["source_span_id"],)
@@ -2218,6 +2239,20 @@ class PortableBackupHTTP(unittest.TestCase):
     def test_restored_book_can_be_backed_up_downloaded_and_restored_again(self):
         first, unused = self.restore()
         project, branch = first["project_id"], first["branch_id"]
+        # The visible source, stored evidence and both ends of the repair
+        # history must reference the newly restored copy.
+        mapping = first["identity_map"]
+        path = "/api/memory/" + mapping["portable-memory"]
+        status, moved = self.call("POST", path + "/reanchor", {
+            "source_chapter_id": mapping[self.identities["chapter_id"]],
+            "source_quote": "作者后来新增的一句。",
+        }, project=project, branch=branch)
+        self.assertEqual(status, 200, moved)
+        self.assertEqual(moved["status_raw"], "candidate")
+        status, accepted = self.call("PATCH", path, {"status": "accepted"},
+                                     project=project, branch=branch)
+        self.assertEqual(status, 200, accepted)
+        self.assertEqual(accepted["source_span_id"], moved["source_span_id"])
         status, backup = self.call(
             "POST", "/api/backups", {}, project=project, branch=branch)
         self.assertEqual(status, 201, backup)
@@ -2226,6 +2261,10 @@ class PortableBackupHTTP(unittest.TestCase):
             project=project, branch=branch, binary=True)
         self.assertEqual(status, 200, raw)
         payload, unused_manifest, unused_project = decode_zip(raw)
+        repair, = [json.loads(row["payload_json"]) for row in payload["tables"]["event_log"]
+                   if row["event_type"] == "memory.reanchored"]
+        self.assertEqual(repair["new_source_span_id"], moved["source_span_id"])
+        self.assertNotEqual(repair["old_source_span_id"], repair["new_source_span_id"])
         before = freeze_database(self.path)
         second, preview = self.restore(raw, title="第二次独立恢复副本")
         self.assertNotEqual(second["project_id"], first["project_id"])
@@ -2268,16 +2307,19 @@ def main():
     target = Path(output) if output else None
     if target is not None and target.exists():
         raise SystemExit("Refusing to overwrite existing portable HTTP evidence.")
-    REPORT["started_at"] = datetime.now(timezone.utc).isoformat()
-    REPORT["source_files_sha256_before"] = fingerprints()
+    _reset_report()  # No class setup runs for an empty suite.
+    started_at = datetime.now(timezone.utc).isoformat()
+    source_before = fingerprints()
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(PortableBackupHTTP)
     result = unittest.TextTestRunner(verbosity=2, resultclass=EvidenceResult).run(suite)
+    REPORT["started_at"] = started_at
+    REPORT["source_files_sha256_before"] = source_before
     REPORT["checks"] = result.testsRun
     REPORT["source_files_sha256_after"] = fingerprints()
     REPORT["source_unchanged"] = (
         REPORT["source_files_sha256_before"] == REPORT["source_files_sha256_after"])
     REPORT["finished_at"] = datetime.now(timezone.utc).isoformat()
-    REPORT["passed"] = result.wasSuccessful() and REPORT["source_unchanged"]
+    REPORT["passed"] = result.testsRun > 0 and result.wasSuccessful() and REPORT["source_unchanged"]
     REPORT["case_count_includes_field_subtests"] = True
     REPORT.pop("temporary_root", None)
     if target is not None:

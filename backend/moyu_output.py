@@ -165,9 +165,9 @@ def _chinese_section(value: str) -> int:
                 digit_form = character
             continue
         unit = _CHINESE_UNITS[character]
-        if (unit >= previous_unit or zero and unit * 10 == previous_unit
-                or previous_unit != 10_000 and unit * 10 < previous_unit and not zero
-                or unit == 10 and digit_form == "两"):
+        if (unit >= previous_unit or (zero and unit * 10 == previous_unit)
+                or (previous_unit != 10_000 and unit * 10 < previous_unit and not zero)
+                or (unit == 10 and digit_form == "两")):
             raise ValueError("字数中的数字格式无效，请使用600或六百等明确整数。")
         if digit is None:
             if total or unit != 10:
@@ -178,7 +178,7 @@ def _chinese_section(value: str) -> int:
     if digit is None:
         if zero:
             raise ValueError("字数中的数字格式无效，请使用600或六百等明确整数。")
-    elif total and (previous_unit != 10 and not zero or digit_form == "两"):
+    elif total and ((previous_unit != 10 and not zero) or digit_form == "两"):
         raise ValueError("字数中的数字格式无效，请使用600或六百等明确整数。")
     return total + (digit or 0)
 
@@ -226,9 +226,8 @@ def _validate_base(source_text: str | None, source_characters: int | None,
     if len(provided) == 2 and provided[0] != provided[1]:
         raise ValueError("source_characters and original_characters disagree")
     base = provided[0] if provided else None
-    if base is not None:
-        if isinstance(base, bool) or not isinstance(base, int) or base < 0:
-            raise ValueError("source character count must be a non-negative integer")
+    if base is not None and (isinstance(base, bool) or not isinstance(base, int) or base < 0):
+        raise ValueError("source character count must be a non-negative integer")
     if source_text is not None:
         counted = count_characters(source_text)
         if base is not None and base != counted:
@@ -296,8 +295,8 @@ def _is_explicit_length_clause(instruction: str, start: int, task: str) -> bool:
     if re.search(r"(?:保留|写有|写着|刻有|印有|印着|共有|只有|包含|有)\s*(?:大约|约)?\s*$", clause):
         return False
     return bool(_TASK_WORDS.search(clause) or _CONTROL_WORDS.search(clause)
-                or task in _BODY_TASKS and re.search(r"(?:正文|候选|输出).{0,12}"
-                                                     r"(?:需要|控制|限制|保持)", clause))
+                or (task in _BODY_TASKS and re.search(r"(?:正文|候选|输出).{0,12}"
+                                                     r"(?:需要|控制|限制|保持)", clause)))
 
 
 def _is_explicit_relative_clause(instruction: str, start: int, task: str) -> bool:
@@ -658,7 +657,7 @@ def validate_output(
             "code": "length_base_missing",
             "description": "相对字数要求缺少本次请求原文范围，无法安全核对长度。",
         })
-    if minimum is not None and characters < minimum or maximum is not None and characters > maximum:
+    if (minimum is not None and characters < minimum) or (maximum is not None and characters > maximum):
         if minimum is not None and maximum is not None:
             description = f"候选为{characters}字，要求{minimum}至{maximum}字。"
         elif minimum is not None:

@@ -325,18 +325,26 @@ class ChapterTransitionTests(unittest.TestCase):
 
     def test_failure_at_each_commit_stage_rolls_back_all_service_writes(self):
         original = server.create_chapter_commit
-        for stage in ("prewrite", "precommit", "postcommit"):
+
+        def check_commit_stage(stage):
             with self.subTest(stage=stage):
                 source = self.source()
+                injected = []
 
                 def fail_after_insert(conn, chapter_id, current_stage):
                     result = original(conn, chapter_id, current_stage)
                     if current_stage == stage:
+                        self.assertEqual(result["status"], "passed")
+                        injected.append(current_stage)
                         result["status"] = "blocked"
                     return result
 
                 with patch.object(server, "create_chapter_commit", side_effect=fail_after_insert):
                     self.assert_rejected_without_writes(source, transition.TransitionBlocked)
+                self.assertEqual(injected, [stage])
+
+        for stage in ("prewrite", "precommit", "postcommit"):
+            check_commit_stage(stage)
 
     def test_successor_creation_failure_rolls_back_status_review_and_commits(self):
         source = self.source()
@@ -455,7 +463,7 @@ def main():
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "scope": "Temporary SQLite, real archive/review/next-chapter functions, "
                      "transaction and concurrency regressions; no author data or model calls.",
-            "passed": result.wasSuccessful(),
+            "passed": result.testsRun > 0 and result.wasSuccessful(),
             "tests_run": result.testsRun,
             "failures": len(result.failures),
             "errors": len(result.errors),
@@ -469,7 +477,7 @@ def main():
         path = Path(report_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    raise SystemExit(0 if result.wasSuccessful() else 1)
+    raise SystemExit(0 if result.testsRun > 0 and result.wasSuccessful() else 1)
 
 
 if __name__ == "__main__":

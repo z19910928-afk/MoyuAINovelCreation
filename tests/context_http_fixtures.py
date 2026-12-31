@@ -179,6 +179,7 @@ def main():
     provider_thread.start()
     results = []
     workflow_checks = []
+    original_database = server.DB_PATH
     try:
         for size in (30, 100, 300):
             with tempfile.TemporaryDirectory(prefix="moyu-context-http-") as directory:
@@ -203,9 +204,9 @@ def main():
                                 status, health = request(base, "GET", "/api/health")
                                 if status == 200:
                                     break
-                            except OSError:
+                            except OSError as exc:
                                 if process.poll() is not None:
-                                    raise AssertionError((Path(directory) / "server.log").read_text())
+                                    raise AssertionError((Path(directory) / "server.log").read_text()) from exc
                                 time.sleep(0.025)
                         else:
                             raise AssertionError("temporary application did not start")
@@ -406,6 +407,7 @@ def main():
                             process.kill()
                             process.wait(timeout=5)
     finally:
+        server.DB_PATH = original_database
         provider.shutdown()
         provider.server_close()
         provider_thread.join(timeout=5)

@@ -6,14 +6,16 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const sourcePath = path.resolve(__dirname, '..', 'frontend', 'author-workspace.js');
-const fullSource = fs.readFileSync(sourcePath, 'utf8');
+const fullSource = require('./_frontend_sources.cjs').workspaceSource();
+const queueSource = fs.readFileSync(path.join(path.dirname(sourcePath), 'ai-queue.js'), 'utf8');
+const diffSource = fs.readFileSync(path.join(path.dirname(sourcePath), 'candidate-review.js'), 'utf8');
 const startMarker = 'const MoyuStudioDiff=(()=>{';
 const endMarker = 'globalThis.MoyuStudioDiff=MoyuStudioDiff;';
-const startIdx = fullSource.indexOf(startMarker);
-const endIdx = fullSource.indexOf(endMarker);
-assert.ok(startIdx >= 0 && endIdx > startIdx, 'MoyuStudioDiff block missing in frontend/author-workspace.js');
+const startIdx = diffSource.indexOf(startMarker);
+const endIdx = diffSource.indexOf(endMarker);
+assert.ok(startIdx >= 0 && endIdx > startIdx, 'MoyuStudioDiff block missing in frontend/candidate-review.js');
 
-const snippet = fullSource.slice(startIdx, endIdx + endMarker.length);
+const snippet = diffSource.slice(startIdx, endIdx + endMarker.length);
 const sandbox = {globalThis: {}};
 vm.runInNewContext(snippet, sandbox);
 const diff = sandbox.globalThis.MoyuStudioDiff;
@@ -22,6 +24,40 @@ assert.ok(diff && typeof diff.buildHunks === 'function' && typeof diff.compose =
 // 1. Round-trip lossless segmentation
 const sample = '雨夜里，林岚推开了木门。门轴发出刺耳的摩擦声。\n\n守卫举起灯笼，照见她鞋尖的红泥！';
 assert.equal(diff.splitSegments(sample).join(''), sample);
+
+// A leading ellipsis or paragraph of punctuation must never be dropped.
+let seed = 1227;
+const pick = max => {seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;return seed % max};
+const alphabet = Array.from("……。！？；!?;\n\r\t　，甲乙🙂👂”");
+const randomText = () => Array.from({length:pick(128)},()=>alphabet[pick(alphabet.length)]).join('');
+for (const value of ['……他没有回答。', '！是谁？\n……别出声。', '月光亮了。\n\n……推门？', '？？？', '！\n有风。',
+ '…\r\n。\n🙂谁？\r\n','', '人。'.repeat(150000), ...Array.from({length:500},randomText)]) {
+  assert.equal(diff.splitSegments(value).join(''), value);
+  assert.equal(diff.splitSegments(value,true).join(''), value);
+  const prior=randomText();
+  const edits=diff.buildHunks(prior,value);
+  assert.equal(diff.compose(edits),value);
+  for(const h of edits)h.choice='reject';
+  assert.equal(diff.compose(edits),prior);
+}
+
+// Independent choices must stay in their own paragraph even when the same
+// leading punctuation reappears in a different paragraph of the other draft.
+for (const newline of ['\n', '\r\n']) {
+  const marks = ['……', '！', '？', '；', '!', '?', '…', '。'];
+  const composeDraft = mask => Array.from({length: 7}, (_, i) => {
+    const accept = (mask >> i) & 1;
+    return '第' + i + '处原样保留。' + newline + newline + marks[i + accept] +
+      (accept ? '新句' : '旧句') + i + '🌙。' + newline;
+  }).join('');
+  const segments = diff.buildHunks(composeDraft(0), composeDraft(127));
+  const proposed = segments.filter(h => h.type === 'change');
+  assert.equal(proposed.length, 7);
+  for (let mask = 0; mask < 128; mask++) {
+    proposed.forEach((h, i) => {h.choice = (mask >> i) & 1 ? 'accept' : 'reject'});
+    assert.equal(diff.compose(segments), composeDraft(mask));
+  }
+}
 
 // 2. Identical text produces no change hunks
 const eqHunks = diff.buildHunks(sample, sample);
@@ -167,7 +203,15 @@ const cSandbox = {
     addEventListener: () => {},
   },
 };
-vm.runInNewContext(cSource, cSandbox);
+const mainScript=fs.readFileSync(path.resolve(__dirname,'..','frontend','app.js'),'utf8');
+const registration=mainScript.slice(mainScript.indexOf('function registerWorkspaceView('),mainScript.indexOf('const views={'));
+assert.ok(registration.includes('function registerWorkspaceAction('));
+cSandbox.actions={};
+vm.runInNewContext(registration,cSandbox);
+vm.runInNewContext(cSource,cSandbox);
+assert.equal(typeof cSandbox.views.consistency,'function');
+assert.throws(()=>cSandbox.registerWorkspaceView('consistency',()=>{}),/页面入口重复/);
+assert.throws(()=>cSandbox.registerWorkspaceAction('empty',null),/操作入口重复/);
 const cActions = cSandbox.globalThis.MoyuConsistencyActions;
 assert.ok(cActions && typeof cActions.buildRepairPrompt === 'function' && typeof cActions.findingChapterId === 'function');
 assert.equal(cActions.findingChapterId({evidence: {chapter_id: 'ch-2'}}), 'ch-2');
@@ -656,6 +700,19 @@ assert.equal(ma.shouldFallbackCriticError('JSON schema validation failed'), true
 assert.equal(ma.shouldFallbackCriticError('请先采纳或写出至少 60 字正文，再请毒舌主编审稿。'), false);
 assert.equal(ma.shouldFallbackCriticError('已取消生成'), false);
 assert.equal(ma.shouldFallbackCriticError('401 无效密钥'), false);
+// 严格审稿只有在失败和计费都已确认时，才能按原有规则改用轻量快审。
+{
+  const result={completion_state:'failed',billing_state:'usage_reported'};
+  const job={task:'semantic_review',status:'failed',execution_status:'failed',error:'模型结构截断',result};
+  assert.equal(ma.canFallbackCriticJob(job),true);
+  assert.equal(ma.canFallbackCriticJob({...job,result:{...result,billing_state:'not_dispatched'}}),true);
+  assert.equal(ma.canFallbackCriticJob(null),false);
+  for(const change of [{status:'canceled'},{execution_status:'unknown'},{cancel_requested:true},{error:'返回结构超时'},
+    {materials_read_only:true},{restored_read_only:true},{result:null},{result:{...result,error_code:'timeout'}},
+    {result:{...result,billing_state:'unknown'}},{result:{...result,completion_state:'unknown'}}]){
+    assert.equal(ma.canFallbackCriticJob({...job,...change}),false);
+  }
+}
 const fastInst = ma.composeCriticInstruction({preset: ma.getPreset('mystery-tight'), chapterTitle: '第1章 雨夜登船', fastMode: true});
 assert.ok(fastInst.includes('轻量快审') && fastInst.includes('findings') && fastInst.length <= 900);
 const strictInst = ma.composeCriticInstruction({preset: ma.getPreset('mystery-tight'), chapterTitle: '第1章 雨夜登船', fastMode: false});
@@ -988,7 +1045,9 @@ const stepsArchived = ma.computePipelineSteps({
   chapter: {status: '完成'},
 });
 assert.deepEqual(stepStates(stepsArchived), ['done', 'done', 'done', 'done', 'done']);
-assert.equal(stepsArchived[4].label, '本章已归档');
+// 手动标完成不保证归档快照已写入。阶段指示器只报告已知的章节状态。
+assert.equal(stepsArchived[4].label, '本章已标完成');
+assert.equal(stepsExistingBody[4].label, '归档下一章');
 
 const stepsError = ma.computePipelineSteps({
   sess: {roles: {lore: {state: 'done'}, planner: {state: 'error'}, writer: {state: 'error'}, critic: {state: 'error'}}},
@@ -1016,7 +1075,7 @@ function loadEngine(name, extraGlobals = {}) {
   const start = fullSource.indexOf(`const ${name}=(()=>{`);
   const endTag = `globalThis.${name}=${name};`;
   const end = fullSource.indexOf(endTag);
-  assert.ok(start >= 0 && end > start, `${name} block missing in frontend/author-workspace.js`);
+  assert.ok(start >= 0 && end > start, `${name} block missing in frontend/candidate-review.js`);
   const store = new Map();
   const localStorage = {
     getItem: k => (store.has(k) ? store.get(k) : null),
@@ -1187,6 +1246,25 @@ assert.equal(digestRes.matchedCount, 1);
 assert.ok(digestRes.digest.includes('第一卷 雾港暗潮'));
 assert.ok(digestRes.digest.includes('林深登上旧货轮并拿到红泥钥匙'));
 assert.ok(!digestRes.digest.includes('另一卷内容'));
+
+const volRecapScope = {id: 'v1', fallbackAll: true, chapters: [
+  {id: 'plan-a', title: '同名', chapter_id: 'linked'}, {id: 'plan-b', title: '同名'},
+]};
+const linkedDigest = volRecap.buildVolumeDigest(volRecapScope, [
+  {id:'elsewhere', volume_id:'v2', title:'同名', plan_id:'plan-b', body:'他卷正文'},
+  {id:'unknown', title:'同名', body:'无指向'},
+  {id:'linked', title:'改名后', body:'明确绑定'},
+  {id:'stale', plan_id:'plan-a', body:'旧关联'},
+  {id:'planned', plan_id:'plan-b', body:'待归卷'},
+]);
+assert.equal(linkedDigest.matchedCount, 2);
+assert.match(linkedDigest.digest,/明确绑定/);
+assert.match(linkedDigest.digest,/待归卷/);
+assert.doesNotMatch(linkedDigest.digest,/他卷正文|无指向|旧关联/);
+for (const chapter of [{volume_id:'v2'}, {volume_title:'待核对'}, {plan_id:'other-plan'}]) {
+  assert.equal(volRecap.buildVolumeDigest(volRecapScope, [chapter]).matchedCount, 0);
+}
+assert.equal(volRecap.buildVolumeDigest({id:'v1',fallbackAll:true}, [{id:'legacy',body:'旧稿'}]).matchedCount,1);
 
 // 42. MoyuStudioGlobalReplace：全书跨章查找替换预览与标题计数
 const {api: globalReplace} = loadEngine('MoyuStudioGlobalReplace');
@@ -1523,11 +1601,11 @@ assert.ok(fullSource.includes('force_delete:true'), '支持直接强制删除任
 assert.ok(fullSource.includes('authorHubLoadedFromServer') && fullSource.includes('authorResetToEmptyShelf'), '清空书架后应清理本地指针并杜绝幽灵卡片');
 assert.ok(fullSource.includes('<button type="button" class="ghost-btn danger-btn" data-project-purge='), '已有写作项目均应直接显示删除按钮');
 const idxSrc = fs.readFileSync(path.resolve(__dirname, '..', 'frontend', 'index.html'), 'utf8');
-assert.equal((idxSrc.match(/\?v=20261227-studio-v103/g) || []).length, 18, 'index.html 全部 18 处静态资源应升至 v103');
+assert.equal(require('./_frontend_sources.cjs').version, '20261227-studio-v103r3', '所有脚本和样式须统一更新缓存标记');
 assert.equal((idxSrc.match(/\?v=20261226-studio-v102/g) || []).length, 0, 'index.html 不应残留 v102');
 
 // Case 60: v99 模型连接页内嵌默认/正文/大纲/编辑/灵感助手模型分工与一级隔离护栏
-const hubSettingsMatch = fullSource.match(/views\.settings=\(\)=>\{[\s\S]*?if\(authorIsHubConnectionsMode\(\)\)\{[\s\S]*?return\s+`([\s\S]*?)`;/);
+const hubSettingsMatch = fullSource.match(/registerWorkspaceView\("settings",\(\)=>\{[\s\S]*?if\(authorIsHubConnectionsMode\(\)\)\{[\s\S]*?return\s+`([\s\S]*?)`;/);
 assert.ok(hubSettingsMatch, '应定位到 authorIsHubConnectionsMode 分支模板');
 const hubSettingsTpl = hubSettingsMatch[1];
 assert.ok(hubSettingsTpl.includes('id="studioRoleRoutingHost"'), '大厅模型连接页必须嵌入 #studioRoleRoutingHost');
@@ -1541,9 +1619,9 @@ assert.ok(epCssSrc.includes('body.is-hub-connections #studioRoleRoutingHost{'), 
 // Case 61: v100 正文流式内存泄漏治理与 SSE 释放静态守门
 assert.ok(!chatSrc.includes('function upsertActivity(entry){') || !chatSrc.slice(chatSrc.indexOf('function upsertActivity(entry){'), chatSrc.indexOf('function resolveActivityTrace(')).includes('renderMessages(true)'), 'upsertActivity/removeActivity/clearActivities 不得全量重建聊天流');
 assert.ok(chatSrc.includes('renderActivityStripFromState'), '应提供独立的活动条局部更新函数 renderActivityStripFromState');
-assert.ok(chatSrc.includes('thinking_text_unchanged'), '前端 traceHub 应支持复用未变化的思考正文快照');
+assert.ok(fullSource.includes('thinking_text_unchanged'), '前端 traceHub 应支持复用未变化的思考正文快照');
 assert.ok(fullSource.includes('growOnly=false') && fullSource.includes('authorAutoGrowManuscriptPair({streaming=false}={})'), '正文流式增高应支持只增不缩免清零重排');
-assert.ok(fullSource.includes('authorActivePrivateStreamJobs'), '返修与局部改写私有流应去重，避免队列轮询重复开流');
+assert.ok(queueSource.includes('authorActivePrivateStreamJobs.has(job.id)')&&fullSource.includes('reservePrivateStream('), '返修与局部改写私有流应去重，避免队列轮询重复开流');
 assert.ok(epCssSrc.includes('scrollbar-gutter:stable'), '正文滚动容器应固定 scrollbar-gutter 防止 Windows 经典滚动条抖动');
 assert.ok(!epCssSrc.includes('studioInlineHairlinePulse') && !epCssSrc.includes('studioChainPulse'), '应移除高频或全天候边框/阴影重绘动画');
 assert.ok(!epCssSrc.slice(epCssSrc.indexOf('#studioCenterDraftHead.studio-center-draft-head.is-top-sticky{'), epCssSrc.indexOf('#studioCenterDraftHead.studio-center-draft-head.is-top-sticky[hidden]')).includes('backdrop-filter'), '吸顶候选操作条不应叠加 backdrop-filter 导致动态文本框上方离屏模糊纹理重分配');
@@ -1551,15 +1629,16 @@ const desktopMainSrc = fs.readFileSync(path.resolve(__dirname, '..', 'desktop', 
 assert.ok(desktopMainSrc.includes('reader.cancel()') && desktopMainSrc.includes('abortUpstream()'), 'desktop/main.cjs moyu:// SSE 代理必须实现 ReadableStream.cancel() 释放上游连接');
 
 // Case 62: v101 复审整改静态守门（伏笔跨栏去重、直出进度条、compact 队列、stdout 排空、顶栏去模糊、大厅覆盖同步）
-assert.ok(fullSource.includes("for(const other of allStages){") && fullSource.includes("target.plot[other]=target.plot[other].filter"), 'authorSyncFreshLedgerFromServer 必须跨 stage 清除旧伏笔 ID 防止 duplicate plot id');
-assert.ok(fullSource.includes('compact=1') && fullSource.includes('compact_omitted'), '前端 refreshQueue 应请求精简队列并跳过已淘汰旧任务回灌');
-assert.ok(fullSource.includes('authorAbortGlobalRunStream'), '私有流启动前必须中止抢跑的全局 streamReader');
+assert.ok(fullSource.includes('authorCommitDigest(payload,digestSource)') && mainScript.includes('reconcileDigestReceipt(before,remote,body,data)') &&
+  mainScript.includes('receiveState(remote,before)'), '世界账本通过统一状态合并回读，不手动覆盖作者的新内容');
+assert.ok(queueSource.includes('compact=1') && queueSource.includes('compact_omitted'), '前端 refreshQueue 应请求精简队列并跳过已淘汰旧任务回灌');
+assert.ok(queueSource.includes('authorAbortGlobalRunStream(jobId);')&&fullSource.includes('reservePrivateStream('), '私有流启动前必须中止抢跑的全局 streamReader');
 assert.ok(fullSource.includes('authorDisposeCenterObservers'), '切视图与切项目时必须断开中心区 Observer 防止脱离 DOM 泄漏');
 assert.ok(fullSource.includes("authorSyncSharedModelsToProject({syncAll:true,overwrite:true,silent:true})"), '大厅模型连接页变更时应以 overwrite:true 同步到全部作品');
 assert.ok(fullSource.includes('moyu:agent-settings-changed'), '角色分工卡片应监听 moyu:agent-settings-changed 保持反向同步');
 assert.ok(chatSrc.includes('lastChatTraceSig'), 'traceHub.subscribe 应按 chat 通道签名过滤 studio 推送');
 assert.ok(chatSrc.includes('else if(linked.output_chars>0)'), '活动条就地更新必须覆盖直出/关思考模式进度刷新');
-assert.ok(chatSrc.includes('if(tickTimer){clearInterval(tickTimer);tickTimer=null}'), 'traceHub.closeStream 应清理 tickTimer');
+assert.ok(fullSource.includes('if(tickTimer){clearInterval(tickTimer);tickTimer=null}'), 'traceHub.closeStream 应清理 tickTimer');
 const baseTopbarMatch = epCssSrc.match(/^\.topbar\{[^}]*\}/m);
 const firstStudioTopbarStart = epCssSrc.indexOf('body:not(.is-project-hub) .topbar{');
 const firstStudioTopbarEnd = epCssSrc.indexOf('.topbar .brand-cluster{', firstStudioTopbarStart);

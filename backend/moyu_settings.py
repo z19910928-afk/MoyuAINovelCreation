@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import moyu_prompt_templates
+from . import moyu_quota
 from .moyu_provider import (
     ProviderError, call_chat_completion, prepare_chat_request, reasoning_field_counts,
     resolve_model_capabilities, usage_accounting, transport_options,
@@ -56,15 +57,21 @@ def _store_key(conn: sqlite3.Connection, project: str, key: str) -> str:
     # Only the reference, never the key, is put in the database/JSON backup.
     reference = _project_prefix(conn, project) + "-" + uuid.uuid4().hex
     directory = _root()
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
-                                     prefix=".key-", delete=False) as handle:
-        if os.name == "posix":
-            os.fchmod(handle.fileno(), 0o600)
-        json.dump({"api_key": key}, handle, ensure_ascii=False)
-        handle.flush()
-        os.fsync(handle.fileno())
-        temporary = Path(handle.name)
-    temporary.replace(directory / (reference + ".json"))
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
+                                         prefix=".key-", delete=False) as handle:
+            temporary = Path(handle.name)
+            if os.name == "posix":
+                os.fchmod(handle.fileno(), 0o600)
+            json.dump({"api_key": key}, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary.replace(directory / (reference + ".json"))
+    except BaseException:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        raise
     return reference
 
 
@@ -188,6 +195,12 @@ def _read_project_key(conn: sqlite3.Connection, project: str, reference: Any) ->
     return _read_key(reference), reference
 
 
+def project_daily_limit(conn: sqlite3.Connection, project: str) -> int:
+    """Read only the current budget without loading model routes or credentials."""
+    saved = _saved(conn, project)
+    return int((_environment() if saved is None else saved).get("daily_limit", 0))
+
+
 def provider_settings(conn: sqlite3.Connection, project: str) -> dict[str, Any]:
     saved = _saved(conn, project)
     payload = saved if saved is not None else _environment()
@@ -200,6 +213,8 @@ def provider_settings(conn: sqlite3.Connection, project: str) -> dict[str, Any]:
         key, effective_ref = os.environ.get("MOYU_AI_API_KEY", ""), payload.get("_credential_ref")
     return {"base_url": payload.get("base_url", ""), "model": payload.get("model", ""),
             "api_key": key, **_provider_parameters(payload),
+            # 原先依赖密钥的连接不能在文件丢失后悄悄改成免密请求。
+            **({"_credential_missing": True} if payload.get("_credential_ref") and not key else {}),
             "credential_ref": effective_ref,
             "credential_fingerprint": hashlib.sha256(key.encode()).hexdigest() if key else None,
             "credential_source": "private_file" if saved is not None else "environment"}
@@ -235,12 +250,22 @@ def frozen_provider_settings(conn: sqlite3.Connection, project: str,
     return {**snapshot, **_connection_options(snapshot), "api_key": key}
 
 
+def _writing_revision(project: str, payload: dict[str, Any]) -> str:
+    """Identify only the values the writing form can replace. Exclude credentials and probe results."""
+    # Registering an existing model turns absent assignments into empty ones.
+    content = [project, payload.get("styles") or {}, payload.get("parameters") or {},
+               payload.get("task_parameters") or {}, payload.get("daily_limit", 0),
+               payload.get("task_connections") or {}, payload.get("default_connection_id") or ""]
+    return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def public_settings(conn: sqlite3.Connection, project: str) -> dict[str, Any]:
     saved = _saved(conn, project)
     payload = saved if saved is not None else _environment()
     from .moyu_model_connections import public_connections
     library = public_connections(conn, project)
     workflow = library["connection_workflow"]
+    selected = None
     if workflow:
         selected = next((item for item in library["connections"]
                          if item["id"] == payload.get("default_connection_id")), None)
@@ -252,18 +277,22 @@ def public_settings(conn: sqlite3.Connection, project: str) -> dict[str, Any]:
     else:
         config = provider_settings(conn, project)
         base_url, model = config["base_url"], config["model"]
-        configured = bool(base_url and model)
+        configured = bool(base_url and model and not config.get("_credential_missing"))
         key_configured = bool(config["api_key"])
-        probe = _public_probe(payload.get("last_probe"))
+        probe = None if config.get("_credential_missing") else _public_probe(payload.get("last_probe"))
     model_capabilities = (
         selected["capabilities"]
-        if workflow and selected and isinstance(selected.get("capabilities"), dict)
+        if selected and isinstance(selected.get("capabilities"), dict)
         else resolve_model_capabilities(model, base_url)
     )
     result = {
+        "writing_revision": _writing_revision(project, payload),
+        "supports_writing_connection_revisions": True,
         "base_url": base_url, "model": model,
-        "models": payload.get("models") or {}, "styles": payload.get("styles") or {},
-        "parameters": payload.get("parameters") or {},
+        # 只在返回表单时补齐旧书缺少的字段。版本仍按原记录计算，读取不改写书库。
+        "models": payload.get("models") or {},
+        "styles": {"tone": "", "instructions": "", **(payload.get("styles") or {})},
+        "parameters": {"max_tokens": 3000, **(payload.get("parameters") or {})},
         "task_parameters": payload.get("task_parameters") or {},
         "daily_limit": payload.get("daily_limit", 0), "last_probe": probe,
         "configured": configured, "api_key_configured": key_configured,
@@ -271,10 +300,11 @@ def public_settings(conn: sqlite3.Connection, project: str) -> dict[str, Any]:
         "credential_storage": "local_private_file",
         "credential_backup": "密钥不包含在作品备份中，换设备后需重新填写。",
         "model_capabilities": model_capabilities,
+        "can_auto_set_max_tokens": _uses_default_max_tokens(payload),
         **library,
         "default_connection_id": payload.get("default_connection_id") or "",
         "task_connections": payload.get("task_connections") or {},
-        **_connection_options(selected if workflow and selected else payload),
+        **_connection_options(selected or payload),
     }
     if workflow:
         result["models"] = {}
@@ -303,6 +333,63 @@ def _public_probe(probe: Any) -> dict[str, Any] | None:
     return public
 
 
+def _manual_generation_fields(payload: dict[str, Any]) -> set[str]:
+    """旧库缺少手填记录，保留非默认值。新记录也能区分手填的 0、3000 与空的分项。"""
+    fields = set(payload.get("_manual_generation_fields", ()))
+    if payload.get("daily_limit"):
+        fields.add("daily_limit")
+    params = payload.get("parameters") or {}
+    if params and params not in ({"max_tokens": 3000}, {"temperature": 0.65, "max_tokens": 3000}):
+        fields.add("parameters")
+    if payload.get("task_parameters"):
+        fields.add("task_parameters")
+    return fields
+
+
+def _uses_default_max_tokens(payload: dict[str, Any]) -> bool:
+    return ((payload.get("parameters") or {}).get("max_tokens", 3000) == 3000
+            and "max_tokens" not in payload.get("_manual_generation_fields", ()))
+
+
+def _preserve_generation_settings(cloned: dict[str, Any], saved: dict[str, Any]) -> None:
+    """只替换连接。没有主动设过的项目仍沿用来源书。"""
+    local = _manual_generation_fields(saved)
+    inherited = _manual_generation_fields(cloned)
+    if "parameters" in local:
+        inherited.discard("max_tokens")
+    for name in ("daily_limit", "parameters", "task_parameters"):
+        if name in local:
+            cloned[name] = saved[name]
+    cloned["_manual_generation_fields"] = sorted(inherited | local)
+
+
+def _check_reused_parameters(conn: sqlite3.Connection, source: str, title: str,
+                             payload: dict[str, Any]) -> None:
+    """本地构造各用途的请求，确认复用的连接能接受本书原参数，不发送正文。"""
+    if payload.get("connection_workflow"):
+        from .moyu_model_connections import routing_config
+        config = routing_config(conn, source, payload)
+    else:
+        config = {**provider_settings(conn, source), **_provider_parameters(payload)}
+    for task in sorted(TASKS):
+        effective = task_provider_settings(config, task)
+        limit = effective["task_max_tokens"].get(task, effective["max_tokens"])
+        try:
+            prepare_chat_request(effective, [{"role": "user", "content": "settings-validation"}],
+                                 task=task, max_tokens=limit)
+        except ProviderError as exc:
+            # 只输出白名单字段和作品名，不转发地址、凭据或连接内部报错。
+            names = {"thinking": "思考开关", "reasoning_effort": "思考程度", "seed": "随机种子",
+                     "stop": "停止词", "presence_penalty": "存在惩罚", "frequency_penalty": "频率惩罚",
+                     "temperature": "变化程度", "top_p": "采样范围"}
+            fields = "、".join(label for key, label in names.items() if key in str(exc))
+            if effective.get("api_protocol") == "responses" and type(limit) is int and limit < 16:
+                reason = "每次输出上限至少需要 16，请检查全局和各用途的输出上限"
+            else:
+                reason = f'请检查{fields or "全局和各用途的生成参数"}'
+            raise ValueError(f"《{title}》的设置与该模型不兼容，{reason}。本次未同步任何作品。") from None
+
+
 def save_settings(conn: sqlite3.Connection, project: str, data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("设置必须为对象。")
@@ -313,14 +400,42 @@ def save_settings(conn: sqlite3.Connection, project: str, data: dict[str, Any]) 
         return _save_legacy_settings(conn, project, data)
     if set(data) & {"base_url", "model", "api_key", "models", "clear_api_key", "api_protocol"}:
         raise ValueError("请先测试并保存模型连接，再从已验证的连接中分配用途。")
-    allowed = assignments | {"styles", "parameters", "task_parameters", "daily_limit"}
+    allowed = assignments | {"styles", "parameters", "task_parameters", "daily_limit",
+                             "expected_writing_revision", "expected_connection_revisions"}
     if set(data) - allowed:
         raise ValueError("设置包含未支持的字段。")
-    from .moyu_model_connections import validate_assignments
+    from .moyu_model_connections import _connections, validate_assignments
     if not conn.in_transaction:
         conn.execute("BEGIN IMMEDIATE")
     else:
         conn.execute("UPDATE app_state_version SET version=version WHERE project_id=?", (project,))
+    # Older callers omit the revision. Check modern forms after acquiring the writer lock.
+    data = dict(data)
+    latest = _saved(conn, project)
+    if "expected_writing_revision" in data:
+        expected = data.pop("expected_writing_revision")
+        if not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected):
+            raise ValueError("写作设置的版本信息无效，请重新读取。")
+        if expected != _writing_revision(project, latest if latest is not None else _environment()):
+            raise RuntimeError("书库中的写作设置已有变化。本次未保存，请重新读取并核对。")
+    if "expected_connection_revisions" in data:
+        # 在同一写事务中核对选择时的连接版本。凭据和用途合法性仍由 validate_assignments 核对。
+        revisions = data.pop("expected_connection_revisions")
+        default = data.get("default_connection_id", "")
+        tasks = data.get("task_connections", {})
+        if (not isinstance(default, str) or not isinstance(tasks, dict)
+                or any(not isinstance(value, str) for value in tasks.values())):
+            raise ValueError("用途连接设置无效。")
+        if not isinstance(revisions, dict) or set(revisions) != {default, *tasks.values()} - {""}:
+            raise ValueError("请核对所选写作模型连接和版本。")
+        known = {item["id"]: item for item in _connections(latest or {})}
+        for identifier, revision in revisions.items():
+            if type(revision) is not int or revision < 0:
+                raise ValueError("模型连接版本无效，请重新读取。")
+            entry = known.get(identifier)
+            current_revision = entry.get("revision", 0) if entry is not None else None
+            if type(current_revision) is not int or current_revision != revision:
+                raise RuntimeError("所选写作模型连接已变化。本次未保存，请重新读取并核对。")
     savepoint = "model_assignments_" + uuid.uuid4().hex
     conn.execute("SAVEPOINT " + savepoint)
     try:
@@ -328,6 +443,8 @@ def save_settings(conn: sqlite3.Connection, project: str, data: dict[str, Any]) 
                                             if key not in assignments},
                               return_public=False, validate_for_routing=True)
         payload = _saved(conn, project)
+        if payload is None:
+            raise ValueError("无法读回作品模型设置，本次分配已取消。")
         payload.update(validate_assignments(conn, project, payload, data))
         payload["connection_workflow"] = True
         _write_settings(conn, project, payload)
@@ -420,6 +537,13 @@ def _save_legacy_settings(conn: sqlite3.Connection, project: str, data: dict[str
         "last_probe": current.get("last_probe"), "_credential_ref": current.get("_credential_ref"),
         **connection_options,
     }
+    manual = _manual_generation_fields(current)
+    manual.update(data.keys() & {"daily_limit", "parameters", "task_parameters"})
+    if "parameters" in data:
+        manual.discard("max_tokens")
+        if "max_tokens" in parameters:
+            manual.add("max_tokens")
+    next_payload["_manual_generation_fields"] = sorted(manual)
     previous_public = {name: current.get(name) for name in (
         "base_url", "model", "models", "styles", "parameters", "task_parameters")}
     if (previous_public != {name: next_payload.get(name) for name in previous_public}
@@ -450,17 +574,12 @@ def probe_settings(conn: sqlite3.Connection, project: str,
     run_id = "probe_" + uuid.uuid4().hex
     prepared = prepare_chat_request(config, messages, task="probe", max_tokens=PROBE_MAX_TOKENS,
                                     parameters={"temperature": 0}, request_id=run_id)
-    day = datetime.now(timezone.utc).date().isoformat()
     if not conn.in_transaction:
         conn.execute("BEGIN IMMEDIATE")
     else:
         conn.execute("UPDATE app_state_version SET version=version WHERE project_id=?", (project,))
-    used = conn.execute(
-        "SELECT COUNT(*) FROM ai_run a LEFT JOIN app_quota_reservation q ON q.ai_run_id=a.id "
-        "WHERE a.project_id=? AND ((q.day=? AND q.status IN ('reserved','dispatched','consumed','unknown')) "
-        "OR (q.ai_run_id IS NULL AND a.started_at LIKE ? AND a.status IN ('success','queued','running','unknown')))",
-        (project, day, day + "%"),
-    ).fetchone()[0]
+    day, start, end = moyu_quota.day_window()
+    used = moyu_quota.used_count(conn, project, start, end)
     if config["daily_limit"] and used >= config["daily_limit"]:
         raise ValueError("已达到今日生成上限，连接测试未发送。")
     branch = conn.execute("SELECT id FROM branch WHERE project_id=? AND status='active' ORDER BY rowid LIMIT 1",

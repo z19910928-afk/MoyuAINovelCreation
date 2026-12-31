@@ -723,18 +723,26 @@ class StudioAITraceHub:
             if returned_model:
                 rec["returned_model"] = returned_model
             if isinstance(usage, Mapping):
-                def _safe_int(val: Any, default: int = 0) -> int:
+                def _count(value: Any, alias: Any, previous: int) -> int:
+                    # A provider may also send compatibility aliases. An explicit
+                    # zero takes precedence over those aliases, just like any count.
+                    if value is None:
+                        value = alias
+                    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+                        return previous
                     try:
-                        return max(0, int(val))
-                    except (TypeError, ValueError):
-                        return default
-                comp = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), Mapping) else {}
-                rec["prompt_tokens"] = _safe_int(usage.get("prompt_tokens") or usage.get("input_tokens"), rec["prompt_tokens"] or 0)
-                rec["completion_tokens"] = _safe_int(usage.get("completion_tokens") or usage.get("output_tokens"), rec["completion_tokens"] or 0)
-                rec["reasoning_tokens"] = _safe_int(
-                    comp.get("reasoning_tokens") or usage.get("reasoning_tokens"),
-                    rec["reasoning_tokens"] or 0,
-                )
+                        return max(0, int(value))
+                    except (TypeError, ValueError, OverflowError):
+                        return previous
+
+                details = usage.get("completion_tokens_details")
+                reasoning = details.get("reasoning_tokens") if isinstance(details, Mapping) else None
+                rec["prompt_tokens"] = _count(
+                    usage.get("prompt_tokens"), usage.get("input_tokens"), rec["prompt_tokens"] or 0)
+                rec["completion_tokens"] = _count(
+                    usage.get("completion_tokens"), usage.get("output_tokens"), rec["completion_tokens"] or 0)
+                rec["reasoning_tokens"] = _count(
+                    reasoning, usage.get("reasoning_tokens"), rec["reasoning_tokens"] or 0)
             if elapsed_ms is not None:
                 rec["elapsed_ms"] = max(0, int(elapsed_ms))
             elif isinstance(rec.get("_started_mono"), (int, float)):

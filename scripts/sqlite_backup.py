@@ -19,9 +19,7 @@ import argparse
 import datetime as _dt
 import hashlib
 import json
-import math
 import os
-import shutil
 import sqlite3
 import sys
 import tempfile

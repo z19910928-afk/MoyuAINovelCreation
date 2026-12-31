@@ -859,7 +859,10 @@ def scan_prose_ai_flavor(text: str, custom_banned: list[str] | None = None) -> d
     play_by_play = len(re.findall(r"第[一二三四五六七八九十][掌招剑拳式步次]", src))
     dash_count = src.count("——")
 
-    banned_pool = list(dict.fromkeys([*CORE_AI_CLICHES, *(custom_banned or [])]))
+    # Ignore blank entries (str.count("") matches every boundary) and malformed
+    # entries from older voice profiles before deduplicating actual phrases.
+    custom = custom_banned if isinstance(custom_banned, list) else []
+    banned_pool = dict.fromkeys(w for w in (*CORE_AI_CLICHES, *custom) if isinstance(w, str) and w.strip())
     cliche_hits = []
     for w in banned_pool:
         c = src.count(w)

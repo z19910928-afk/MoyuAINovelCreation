@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
-import re
 import uuid
 
 
@@ -204,7 +203,7 @@ def complete_and_open_next(api, conn, chapter_id, *, expected_source, request_id
             "SELECT canonical_text FROM document_revision WHERE id=?",
             (chapter["revision_id"],)).fetchone()
         body = bytes(row["canonical_text"]).decode("utf-8", errors="strict")
-        if len(re.sub(r"\s", "", body)) < 60:
+        if api.workspace._editor_characters(body) < 60:
             raise TransitionBlocked("先写出至少60字的完整正文，再归档并进入下一章。")
         missing = [label for field, label in (
             ("chapter_goal", "本章目标"), ("scene_plan", "场景计划"), ("pov", "视角"))
@@ -219,9 +218,9 @@ def complete_and_open_next(api, conn, chapter_id, *, expected_source, request_id
             raise TransitionBlocked("蓝图中还有下一章计划，请先将卷章计划接入正文目录，再继续下一章。")
         commits = []
         for stage in ("prewrite", "precommit", "postcommit"):
-            if stage == "precommit" and chapter["status"] != "完成":
-                if not api.update_chapter(conn, chapter_id, {"status": "完成"}):
-                    raise TransitionConflict("本章已经变化，请重新选择章节。")
+            if (stage == "precommit" and chapter["status"] != "完成"
+                    and not api.update_chapter(conn, chapter_id, {"status": "完成"})):
+                raise TransitionConflict("本章已经变化，请重新选择章节。")
             result = api.create_chapter_commit(conn, chapter_id, stage)
             _require_passed(result)
             commits.append({key: result[key] for key in ("id", "stage", "status", "revision_id")})

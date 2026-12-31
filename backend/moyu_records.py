@@ -9,6 +9,8 @@ from .moyu_context import EPISTEMIC_MODES, chapter_number
 
 FIELDS = {"knowledge_scope", "known_by", "epistemic_mode", "available_from",
           "valid_start", "valid_end", "private", "branch_id"}
+# 自动入账的来源由服务端保存。旧版编辑器没有该字段，编辑卡片时仍保留原始来源。
+_STORED_FIELDS = FIELDS | {"source_chapter_id"}
 LIST_FIELDS = {"known_by", "characters", "entities", "branches", "branch_ids", "chapters"}
 SCOPE_FIELDS = LIST_FIELDS | {
     "project_id", "branch_id", "available_from", "valid_start", "valid_end",
@@ -34,8 +36,8 @@ def decode_scope(raw):
         if not isinstance(raw, str) or len(raw.encode("utf-8")) > 20000:
             raise ValueError("设定可见范围超过支持的大小")
         declaration = json.loads(raw)
-        _validate(declaration, FIELDS)
-        return normalize_scope(declaration)
+        _validate(declaration, _STORED_FIELDS)
+        return normalize_scope({}, previous=declaration)
     except (ValueError, TypeError, UnicodeError) as error:
         raise ValueError("已保存的设定可见范围损坏，请修复范围后再继续") from error
 
@@ -51,7 +53,8 @@ def _validate(declaration, allowed):
                 raise ValueError("设定可见范围必须是最多100项的列表")
             for item in value:
                 if key == "chapters":
-                    if chapter_number(item) is None or not 1 <= chapter_number(item) <= 10000:
+                    ordinal = chapter_number(item)
+                    if ordinal is None or not 1 <= ordinal <= 10000:
                         raise ValueError("可见章节需要在1至10000章之间")
                 elif not isinstance(item, str) or not item.strip() or len(item) > 500:
                     raise ValueError("知情人物和分支需要填写有效名称")
@@ -80,7 +83,7 @@ def normalize_scope(data, previous=None):
     # boundary, so a title/description-only update cannot reveal a secret.
     declaration = copy.deepcopy(previous or {})
     declaration.update({key: copy.deepcopy(data[key]) for key in FIELDS if key in data})
-    _validate(declaration, FIELDS)
+    _validate(declaration, _STORED_FIELDS)
     raw = json.dumps(declaration, ensure_ascii=False, allow_nan=False, sort_keys=True)
     if len(raw.encode("utf-8")) > 20000:
         raise ValueError("设定可见范围超过支持的大小")
@@ -90,3 +93,13 @@ def normalize_scope(data, previous=None):
 def write_scope(conn, entity_id, declaration, timestamp):
     conn.execute("INSERT OR REPLACE INTO app_entity_scope(entity_id,scope_json,updated_at) VALUES(?,?,?)",
                  (entity_id, json.dumps(declaration, ensure_ascii=False, sort_keys=True), timestamp))
+
+
+def advance_plot_stage(conn, project_id, branch_id, plot_id, stage, timestamp):
+    """自动入账只能向前推进。来源由调用方单独记录，作者手工调整不经过这里。"""
+    conn.execute(
+        "UPDATE app_plot_item SET stage=?, updated_at=? "
+        "WHERE id=? AND project_id=? AND branch_id=? AND archived=0 AND "
+        "((stage='setup' AND ? IN ('develop','payoff')) OR (stage='develop' AND ?='payoff'))",
+        (stage, timestamp, plot_id, project_id, branch_id, stage, stage),
+    )

@@ -17,7 +17,7 @@ function closeRecordKnowledge(restoreFocus=true){
  const dialog=recordKnowledgeDialog;recordKnowledgeDialog=null;recordKnowledgeEpoch++;
  if(!dialog)return;
  dialog.abort?.abort();dialog.wrap.remove();
- if(restoreFocus&&dialog.invoker?.isConnected)dialog.invoker.focus();
+ if(restoreFocus&&dialog.invoker?.isConnected)dialog.invoker.focus({preventScroll:true});
 }
 function bindRecordKnowledgeLinks(host=document){
  host.querySelectorAll('[data-record-knowledge]').forEach(button=>{
@@ -182,8 +182,7 @@ async function showRecordKnowledge(id){
  wrap.querySelector('[data-knowledge-close]').focus();await loadRecordKnowledge(dialog);
 }
 
-const recordKnowledgeOriginalRender=render;
-render=function(){
- closeRecordKnowledge(false);recordKnowledgeOriginalRender();bindRecordKnowledgeLinks();
-};
-bindRecordKnowledgeLinks();
+registerRenderHooks({
+ before:()=>closeRecordKnowledge(false),
+ after:bindRecordKnowledgeLinks
+});

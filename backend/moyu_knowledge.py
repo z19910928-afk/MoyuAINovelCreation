@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import uuid
 from contextlib import contextmanager
 from typing import Any
@@ -80,12 +81,19 @@ def _id(value: Any, label: str) -> str:
 def _rows(conn, sql, parameters=()):
     cursor = conn.execute(sql, parameters)
     fields = [column[0] for column in cursor.description]
-    return [dict(zip(fields, row)) for row in cursor]
+    return [dict(zip(fields, row, strict=True)) for row in cursor]
 
 
 def _one(conn, sql, parameters=()):
     rows = _rows(conn, sql, parameters)
     return rows[0] if rows else None
+
+
+def _count(conn, sql, parameters):
+    row = _one(conn, sql, parameters)
+    if row is None:
+        raise sqlite3.DatabaseError("无法读取资料总数")
+    return row["total"]
 
 
 def _json(raw, expected, label):
@@ -261,7 +269,11 @@ class _Reader:
             if chapter["id"] not in self.bodies:
                 revision = _one(self.conn, "SELECT canonical_text FROM document_revision WHERE id=?",
                                 (chapter["revision_id"],))
+                if revision is None:
+                    return _evidence("stale", [*reasons, "missing_source_revision"], **values)
                 raw = revision["canonical_text"]
+                if not isinstance(raw, (bytes, str)):
+                    raise ValueError("来源正文保存格式无效")
                 self.bodies[chapter["id"]] = bytes(raw).decode("utf-8") if not isinstance(raw, str) else raw
             chapter["body"] = self.bodies[chapter["id"]]
             reasons.extend(source_evidence_reasons(
@@ -326,6 +338,8 @@ class _Reader:
         primary_availability = self.availability(primary, "setting")
         if kind == "memory":
             row = self.memory(identifier)
+            if row is None:
+                raise KnowledgeNotFound("记忆来源不存在或不属于当前分支")
             payload = _json(row["payload_json"], dict, "记忆")
             declaration = normalize_scope(payload)
             evidence = self.evidence({**payload, "source_span_id": row["source_span_id"]}, payload)
@@ -342,6 +356,8 @@ class _Reader:
         else:
             row = _one(self.conn, "SELECT * FROM assertion WHERE project_id=? AND branch_id=? AND id=?",
                        (self.work, self.branch, identifier))
+            if row is None:
+                raise KnowledgeNotFound("事实来源不存在或不属于当前分支")
             payload = _json(row["object_json"], (dict, list, str, int, float, bool, type(None)), "事实内容")
             entries = _json(row["evidence_json"], list, "事实来源")
             if len(entries) > MAX_EVIDENCE_ENTRIES:
@@ -445,9 +461,9 @@ def _record_knowledge(conn, work, branch, record_id, chapter, limit, offset):
         "pagination": {"limit": limit, "offset": offset},
     }
     for name, field in (("outgoing", "from_entity_id"), ("incoming", "to_entity_id")):
-        total = _one(conn, f"SELECT COUNT(*) total FROM app_story_relation "
-                          f"WHERE project_id=? AND branch_id=? AND {field}=?",
-                     (work, branch, record_id))["total"]
+        total = _count(conn, f"SELECT COUNT(*) total FROM app_story_relation "
+                            f"WHERE project_id=? AND branch_id=? AND {field}=?",
+                       (work, branch, record_id))
         rows = _rows(conn, f"SELECT * FROM app_story_relation "
                           f"WHERE project_id=? AND branch_id=? AND {field}=? "
                           "ORDER BY id LIMIT ? OFFSET ?", (work, branch, record_id, limit, offset))
@@ -460,7 +476,7 @@ def _record_knowledge(conn, work, branch, record_id, chapter, limit, offset):
         SELECT 'assertion' kind,id FROM assertion
           WHERE project_id=? AND branch_id=? AND subject_entity_id=?"""
     parameters = (work, branch, record_id, work, branch, record_id)
-    result["summary"]["sources"] = _one(conn, f"SELECT COUNT(*) total FROM ({sources_sql})", parameters)["total"]
+    result["summary"]["sources"] = _count(conn, f"SELECT COUNT(*) total FROM ({sources_sql})", parameters)
     for row in _rows(conn, sources_sql + " ORDER BY kind,id LIMIT ? OFFSET ?", (*parameters, limit, offset)):
         try:
             result["sources"].append(reader.source(row["kind"], row["id"], record))

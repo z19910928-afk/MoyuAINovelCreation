@@ -23,11 +23,13 @@ import sys
 import tempfile
 import threading
 import time
+from typing import ClassVar
 import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -62,7 +64,7 @@ def requested_round(payload: dict) -> int:
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    calls: list[dict] = []
+    calls: ClassVar[list[dict]] = []
     lock = threading.Lock()
     release = threading.Event()
 
@@ -103,6 +105,8 @@ class Handler(BaseHTTPRequestHandler):
 class ContinuationProgressTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        # 本轮只关闭自己创建的线程池。类清理时恢复调用方原来的线程池。
+        cls.enterClassContext(patch.object(server, "_AI_EXECUTOR", None))
         cls.provider = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         cls.provider.daemon_threads = True
         cls.provider_thread = threading.Thread(target=cls.provider.serve_forever, daemon=True)
@@ -120,7 +124,13 @@ class ContinuationProgressTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix="moyu-continuation-progress-")
         self.root = Path(self.tmp.name)
+        self.addCleanup(setattr, server, "DB_PATH", server.DB_PATH)
         server.DB_PATH = self.root / "book.sqlite3"
+        previous_dir = os.environ.get("MOYU_CREDENTIALS_DIR")
+        if previous_dir is None:
+            self.addCleanup(os.environ.pop, "MOYU_CREDENTIALS_DIR", None)
+        else:
+            self.addCleanup(os.environ.update, MOYU_CREDENTIALS_DIR=previous_dir)
         os.environ["MOYU_CREDENTIALS_DIR"] = str(self.root / "private-keys")
         server.init_db()
         with server.connect() as conn:

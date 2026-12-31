@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+from typing import ClassVar
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +26,7 @@ SOURCES = (*reuse.SOURCES, "tests/analysis_character_identity_http_fixtures.py")
 
 
 class AnalysisCharacterIdentityHTTP(unittest.TestCase):
-    observations = []
+    observations: ClassVar[list[dict]] = []
     process = reuse.AnalysisCandidateReuseHTTP.process
     preview = reuse.AnalysisCandidateReuseHTTP.preview
     body = reuse.AnalysisCandidateReuseHTTP.body
@@ -38,6 +39,12 @@ class AnalysisCharacterIdentityHTTP(unittest.TestCase):
     manuscript = reuse.AnalysisCandidateReuseHTTP.manuscript
     complete = reuse.AnalysisCandidateReuseHTTP.complete
     confirm = reuse.AnalysisCandidateReuseHTTP.confirm
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        Provider.total_calls = 0
+        cls.observations = []
 
     def setUp(self):
         reuse.AnalysisCandidateReuseHTTP.setUp(self)
@@ -229,6 +236,215 @@ class AnalysisCharacterIdentityHTTP(unittest.TestCase):
         self.assertEqual(self.manuscript(), self.original_manuscript)
         self.assertEqual(len(Provider.requests), calls)
 
+    def accepted_action(self):
+        analysis = self.complete(self.raw("character_state"))
+        status, response = self.confirm(analysis)
+        self.assertEqual(status, 200, response)
+        candidate = response["analysis"]["candidates"][0]
+        self.assertEqual(candidate["status"], "accepted")
+        return analysis["id"], candidate["artifacts"]
+
+    def read_source(self, route):
+        status, detail = self.call("GET", route)
+        self.assertEqual(status, 200, detail)
+        return detail
+
+    def test_unique_source_moves_with_memory_assertion_and_character(self):
+        analysis_id, ids = self.accepted_action()
+        path = "/api/assertions/" + ids["assertion_id"]
+        original = self.read_source(path)
+        self.assertFalse(original["stale"])
+        for prefix in ("霜降。🙂", "夜色。", ""):
+            body = prefix + self.fixture_body
+            status, changed = self.call("PATCH", "/api/chapters/" + self.chapter_id, {"body": body})
+            self.assertEqual(status, 200, changed)
+            assertion = self.read_source(path)
+            self.assertEqual(assertion["state"], "canon")
+            self.assertEqual(assertion["stale_reasons"], [])
+            self.assertEqual(assertion["reviewed_at"], original["reviewed_at"])
+            item, = assertion["evidence"]
+            span = item["source_span"]
+            self.assertTrue(span["current"])
+            self.assertEqual(span["revision_id"], changed["revision_id"])
+            payload = item["candidate_memory"]["payload"]
+            self.assertEqual(payload["source_start_utf8"], len(prefix.encode()))
+            self.assertEqual(payload["source_end_utf8"], len(body.encode()))
+            character = self.read_source("/api/character-states/" + ids["character_state_id"])
+            self.assertFalse(character["stale"])
+            scope = character["knowledge_scope"]
+            self.assertEqual(scope["source_span_id"], span["id"])
+            self.assertEqual(scope["known_by"], [self.person["id"]])
+            for source in (payload, scope):
+                self.assertEqual(source["source_revision_id"], changed["revision_id"])
+                self.assertEqual(source["chapter_hash"], server.hash_text(body))
+                self.assertEqual((source["source_start"], source["source_end"]), (len(prefix), len(body)))
+                self.assertEqual(source["source_quote"], self.fixture_body)
+            knowledge = self.read_source("/api/records/" + self.person["id"] + "/knowledge?chapter_id=" + self.chapter_id)
+            self.assertEqual({entry["kind"] for entry in knowledge["sources"]}, {"assertion", "memory"})
+            self.assertTrue(all(entry["availability"]["allowed"] for entry in knowledge["sources"]))
+            self.assertIn("当前动作", self.preview()["user"])
+        # Only the exact source moves. The old chapter-level analysis still needs a fresh review.
+        analyses = self.read_source("/api/chapter-analysis?chapter_id=" + self.chapter_id)["analyses"]
+        self.assertEqual(next(row for row in analyses if row["id"] == analysis_id)["status"], "stale")
+        self.observe("unique_quote_shift", checked_prefixes=3, current_sources=2, analysis_still_stale=True)
+
+    def test_duplicate_source_and_later_unique_text_do_not_reapprove_memory(self):
+        _, ids = self.accepted_action()
+        for body in (self.fixture_body * 2, "移除原句。", self.fixture_body):
+            status, changed = self.call("PATCH", "/api/chapters/" + self.chapter_id, {"body": body})
+            self.assertEqual(status, 200, changed)
+            memory = self.read_source("/api/memory/" + ids["memory_id"])["memory"]
+            self.assertEqual(memory["status_raw"], "stale")
+            self.assertEqual(memory["source_span_id"], ids["source_span_id"])
+            assertion = self.read_source("/api/assertions/" + ids["assertion_id"])
+            self.assertEqual(assertion["state"], "candidate")
+            self.assertTrue(self.read_source("/api/character-states/" + ids["character_state_id"])["stale"])
+            self.assertNotIn("当前动作", self.preview()["user"])
+        self.observe("duplicate_then_unique", manual_review_required=True)
+
+    def test_wrong_old_offsets_do_not_become_valid_when_prefix_changes(self):
+        _, ids = self.accepted_action()
+        # Simulate an old inconsistent record. The invalid byte range happens to
+        # be correct for the next edit, but was wrong for the source it claimed.
+        with server.connect() as conn:
+            conn.execute(
+                "UPDATE candidate_memory SET payload_json=json_set(payload_json,'$.source_start_utf8',3) WHERE id=?",
+                (ids["memory_id"],))
+        path = "/api/assertions/" + ids["assertion_id"]
+        self.assertIn("invalid_source_quote", self.read_source(path)["stale_reasons"])
+        status, changed = self.call("PATCH", "/api/chapters/" + self.chapter_id, {"body": "夜" + self.fixture_body})
+        self.assertEqual(status, 200, changed)
+        memory = self.read_source("/api/memory/" + ids["memory_id"])["memory"]
+        self.assertEqual(memory["status_raw"], "stale")
+        self.assertEqual(memory["source_span_id"], ids["source_span_id"])
+        self.assertTrue(self.read_source(path)["stale"])
+        self.assertTrue(self.read_source("/api/character-states/" + ids["character_state_id"])["stale"])
+        self.observe("old_offset_mismatch", manual_review_required=True)
+
+    def test_reanchor_new_quote_then_confirm_moves_only_its_character(self):
+        _, ids = self.accepted_action()
+        path = "/api/memory/" + ids["memory_id"]
+        assertion = "/api/assertions/" + ids["assertion_id"]
+        state = "/api/character-states/" + ids["character_state_id"]
+        original = self.read_source(state)
+        prefix, quote = "🙂听见雨声。", "林岚把左手指尖抵在窗扣上。"
+        body = prefix + quote
+        status, changed = self.call("PATCH", "/api/chapters/" + self.chapter_id, {"body": body})
+        self.assertEqual(status, 200, changed)
+        before = next(m for m in self.read_source("/api/state")["memory"] if m["id"] == ids["memory_id"])
+        self.assertEqual(before["status"], "stale")
+        self.assertEqual(before["entity_id"], self.person["id"])
+        self.assertNotEqual(before["name"], self.person["name"])
+        selected = {"source_chapter_id": self.chapter_id, "source_quote": quote,
+                    "expected_memory": before, "expected_revision_id": changed["revision_id"]}
+        status, result = self.call("POST", path + "/reanchor", selected)
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["status_raw"], "candidate")
+        self.assertEqual(self.read_source(assertion)["state"], "candidate")
+        self.assertTrue(self.read_source(state)["stale"])
+        self.assertNotIn("当前动作", self.preview()["user"])
+        current = next(m for m in self.read_source("/api/state")["memory"] if m["id"] == ids["memory_id"])
+        self.assertEqual(current["source_quote"], quote)
+        self.assertEqual(current["source_start"], len(prefix))
+        self.assertEqual(current["source_end"], len(body))
+        self.assertNotEqual(current["source_span_id"], ids["source_span_id"])
+        before_hash = self.database_hash()
+        for method, route, request in (
+                ("POST", path + "/reanchor", selected),
+                ("PATCH", path, {"status": "accepted", "expected_memory": before}),
+                ("PATCH", path, {"status": "rejected", "expected_memory": before}),
+                ("PATCH", path, {"status": "accepted", "expected_revision_id": before["source_revision_id"]})):
+            status, error = self.call(method, route, request)
+            self.assertEqual(status, 409, error)
+            self.assertEqual(self.database_hash(), before_hash)
+        status, result = self.call("PATCH", path, {"status": "accepted",
+                                   "expected_memory": current, "expected_revision_id": changed["revision_id"]})
+        self.assertEqual(status, 200, result)
+        restored = self.read_source(state)
+        self.assertFalse(restored["stale"])
+        self.assertEqual(restored["value"], original["value"])
+        reviewed = self.read_source(assertion)
+        self.assertEqual(reviewed["state"], "canon")
+        self.assertFalse(reviewed["stale"])
+        evidence, = reviewed["evidence"]
+        payload = evidence["candidate_memory"]["payload"]
+        self.assertEqual(payload["source_start_utf8"], len(prefix.encode()))
+        self.assertEqual(payload["source_end_utf8"], len(body.encode()))
+        scope = restored["knowledge_scope"]
+        self.assertEqual(scope["source_span_id"], current["source_span_id"])
+        for obj in (scope, payload):
+            self.assertEqual(obj["source_quote"], quote)
+            self.assertEqual(obj["source_hash"], server.hash_text(quote))
+            self.assertEqual(obj["source_revision_id"], changed["revision_id"])
+            self.assertEqual(obj["chapter_hash"], server.hash_text(body))
+            self.assertEqual(obj["known_by"], [self.person["id"]])
+        self.assertIn("当前动作", self.preview()["user"])
+        self.observe("manual_source_and_review", rejected_old_edits=4, author_review_required=True)
+
+    def test_reanchor_rejects_inherited_ranges_wrong_hashes_and_ambiguous_quotes(self):
+        _, ids = self.accepted_action()
+        path = "/api/memory/" + ids["memory_id"]
+        before = next(m for m in self.read_source("/api/state")["memory"] if m["id"] == ids["memory_id"])
+        body = self.fixture_body * 2 + "叠叠叠"
+        status, changed = self.call("PATCH", "/api/chapters/" + self.chapter_id, {"body": body})
+        self.assertEqual(status, 200, changed)
+        stale = next(m for m in self.read_source("/api/state")["memory"] if m["id"] == ids["memory_id"])
+        request = {"source_chapter_id": self.chapter_id, "source_quote": self.fixture_body,
+                   "expected_memory": stale, "expected_revision_id": changed["revision_id"]}
+        n = len(self.fixture_body)
+        exact = {**request, "source_start": n, "source_end": 2 * n}
+        before_hash = self.database_hash()
+        for bad in (request, {**request, "source_quote": "叠叠"}, {**request, "source_start": 0},
+                    {**exact, "source_start": True}, {**exact, "source_start": float(n)},
+                    {**exact, "source_hash": "1" * 64}, {**exact, "chapter_hash": "0" * 64},
+                    {**exact, "expected_revision_id": before["source_revision_id"]},
+                    {**exact, "source_revision_id": before["source_revision_id"]},
+                    {**exact, "expected_memory": before}, {**exact, "expected_memory": {}},
+                    {**exact, "source_end": len(body) + 1}):
+            status, error = self.call("POST", path + "/reanchor", bad)
+            self.assertEqual(status, 409, error)
+            self.assertEqual(self.database_hash(), before_hash)
+        status, error = self.call("PATCH", path, {"status": "accepted"})
+        self.assertEqual(status, 409, error)
+        self.assertEqual(self.database_hash(), before_hash)
+        status, updated = self.call("POST", path + "/reanchor", {**exact, "status": "accepted"})
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(updated["source_start"], n)
+        self.assertEqual(updated["source_end"], 2 * n)
+        detail = self.read_source("/api/assertions/" + ids["assertion_id"])
+        self.assertFalse(detail["stale"])
+        self.assertEqual(detail["evidence"][0]["source_span"]["id"], updated["source_span_id"])
+        self.observe("manual_ambiguous_source", rejected_invalid_edits=13, anchored_second_match=True)
+
+
+    def test_reanchor_does_not_choose_a_same_named_or_retyped_subject(self):
+        _, ids = self.accepted_action()
+        path = "/api/memory/" + ids["memory_id"]
+        status, other = self.call("POST", "/api/records", {"type": "人物", "name": self.person["name"]})
+        self.assertEqual(status, 201, other)
+        self.assertNotEqual(other["id"], self.person["id"])
+        request = {"type": "人物", "name": self.person["name"], "status": "accepted",
+                   "source_chapter_id": self.chapter_id, "source_quote": self.fixture_body[:5]}
+        before = self.database_hash()
+        status, error = self.call("POST", "/api/memory", request)
+        self.assertIn(status, (400, 409), error)
+        self.assertEqual(self.database_hash(), before)
+        status, moved = self.call("POST", path + "/reanchor", {
+            "source_chapter_id": self.chapter_id, "source_quote": self.fixture_body[:5]})
+        self.assertEqual(status, 200, moved)
+        now = next(m for m in self.read_source("/api/state")["memory"] if m["id"] == ids["memory_id"])
+        self.assertEqual(now["entity_id"], self.person["id"])
+        status, changed = self.call("PATCH", "/api/records/" + self.person["id"], {"type": "地点"})
+        self.assertEqual(status, 200, changed)
+        before = self.database_hash()
+        for guards in ({"expected_memory": now}, {}):
+            status, error = self.call("PATCH", path, {"status": "accepted", **guards})
+            self.assertIn(status, (400, 409), error)
+            self.assertEqual(self.database_hash(), before)
+        self.assertTrue(self.read_source("/api/character-states/" + ids["character_state_id"])["stale"])
+        self.observe("ambiguous_subjects", rejected_invalid_edits=3)
+
+
     def test_fresh_character_state_rejects_noncharacter_subject(self):
         self.assert_fresh_rejected("character_state", "subject")
 
@@ -290,7 +506,7 @@ def main():
     after = fingerprints()
     after_capture = freeze_sources("after", after)
     report = reuse.safe_report({
-        "passed": result.wasSuccessful() and before == after,
+        "passed": result.testsRun > 0 and result.wasSuccessful() and before == after,
         "checks": result.testsRun, "cases": result.cases,
         "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
         "observations": copy.deepcopy(AnalysisCharacterIdentityHTTP.observations),

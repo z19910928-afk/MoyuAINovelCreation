@@ -6,6 +6,8 @@ import base64
 import io
 import json
 import os
+import re
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -16,6 +18,7 @@ import zipfile
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any, ClassVar
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,8 +29,24 @@ from backend import moyu_studio_ext
 from backend import server
 
 
+def _explain_positional_sql(conn: sqlite3.Connection, statement: str) -> None:
+    """用 SQLite 自己确认参数槽位。重复的 ?1 只占一位，文本或注释里的问号不占位。"""
+    query = "EXPLAIN " + statement
+    try:
+        conn.execute(query)
+    except sqlite3.ProgrammingError as exc:
+        # 仅重试 Python sqlite3 明确报告的参数数量不符。其他错误都必须让检查失败。
+        match = re.fullmatch(
+            r"Incorrect number of bindings supplied\. The current statement uses (\d+), "
+            r"and there are 0 supplied\.", str(exc),
+        )
+        if not match:
+            raise
+        conn.execute(query, (None,) * int(match.group(1)))
+
+
 class FakeAnthropicProvider(BaseHTTPRequestHandler):
-    requests: list[dict] = []
+    requests: ClassVar[list[dict]] = []
 
     def log_message(self, *_args):
         pass
@@ -198,6 +217,43 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(restored_rec["id"], rec["id"])
 
+    def test_backup_restore_keeps_hand_set_default_sized_limit_off_the_auto_upgrade_path(self):
+        from backend import moyu_backups
+        flag = "_manual_generation_fields"
+        # 旧包未带入的字段不能靠伪造内部标记得到“已手填”的待遇。
+        old = {"parameters": {"temperature": 0.4}, flag: ["max_tokens", "daily_limit"]}
+        cleaned = json.loads(moyu_backups._portable_model_settings(json.dumps(old), restoring=True))
+        self.assertEqual(cleaned[flag], ["parameters"])
+        status, saved = self.api("PUT", "/api/ai/settings", {
+            "base_url": self.anthropic_base, "model": "deepseek-flash", "daily_limit": 3,
+            "parameters": {"max_tokens": 3000, "temperature": 0.4}, "task_parameters": {},
+        })
+        self.assertEqual(status, 200, saved)
+        status, backup = self.api("POST", "/api/backups", {})
+        self.assertEqual(status, 201, backup)
+        with urllib.request.urlopen(self.base + "/api/backups/" + backup["id"] + "/download", timeout=15) as file:
+            raw = file.read()
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            for name in archive.namelist():
+                self.assertNotIn(flag.encode(), archive.read(name))
+        status, preview = self.api("POST", "/api/backups/import/preview", {
+            "filename": "小上限.zip", "data_base64": base64.b64encode(raw).decode("ascii")})
+        self.assertEqual(status, 200, preview)
+        status, result = self.api("POST", "/api/backups/import/apply", {
+            "preview_id": preview["preview_id"], "archive_sha256": preview["archive_sha256"],
+            "title": "恢复上限", "confirm": True})
+        self.assertEqual(status, 201, result)
+        self.assertNotEqual(result["project_id"], "default-project")
+        headers = {"X-Moyu-Project": result["project_id"], "X-Moyu-Branch": result["branch_id"]}
+        status, refreshed = self.api("POST", "/api/studio/model-capabilities/sync", {"force": False}, headers)
+        self.assertEqual(status, 200, refreshed)
+        self.assertFalse(refreshed["synced"])
+        self.assertTrue(refreshed["capabilities"]["known"])
+        self.assertFalse(refreshed["settings"]["can_auto_set_max_tokens"])
+        self.assertEqual(refreshed["settings"]["daily_limit"], 3)
+        self.assertEqual(refreshed["settings"]["parameters"]["max_tokens"], 3000)
+        self.assertNotIn(flag, json.dumps(refreshed))
+
     def test_reorder_chapters_and_export_docx_and_txt_zip(self):
         _, s1 = self.api("GET", "/api/state")
         c1 = s1["chapters"][0]
@@ -258,6 +314,7 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
 
         status, applied = self.api("POST", "/api/studio/replace-across-book", {
             "find": "沈旧名", "replace": "沈清晏", "preview_only": False, "include_titles": True,
+            "preview_token": preview["preview_token"],
         })
         self.assertEqual(status, 200)
         self.assertEqual(applied["updated_chapters"], 2)
@@ -265,6 +322,353 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         joined = "\n".join(c["title"] + "\n" + c["body"] for c in applied["state"]["chapters"])
         self.assertNotIn("沈旧名", joined)
         self.assertIn("沈清晏", joined)
+
+    def _purge_pair(self):
+        status, created = self.api("POST", "/api/projects", {"title": "保留模型的书"})
+        self.assertEqual(status, 201)
+        return "default-project", created["project"]["id"]
+
+    def _save_synthetic_model(self, project, name, *, save=True, default=True):
+        headers = {"X-Moyu-Project": project}
+        status, probe = self.api("POST", "/api/ai/connections/probe", {
+            "name": name, "base_url": self.anthropic_base, "model": name,
+            "api_protocol": "anthropic_messages", "api_key": os.urandom(16).hex(),
+        }, headers=headers)
+        self.assertEqual(status, 200)
+        self.assertTrue(bool(probe.get("verification_token")))
+        if save:
+            status, saved = self.api("POST", "/api/ai/connections", {
+                "name": name, "verification_token": probe["verification_token"], "use_as_default": default,
+            }, headers=headers)
+            self.assertEqual(status, 200)
+            self.assertTrue(saved["connection"]["verified"])
+            return saved["connection"]["id"]
+
+    def _remove_synthetic_book(self, pid):
+        calls = len(FakeAnthropicProvider.requests)
+        status, result = self.api("DELETE", "/api/studio/projects/" + pid,
+                                  {"confirm_delete": True, "force_delete": True},
+                                  headers={"X-Moyu-Project": pid})
+        self.assertEqual(len(FakeAnthropicProvider.requests), calls)
+        return status, result
+
+    def test_purge_merges_distinct_saved_models_without_replacing_destination(self):
+        from backend import moyu_model_connections as models, moyu_settings as settings
+        a, b = self._purge_pair()
+        self._save_synthetic_model(a, "来源连接")
+        b_id = self._save_synthetic_model(b, "接收书原连接")
+        self._save_synthetic_model(a, "来源待保存", save=False)
+        self._save_synthetic_model(b, "接收书待保存", save=False)
+        with sqlite3.connect(server.DB_PATH) as conn:
+            conn.row_factory = sqlite3.Row
+            source, target = settings._saved(conn, a), settings._saved(conn, b)
+            # 两书各自修改从同一处复制而来的连接，编号相同、内容与凭据不同。
+            source["connections"][0]["id"] = source["default_connection_id"] = b_id
+            settings._write_settings(conn, a, source)
+            target.update({"daily_limit": 123, "task_connections": {"scene": b_id},
+                           "parameters": {"temperature": 0.7, "max_tokens": 768},
+                           "styles": {"tone": "专属风格", "instructions": "专属要求"}})
+            settings._write_settings(conn, b, target)
+            raw = models._private_key(conn, a, source["connections"][0]["_credential_ref"])
+            before_files = len(list((self.temp / "credentials").glob("*.json")))
+        status, receipt = self._remove_synthetic_book(a)
+        self.assertEqual(status, 200)
+        self.assertEqual(receipt["next_project_id"], b)
+        with sqlite3.connect(server.DB_PATH) as conn:
+            conn.row_factory = sqlite3.Row
+            merged = settings._saved(conn, b)
+            self.assertEqual(len(merged["connections"]), 2)
+            added = merged["connections"].pop()
+            self.assertTrue(merged == target)
+            self.assertNotEqual(added["id"], b_id)
+            self.assertTrue(added["_credential_ref"] != source["connections"][0]["_credential_ref"])
+            checked, key = models._verified(conn, b, added)
+            self.assertTrue(checked and bool(raw) and key == raw)
+            self.assertIsNone(settings._saved(conn, a))
+            self.assertEqual(len(list((self.temp / "credentials").glob("*.json"))), before_files - 1)
+        status, library = self.api("GET", "/api/studio/model-connections/shared-summary",
+                                   headers={"X-Moyu-Project": b})
+        self.assertEqual(status, 200)
+        self.assertEqual(library["verified_count"], 2)
+        self.assertTrue(raw not in json.dumps(library, ensure_ascii=False))
+
+    def test_purge_does_not_duplicate_identical_connections_or_promote_invalid_settings(self):
+        from backend import moyu_model_connections as models, moyu_settings as settings
+        a, b = self._purge_pair()
+        self._save_synthetic_model(a, "同名连接")
+        self._save_synthetic_model(b, "同名连接")
+        with sqlite3.connect(server.DB_PATH) as conn:
+            conn.row_factory = sqlite3.Row
+            source, target = settings._saved(conn, a), settings._saved(conn, b)
+            first = source["connections"][0]
+            matching = {**target["connections"][0], "id": first["id"]}
+            raw = models._private_key(conn, b, matching["_credential_ref"])
+            matching["_credential_ref"] = settings._store_key(conn, a, raw)
+            source["connections"] = [matching]
+            settings._write_settings(conn, a, source)
+        status, _ = self._remove_synthetic_book(a)
+        self.assertEqual(status, 200)
+        with sqlite3.connect(server.DB_PATH) as conn:
+            self.assertTrue(settings._saved(conn, b) == target)
+
+    def test_purge_never_promotes_an_unverified_saved_model(self):
+        from backend import moyu_settings as settings
+        a, b = self._purge_pair()
+        self._save_synthetic_model(a, "需重新测试")
+        self._save_synthetic_model(b, "接收书连接")
+        with sqlite3.connect(server.DB_PATH) as conn:
+            initial = settings._saved(conn, a)
+            initial["connections"][0]["last_probe"]["success"] = False
+            settings._write_settings(conn, a, initial)
+            other = settings._saved(conn, b)
+        result, receipt = self._remove_synthetic_book(a)
+        self.assertEqual(result, 400)
+        self.assertIn("重新测试", receipt["error"])
+        with sqlite3.connect(server.DB_PATH) as conn:
+            self.assertTrue(settings._saved(conn, a) == initial)
+            self.assertTrue(settings._saved(conn, b) == other)
+
+    def test_purge_refuses_library_overflow_before_writing_private_files(self):
+        from backend import moyu_model_connections as models, moyu_settings as settings
+        a, b = self._purge_pair()
+        self._save_synthetic_model(a, "来源连接")
+        self._save_synthetic_model(b, "接收书连接")
+        with sqlite3.connect(server.DB_PATH) as conn:
+            target = settings._saved(conn, b)
+            template = target["connections"][0]
+            target["connections"].extend({**template, "id": f"fixture_{i}"}
+                                         for i in range(1, models._CONNECTION_LIMIT))
+            settings._write_settings(conn, b, target)
+            source = settings._saved(conn, a)
+        with patch.object(settings, "_store_key", wraps=settings._store_key) as store:
+            result, receipt = self._remove_synthetic_book(a)
+        self.assertEqual(result, 400)
+        self.assertIn("上限", receipt["error"])
+        self.assertEqual(store.call_count, 0)
+        with sqlite3.connect(server.DB_PATH) as conn:
+            self.assertTrue(settings._saved(conn, a) == source)
+            self.assertTrue(settings._saved(conn, b) == target)
+
+    def test_purge_drops_only_temporary_copies_when_a_later_write_fails(self):
+        from backend import moyu_settings as settings
+        a, b = self._purge_pair()
+        self._save_synthetic_model(a, "仅有的连接")
+        self.assertEqual(self.api("GET", "/api/studio/projects/hub")[0], 200)
+        with sqlite3.connect(server.DB_PATH) as conn:
+            conn.execute("INSERT OR IGNORE INTO app_studio_project_profile(project_id) VALUES(?)", (a,))
+            conn.execute(
+                "CREATE TRIGGER abort_after_copy BEFORE DELETE ON app_studio_project_profile "
+                "BEGIN SELECT RAISE(ABORT,'simulated failure after copy'); END"
+            )
+            before = settings._saved(conn, a)
+        files = lambda: {p.name: p.read_bytes() for p in (self.temp / "credentials").glob("*.json")}
+        originals = files()
+        self.assertTrue(bool(originals))
+        with patch.object(settings, "_store_key", wraps=settings._store_key) as store:
+            result, _ = self._remove_synthetic_book(a)
+        self.assertEqual(result, 500)
+        self.assertGreater(store.call_count, 0)
+        self.assertTrue(files() == originals)
+        with sqlite3.connect(server.DB_PATH) as conn:
+            self.assertTrue(settings._saved(conn, a) == before)
+            self.assertIsNone(settings._saved(conn, b))
+
+    def test_purge_keeps_old_style_connection_instead_of_replacing_another_book(self):
+        from backend import moyu_settings as settings
+        a, b = self._purge_pair()
+        self._save_synthetic_model(b, "接收书连接")
+        with sqlite3.connect(server.DB_PATH) as conn:
+            legacy = {"base_url": self.anthropic_base, "model": "旧版连接"}
+            settings._write_settings(conn, a, legacy)
+            other = settings._saved(conn, b)
+        result, receipt = self._remove_synthetic_book(a)
+        self.assertEqual(result, 400)
+        self.assertIn("重新测试", receipt["error"])
+        with sqlite3.connect(server.DB_PATH) as conn:
+            self.assertTrue(settings._saved(conn, a) == legacy)
+            self.assertTrue(settings._saved(conn, b) == other)
+
+
+    def test_purge_does_not_reuse_a_pending_assistant_receipt(self):
+        from backend import moyu_agent_settings as agents
+        a, b = self._purge_pair()
+        self._save_synthetic_model(a, "已保存主连接")
+        with sqlite3.connect(server.DB_PATH) as conn:
+            agents._write(conn, a, {"mode": "inherit", "_pending_probes": [{"project_id": a}]})
+        status, _ = self._remove_synthetic_book(a)
+        self.assertEqual(status, 200)
+        with sqlite3.connect(server.DB_PATH) as conn:
+            self.assertFalse(bool(agents._saved(conn, b).get("_pending_probes")))
+
+    def test_purge_keeps_saved_but_unassigned_library_entries_opt_in(self):
+        from backend import moyu_settings as settings, moyu_model_connections as models
+        a, b = self._purge_pair()
+        self._save_synthetic_model(a, "仅登记，不默认启用", default=False)
+        status, _ = self._remove_synthetic_book(a)
+        self.assertEqual(status, 200)
+        with sqlite3.connect(server.DB_PATH) as conn:
+            target = settings._saved(conn, b)
+            self.assertFalse(bool(target.get("default_connection_id")))
+            self.assertFalse(bool(target.get("task_connections")))
+            self.assertFalse(bool(target.get("connection_workflow")))
+            self.assertTrue(models.public_connections(conn, b)["connections"][0]["verified"])
+
+    def test_purge_retains_legacy_connection_when_new_library_is_blank(self):
+        from backend import moyu_settings as settings, moyu_model_connections as models
+        a, b = self._purge_pair()
+        with sqlite3.connect(server.DB_PATH) as conn:
+            settings._write_settings(conn, a, {"base_url": self.anthropic_base, "model": "历史连接"})
+        status, _ = self._remove_synthetic_book(a)
+        self.assertEqual(status, 200)
+        with sqlite3.connect(server.DB_PATH) as conn:
+            addresses = models.public_connections(conn, b)
+            self.assertFalse(bool(addresses["connection_workflow"]))
+            self.assertEqual(addresses["legacy"]["model"], "历史连接")
+            self.assertEqual(addresses["connections"], [])
+
+    def test_purge_preserves_two_credentials_for_the_same_endpoint(self):
+        from backend import moyu_settings as settings, moyu_model_connections as models
+        a, b = self._purge_pair()
+        self._save_synthetic_model(a, "相同名称")
+        self._save_synthetic_model(b, "相同名称")
+        status, _ = self._remove_synthetic_book(a)
+        self.assertEqual(status, 200)
+        with sqlite3.connect(server.DB_PATH) as conn:
+            entries = settings._saved(conn, b)["connections"]
+            self.assertEqual(len(entries), 2)
+            checked = [models._verified(conn, b, row) for row in entries]
+            self.assertTrue(all(ok for ok, _ in checked))
+            self.assertTrue(checked[0][1] != checked[1][1])
+
+    def test_purge_key_write_failures_leave_no_temporary_copies(self):
+        from backend import moyu_settings as settings
+        a, b = self._purge_pair()
+        self._save_synthetic_model(a, "私密副本写入失败")
+        directory = self.temp / "credentials"
+        originals = {p.name: p.read_bytes() for p in directory.iterdir()}
+        self.assertTrue(bool(originals))
+        for module, action in ((settings.os, "fsync"), (Path, "replace")):
+            with self.subTest(action=action), patch.object(module, action, side_effect=OSError("simulated failure")):
+                status, _ = self._remove_synthetic_book(a)
+                self.assertEqual(status, 500)
+                self.assertTrue({p.name: p.read_bytes() for p in directory.iterdir()} == originals)
+            with sqlite3.connect(server.DB_PATH) as conn:
+                self.assertTrue(bool(settings._saved(conn, a)))
+                self.assertIsNone(settings._saved(conn, b))
+
+    def test_two_windows_purge_never_return_an_already_removed_successor(self):
+        # 两扇窗口同时删除各自的最后一书。让先发请求在拿写锁前等到另一窗口提交。
+        from concurrent.futures import ThreadPoolExecutor
+
+        first = "default-project"
+        created_status, created = self.api("POST", "/api/projects", {"title": "同一书架的第二本"})
+        self.assertEqual(created_status, 201, created)
+        second = created["project"]["id"]
+        held, resume, timed_out = threading.Event(), threading.Event(), threading.Event()
+        connect = server.connect
+
+        def before_write(statement):
+            if statement == "BEGIN IMMEDIATE" and not held.is_set():
+                held.set()
+                if not resume.wait(timeout=12):
+                    timed_out.set()
+
+        def observed_connect(**kwargs):
+            conn = connect(**kwargs)
+            conn.set_trace_callback(before_write)
+            return conn
+
+        def remove(project):
+            return self.api("DELETE", f"/api/studio/projects/{project}",
+                            {"confirm_delete": True, "force_delete": True},
+                            headers={"X-Moyu-Project": project})
+
+        with patch.object(server, "connect", observed_connect), ThreadPoolExecutor(max_workers=1) as pool:
+            late = pool.submit(remove, first)
+            try:
+                self.assertTrue(held.wait(timeout=10))
+                other_status, other = remove(second)
+            finally:
+                resume.set()
+            late_status, last = late.result(timeout=15)
+        self.assertFalse(timed_out.is_set())
+        self.assertEqual((other_status, late_status), (200, 200), (other, last))
+        self.assertEqual((other["deleted"], other["remaining_count"], other["next_project_id"]),
+                         (second, 1, first))
+        self.assertEqual((last["deleted"], last["remaining_count"], last["next_project_id"], last["next_branch_id"]),
+                         (first, 0, "", ""))
+        status, hub = self.api("GET", "/api/studio/projects/hub")
+        self.assertEqual(status, 200, hub)
+        self.assertEqual(hub["projects"], [])
+
+
+    def test_purge_profile_delete_error_rolls_back_entire_removal(self):
+        pid = "default-project"
+        self.assertEqual(self.api("GET", "/api/studio/projects/hub")[0], 200)
+        with sqlite3.connect(server.DB_PATH) as conn:
+            conn.execute("INSERT OR IGNORE INTO app_studio_project_profile(project_id) VALUES(?)", (pid,))
+            conn.execute(
+                "CREATE TRIGGER deny_profile_cleanup BEFORE DELETE ON app_studio_project_profile "
+                "BEGIN SELECT RAISE(ABORT,'profile cleanup blocked'); END"
+            )
+        status, before = self.api("GET", "/api/state")
+        self.assertEqual(status, 200)
+        result, receipt = self.api("DELETE", f"/api/studio/projects/{pid}",
+                                   {"confirm_delete": True, "force_delete": True})
+        self.assertEqual(result, 500, receipt)
+        self.assertNotIn("deleted", receipt)
+        status, after = self.api("GET", "/api/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(after["chapters"], before["chapters"])
+        self.assertEqual(after["records"], before["records"])
+        self.assertEqual(after["head_revision"], before["head_revision"])
+        self.assertEqual(self.api("GET", "/api/studio/projects/hub")[1]["projects"][0]["id"], pid)
+
+    def test_purge_does_not_treat_damaged_model_settings_as_an_empty_library(self):
+        pid = "default-project"
+        self.assertEqual(self.api("GET", "/api/studio/projects/hub")[0], 200)
+        with sqlite3.connect(server.DB_PATH) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO app_model_settings(project_id,settings_json,updated_at) VALUES(?,?,?)",
+                (pid, "[]", server.now()),
+            )
+        status, receipt = self.api("DELETE", f"/api/studio/projects/{pid}",
+                                   {"confirm_delete": True, "force_delete": True})
+        self.assertEqual(status, 400, receipt)
+        self.assertNotIn("deleted", receipt)
+        with sqlite3.connect(server.DB_PATH) as conn:
+            self.assertEqual(conn.execute(
+                "SELECT settings_json FROM app_model_settings WHERE project_id=?", (pid,)
+            ).fetchone(), ("[]",))
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM event_log WHERE event_type='project.purged'"
+            ).fetchone()[0], 0)
+
+    def test_purge_stops_if_only_saved_model_cannot_move_to_the_next_book(self):
+        pid = "default-project"
+        status, created = self.api("POST", "/api/projects", {"title": "测试接续的作品"})
+        self.assertEqual(status, 201, created)
+        next_id = created["project"]["id"]
+        saved = json.dumps({"base_url": self.anthropic_base, "model": "local-fixture"})
+        with sqlite3.connect(server.DB_PATH) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO app_model_settings(project_id,settings_json,updated_at) VALUES(?,?,?)",
+                (pid, saved, server.now()),
+            )
+            conn.execute(
+                "CREATE TRIGGER deny_settings_copy BEFORE INSERT ON app_model_settings "
+                "BEGIN SELECT RAISE(ABORT,'settings copy blocked'); END"
+            )
+        result, receipt = self.api("DELETE", f"/api/studio/projects/{pid}",
+                                   {"confirm_delete": True, "force_delete": True})
+        self.assertEqual(result, 500, receipt)
+        self.assertNotIn("deleted", receipt)
+        self.assertEqual({item["id"] for item in self.api("GET", "/api/studio/projects/hub")[1]["projects"]},
+                         {pid, next_id})
+        with sqlite3.connect(server.DB_PATH) as conn:
+            self.assertEqual(conn.execute(
+                "SELECT settings_json FROM app_model_settings WHERE project_id=?", (pid,)
+            ).fetchone(), (saved,))
 
     def test_purge_archived_project_preserves_append_only_ledger(self):
         status, created = self.api("POST", "/api/projects", {"title": "待清理废书", "genre": "测试"})
@@ -474,6 +878,86 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertTrue(synced["synced"])
         self.assertEqual(synced["upgraded_max_tokens"], 64_000)
         self.assertEqual(synced["settings"]["parameters"]["max_tokens"], 64_000)
+
+    def test_reuse_model_keeps_authored_limits_and_does_not_promote_them_on_refresh(self):
+        from backend import moyu_backups, moyu_settings
+        settings_path = "/api/ai/settings"
+        sync_path = "/api/studio/model-connections/sync-to-project"
+        caps_path = "/api/studio/model-capabilities/sync"
+        source = {"base_url": self.anthropic_base, "model": "deepseek-flash", "daily_limit": 120,
+                  "parameters": {"max_tokens": 5999, "temperature": 0.81},
+                  "task_parameters": {"scene": {"temperature": 0.7}}}
+        self.assertEqual(self.api("PUT", settings_path, source)[0], 200)
+        published = self.api("GET", settings_path)[1]
+        for limit in (1300, 3000):
+            with self.subTest(limit=limit):
+                pid = self.api("POST", "/api/projects", {"title": f"单书上限{limit}"})[1]["project"]["id"]
+                headers = {"X-Moyu-Project": pid}
+                local = {"daily_limit": 3 if limit == 1300 else 0,
+                         "styles": {"tone": "乙书", "instructions": "第三人称"},
+                         "parameters": {"max_tokens": limit, "temperature": 0.4},
+                         "task_parameters": {"scene": {"temperature": 0.25}} if limit == 1300 else {}}
+                self.assertEqual(self.api("PUT", settings_path, local, headers)[0], 200)
+                body = {"source_project_id": "default-project", "target_project_id": pid, "overwrite": False}
+                status, reply = self.api("POST", sync_path, body, headers)
+                self.assertEqual(status, 200, reply)
+                self.assertTrue(reply["synced"])
+                self.assertEqual(reply["settings"]["model"], source["model"])
+                for name, value in local.items():
+                    self.assertEqual(reply["settings"][name], value)
+                self.assertFalse(self.api("POST", sync_path, body, headers)[1]["synced"])
+                self.assertEqual(self.api("POST", sync_path, {**body, "overwrite": "false"}, headers)[0], 400)
+                self.assertEqual(self.api("POST", caps_path, {"force": "false"}, headers)[0], 400)
+                refreshed = self.api("POST", caps_path, {"force": False}, headers)[1]
+                self.assertFalse(refreshed["synced"])
+                self.assertEqual(refreshed["settings"]["parameters"], local["parameters"])
+                flag = "_manual_generation_fields"
+                self.assertNotIn(flag, json.dumps(refreshed))
+                self.assertEqual(self.api("PUT", settings_path, {flag: []}, headers)[0], 400)
+                with server.connect() as conn:
+                    raw = moyu_settings._saved(conn, pid)
+                    self.assertNotIn(flag, moyu_backups._portable_model_settings(json.dumps(raw)))
+                overridden = self.api("POST", sync_path, {**body, "overwrite": True}, headers)[1]["settings"]
+                self.assertEqual(overridden["parameters"], source["parameters"])
+                self.assertEqual(overridden["daily_limit"], source["daily_limit"])
+                self.assertEqual(overridden["styles"], local["styles"])
+                forced = self.api("POST", caps_path, {"force": True}, headers)[1]
+                self.assertTrue(forced["synced"])
+                self.assertGreater(forced["upgraded_max_tokens"], 5999)
+        self.assertEqual(self.api("GET", settings_path)[1], published)
+
+    def test_reuse_preflights_each_book_before_copying_any_settings_or_private_files(self):
+        from backend import moyu_settings
+        route = "/api/studio/model-connections/sync-to-project"
+        address = self.anthropic_base
+        source = {"base_url": address, "model": "本机模型", "api_protocol": "responses",
+                  "api_key": "synthetic-reuse-check", "parameters": {"max_tokens": 6000}}
+        self.assertEqual(self.api("PUT", "/api/ai/settings", source)[0], 200)
+        books = [self.api("POST", "/api/projects", {"title": name})[1]["project"]["id"]
+                 for name in ("正常书", "限额较小的书")]
+        good, bad = ({"X-Moyu-Project": pid} for pid in books)
+        body = {"source_project_id": "default-project", "target_project_id": books[1]}
+        for values, field in (({"parameters": {"max_tokens": 8}}, "输出上限"),
+                              ({"parameters": {"max_tokens": 1000},
+                                "task_parameters": {"scene": {"seed": 42}}}, "随机种子")):
+            self.assertEqual(self.api("PUT", "/api/ai/settings", values, bad)[0], 200)
+            original = [self.api("GET", "/api/ai/settings", headers=h)[1] for h in (good, bad)]
+            for batch in (False, True):
+                with self.subTest(field=field, batch=batch), patch.object(moyu_settings, "_store_key") as store:
+                    status, result = self.api("POST", route, {**body, "sync_all": batch}, bad)
+                    self.assertEqual(status, 400, result)
+                    self.assertIn("限额较小的书", result["error"])
+                    self.assertIn(field, result["error"])
+                    self.assertNotIn(address, result["error"])
+                    self.assertNotIn(source["api_key"], result["error"])
+                    store.assert_not_called()
+                    self.assertEqual([self.api("GET", "/api/ai/settings", headers=h)[1]
+                                      for h in (good, bad)], original)
+        self.assertEqual(self.api("PUT", "/api/ai/settings", {"task_parameters": {}}, bad)[0], 200)
+        status, result = self.api("POST", route, {**body, "sync_all": True}, bad)
+        self.assertEqual(status, 200, result)
+        self.assertEqual({item["project_id"] for item in result["synced_projects"]}, set(books))
+        self.assertEqual(result["settings"]["parameters"]["max_tokens"], 1000)
 
     def test_prompt_workshop_master_suites_render_export_import_and_restore(self):
         from backend import moyu_prompt_templates
@@ -2539,6 +3023,135 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertRegex(str(body.get("current_version") or ""), r"^\d+\.\d+\.\d+$")
         self.assertEqual(body.get("release_url"), "https://github.com/z19910928-afk/MoyuAINovelCreation/releases")
 
+    def _mock_update_source(self, reply):
+        """本机接口仍走测试服务器，外部请求全部截留。"""
+        local_open = urllib.request.urlopen
+
+        def open_url(req, *args, **kwargs):
+            if req.full_url.startswith(self.base + "/"):
+                return local_open(req, *args, **kwargs)
+            self.assertEqual(req.full_url, "https://api.github.com/repos/z19910928-afk/MoyuAINovelCreation/releases/latest")
+            return reply(req)
+
+        return patch.object(urllib.request, "urlopen", open_url)
+
+    @staticmethod
+    def _release_reply(tag, etag=""):
+        body = io.BytesIO(json.dumps({"tag_name": tag}).encode())
+        body.headers = {"ETag": etag} if etag else {}
+        return body
+
+    def test_web_update_error_overrides_cached_release_without_losing_previous_data(self):
+        """断线、限流或返回残缺信息时保留之前的版本，重新确认后才恢复成功状态。"""
+        status_path = "/api/studio/app-update/status"
+        check_path = "/api/studio/app-update/check"
+        current = self.api("GET", status_path)[1]["current_version"]
+        major, minor, build = map(int, current.split("."))
+        for tag, expected in [(f"v{current}", "up-to-date"), (f"v{major}.{minor}.{build + 1}", "available")]:
+            with self.subTest(tag=tag):
+                replies = iter([
+                    self._release_reply(tag, "known"),
+                    OSError("offline"),
+                    urllib.error.HTTPError("test", 429, "busy", {}, None),
+                    self._release_reply(""),
+                    urllib.error.HTTPError("test", 304, "same", {}, None),
+                ])
+
+                def reply(req, responses=replies):
+                    item = next(responses)
+                    if isinstance(item, Exception):
+                        if getattr(item, "code", None) == 304:
+                            self.assertEqual(req.get_header("If-none-match"), "known")
+                        raise item
+                    return item
+
+                with self._mock_update_source(reply):
+                    code, success = self.api("POST", check_path, {})
+                    self.assertEqual((code, success["state"]), (200, expected))
+                    for _ in range(3):
+                        code, failed = self.api("POST", check_path, {})
+                        self.assertEqual((code, failed["state"]), (200, "error"))
+                        self.assertTrue(failed["error"])
+                        self.assertEqual(failed["latest_tag"], tag)
+                        self.assertEqual(failed["checked_at"], success["checked_at"])
+                        self.assertEqual(self.api("GET", status_path)[1], failed)
+                    code, again = self.api("POST", check_path, {})
+                    self.assertEqual((code, again["state"], again["error"]), (200, expected, ""))
+                    self.assertEqual(again["latest_tag"], tag)
+
+    def test_web_update_late_release_does_not_revert_a_newer_check(self):
+        """两窗检查，先发出的回复最后到达，不会覆盖较新版本。"""
+        path = "/api/studio/app-update/check"
+        started, release = threading.Event(), threading.Event()
+        first = []
+
+        def reply(_req):
+            if started.is_set():
+                return self._release_reply("v1.2.4")
+            started.set()
+            if not release.wait(timeout=8):
+                raise TimeoutError("second check did not finish")
+            return self._release_reply("v1.2.3")
+
+        with self._mock_update_source(reply):
+            thread = threading.Thread(target=lambda: first.append(self.api("POST", path, {})))
+            thread.start()
+            try:
+                self.assertTrue(started.wait(timeout=5))
+                self.assertEqual(self.api("POST", path, {})[1]["latest_tag"], "v1.2.4")
+            finally:
+                release.set()
+                thread.join(timeout=15)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(first[0][1]["latest_tag"], "v1.2.4")
+        self.assertEqual(self.api("GET", "/api/studio/app-update/status")[1]["latest_tag"], "v1.2.4")
+
+    def test_web_update_keeps_first_success_while_second_check_is_pending(self):
+        """第一窗先收到新版，第二窗随后断线，先前的成功结果仍可查看。"""
+        self._overlap_update_checks(OSError("offline"), "error")
+
+    def test_web_update_revalidation_cannot_reinstate_stale_cache(self):
+        """等待期间已拿到完整更新信息，稍后基于旧标识的未变化回复不能把新版改回去。"""
+        self._overlap_update_checks(urllib.error.HTTPError("test", 304, "same", {}, None), "available")
+
+    def _overlap_update_checks(self, delayed, expected_state):
+        path = "/api/studio/app-update/check"
+        with self._mock_update_source(lambda req: self._release_reply("v1.2.3", "prior")):
+            self.assertEqual(self.api("POST", path, {})[1]["latest_tag"], "v1.2.3")
+        started, second_started = threading.Event(), threading.Event()
+        release = threading.Event()
+        first, second = [], []
+
+        def reply(_req):
+            if not started.is_set():
+                started.set()
+                if not second_started.wait(timeout=8):
+                    raise TimeoutError("second check did not start")
+                return self._release_reply("v1.2.4", "latest")
+            second_started.set()
+            release.wait(timeout=8)
+            raise delayed
+
+        with self._mock_update_source(reply):
+            a = threading.Thread(target=lambda: first.append(self.api("POST", path, {})))
+            b = threading.Thread(target=lambda: second.append(self.api("POST", path, {})))
+            a.start()
+            try:
+                self.assertTrue(started.wait(timeout=5))
+                b.start()
+                a.join(timeout=10)
+                self.assertFalse(a.is_alive())
+                self.assertEqual(first[0][1]["latest_tag"], "v1.2.4")
+            finally:
+                release.set()
+                a.join(timeout=15)
+                if b.ident is not None:
+                    b.join(timeout=15)
+            self.assertFalse(b.is_alive())
+        self.assertEqual(second[0][1]["state"], expected_state)
+        self.assertEqual(second[0][1]["latest_tag"], "v1.2.4")
+        self.assertEqual(self.api("GET", "/api/studio/app-update/status")[1], second[0][1])
+
     def test_v44_channel_genre_goldfinger_isolation_and_charter(self):
         """v44 回归：男女频物理隔离 + 18题材金手指四维确诊 + 诸天无限/规则怪谈分离 + 单书记忆中枢常驻宪章零串味。"""
         from backend import moyu_prompt_templates
@@ -4275,6 +4888,16 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             mock_srv.server_close()
             mock_thread.join(timeout=3)
 
+    def test_sql_explain_respects_parameter_slots_and_rejects_schema_errors(self):
+        with server.connect() as conn:
+            _explain_positional_sql(conn, "SELECT '?', '?1' /* ? */")
+            _explain_positional_sql(conn, "SELECT ?1, ?2, ?1, ?2, ?2, ?1, ?2, ?1, ?2")
+            _explain_positional_sql(conn, "SELECT ?2, ?1, ?, ?2, '?', ?5 -- ?")
+            with self.assertRaisesRegex(sqlite3.OperationalError, "no such column"):
+                _explain_positional_sql(conn, "SELECT missing_field FROM project WHERE id=?1 OR id=?1")
+            with self.assertRaises(sqlite3.ProgrammingError):
+                _explain_positional_sql(conn, "SELECT 1; SELECT 2")
+
     def test_v84_all_backend_sql_queries_explain_cleanly(self):
         """v84 永久防漏门禁：扫描全仓 backend/*.py 与 server.py 全部静态 SQL，逐条用 SQLite EXPLAIN 校验表名与字段名零拼写错误。"""
         import ast
@@ -4319,7 +4942,7 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
                             continue
                         checked += 1
                         try:
-                            conn.execute("EXPLAIN " + s, tuple([None] * s.count("?")))
+                            _explain_positional_sql(conn, s)
                         except Exception as exc:
                             errors.append((fpath.name, node.lineno, str(exc), " ".join(s.split())[:160]))
 
@@ -4975,7 +5598,6 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         """v91 全链路提示词整改回归：跨模型安全采样、样片净化、上下文防断茬、全局套装防串味、递稿纸投影、万字转换、记忆去噪与助手纪律。"""
         from backend import (
             moyu_context,
-            moyu_prompt_templates,
             moyu_studio_ext,
             moyu_studio_outline,
             moyu_studio_partner,
@@ -5613,7 +6235,7 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         """Wave A 回归：第一刀底座断链/模板隔离/冷库还原 + 第二刀采样校准/审稿去偏/防剧透/预设去污。"""
         import sqlite3
         from unittest import mock
-        from backend import moyu_backups, moyu_materials, moyu_prompt_templates, moyu_provider, moyu_studio_ext, moyu_studio_outline, moyu_studio_partner, moyu_studio_partner_tools, moyu_studio_style, moyu_workspace
+        from backend import moyu_backups, moyu_prompt_templates, moyu_provider, moyu_studio_ext, moyu_studio_outline, moyu_studio_partner, moyu_studio_partner_tools, moyu_studio_style, moyu_workspace
 
         # 1) 模型家族识别、非正文低温护栏、0.65 解劫持、thinking 开关、provider_detail 解包与 prepare_chat_request 真实发包载荷检验
         self.assertEqual(moyu_studio_style._detect_model_family("deepseek-flash", "chat_completions"), "deepseek_thinking")
@@ -5741,7 +6363,6 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         self.assertEqual({c["key"]: c for c in aud_unclosed["junior_editor"]["checks"]}["pacing_format"]["status"], "fail")
 
         # 3) _scrub_direction_text 先语义替换再清脏词+标点；晋江与七猫精准去污；烟火江湖不含秦长庚；partner 意图判定防误伤
-        from backend import moyu_studio_partner
         scrubbed = moyu_studio_ext._scrub_direction_text("穿越诸天脱离主神空间争夺机缘。", banned_terms=["主神空间"], non_zhushen=True)
         self.assertIn("自由诸天界域", scrubbed)
         scrubbed_punct = moyu_studio_ext._scrub_direction_text("主角在门派内卷中，经历、与（主神空间）风波；禁止套用主神空间的模板。", banned_terms=["主神空间"], non_zhushen=False)
@@ -5933,6 +6554,22 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
                 [{"id": "c_mid", "ordinal": 25, "volume_id": "vol_v2"}],
                 {"volumes": [{"id": "vol_v2", "title": "第二卷"}]},
             )
+            # 活跃列表决定实际章序。仅存一章时，旧序号 25 不能误选第 21 章起的阶段。
+            self.assertNotIn("current_stage_guidance", og_mid)
+            self.assertEqual(og_mid["volume_target_anchor"], {"main_target": "主线目标"})
+            # 补齐前 24 章，再按生产入口所传的全书活跃列表验证第二卷第 25 章。
+            chapters_v96 = [
+                {"id": f"c_{number}", "ordinal": number, "volume_id": "vol_v1" if number <= 20 else "vol_v2"}
+                for number in range(1, 25)
+            ]
+            chapters_v96.append({"id": "c_mid", "ordinal": 25, "volume_id": "vol_v2"})
+            og_mid = moyu_studio_outline.build_chapter_anti_spoiler_and_guide(
+                oconn, proj_id, bid, chapters_v96[-1], chapters_v96,
+                {"volumes": [{"id": "vol_v1", "title": "第一卷"}, {"id": "vol_v2", "title": "第二卷"}]},
+            )
+            self.assertEqual(og_mid["current_stage_guidance"]["chapter_range"], [21, 30])
+            self.assertNotIn("SecretVolClimax", str(og_mid["current_stage_guidance"]))
+            self.assertNotIn("SecretSnapEnd", str(og_mid["current_stage_guidance"]))
             self.assertFalse(og_mid["current_stage_guidance"]["is_final_stage"])
             oconn.commit()
             with self.assertRaises(ValueError):
@@ -6166,28 +6803,7 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
                     self.assertLessEqual(float(frozen_c.get("temperature", 0)), 1.0)
 
         # mode="library" 默认 0.35 注入不得锁死 deepseek-chat，且 claude+top_p 不得同时携带默认 0.35
-        for lib_cfg_in, exec_mode, user_ask, check_fn in (
-            (
-                {
-                    "base_url": "http://127.0.0.1:9/v1", "model": "deepseek-chat", "api_protocol": "chat_completions",
-                    "mode": "library", "connection_scope": "agent_chat", "include_usage": True,
-                    "parameters": {"temperature": 0.35},
-                },
-                "consult",
-                "请帮我诊断第1章节奏，先别写正文",
-                lambda p: abs(float(p.get("temperature", 0)) - 0.65) < 0.05,
-            ),
-            (
-                {
-                    "base_url": "http://127.0.0.1:9/v1", "model": "claude-sonnet-4-5", "api_protocol": "anthropic_messages",
-                    "mode": "library", "connection_scope": "agent_chat",
-                    "parameters": {"temperature": 0.35, "top_p": 0.9},
-                },
-                "consult",
-                "请帮我检查主角设定冲突，先别写正文",
-                lambda p: ("temperature" not in p) and (p.get("top_p") == 0.9),
-            ),
-        ):
+        def check_library_sampling(lib_cfg_in, exec_mode, user_ask, check_fn):
             lib_reqs: list[dict[str, Any]] = []
             def _mock_lib_ok(cfg_l, msgs_l, **kw_l):
                 p_l = moyu_provider.prepare_chat_request(
@@ -6211,7 +6827,34 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
                     data={"content": user_ask, "thinking_enabled": True, "execution_mode": exec_mode, "chapter_id": cid0},
                     emit=lambda k, p: evts_l.append((k, p)),
                 )
+                self.assertFalse(any(k == "error" for k, _ in evts_l), evts_l)
+                self.assertTrue(evts_l and evts_l[-1][0] == "done", evts_l)
+                self.assertEqual(evts_l[-1][1].get("status"), "success", evts_l)
                 self.assertTrue(lib_reqs and check_fn(lib_reqs[-1]), f"mode=library 采样断言失败: {lib_reqs}")
+
+        for lib_cfg_in, exec_mode, user_ask, check_fn in (
+            (
+                {
+                    "base_url": "http://127.0.0.1:9/v1", "model": "deepseek-chat", "api_protocol": "chat_completions",
+                    "mode": "library", "connection_scope": "agent_chat", "include_usage": True,
+                    "parameters": {"temperature": 0.35},
+                },
+                "consult",
+                "请帮我诊断第1章节奏，先别写正文",
+                lambda p: abs(float(p.get("temperature", 0)) - 0.65) < 0.05,
+            ),
+            (
+                {
+                    "base_url": "http://127.0.0.1:9/v1", "model": "claude-sonnet-4-5", "api_protocol": "anthropic_messages",
+                    "mode": "library", "connection_scope": "agent_chat",
+                    "parameters": {"temperature": 0.35, "top_p": 0.9},
+                },
+                "consult",
+                "请帮我检查主角设定冲突，先别写正文",
+                lambda p: ("temperature" not in p) and (p.get("top_p") == 0.9),
+            ),
+        ):
+            check_library_sampling(lib_cfg_in, exec_mode, user_ask, check_fn)
 
         # 4 步最坏降级链：stream_options -> thinking -> unsupported tools -> 纯文本成功
         deg_reqs: list[dict[str, Any]] = []
@@ -6685,15 +7328,10 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
             data={"content": "检查单章", "execution_mode": "consult", "chapter_id": sp_c1, "focus": {"kind": "chapter", "id": sp_c1}, "force_offline": True},
             emit=lambda k, p: ev_single.append((k, p)),
         )
-        self.assertFalse(next(p for k, p in ev_single if k == "meta").get("anti_spoiler_active"))
+        self.assertIs(next(p for k, p in ev_single if k == "meta").get("anti_spoiler_active"), False)
 
         # Case 4-7: 非正文焦点 (book_master / record / volume / stage) -> 均不触发防剧透
-        for non_ch_focus in (
-            {"kind": "book_master"},
-            {"kind": "record", "id": "rec_dummy"},
-            {"kind": "volume", "id": "vol97_1"},
-            {"kind": "stage", "id": "stage_0", "volume_id": "vol97_1"},
-        ):
+        def check_non_chapter_focus(non_ch_focus):
             ev_nc: list[tuple[str, dict[str, Any]]] = []
             moyu_studio_partner.stream_partner_turn(
                 db_session_factory=lambda: server.connect(), service=server, moyu_provider=moyu_provider,
@@ -6704,8 +7342,16 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
                 emit=lambda k, p: ev_nc.append((k, p)),
             )
             meta_nc = next(p for k, p in ev_nc if k == "meta")
-            self.assertFalse(meta_nc.get("anti_spoiler_active"), f"{non_ch_focus} 不应开防剧透: {meta_nc}")
+            self.assertIs(meta_nc.get("anti_spoiler_active"), False, f"{non_ch_focus} 不应开防剧透: {meta_nc}")
             self.assertEqual(meta_nc.get("anti_spoiler_label"), "")
+
+        for non_ch_focus in (
+            {"kind": "book_master"},
+            {"kind": "record", "id": "rec_dummy"},
+            {"kind": "volume", "id": "vol97_1"},
+            {"kind": "stage", "id": "stage_0", "volume_id": "vol97_1"},
+        ):
+            check_non_chapter_focus(non_ch_focus)
 
     def test_v97_final_vol_and_prompt_edge_fixes(self) -> None:
         """终审修补回归：终局卷/中盘卷大纲去下一卷泄露、中文卷号解析、refine-field 考据透传、去空括号。"""
@@ -7159,7 +7805,6 @@ class StudioExtAndAnthropicTests(unittest.TestCase):
         # 2. 造 12 条已完成且已 accepted 的历史任务，验证 GET /api/ai/queue?compact=1 裁剪旧大包且默认查询保持完整
         db_file = self.temp / "studio.sqlite3"
         with sqlite3.connect(db_file) as conn:
-            now_s = "2026-12-26T00:00:00+00:00"
             for i in range(12):
                 rid = f"run_v101_{i:02d}"
                 jid = f"job_v101_{i:02d}"

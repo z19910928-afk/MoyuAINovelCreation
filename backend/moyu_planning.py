@@ -293,8 +293,10 @@ def schema(conn: sqlite3.Connection | None = None) -> dict[str, dict[str, Any]]:
 
 def _normal_counts(initial: Mapping[str, Any], options: Mapping[str, Any] | None) -> dict[str, int]:
     options = options if isinstance(options, Mapping) else {}
-    counts = initial.get("counts") if isinstance(initial.get("counts"), Mapping) else {}
-    merged = {**DEFAULT_COUNTS, **dict(counts), **{
+    counts = initial.get("counts")
+    if not isinstance(counts, Mapping):
+        counts = {}
+    merged = {**DEFAULT_COUNTS, **counts, **{
         key: options[key] for key in DEFAULT_COUNTS if key in options
     }}
     result = {
@@ -356,9 +358,8 @@ def _row_json(row: Mapping[str, Any], key: str, default: Any) -> Any:
 
 def _scope_check(row: Mapping[str, Any], project_id: str | None, branch_id: str | None) -> None:
     inherited = current_scope()
-    if inherited:
-        if row["project_id"] != inherited[0] or row["branch_id"] != inherited[1]:
-            raise PlanningNotFound("workflow not found in current project and branch")
+    if inherited and (row["project_id"] != inherited[0] or row["branch_id"] != inherited[1]):
+        raise PlanningNotFound("workflow not found in current project and branch")
     if project_id is not None and row["project_id"] != project_id:
         raise PlanningNotFound("workflow not found in project")
     if branch_id is not None and row["branch_id"] != branch_id:
@@ -379,7 +380,7 @@ def _load(conn: sqlite3.Connection, workflow_id: str, project_id: str | None = N
 def _rows(conn: sqlite3.Connection, sql: str, parameters: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
     cursor = conn.execute(sql, parameters)
     names = [item[0] for item in cursor.description]
-    return [dict(zip(names, row)) for row in cursor.fetchall()]
+    return [dict(zip(names, row, strict=True)) for row in cursor.fetchall()]
 
 
 def _event(conn: sqlite3.Connection, workflow_id: str, event_type: str,
@@ -598,11 +599,32 @@ def _source_payload(row: Mapping[str, Any], stage: str, blueprint: Mapping[str, 
     }
 
 
+def _matches_attempt_target(row: Mapping[str, Any], attempt: Mapping[str, Any] | None,
+                            expected: Mapping[str, Any]) -> bool:
+    """Compare the exact stage and generation the author saw before starting or stopping a task."""
+    keys = ("expected_stage", "expected_version", "attempt_id", "expected_attempt_status")
+    if not isinstance(expected, Mapping) or any(key not in expected for key in keys):
+        raise PlanningError("缺少分阶段规划所需的阶段、版本或任务信息")
+    stage, version, attempt_id, status = (expected[key] for key in keys)
+    if (stage not in STAGES or type(version) is not int or version < 0
+            or (attempt_id is None) != (status is None)
+            or (attempt_id is not None and (not isinstance(attempt_id, str) or not attempt_id.strip()
+                                            or status not in ACTIVE_ATTEMPT_STATUSES + TERMINAL_ATTEMPT_STATUSES))):
+        raise PlanningError("分阶段规划的阶段、版本或任务信息无效")
+    # Waiting in the queue and running are phases of the same stoppable attempt.
+    actual_status = attempt["status"] if attempt else None
+    in_progress = ("queued", "running")
+    same_status = status == actual_status or (status in in_progress and actual_status in in_progress)
+    return (stage == row["current_stage"] and version == row["version"]
+            and attempt_id == (attempt["id"] if attempt else None) and same_status)
+
+
 @_transactional
 def start_stage(conn: sqlite3.Connection, workflow_id: str,
                 callbacks: Mapping[str, Callable[..., Any]] | None,
                 expected_stage: str | None = None,
-                max_tokens: int | None = None) -> dict[str, Any]:
+                max_tokens: int | None = None, *,
+                expected: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Create exactly one durable job for the current stage."""
     callbacks = callbacks or {}
     row = _load(conn, workflow_id)
@@ -614,6 +636,10 @@ def start_stage(conn: sqlite3.Connection, workflow_id: str,
     if max_tokens is not None:
         max_tokens = _positive_int(max_tokens, "max_tokens", maximum=128_000)
     latest = _latest_attempt(conn, workflow_id, stage)
+    # A retry does not advance the stage or its version. Compare the preceding
+    # attempt under the same write lock before reserving another model call.
+    if expected is not None and not _matches_attempt_target(row, latest, expected):
+        raise PlanningConflict("规划任务已变化，请核对本阶段最新结果后再生成")
     if latest and latest["status"] in ACTIVE_ATTEMPT_STATUSES:
         raise PlanningConflict("current stage already has an active or unconfirmed attempt")
     if not callbacks.get("create_job"):
@@ -690,16 +716,16 @@ def _normalize_job(raw: Any) -> tuple[str, Any, str | None]:
     audit = audit if isinstance(audit, Mapping) else {}
     dispatched = result.get("request_dispatched", raw.get("request_dispatched", audit.get("dispatched")))
     if status in {"failed", "canceled"} and (
-            billing == "unknown" or billing is None and dispatched is True):
+            billing == "unknown" or (billing is None and dispatched is True)):
         status = "unknown"
     candidate = result.get("structured", raw.get("candidate"))
     error = raw.get("error") or raw.get("message")
-    if status == "complete":
-        if not (result.get("safe_to_apply") is True
-                and result.get("completion_state") == "complete"
-                and result.get("finish_reason") == "stop"):
-            status = "unknown" if billing == "unknown" else "failed"
-            error = "complete job lacks complete structured-response evidence"
+    if status == "complete" and not (
+            result.get("safe_to_apply") is True
+            and result.get("completion_state") == "complete"
+            and result.get("finish_reason") == "stop"):
+        status = "unknown" if billing == "unknown" else "failed"
+        error = "complete job lacks complete structured-response evidence"
     return status, candidate, str(error) if error else None
 
 
@@ -719,10 +745,10 @@ def refresh_stage(conn: sqlite3.Connection, workflow_id: str,
         raise PlanningError("get_job callback is required")
     raw = _invoke(callbacks["get_job"], conn=conn, job_id=attempt["job_id"],
                   workflow_id=workflow_id, attempt_id=attempt["id"])
-    if isinstance(raw, Mapping):
-        if raw.get("project_id", row["project_id"]) != row["project_id"] or \
-                raw.get("branch_id", row["branch_id"]) != row["branch_id"]:
-            raise PlanningNotFound("job not found in workflow scope")
+    if isinstance(raw, Mapping) and (
+            raw.get("project_id", row["project_id"]) != row["project_id"]
+            or raw.get("branch_id", row["branch_id"]) != row["branch_id"]):
+        raise PlanningNotFound("job not found in workflow scope")
     status, candidate, error = _normalize_job(raw)
     if status == "complete":
         if not isinstance(candidate, Mapping):
@@ -769,13 +795,17 @@ def _require_keys(item: Mapping[str, Any], required: tuple[str, ...], label: str
         raise PlanningError(f"{label} missing: {', '.join(missing)}")
 
 
-def _validate_ids(values: list[str], label: str) -> None:
-    if any(not isinstance(value, str) or not value for value in values):
-        raise PlanningError(f"{label} contains an invalid id")
-    if len(set(values)) != len(values):
-        raise PlanningError(f"{label} contains duplicate ids")
-    for value in values:
+def _candidate_ids(items: list[Mapping[str, Any]], label: str) -> set[str]:
+    identities: set[str] = set()
+    for item in items:
+        value = item.get("id") if isinstance(item, Mapping) else None
+        if not isinstance(value, str) or not value:
+            raise PlanningError(f"{label} contains an invalid id")
+        if value in identities:
+            raise PlanningError(f"{label} contains duplicate ids")
         validate_id(value, label)
+        identities.add(value)
+    return identities
 
 
 def _validate_candidate(stage: str, candidate: Mapping[str, Any], blueprint: Mapping[str, Any]) -> dict[str, Any]:
@@ -796,8 +826,7 @@ def _validate_candidate(stage: str, candidate: Mapping[str, Any], blueprint: Map
     if not isinstance(volumes, list) or not volumes:
         raise PlanningError(f"{stage}.volumes must be a non-empty list")
     base_volumes = {item.get("id"): item for item in blueprint.get("volumes", [])}
-    _validate_ids([item.get("id") for item in volumes], f"{stage}.volume ids")
-    if set(base_volumes) != {item.get("id") for item in volumes}:
+    if set(base_volumes) != _candidate_ids(volumes, f"{stage}.volume ids"):
         raise PlanningConflict(f"{stage} candidate volume ids do not match current blueprint")
     if stage == "volumes":
         normalized = []
@@ -818,9 +847,7 @@ def _validate_candidate(stage: str, candidate: Mapping[str, Any], blueprint: Map
         chapters = volume.get("chapters")
         if not isinstance(chapters, list) or not chapters:
             raise PlanningError(f"{stage}.chapters must be a non-empty list")
-        _validate_ids([item.get("id") for item in chapters if isinstance(item, Mapping)],
-                      f"{stage}.chapter ids")
-        if expected_chapters != {item.get("id") for item in chapters}:
+        if expected_chapters != _candidate_ids(chapters, f"{stage}.chapter ids"):
             raise PlanningConflict(f"{stage} candidate chapter ids do not match current blueprint")
         normalized_chapters = []
         for chapter in chapters:
@@ -841,8 +868,7 @@ def _validate_candidate(stage: str, candidate: Mapping[str, Any], blueprint: Map
             base_chapter = next(item for item in base_volumes[volume["id"]]["chapters"]
                                 if item.get("id") == chapter["id"])
             expected_scenes = {item.get("id") for item in base_chapter.get("scenes", [])}
-            _validate_ids([item.get("id") for item in scenes if isinstance(item, Mapping)], "scene ids")
-            if expected_scenes != {item.get("id") for item in scenes}:
+            if expected_scenes != _candidate_ids(scenes, "scene ids"):
                 raise PlanningConflict("scene ids do not match current blueprint")
             normalized_scenes = []
             for scene in scenes:
@@ -967,10 +993,17 @@ def confirm_stage(conn: sqlite3.Connection, workflow_id: str,
     return get_workflow(conn, workflow_id)
 
 
+def _check_cancel_target(row: Mapping[str, Any], attempt: Mapping[str, Any] | None,
+                         expected: Mapping[str, Any]) -> None:
+    if not _matches_attempt_target(row, attempt, expected):
+        raise PlanningConflict("规划已变化，请核对当前阶段后再停止")
+
+
 @_transactional
 def cancel_workflow(conn: sqlite3.Connection, workflow_id: str,
                     callbacks: Mapping[str, Callable[..., Any]] | None = None,
-                    reason: str = "author_cancelled") -> dict[str, Any]:
+                    reason: str = "author_cancelled", *,
+                    expected: Mapping[str, Any] | None = None) -> dict[str, Any]:
     callbacks = callbacks or {}
     row = _load(conn, workflow_id)
     if row["status"] == "canceled":
@@ -978,6 +1011,13 @@ def cancel_workflow(conn: sqlite3.Connection, workflow_id: str,
     if row["status"] == "completed":
         raise PlanningConflict("completed workflow cannot be canceled")
     attempt = _latest_attempt(conn, workflow_id, row["current_stage"])
+    if expected is not None:
+        _check_cancel_target(row, attempt, expected)
+        # The queue can finish before the next poll updates the planning row.
+        # Compare again inside this transaction, before invoking any cancellation.
+        if attempt and attempt["status"] in ("queued", "running", "unknown") and callbacks.get("get_job"):
+            attempt = refresh_stage(conn, workflow_id, callbacks)["attempt"]
+            _check_cancel_target(row, attempt, expected)
     if attempt and attempt["status"] in {"queued", "running", "complete", "unknown"}:
         cancel = callbacks.get("cancel_job")
         if attempt["status"] == "complete":
@@ -988,9 +1028,9 @@ def cancel_workflow(conn: sqlite3.Connection, workflow_id: str,
                              attempt_id=attempt["id"])
             cancel_unknown = (
                 attempt["status"] == "unknown" or attempt["status"] == "running"
-                or isinstance(result, Mapping) and (
+                or (isinstance(result, Mapping) and (
                     str(result.get("status", "")).lower() == "unknown"
-                    or result.get("billing_state") == "unknown")
+                    or result.get("billing_state") == "unknown"))
             )
             if cancel_unknown:
                 conn.execute("UPDATE app_planning_attempt SET status='unknown',error=?,updated_at=? WHERE id=?",

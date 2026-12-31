@@ -130,7 +130,11 @@ async function main(){
    res.end('data: [DONE]\n\n');},currentDelay);
  })});await new Promise(r=>provider.listen(providerPort,'127.0.0.1',r));await startApp();
  const initial=await api('/api/state');firstId=initial.chapters[0].id;
- initial.chapters[0].body='林岚握住门外的铜钥匙。她听见里面有人走近。';await api('/api/state','PUT',initial);
+ // 给正文列留出实际滚动空间。短稿在分析结果加载后可能不足一屏，滚动前后都读到 0 会漏报。
+ initial.chapters[0].body=['林岚握住门外的铜钥匙。她听见里面有人走近。',
+  ...Array.from({length:20},(_,i)=>`走廊第${i+1}盏灯下，门牌的边角有一道浅浅的划痕。林岚停下脚步，核对旧账册上留下的记号。`)
+ ].join('\n\n');
+ await api('/api/state','PUT',initial);
  browser=await chromium.launch({headless:true,executablePath:process.env.MOYU_CHROME_PATH||undefined});
  const context=await browser.newContext({viewport:{width:1440,height:1000}}),page=await context.newPage();
  page.on('pageerror',error=>report.page_errors.push(error.message));await page.goto(base);await page.waitForFunction(()=>backendOnline);
@@ -195,19 +199,46 @@ async function main(){
   assert.ok((await api('/api/state')).chapters.find(c=>c.id===firstId).body.endsWith(prose));
   assert.equal((await api(`/api/chapter-analysis?chapter_id=${firstId}`)).analyses.length,1);
   await openWorkbenchSection(page, 'workbenchAgentSection');
-  await page.locator(`[data-agent-session="${mainSession.id}"] [data-agent-review]`).waitFor();
+  const reviewButton=page.locator(`[data-agent-session="${mainSession.id}"] [data-agent-review]`);
+  await reviewButton.waitFor();
+  // 离开正文与标题后才应展开后台摘要。先把鼠标与焦点移到即将操作的任务按钮。
+  await reviewButton.hover();await reviewButton.focus();
+  await page.waitForFunction(()=>!queueLoading);
+  await page.evaluate(()=>refreshQueue());
+  await page.waitForFunction(()=>!queueLoading);
+  const summary=await page.evaluate(()=>{
+   const stage=document.querySelector('#studioCenterDraftStage'),output=document.querySelector('#aiOutput');
+   return {editing:!!document.querySelector('#chapterBody:is(:focus,:hover,:active),#chapterTitle:is(:focus,:hover,:active)'),
+    visible:stage?.dataset.stageState==='analysis'&&!stage.hidden&&stage.getBoundingClientRect().height>0,
+    task:aiDraft?.task,run:aiDraft?.ai_run_id,matched:!!output?.value.trim()&&output.value===analysisCandidatePreview(aiDraft)};
+  });
+  assert.equal(summary.editing,false);assert.equal(summary.visible,true);assert.equal(summary.matched,true);
+  assert.ok(ready.steps.some(step=>step.task===summary.task&&step.ai_run_id===summary.run&&step.status==='success'));
+  report.manuscript_summary=summary.task;
+  const room=await page.locator('.workbench-manuscript').evaluate(panel=>panel.scrollHeight-panel.clientHeight);
+  assert.ok(room>80,`正文列需要超过 80 像素的滚动空间，实际为 ${room}`);
+  report.manuscript_scroll_room=room;
+  const positionInEditor=()=>page.evaluate(()=>({same:window.__workbenchBody===document.querySelector('#chapterBody'),
+   start:document.querySelector('#chapterBody').selectionStart,end:document.querySelector('#chapterBody').selectionEnd,
+   scroll:document.querySelector('.workbench-manuscript').scrollTop}));
+  report.manuscript_positions=[];
   for(const selector of ['[data-agent-review]','[data-agent-analysis]','[data-agent-open]']){
    await page.evaluate(()=>{
     window.__workbenchBody=document.querySelector('#chapterBody');
-    window.__workbenchBody.setSelectionRange(3,8);document.querySelector('.workbench-manuscript').scrollTop=80;
+    window.__workbenchBody.setSelectionRange(3,8);
    });
-   const scroll=await page.locator('.workbench-manuscript').evaluate(element=>element.scrollTop);
+   await page.locator('#studioDockSelectionPill:not([hidden])').waitFor({state:'attached'});
+   const scroll=await page.locator('.workbench-manuscript').evaluate(element=>{element.scrollTop=80;return element.scrollTop});
+   assert.equal(scroll,80,`${selector} 打开前正文列必须实际滚动 80 像素`);
+   await page.waitForFunction(()=>!queueLoading);
+   await page.evaluate(async()=>{await refreshQueue();await authorLoadAgent()});
+   const refreshed=await positionInEditor();
+   assert.deepEqual(refreshed,{same:true,start:3,end:8,scroll});
    await page.locator(`[data-agent-session="${mainSession.id}"] ${selector}`).click();
    await page.locator('[data-author-chapter-report]').waitFor();
-   const position=await page.evaluate(()=>({same:window.__workbenchBody===document.querySelector('#chapterBody'),
-    start:document.querySelector('#chapterBody').selectionStart,end:document.querySelector('#chapterBody').selectionEnd,
-    scroll:document.querySelector('.workbench-manuscript').scrollTop}));
+   const position=await positionInEditor();
    assert.deepEqual(position,{same:true,start:3,end:8,scroll});
+   report.manuscript_positions.push({selector,scroll,after_refresh:refreshed.scroll,after_open:position.scroll});
    await page.locator('[data-author-chapter-report] [data-close]').click();
   }
   await openView(page, 'assistant');await page.locator(`[data-agent-session="${mainSession.id}"] [data-agent-review]`).waitFor();
@@ -404,13 +435,47 @@ async function main(){
   assert.match(await section.locator('.agent-source-stale').textContent(),/创作规划已变化/);
   await section.locator('[data-agent-action="authorize"]').click();await waitStatus(row.id,'requires_action');
   assert.equal(requests.length,beforeCalls);
-  for(const status of ['awaiting_authorization','awaiting_job','awaiting_adoption','awaiting_memory','awaiting_plan_confirmation','awaiting_plan_application','review_ready']){
-   await page.evaluate(({id,status})=>{
-    clearTimeout(authorAgentTimer);const row=authorAgentRows.find(item=>item.id===id);
-    authorAgentRows=[{...row,status,restored_read_only:true}];authorRenderAgent(authorAgentScope(),document.querySelector('#agentSessions'));
-   },{id:row.id,status});
-   assert.equal(await page.locator('[data-agent-session] button').count(),0);
-  }
+  // 恢复一份真实备份。原项目仍可操作，其后台刷新不能用来验证只读项目。
+  const backup=await api('/api/backups','POST',{});
+  const download=await fetch(base+'/api/backups/'+encodeURIComponent(backup.id)+'/download',
+   {headers:{'X-Moyu-Project':'default-project'}});
+  assert.equal(download.status,200);
+  const preview=await api('/api/backups/import/preview','POST',{
+   filename:'只读任务.zip',data_base64:Buffer.from(await download.arrayBuffer()).toString('base64')});
+  const restored=await api('/api/backups/import/apply','POST',{preview_id:preview.preview_id,
+   archive_sha256:preview.archive_sha256,title:'只读任务副本',confirm:true});
+  const id=restored.identity_map[row.id];
+  assert.ok(id&&id!==row.id);
+  await openView(page,'library');
+  await page.locator(`[data-project-open="${restored.project_id}"]`).click();
+  await page.waitForFunction(({project_id,branch_id})=>requestedProject===project_id&&state.project.id===project_id&&
+   state.branch_id===branch_id&&backendOnline&&!document.body.classList.contains('is-project-hub'),
+   {project_id:restored.project_id,branch_id:restored.branch_id});
+  await openView(page,'assistant');
+  const historical=page.locator(`[data-agent-session="${id}"]`);
+  await historical.waitFor();
+  assert.equal(await historical.getAttribute('data-agent-status'),'restored');
+  assert.equal(await historical.locator('.agent-query').textContent(),row.query);
+  assert.equal(await page.locator('[data-agent-session] button').count(),0);
+  const statuses=['awaiting_authorization','awaiting_job','awaiting_adoption','awaiting_memory','awaiting_plan_confirmation','awaiting_plan_application','review_ready'];
+  // 再用原规划的完整内容模拟七种可操作状态，验证只读标记仍能禁用所有按钮。
+  // 渲染和取样在同一步完成，避免读到后续刷新出的另一批任务。
+  assert.ok(row.planning_workflow?.id);
+  const snapshots=await page.evaluate(({id,statuses,workflow})=>{
+   const host=document.querySelector('#agentSessions'),scope=authorAgentScope(),original=authorAgentRows;
+   const item=original.find(r=>r.id===id);
+   if(!item?.restored_read_only||original.some(r=>!r.restored_read_only||r.status!=='restored'))
+    throw new Error('恢复任务缺少只读标记');
+   try{
+    return statuses.map(status=>{
+     authorAgentRows=[{...item,status,planning_workflow:workflow}];authorRenderAgent(scope,host);
+     const cards=[...host.querySelectorAll('[data-agent-session]')];
+     return cards.map(card=>({id:card.dataset.agentSession,status:card.dataset.agentStatus,buttons:card.querySelectorAll('button').length}));
+    });
+   }finally{authorAgentRows=original;authorRenderAgent(scope,host)}
+  },{id,statuses,workflow:row.planning_workflow});
+  assert.deepEqual(snapshots,statuses.map(status=>[{id,status,buttons:0}]));
+  assert.equal(requests.length,beforeCalls);
   assert.deepEqual(report.page_errors,[]);
  });
  for(const viewport of [{width:1440,height:1000},{width:1280,height:900}]){

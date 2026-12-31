@@ -10,7 +10,7 @@ import signal
 import sys
 import threading
 from http import HTTPStatus
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -64,7 +64,7 @@ def configure_environment():
     return token.encode("ascii"), port
 
 
-def make_handler(service, token):
+def make_handler(service, token: bytes) -> type[BaseHTTPRequestHandler]:
     from backend import moyu_studio_ext
     moyu_studio_ext.install(service)
 
@@ -141,33 +141,51 @@ class DesktopHTTPServer(ThreadingHTTPServer):
 
 
 def resume_saved_work(service):
-    with service.connect() as conn:
-        scopes = [
-            service.workspace.resolve_scope(conn, item["id"], item["branch_id"])
-            for item in service.workspace.project_rows(conn) if item["branch_id"]
-        ]
-    for scope in scopes:
-        with service.workspace.use_scope(*scope):
-            for job_id in service.recover_ai_jobs():
-                service.start_ai_worker(job_id)
-            service.writing_agent.advance_ready(service)
+    service.resume_saved_work()
 
 
-def watch_parent_pipe(httpd):
+def _parent_pipe_closed(fd: int) -> bool:
+    """Probe the desktop-only lifetime pipe once, before the reader starts."""
+    if sys.platform == "win32":
+        # select() on Windows only accepts sockets. A disconnected parent
+        # makes PeekNamedPipe raise OSError. Do not change the blocking mode.
+        import _winapi
+        import msvcrt
+        _winapi.PeekNamedPipe(msvcrt.get_osfhandle(fd))
+        return False
+    import select
+    return bool(select.select([fd], [], [], 0)[0]) and not os.read(fd, 65536)
+
+
+def watch_parent_pipe(shutdown):
+    if sys.stdin is None:
+        shutdown()
+        return
+    try:
+        fd = sys.stdin.fileno()
+        closed = _parent_pipe_closed(fd)
+    except (OSError, ValueError):
+        shutdown()
+        return
+    if closed:
+        shutdown()
+        return
+
     def wait_for_parent():
         try:
-            if sys.stdin is not None:
-                while sys.stdin.buffer.read(65536):
-                    pass
+            while os.read(fd, 65536):
+                pass
         except (OSError, ValueError):
             pass
-        httpd.shutdown()
+        shutdown()
 
     threading.Thread(target=wait_for_parent, daemon=True).start()
 
 
 def main():
     httpd = None
+    service = None
+    owns_database = False
     backup_stop_event = threading.Event()
     try:
         parent_pipe = os.environ.get("MOYU_DESKTOP_PARENT_PIPE") == "1"
@@ -188,24 +206,47 @@ def main():
             sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
         from backend import moyu_auto_backup
         from backend import server as service
+        from backend.moyu_service_lock import claim_database
 
         os.chdir(service.ROOT)
-        service.init_db()
-        if auto_backup_enabled:
-            moyu_auto_backup.start_scheduler(os.environ["MOYU_DB"], stop_event=backup_stop_event)
         httpd = DesktopHTTPServer(
             ("127.0.0.1", port), make_handler(service, token)
         )
+        claim_database(service.DB_PATH)
+        owns_database = True
+        service.init_db()
+
+        loop_lock = threading.Lock()
+        serving = False
+
+        def _stop_service():
+            nonlocal serving
+            backup_stop_event.set()
+            # Freeze automatic dispatch before waiting for the HTTP poll.
+            try:
+                service.stop_ai_workers()
+            finally:
+                # shutdown() waits for serve_forever(). Never call it if
+                # startup will return early, or twice for the same loop.
+                with loop_lock:
+                    active, serving = serving, False
+                if active:
+                    httpd.shutdown()
 
         def _graceful_shutdown(_signum=None, _frame=None):
+            if backup_stop_event.is_set():
+                return
+            # A signal can interrupt executor.submit(). Close the gate right
+            # away, but leave future cancellation to the cleanup thread.
             backup_stop_event.set()
+            service.request_ai_stop()
             try:
                 from backend import moyu_trace
                 moyu_trace.TRACE_HUB.shutdown()
             except Exception:
                 pass
             if httpd is not None:
-                threading.Thread(target=httpd.shutdown, daemon=True).start()
+                threading.Thread(target=_stop_service, daemon=True).start()
 
         for sig_name in ("SIGTERM", "SIGINT"):
             sig = getattr(signal, sig_name, None)
@@ -215,13 +256,30 @@ def main():
                 except (ValueError, OSError):
                     pass
 
+        if parent_pipe:
+            watch_parent_pipe(_stop_service)
+        if backup_stop_event.is_set():
+            return 0
         resume_saved_work(service)
+        if backup_stop_event.is_set():
+            return 0
+        if auto_backup_enabled:
+            moyu_auto_backup.start_scheduler(os.environ["MOYU_DB"], stop_event=backup_stop_event)
+        if backup_stop_event.is_set():
+            return 0
         print(json.dumps({
             "type": "moyu-ready", "port": httpd.server_port, "pid": os.getpid(),
         }, separators=(",", ":")), flush=True)
-        if parent_pipe:
-            watch_parent_pipe(httpd)
-        httpd.serve_forever()
+        with loop_lock:
+            if backup_stop_event.is_set():
+                return 0
+            serving = True
+        # Bound the wait between the parent pipe closing and server shutdown.
+        try:
+            httpd.serve_forever(poll_interval=0.1)
+        finally:
+            with loop_lock:
+                serving = False
     except KeyboardInterrupt:
         return 0
     except DesktopConfigurationError:
@@ -232,6 +290,9 @@ def main():
         return 1
     finally:
         backup_stop_event.set()
+        # Startup may have queued saved work before the parent watcher began.
+        if owns_database and service is not None:
+            service.stop_ai_workers()
         try:
             from backend import moyu_trace
             moyu_trace.TRACE_HUB.shutdown()
@@ -240,7 +301,7 @@ def main():
         if httpd is not None:
             httpd.server_close()
         db_file = os.environ.get("MOYU_DB")
-        if db_file and Path(db_file).is_file():
+        if owns_database and db_file and Path(db_file).is_file():
             try:
                 import sqlite3
                 with sqlite3.connect(db_file, timeout=2.0) as cleanup_conn:

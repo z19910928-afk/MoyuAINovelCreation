@@ -10,7 +10,8 @@ import json
 import re
 import sqlite3
 import uuid
-from typing import Any, Mapping
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 
 OUTLINE_TABLES = (
@@ -104,6 +105,32 @@ def ensure_outline_schema(conn: sqlite3.Connection) -> None:
             ON app_studio_chapter_plan_ext(project_id, branch_id, chapter_id);
         """
     )
+
+
+def _optional_list(value: Any) -> list[Any]:
+    """Old blueprints may omit optional collections. Never iterate a scalar as a list."""
+    return value if isinstance(value, list) else []
+
+
+def _outline_number(value: Any, default: int, label: str) -> int:
+    """Accept JSON integers and decimal strings, rejecting malformed SQLite coordinates."""
+    if value is None or value == "":
+        return default
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    token = str(value).strip()
+    if not token.isdecimal() or len(token) > 19 or int(token) > 2**63 - 1:
+        raise ValueError(f"{label}需要有效的非负整数")
+    return int(token) or default
+
+
+def _chapter_ordinal(ext: Mapping[str, Any]) -> int | None:
+    value = ext.get("chapter_ordinal") or ext.get("ordinal")
+    token = str(value).strip()
+    if not token.isdecimal() or len(token) > 19:
+        return None
+    number = int(token)
+    return number if 0 < number < 2**63 else None
 
 
 def _loads_list(raw: Any, limit: int = 30) -> list[Any]:
@@ -326,6 +353,94 @@ def read_outline_meta(conn: sqlite3.Connection, project_id: str, branch_id: str)
     }
 
 
+def _volume_stage_links(meta: Mapping[str, Any], volume_id: str) -> dict[str, str]:
+    """只核对替换这些阶段时会被解除的绑定，不阻断其他分卷的编辑。"""
+    ids = {stage["id"] for stage in meta["stages_by_volume"].get(volume_id, [])}
+    return {
+        plan_id: ext["stage_id"] for plan_id, ext in meta["chapter_plan_exts"].items()
+        if ext["stage_id"] in ids
+    }
+
+
+def detail_unchanged(
+    conn: sqlite3.Connection,
+    project_id: str,
+    branch_id: str,
+    kind: str,
+    item_id: str,
+    expected: Any,
+) -> bool:
+    """在写锁内核对编辑页收到的原值，不用秒级时间戳推算有无并发修改。"""
+    ensure_outline_schema(conn)
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    keys = (project_id, branch_id, item_id.strip())
+    if kind == "stages":
+        rows = conn.execute(
+            "SELECT * FROM app_studio_volume_stage WHERE project_id=? AND branch_id=? AND volume_id=? "
+            "ORDER BY stage_index ASC, start_chapter ASC, rowid ASC", keys,
+        )
+        return [_serialize_stage_row(row) for row in rows] == expected
+    if kind == "stage_links":
+        return _volume_stage_links(read_outline_meta(conn, project_id, branch_id), keys[2]) == expected
+    if kind == "guide":
+        row = conn.execute(
+            "SELECT * FROM app_studio_volume_guide WHERE project_id=? AND branch_id=? AND volume_id=?", keys
+        ).fetchone()
+        return (_serialize_guide_row(row) if row else None) == expected
+    if kind == "extension":
+        row = conn.execute(
+            "SELECT * FROM app_studio_chapter_plan_ext WHERE project_id=? AND branch_id=? AND plan_id=?", keys
+        ).fetchone()
+        return (_serialize_plan_ext_row(row) if row else None) == expected
+    if kind == "stage":
+        row = conn.execute(
+            "SELECT * FROM app_studio_volume_stage WHERE project_id=? AND branch_id=? AND id=?", keys
+        ).fetchone()
+        return (_serialize_stage_row(row) if row else None) == expected
+    raise ValueError("无法确认要保存的规划类型")
+
+
+def volume_stages(conn: sqlite3.Connection, project_id: str, branch_id: str, volume_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM app_studio_volume_stage WHERE project_id=? AND branch_id=? AND volume_id=? "
+        "ORDER BY stage_index, start_chapter, rowid",
+        (project_id, branch_id, volume_id),
+    )
+    return [_serialize_stage_row(r) for r in rows]
+
+
+def _stage_neighbors(stages: list[dict[str, Any]]) -> dict[str, tuple[Any, ...]]:
+    """与阶段审稿所用的位置、总数和相邻剧情保持一致。审稿本身和保存时间不参与比较。"""
+    def context(i: int, previous: bool) -> tuple[Any, ...]:
+        if not 0 <= i < len(stages):
+            return ()
+        item = stages[i]
+        return (item["id"], item["stage_name"], item["start_chapter"], item["end_chapter"],
+                item["overview"][:260], item["target_entity_snapshot"] if previous else None)
+
+    return {s["id"]: (i, len(stages), context(i - 1, True), context(i + 1, False))
+            for i, s in enumerate(stages)}
+
+
+def _recheck_stage_neighbors(
+    conn: sqlite3.Connection, project_id: str, branch_id: str, volume_id: str, before: dict[str, tuple[Any, ...]],
+) -> list[dict[str, Any]]:
+    stages = volume_stages(conn, project_id, branch_id, volume_id)
+    current = _stage_neighbors(stages)
+    for stage in stages:
+        sid = stage["id"]
+        if (sid in before and before[sid] != current[sid]
+                and (stage["review_gate"] or stage["review_markdown"]) and stage["review_gate"] != "stale"):
+            conn.execute(
+                "UPDATE app_studio_volume_stage SET review_gate='stale' "
+                "WHERE project_id=? AND branch_id=? AND volume_id=? AND id=?",
+                (project_id, branch_id, volume_id, sid),
+            )
+            stage["review_gate"] = "stale"
+    return stages
+
+
 def save_volume_guide(
     conn: sqlite3.Connection,
     project_id: str,
@@ -358,6 +473,7 @@ def save_volume_guide(
         "negative_style_bans": [],
         "compiled_guide_text": "",
     }
+    before = (base["main_target"], base["climax_goal"])
     if "main_target" in payload:
         base["main_target"] = str(payload.get("main_target") or "").strip()[:4000]
     if "branch_lines" in payload:
@@ -434,6 +550,12 @@ def save_volume_guide(
             now_ts,
         ),
     )
+    if before != (base["main_target"], base["climax_goal"]):
+        conn.execute(
+            "UPDATE app_studio_volume_stage SET review_gate='stale' "
+            "WHERE project_id=? AND branch_id=? AND volume_id=? AND (review_gate!='' OR review_markdown!='')",
+            (project_id, branch_id, vid),
+        )
     base["updated_at"] = now_ts
     return base
 
@@ -443,28 +565,31 @@ def save_volume_stages(
     project_id: str,
     branch_id: str,
     volume_id: str,
-    stages: list[Mapping[str, Any]],
+    stages: Sequence[Mapping[str, Any]],
     now_ts: str,
     *,
     replace_all: bool = False,
+    restore_reviews: bool = False,
 ) -> list[dict[str, Any]]:
     """保存一个或多个阶段故事线；当 replace_all=True 时按传入顺序整体替换该卷阶段列表。"""
     ensure_outline_schema(conn)
     vid = str(volume_id or "").strip()
     if not vid:
         raise ValueError("缺少分卷编号 volume_id")
-    if not isinstance(stages, list) or len(stages) > 50:
+    if not isinstance(stages, (list, tuple)) or len(stages) > 50:
         raise ValueError("阶段列表格式无效或超出上限（最多 50 个阶段）")
 
     normalized: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for idx, raw in enumerate(stages, start=1):
-        if not isinstance(raw, Mapping):
-            continue
+        if not isinstance(raw, Mapping) or not raw:
+            raise ValueError(f"第 {idx} 个阶段内容无效，请核对后重新保存")
         sid = str(raw.get("id") or "").strip() or f"stg_{uuid.uuid4().hex[:12]}"
-        if len(sid) > 80:
-            sid = sid[:80]
+        if len(sid) > 80 or sid in seen_ids:
+            raise ValueError("阶段编号过长或重复，请核对后重新保存")
+        seen_ids.add(sid)
         owner = conn.execute(
-            "SELECT project_id, branch_id, volume_id FROM app_studio_volume_stage WHERE id = ?",
+            "SELECT * FROM app_studio_volume_stage WHERE id = ?",
             (sid,),
         ).fetchone()
         if owner is not None and (
@@ -473,22 +598,19 @@ def save_volume_stages(
             or str(owner["volume_id"]) != vid
         ):
             sid = f"stg_{uuid.uuid4().hex[:12]}"
-        try:
-            start_ch = max(1, int(raw.get("start_chapter") or ((idx - 1) * 10 + 1)))
-        except (TypeError, ValueError):
-            start_ch = (idx - 1) * 10 + 1
-        try:
-            end_ch = max(start_ch, int(raw.get("end_chapter") or (start_ch + 9)))
-        except (TypeError, ValueError):
-            end_ch = start_ch + 9
-        stage_index = max(1, int(raw.get("stage_index") or idx))
+        start_ch = _outline_number(raw.get("start_chapter"), (idx - 1) * 10 + 1, "起始章号")
+        end_ch = max(start_ch, _outline_number(raw.get("end_chapter"), start_ch + 9, "结束章号"))
+        stage_index = _outline_number(raw.get("stage_index"), idx, "阶段序号")
+        if end_ch >= 2**63:
+            raise ValueError("结束章号超出范围")
         name = str(raw.get("stage_name") or raw.get("stage") or f"阶段 {stage_index}").strip()[:160]
         pacing_role = str(raw.get("pacing_role") or "").strip()[:120]
         analysis = str(raw.get("analysis_thinking") or raw.get("analysis") or "").strip()[:4000]
         overview = str(raw.get("overview") or raw.get("goal") or "").strip()[:6000]
         snapshot = _clean_str_list(raw.get("target_entity_snapshot"), max_items=20, max_len=240)
-        review_gate = str(raw.get("review_gate") or "").strip()[:24]
-        review_md = str(raw.get("review_markdown") or "").strip()[:12000]
+        # 普通保存不能把别卷或模板里的审稿带到新阶段。只有整份撤销快照可恢复旧意见。
+        review_gate = str(raw.get("review_gate") or "").strip()[:24] if restore_reviews else ""
+        review_md = str(raw.get("review_markdown") or "").strip()[:12000] if restore_reviews else ""
         normalized.append(
             {
                 "id": sid,
@@ -507,20 +629,29 @@ def save_volume_stages(
             }
         )
 
+        if owner is not None and sid == owner["id"]:
+            # 审稿只对应当时的阶段内容。保留上次意见，普通保存不能恢复旧的通过状态。
+            previous = _serialize_stage_row(owner)
+            current = normalized[-1]
+            fields = ("stage_index", "stage_name", "start_chapter", "end_chapter",
+                      "pacing_role", "analysis_thinking", "overview", "target_entity_snapshot")
+            current["review_gate"] = previous["review_gate"]
+            current["review_markdown"] = previous["review_markdown"]
+            if (previous["review_gate"] or previous["review_markdown"]) and any(
+                current[k] != previous[k] for k in fields
+            ):
+                current["review_gate"] = "stale"
+
+    before = _stage_neighbors(volume_stages(conn, project_id, branch_id, vid))
     if replace_all:
         keep_ids = {s["id"] for s in normalized}
         old_rows = conn.execute(
-            "SELECT id, review_gate, review_markdown FROM app_studio_volume_stage "
-            "WHERE project_id = ? AND branch_id = ? AND volume_id = ?",
+            "SELECT id FROM app_studio_volume_stage WHERE project_id = ? AND branch_id = ? AND volume_id = ?",
             (project_id, branch_id, vid),
         ).fetchall()
-        old_reviews = {str(r["id"]): (str(r["review_gate"] or ""), str(r["review_markdown"] or "")) for r in old_rows}
-        for s in normalized:
-            if not s["review_gate"] and s["id"] in old_reviews:
-                s["review_gate"], s["review_markdown"] = old_reviews[s["id"]]
         for r in old_rows:
             if str(r["id"]) not in keep_ids:
-                conn.execute("DELETE FROM app_studio_volume_stage WHERE id = ?", (r["id"],))
+                _remove_stage_and_links(conn, project_id, branch_id, r["id"])
 
     for s in normalized:
         conn.execute(
@@ -565,12 +696,7 @@ def save_volume_stages(
             ),
         )
 
-    rows = conn.execute(
-        "SELECT * FROM app_studio_volume_stage WHERE project_id = ? AND branch_id = ? AND volume_id = ? "
-        "ORDER BY stage_index ASC, start_chapter ASC, rowid ASC",
-        (project_id, branch_id, vid),
-    ).fetchall()
-    return [_serialize_stage_row(r) for r in rows]
+    return _recheck_stage_neighbors(conn, project_id, branch_id, vid, before)
 
 
 def delete_volume_stage(
@@ -583,6 +709,21 @@ def delete_volume_stage(
     sid = str(stage_id or "").strip()
     if not sid:
         return False
+    row = conn.execute(
+        "SELECT volume_id FROM app_studio_volume_stage WHERE id=? AND project_id=? AND branch_id=?",
+        (sid, project_id, branch_id),
+    ).fetchone()
+    if row is None:
+        return False
+    vid = row["volume_id"]
+    before = _stage_neighbors(volume_stages(conn, project_id, branch_id, vid))
+    deleted = _remove_stage_and_links(conn, project_id, branch_id, sid)
+    if deleted:
+        _recheck_stage_neighbors(conn, project_id, branch_id, vid, before)
+    return deleted
+
+
+def _remove_stage_and_links(conn: sqlite3.Connection, project_id: str, branch_id: str, sid: str) -> bool:
     cur = conn.execute(
         "DELETE FROM app_studio_volume_stage WHERE id = ? AND project_id = ? AND branch_id = ?",
         (sid, project_id, branch_id),
@@ -594,16 +735,41 @@ def delete_volume_stage(
     return cur.rowcount > 0
 
 
+def chapter_stage_available(
+    conn: sqlite3.Connection, project_id: str, branch_id: str, item: Mapping[str, Any],
+) -> bool:
+    """编辑页显式选中的阶段须仍在原卷。撤销旧操作、导入历史书稿不经过此入口。"""
+    stage_id = str(item.get("stage_id") or "").strip()
+    if not stage_id:
+        return True
+    ensure_outline_schema(conn)
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    volume_id = str(item.get("volume_id") or "").strip()
+    if "volume_id" not in item:
+        prior = conn.execute(
+            "SELECT volume_id FROM app_studio_chapter_plan_ext WHERE project_id=? AND branch_id=? AND plan_id=?",
+            (project_id, branch_id, str(item.get("plan_id") or "").strip()),
+        ).fetchone()
+        volume_id = prior[0] if prior else ""
+    return bool(volume_id) and conn.execute(
+        "SELECT 1 FROM app_studio_volume_stage WHERE project_id=? AND branch_id=? AND volume_id=? AND id=?",
+        (project_id, branch_id, volume_id, stage_id),
+    ).fetchone() is not None
+
+
 def save_chapter_plan_exts(
     conn: sqlite3.Connection,
     project_id: str,
     branch_id: str,
-    items: list[Mapping[str, Any]],
+    items: Sequence[Mapping[str, Any]],
     now_ts: str,
 ) -> list[dict[str, Any]]:
     ensure_outline_schema(conn)
+    if not isinstance(items, (list, tuple)) or len(items) > 200:
+        raise ValueError("章纲扩展列表格式无效或超出上限（最多 200 条）")
     saved: list[dict[str, Any]] = []
-    for raw in items[:200]:
+    for raw in items:
         if not isinstance(raw, Mapping):
             continue
         plan_id = str(raw.get("plan_id") or "").strip()
@@ -718,48 +884,89 @@ def _parse_range_from_stage_label(
     return default_start, default_start + max(1, default_span) - 1
 
 
+def volume_start_chapter(vols: Sequence[Any], volume_id: str, meta: Mapping[str, Any]) -> int:
+    """按全书章号计算卷首。空卷保留一个章位，阶段顺序不代表末章大小。"""
+    cursor = 1
+    for v in vols:
+        if not isinstance(v, Mapping):
+            continue
+        vid = str(v.get("id") or "")
+        if vid == volume_id:
+            break
+        planned = max(1, len(_optional_list(v.get("chapters"))))
+        stages = meta["stages_by_volume"].get(vid) or []
+        last = max((int(stage.get("end_chapter") or 0) for stage in stages), default=0)
+        cursor = max(cursor + planned, last + 1)
+    return cursor
+
+
 def import_wizard_outline_ext(
     conn: sqlite3.Connection,
     project_id: str,
     branch_id: str,
     payload: Mapping[str, Any],
     now_ts: str,
+    *,
+    require_saved_volume: bool = False,
 ) -> dict[str, Any]:
     """承接开书四站立项 Step 3/4 产出的结构化卷目标、四幕 beats 与每章出场人物，不再拍扁丢失。"""
     ensure_outline_schema(conn)
     volume_id = str(payload.get("volume_id") or "").strip()
     if not volume_id:
         raise ValueError("缺少 volume_id")
-    guide_in = payload.get("volume_guide") if isinstance(payload.get("volume_guide"), Mapping) else {}
-    beats_raw = payload.get("beats") if isinstance(payload.get("beats"), list) else []
-    chapter_exts_raw = payload.get("chapter_exts") if isinstance(payload.get("chapter_exts"), list) else []
-    wpc = int(payload.get("words_per_chapter") or 3000)
+    guide_in = payload.get("volume_guide")
+    if guide_in is None:
+        guide_in = {}
+    if not isinstance(guide_in, Mapping):
+        raise ValueError("分卷指南必须为对象")
+    beats_raw = payload.get("beats")
+    if beats_raw is None:
+        beats_raw = []
+    if (not isinstance(beats_raw, list) or len(beats_raw) > 50 or
+            any(not isinstance(beat, Mapping) or not beat for beat in beats_raw)):
+        raise ValueError("阶段内容无效，请核对后重新导入")
+    chapter_exts_raw = payload.get("chapter_exts")
+    if chapter_exts_raw is None:
+        chapter_exts_raw = []
+    if (not isinstance(chapter_exts_raw, list) or len(chapter_exts_raw) > 200 or
+            any(not isinstance(ext, Mapping) or not str(ext.get("plan_id") or "").strip() for ext in chapter_exts_raw)):
+        raise ValueError("章纲扩展列表或章纲编号无效，请核对后重新导入")
+    wpc = _outline_number(payload.get("words_per_chapter"), 3000, "每章字数")
+    vol_est_chs = _outline_number(payload.get("volume_expected_chapters"), 0, "预计章节数")
 
-    # 自动计算本卷全书起始章号（兼容第 2 卷+ extend 续规划，优先采用前卷已保存阶段末章 +1，避免因仅生成开局几章导致章号错乱）
-    cursor = int(payload.get("volume_start_ordinal") or 0)
-    if cursor <= 0:
-        cursor = 1
+    # 兼容在持久化大纲前显式指定起点的内部导入。页面导入一定先保存目录。
+    cursor = _outline_number(payload.get("volume_start_ordinal"), 0, "分卷起始章号")
+    plan_offsets: dict[str, int] = {}
+    if require_saved_volume or cursor <= 0:
         try:
-            meta_now = read_outline_meta(conn, project_id, branch_id)
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
             bp_row = conn.execute(
                 "SELECT payload_json FROM app_blueprint WHERE project_id = ? AND branch_id = ?",
                 (project_id, branch_id),
             ).fetchone()
-            if bp_row and bp_row["payload_json"]:
-                bp_obj = json.loads(bp_row["payload_json"])
-                for v in (bp_obj.get("volumes") or []):
-                    if not isinstance(v, Mapping):
-                        continue
-                    vid_prev = str(v.get("id") or "")
-                    if vid_prev == volume_id:
-                        break
-                    prev_stages = meta_now["stages_by_volume"].get(vid_prev) or []
-                    if prev_stages:
-                        cursor = max(cursor + max(1, len(v.get("chapters") or [])), int(prev_stages[-1].get("end_chapter") or 0) + 1)
-                    else:
-                        cursor += max(1, len(v.get("chapters") or []))
-        except Exception:
-            cursor = 1
+            bp_obj = json.loads(bp_row["payload_json"]) if bp_row else {}
+            if not isinstance(bp_obj, Mapping):
+                raise ValueError("大纲格式异常，未导入分卷，请核对后重试")
+            volumes = _optional_list(bp_obj.get("volumes"))
+            target = next((v for v in volumes if isinstance(v, Mapping) and v.get("id") == volume_id), None)
+            if target is None:
+                raise LookupError("分卷已不存在，未导入，请刷新目录后重试")
+            if cursor <= 0:
+                meta_now = read_outline_meta(conn, project_id, branch_id)
+                cursor = volume_start_chapter(_optional_list(bp_obj.get("volumes")), volume_id, meta_now)
+        except (sqlite3.Error, json.JSONDecodeError) as exc:
+            raise RuntimeError("暂时无法核对分卷位置，未导入，请刷新后重试") from exc
+        plans = {p.get("id"): p for p in _optional_list(target.get("chapters")) if isinstance(p, Mapping)}
+        plan_offsets = {plan_id: i for i, plan_id in enumerate(plans) if isinstance(plan_id, str)}
+        for ext in chapter_exts_raw:
+            plan = plans.get(str(ext["plan_id"]).strip())
+            if plan is None or (ext.get("chapter_id") and ext["chapter_id"] != plan.get("chapter_id")):
+                raise ValueError("章纲已不属于此分卷或章节已变化，未导入，请重新核对")
+            if ext.get("stage_id") and (beats_raw or not chapter_stage_available(
+                conn, project_id, branch_id, {**ext, "volume_id": volume_id},
+            )):
+                raise ValueError("指定阶段已不在此分卷或将被替换，未导入，请重新核对")
 
     saved_guide = save_volume_guide(
         conn,
@@ -767,8 +974,8 @@ def import_wizard_outline_ext(
         branch_id,
         volume_id,
         {
-            **dict(guide_in),
-            "stage_count_hint": max(1, min(100, len(beats_raw) or int(guide_in.get("stage_count_hint") or 4))),
+            **guide_in,
+            "stage_count_hint": max(1, min(100, len(beats_raw) or _outline_number(guide_in.get("stage_count_hint"), 4, "阶段数"))),
         },
         now_ts,
     )
@@ -787,8 +994,7 @@ def import_wizard_outline_ext(
                 if 1 <= r_probe[0] < vol_start:
                     vol_offset = vol_start - 1
                 break
-    total_beats = max(1, len([b for b in beats_raw if isinstance(b, Mapping)]))
-    vol_est_chs = int(payload.get("volume_expected_chapters") or 0)
+    total_beats = max(1, len(beats_raw))
     dyn_span = max(10, round(vol_est_chs / total_beats)) if vol_est_chs > 0 else 10
     stages_to_save: list[dict[str, Any]] = []
     for idx, beat in enumerate(beats_raw, start=1):
@@ -829,31 +1035,35 @@ def import_wizard_outline_ext(
         else []
     )
 
-    first_stage_id = saved_stages[0]["id"] if saved_stages else ""
-    start_ord = int(saved_stages[0].get("start_chapter") or 1) if saved_stages else 1
-    raw_ords = [
-        int(ext.get("chapter_ordinal") or ext.get("ordinal"))
-        for ext in chapter_exts_raw
-        if isinstance(ext, Mapping) and str(ext.get("chapter_ordinal") or ext.get("ordinal") or "").strip().isdigit()
-    ]
-    relative_chapter_ords = bool(raw_ords and start_ord > 1 and max(raw_ords) < start_ord)
+    # 首阶段可以晚于卷首。未指定章号时按已保存的章纲位置定位，兼容先导入后建目录的旧调用。
+    ordinals = [_chapter_ordinal(ext) for ext in chapter_exts_raw]
+    relative_chapter_ords = any(
+        number is not None and number < vol_start for number in ordinals
+    ) or (
+        bool(plan_offsets)
+        and any(number is not None for number in ordinals)
+        and all(
+            plan_offsets.get(str(ext["plan_id"]).strip()) == number - 1
+            for ext, number in zip(chapter_exts_raw, ordinals, strict=True)
+            if number is not None
+        )
+    )
     enriched_exts: list[dict[str, Any]] = []
-    for idx, ext in enumerate(chapter_exts_raw, start=1):
-        if not isinstance(ext, Mapping):
-            continue
-        raw_ord = ext.get("chapter_ordinal") or ext.get("ordinal")
-        if str(raw_ord or "").strip().isdigit():
-            ord_i = int(raw_ord)
-            if relative_chapter_ords:
-                ord_i = start_ord + ord_i - 1
+    for idx, (ext, number) in enumerate(zip(chapter_exts_raw, ordinals, strict=True), start=1):
+        if number is None:
+            ord_i = vol_start + plan_offsets.get(str(ext["plan_id"]).strip(), idx - 1)
         else:
-            ord_i = start_ord + idx - 1
+            ord_i = vol_start + number - 1 if relative_chapter_ords else number
         matched_stage = resolve_stage_for_ordinal(saved_stages, ord_i)
+        if ext.get("stage_id") == "":
+            stage_id = ""
+        else:
+            stage_id = str(ext.get("stage_id") or (matched_stage["id"] if matched_stage else ""))
         enriched_exts.append(
             {
                 **dict(ext),
                 "volume_id": volume_id,
-                "stage_id": str(ext.get("stage_id") or (matched_stage["id"] if matched_stage else first_stage_id)),
+                "stage_id": stage_id,
             }
         )
     saved_exts = save_chapter_plan_exts(conn, project_id, branch_id, enriched_exts, now_ts)
@@ -865,14 +1075,9 @@ def import_wizard_outline_ext(
 
 
 def resolve_stage_for_ordinal(stages: list[dict[str, Any]], ordinal: int) -> dict[str, Any] | None:
-    if not stages:
-        return None
-    for st in stages:
-        if int(st.get("start_chapter") or 1) <= ordinal <= int(st.get("end_chapter") or 1):
-            return st
-    if ordinal < int(stages[0].get("start_chapter") or 1):
-        return stages[0]
-    return stages[-1]
+    # 只有唯一覆盖的章号可自动归属。空档、交叉和首尾范围外由作者明确指定。
+    matches = [s for s in stages if int(s.get("start_chapter") or 1) <= ordinal <= int(s.get("end_chapter") or 1)]
+    return matches[0] if len(matches) == 1 else None
 
 
 def build_rolling_stage_context(
@@ -911,9 +1116,10 @@ def build_rolling_stage_context(
             lines.append("【本卷已写前情摘要】" + guide["rolling_recap_text"][:900])
 
     if active_stage:
-        total_stages = max(len(stages), int((guide or {}).get("stage_count_hint") or len(stages) or 1))
-        cur_idx = int(active_stage.get("stage_index") or 1)
-        prev_stage = next((s for s in stages if int(s.get("stage_index") or 0) == cur_idx - 1), None)
+        # 与阶段工作台一致。删除阶段后存储的排序号不一定连续。
+        total_stages = len(stages)
+        cur_idx = stages.index(active_stage) + 1
+        prev_stage = stages[cur_idx - 2] if cur_idx > 1 else None
         pacing_guard = (
             "本阶段属于本卷前半程，严禁提前打穿卷末终极高潮或提前解决核心大 BOSS！"
             if cur_idx <= max(1, total_stages // 2)
@@ -970,14 +1176,14 @@ def build_chapter_anti_spoiler_and_guide(
     cid = str(chapter_row.get("id") or "")
     vol_id = str(chapter_row.get("volume_id") or "")
     plan_id = str(chapter_row.get("plan_id") or "")
-    volumes = blueprint.get("volumes") if isinstance(blueprint.get("volumes"), list) else []
+    volumes = _optional_list(blueprint.get("volumes"))
     vol_obj = next((v for v in volumes if isinstance(v, Mapping) and str(v.get("id") or "") == vol_id), None)
     if vol_obj is None and volumes:
         # 按 plan_id 或 chapter_id 反查所在卷
         for v in volumes:
             if not isinstance(v, Mapping):
                 continue
-            for pc in v.get("chapters") or []:
+            for pc in _optional_list(v.get("chapters")):
                 if isinstance(pc, Mapping) and (
                     (plan_id and str(pc.get("id") or "") == plan_id)
                     or (cid and str(pc.get("chapter_id") or "") == cid)
@@ -1010,7 +1216,7 @@ def build_chapter_anti_spoiler_and_guide(
             for v in volumes:
                 if not isinstance(v, Mapping):
                     continue
-                v_len = max(1, len(v.get("chapters") or []))
+                v_len = max(1, len(_optional_list(v.get("chapters"))))
                 if cur_ordinal <= acc + v_len:
                     vol_obj = v
                     vol_id = str(v.get("id") or "")
@@ -1025,15 +1231,18 @@ def build_chapter_anti_spoiler_and_guide(
     # 1. 下一章大纲防剧透红线（支持卷内下一章与本卷末章跨卷衔接下一卷第 1 章）
     next_boundary: dict[str, str] | None = None
     if isinstance(vol_obj, Mapping):
-        planned_list = [pc for pc in (vol_obj.get("chapters") or []) if isinstance(pc, Mapping)]
+        planned_list = [pc for pc in _optional_list(vol_obj.get("chapters")) if isinstance(pc, Mapping)]
         cur_p_idx = -1
         for i, pc in enumerate(planned_list):
             if (plan_id and str(pc.get("id") or "") == plan_id) or (cid and str(pc.get("chapter_id") or "") == cid):
                 cur_p_idx = i
                 break
-            if str(pc.get("title") or "").strip() and str(pc.get("title") or "").strip() == str(chapter_row.get("title") or "").strip():
-                cur_p_idx = i
-                break
+        if cur_p_idx < 0:
+            # A title is not unique. Look it up only after checking every explicit link.
+            title = str(chapter_row.get("title") or "").strip()
+            matching = [i for i, pc in enumerate(planned_list) if title and str(pc.get("title") or "").strip() == title]
+            if len(matching) == 1:
+                cur_p_idx = matching[0]
         if 0 <= cur_p_idx < len(planned_list) - 1:
             nxt = planned_list[cur_p_idx + 1]
             if str(nxt.get("title") or "").strip() or str(nxt.get("goal") or "").strip():
@@ -1042,10 +1251,10 @@ def build_chapter_anti_spoiler_and_guide(
                     "goal": str(nxt.get("goal") or "").strip()[:500],
                     "hook": str(nxt.get("hook") or "").strip()[:240],
                 }
-        elif cur_p_idx == len(planned_list) - 1 and volumes:
+        elif planned_list and cur_p_idx == len(planned_list) - 1 and volumes:
             vol_idx = next((vi for vi, vv in enumerate(volumes) if isinstance(vv, Mapping) and str(vv.get("id") or "") == vol_id), -1)
             if 0 <= vol_idx < len(volumes) - 1 and isinstance(volumes[vol_idx + 1], Mapping):
-                nxt_vol_chs = [pc for pc in (volumes[vol_idx + 1].get("chapters") or []) if isinstance(pc, Mapping)]
+                nxt_vol_chs = [pc for pc in _optional_list(volumes[vol_idx + 1].get("chapters")) if isinstance(pc, Mapping)]
                 if nxt_vol_chs:
                     nxt = nxt_vol_chs[0]
                     if str(nxt.get("title") or "").strip() or str(nxt.get("goal") or "").strip():
@@ -1092,8 +1301,11 @@ def build_chapter_anti_spoiler_and_guide(
                 st = next((item for item in stages if item["id"] == ext["stage_id"]), None)
             if st is None and cur_ordinal > 0:
                 st = resolve_stage_for_ordinal(stages, cur_ordinal)
+            if st is None and cur_ordinal > 0 and "volume_target_anchor" in out:
+                # 无法归属时，调用方会把缺省阶段视作卷末。只提供不会提前泄露的主线。
+                out["volume_target_anchor"] = {"main_target": out["volume_target_anchor"]["main_target"]}
             if st:
-                st_idx = int(st.get("stage_index") or 1)
+                st_idx = stages.index(st) + 1
                 tot_st = len(stages)
                 out["current_stage_guidance"] = {
                     "stage_index": st_idx,
@@ -1116,6 +1328,8 @@ def build_chapter_outline_quickview(
     service: Any,
 ) -> dict[str, Any]:
     """返回写正文右侧「本章依据」顶部的大纲速查聚合数据（章纲 → 阶段 → 分卷主线与指南 → 下章防剧透红线）。"""
+    if (project_id, branch_id) != (service.project_id(), service.branch_id()):
+        raise ValueError("当前作品或分支与所查章节不一致")
     ensure_outline_schema(conn)
     chapters = service.chapter_rows(conn)
     ch = next((item for item in chapters if str(item.get("id") or "") == str(chapter_id or "")), None)
@@ -1125,11 +1339,11 @@ def build_chapter_outline_quickview(
     qv = build_chapter_anti_spoiler_and_guide(conn, project_id, branch_id, ch, chapters, bp)
     vol_id = str(ch.get("volume_id") or "")
     plan_id = str(ch.get("plan_id") or "")
-    volumes = bp.get("volumes") if isinstance(bp.get("volumes"), list) else []
+    volumes = _optional_list(bp.get("volumes"))
     vol_obj = next((v for v in volumes if isinstance(v, Mapping) and str(v.get("id") or "") == vol_id), None)
     planned = None
     if isinstance(vol_obj, Mapping):
-        for pc in vol_obj.get("chapters") or []:
+        for pc in _optional_list(vol_obj.get("chapters")):
             if isinstance(pc, Mapping) and (
                 (plan_id and str(pc.get("id") or "") == plan_id)
                 or str(pc.get("chapter_id") or "") == str(ch.get("id") or "")
@@ -1161,16 +1375,21 @@ def materialize_single_chapter_plan(
     plan_id: str,
 ) -> dict[str, Any]:
     """从章纲工作台一键将单条章纲物化为正文章节（自动绑定 volume_id、plan_id、目标与分场），幂等防重复。"""
+    if (project_id, branch_id) != (service.project_id(), service.branch_id()):
+        raise ValueError("当前作品或分支与所选章纲不一致")
+    if not volume_id or not plan_id:
+        raise ValueError("请选择分卷和章纲")
     ensure_outline_schema(conn)
     conn.commit()
     conn.execute("BEGIN IMMEDIATE")
     bp_row = service.workspace.blueprint_row(conn, project_id, branch_id)
     bp = bp_row.get("blueprint") or {}
-    volumes = bp.get("volumes") if isinstance(bp.get("volumes"), list) else []
+    volumes = _optional_list(bp.get("volumes"))
     vol = next((v for v in volumes if isinstance(v, Mapping) and str(v.get("id") or "") == volume_id), None)
     if vol is None:
         raise ValueError("未找到对应的分卷，请刷新大纲后重试")
-    planned = next((c for c in (vol.get("chapters") or []) if isinstance(c, Mapping) and str(c.get("id") or "") == plan_id), None)
+    planned = next((c for c in _optional_list(vol.get("chapters"))
+                    if isinstance(c, dict) and str(c.get("id") or "") == plan_id), None)
     if planned is None:
         raise ValueError("未找到对应的章纲条目，请先保存章纲")
 
@@ -1181,12 +1400,15 @@ def materialize_single_chapter_plan(
     if linked is None:
         linked = next((c for c in existing_chapters if c.get("plan_id") == plan_id), None)
     if linked is not None:
+        version = conn.execute("SELECT version FROM app_state_version WHERE project_id = ?", (project_id,)).fetchone()
         return {
             "ok": True,
             "already_exists": True,
             "chapter": linked,
             "chapters": existing_chapters,
+            "version": int(version["version"]) if version else 0,
             "blueprint": bp,
+            "blueprint_version": bp_row["version"],
         }
 
     ts = service.now()
@@ -1195,11 +1417,14 @@ def materialize_single_chapter_plan(
     goal = str(planned.get("goal") or "").strip()[:5000]
     pov = str(planned.get("pov") or "").strip()[:500]
     hook = str(planned.get("hook") or "").strip()[:5000]
-    scenes = planned.get("scenes") if isinstance(planned.get("scenes"), list) else []
+    scenes = planned.get("scenes")
+    if scenes is None:
+        scenes = []
+    if not isinstance(scenes, list) or any(not isinstance(item, Mapping) for item in scenes):
+        raise ValueError("分场结构无效，请检查章纲后重试")
     scene_plan_txt = "\n".join(
         f"{i + 1}. {str(s.get('title') or '').strip()}：{str(s.get('goal') or '').strip()}"
         for i, s in enumerate(scenes)
-        if isinstance(s, Mapping)
     )[:5000]
 
     new_cid = service.create_chapter(
@@ -1427,6 +1652,7 @@ def _read_outline_book_context(conn: sqlite3.Connection, pid: str, bid: str) -> 
         recaps = conn.execute(
             "SELECT dn.title, m.recap FROM document_node dn JOIN app_chapter_meta m ON m.chapter_id = dn.id "
             "WHERE dn.project_id = ? AND dn.branch_id = ? AND dn.kind = 'chapter' AND COALESCE(m.recap, '') != '' "
+            "AND NOT EXISTS (SELECT 1 FROM app_deleted_node d WHERE d.chapter_id=dn.id) "
             "ORDER BY dn.ordinal DESC LIMIT 3",
             (pid, bid),
         ).fetchall()
@@ -1435,6 +1661,38 @@ def _read_outline_book_context(conn: sqlite3.Connection, pid: str, bid: str) -> 
     except Exception:
         pass
     return "\n\n".join(parts)
+
+
+def _check_outline_snapshot(
+    conn: sqlite3.Connection,
+    pid: str,
+    bid: str,
+    volume_id: str,
+    original: Mapping[str, Any],
+    blueprint_version: int | None = None,
+    *,
+    stage_origin: tuple[Sequence[Any], int] | None = None,
+) -> None:
+    """Reacquire the write lock after generation and compare the actual reviewed data."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    if blueprint_version is not None:
+        row = conn.execute(
+            "SELECT version FROM app_blueprint WHERE project_id=? AND branch_id=?", (pid, bid)
+        ).fetchone()
+        if row is None or row[0] != blueprint_version:
+            raise ValueError("生成期间全书大纲已变化，请刷新后重试")
+    current = read_outline_meta(conn, pid, bid)
+    for key in ("volume_guides", "stages_by_volume"):
+        if current[key].get(volume_id) != original[key].get(volume_id):
+            raise ValueError("生成期间分卷指南或阶段已变化，已保留新内容，请刷新后重试")
+    if stage_origin is not None:
+        if _volume_stage_links(current, volume_id) != _volume_stage_links(original, volume_id):
+            raise ValueError("生成期间章纲的阶段关联已变化，已保留新内容，请刷新后重试")
+        # 大纲版本已核对。前卷阶段可独立修改，须在同一写锁内按最新阶段复算卷首。
+        vols, start_chapter = stage_origin
+        if volume_start_chapter(vols, volume_id, current) != start_chapter:
+            raise ValueError("生成期间前卷进度改变了本卷起始章号，已保留原有阶段，请刷新后重试")
 
 
 def generate_volume_guide_with_llm(
@@ -1454,11 +1712,14 @@ def generate_volume_guide_with_llm(
     force_offline: bool = False,
 ) -> dict[str, Any]:
     ensure_outline_schema(conn)
-    bp = service.workspace.blueprint_row(conn, pid, bid).get("blueprint") or {}
-    vols = bp.get("volumes") if isinstance(bp.get("volumes"), list) else []
+    bp_row = service.workspace.blueprint_row(conn, pid, bid)
+    bp = bp_row.get("blueprint") or {}
+    vols = _optional_list(bp.get("volumes"))
     vol = next((v for v in vols if isinstance(v, Mapping) and str(v.get("id") or "") == volume_id), None)
-    vol_title = str((vol or {}).get("title") or "当前分卷")
-    vol_summary = str((vol or {}).get("summary") or "")
+    if not volume_id or vol is None:
+        raise ValueError("该分卷不存在，请先保存大纲或刷新分卷列表")
+    vol_title = str(vol.get("title") or "当前分卷")
+    vol_summary = str(vol.get("summary") or "")
     proj_row = conn.execute(
         "SELECT p.name AS title, COALESCE(m.genre, '') AS genre FROM project p "
         "LEFT JOIN app_project_meta m ON m.project_id = p.id WHERE p.id = ?",
@@ -1466,7 +1727,8 @@ def generate_volume_guide_with_llm(
     ).fetchone()
     project_title = str(proj_row["title"] if proj_row else "")
     genre = str(proj_row["genre"] if proj_row else bp.get("genre") or "")
-    existing = read_outline_meta(conn, pid, bid)["volume_guides"].get(volume_id) or {}
+    meta = read_outline_meta(conn, pid, bid)
+    existing = meta["volume_guides"].get(volume_id) or {}
     stage_count = int(existing.get("stage_count_hint") or 4)
     fallback = _offline_generate_volume_guide(vol_title, vol_summary, project_title, genre, stage_count)
 
@@ -1476,10 +1738,9 @@ def generate_volume_guide_with_llm(
     cfg = resolve_role_cfg(conn, pid, settings_payload, role_routing.get("editor_connection_id", ""), "outline", moyu_model_connections)
     use_ai = (not force_offline) and bool(cfg) and (not is_synthetic_cfg(cfg, has_saved_settings=has_saved_cfg))
     if not use_ai:
-        if existing.get("main_target"):
-            fallback["main_target"] = existing["main_target"]
-        if existing.get("climax_goal"):
-            fallback["climax_goal"] = existing["climax_goal"]
+        for key in fallback:
+            if key != "compiled_guide_text" and existing.get(key):
+                fallback[key] = existing[key]
         fallback["compiled_guide_text"] = compile_volume_guide_text(fallback)
         saved = save_volume_guide(conn, pid, bid, volume_id, fallback, service.now())
         return {"ok": True, "source": "offline", "model_used": "", "volume_guide": saved}
@@ -1538,7 +1799,7 @@ def generate_volume_guide_with_llm(
         "rolling_recap_text": str(existing.get("rolling_recap_text") or ""),
         "stage_count_hint": int(existing.get("stage_count_hint") or fallback.get("stage_count_hint") or 4),
         "common_sense": existing.get("common_sense") if isinstance(existing.get("common_sense"), list) else [],
-        "cognitive_taboos": [],
+        "cognitive_taboos": _optional_list(existing.get("cognitive_taboos")),
         "core_conflict": str(existing.get("core_conflict") or ""),
         "emotional_rhythm": str(existing.get("emotional_rhythm") or ""),
         "volume_rules": existing.get("volume_rules") if isinstance(existing.get("volume_rules"), list) else [],
@@ -1551,6 +1812,7 @@ def generate_volume_guide_with_llm(
         if k in parsed and parsed[k] is not None:
             merged[k] = parsed[k]
     merged["compiled_guide_text"] = compile_volume_guide_text(merged)
+    _check_outline_snapshot(conn, pid, bid, volume_id, meta, bp_row["version"])
     saved = save_volume_guide(conn, pid, bid, volume_id, merged, service.now())
     return {"ok": True, "source": "ai", "model_used": str(cfg.get("model") or ""), "volume_guide": saved}
 
@@ -1574,26 +1836,17 @@ def generate_volume_stages_with_llm(
     force_offline: bool = False,
 ) -> dict[str, Any]:
     ensure_outline_schema(conn)
-    bp = service.workspace.blueprint_row(conn, pid, bid).get("blueprint") or {}
-    vols = bp.get("volumes") if isinstance(bp.get("volumes"), list) else []
+    bp_row = service.workspace.blueprint_row(conn, pid, bid)
+    bp = bp_row.get("blueprint") or {}
+    vols = _optional_list(bp.get("volumes"))
     vol = next((v for v in vols if isinstance(v, Mapping) and str(v.get("id") or "") == volume_id), None)
-    vol_title = str((vol or {}).get("title") or "当前分卷")
-    vol_summary = str((vol or {}).get("summary") or "")
+    if not volume_id or vol is None:
+        raise ValueError("该分卷不存在，请先保存大纲或刷新分卷列表")
+    vol_title = str(vol.get("title") or "当前分卷")
+    vol_summary = str(vol.get("summary") or "")
     meta = read_outline_meta(conn, pid, bid)
     guide = meta["volume_guides"].get(volume_id) or {}
-    # 计算本卷起始章号（优先参考前序分卷已保存阶段末章 +1 与已规划章数取较大值）
-    start_chapter = 1
-    for v in vols:
-        if not isinstance(v, Mapping):
-            continue
-        vid_p = str(v.get("id") or "")
-        if vid_p == volume_id:
-            break
-        prev_sts = meta["stages_by_volume"].get(vid_p) or []
-        if prev_sts:
-            start_chapter = max(start_chapter + max(1, len(v.get("chapters") or [])), int(prev_sts[-1].get("end_chapter") or 0) + 1)
-        else:
-            start_chapter += max(1, len(v.get("chapters") or []))
+    start_chapter = volume_start_chapter(vols, volume_id, meta)
     cnt = max(1, min(50, int(stage_count or guide.get("stage_count_hint") or 4)))
     span = max(1, min(500, int(chapters_per_stage or 10)))
     fallback = _offline_generate_volume_stages(
@@ -1606,6 +1859,7 @@ def generate_volume_stages_with_llm(
     cfg = resolve_role_cfg(conn, pid, settings_payload, role_routing.get("editor_connection_id", ""), "outline", moyu_model_connections)
     use_ai = (not force_offline) and bool(cfg) and (not is_synthetic_cfg(cfg, has_saved_settings=has_saved_cfg))
     if not use_ai:
+        _check_outline_snapshot(conn, pid, bid, volume_id, meta, bp_row["version"], stage_origin=(vols, start_chapter))
         saved = save_volume_stages(conn, pid, bid, volume_id, fallback, service.now(), replace_all=True)
         return {"ok": True, "source": "offline", "model_used": "", "stages": saved}
 
@@ -1644,52 +1898,46 @@ def generate_volume_stages_with_llm(
         preferred_max_tokens=6144, temperature=0.6, idle_timeout=110, total_timeout=220,
         stage_label="volume_stages", task="outline", service=service, pid=pid, bid=bid,
     )
-    raw_list = parsed.get("stages") if isinstance(parsed, Mapping) and isinstance(parsed.get("stages"), list) else None
-    final_stages: list[dict[str, Any]] = []
-    if raw_list:
-        ai_offset = 0
-        if start_chapter > 1:
-            for item in raw_list[:50]:
-                if isinstance(item, Mapping) and item.get("start_chapter") is not None:
-                    try:
-                        first_sc = int(item.get("start_chapter"))
-                        if 1 <= first_sc < start_chapter:
-                            ai_offset = start_chapter - 1
-                    except (TypeError, ValueError):
-                        pass
-                    break
-        cursor = start_chapter
-        for idx, item in enumerate(raw_list[:50], start=1):
-            if not isinstance(item, Mapping):
-                continue
-            try:
-                sc_raw = int(item.get("start_chapter") or cursor)
-            except (TypeError, ValueError):
-                sc_raw = cursor
-            try:
-                ec_raw = int(item.get("end_chapter") or (sc_raw + span - 1))
-            except (TypeError, ValueError):
-                ec_raw = sc_raw + span - 1
-            sc = max(cursor, sc_raw + ai_offset)
-            ec = max(sc, ec_raw + ai_offset)
-            final_stages.append(
-                {
-                    "id": f"stg_{uuid.uuid4().hex[:10]}",
-                    "stage_index": idx,
-                    "stage_name": str(item.get("stage_name") or f"阶段 {idx}").strip()[:160],
-                    "start_chapter": sc,
-                    "end_chapter": ec,
-                    "pacing_role": str(item.get("pacing_role") or "").strip()[:120],
-                    "analysis_thinking": str(item.get("analysis_thinking") or "").strip()[:4000],
-                    "overview": str(item.get("overview") or "").strip()[:6000],
-                    "target_entity_snapshot": _clean_str_list(item.get("target_entity_snapshot"), max_items=12),
-                }
-            )
-            cursor = ec + 1
-    if not final_stages:
+    raw_list = parsed.get("stages") if isinstance(parsed, Mapping) else None
+    if (not isinstance(raw_list, list) or not 1 <= len(raw_list) <= 50 or
+            any(not isinstance(item, Mapping) or not item for item in raw_list)):
         raise ValueError("模型未返回有效的阶段故事线 JSON（stages），已中止写入以保护原有数据，请重试")
+    final_stages: list[dict[str, Any]] = []
+    ai_offset = 0
+    if start_chapter > 1:
+        for item in raw_list:
+            first_sc = _outline_number(item.get("start_chapter"), 0, "阶段起始章号")
+            if first_sc:
+                if first_sc < start_chapter:
+                    ai_offset = start_chapter - 1
+                break
+    cursor = start_chapter
+    for idx, item in enumerate(raw_list, start=1):
+        # The cursor already includes the volume offset. Apply it once to model numbers.
+        sc_raw = _outline_number(item.get("start_chapter"), cursor - ai_offset, "阶段起始章号")
+        ec_raw = _outline_number(item.get("end_chapter"), sc_raw + span - 1, "阶段结束章号")
+        sc = max(cursor, sc_raw + ai_offset)
+        ec = max(sc, ec_raw + ai_offset)
+        final_stages.append(
+            {
+                "id": f"stg_{uuid.uuid4().hex[:10]}",
+                "stage_index": idx,
+                "stage_name": str(item.get("stage_name") or f"阶段 {idx}").strip()[:160],
+                "start_chapter": sc,
+                "end_chapter": ec,
+                "pacing_role": str(item.get("pacing_role") or "").strip()[:120],
+                "analysis_thinking": str(item.get("analysis_thinking") or "").strip()[:4000],
+                "overview": str(item.get("overview") or "").strip()[:6000],
+                "target_entity_snapshot": _clean_str_list(item.get("target_entity_snapshot"), max_items=12),
+            }
+        )
+        cursor = ec + 1
+    _check_outline_snapshot(conn, pid, bid, volume_id, meta, bp_row["version"], stage_origin=(vols, start_chapter))
     saved = save_volume_stages(conn, pid, bid, volume_id, final_stages, service.now(), replace_all=True)
-    save_volume_guide(conn, pid, bid, volume_id, {"stage_count_hint": len(saved)}, service.now())
+    # 只更新阶段数，保留手工整理的指南原文。
+    save_volume_guide(conn, pid, bid, volume_id, {
+        "stage_count_hint": len(saved), "compiled_guide_text": guide.get("compiled_guide_text"),
+    }, service.now())
     return {"ok": True, "source": "ai", "model_used": str(cfg.get("model") or ""), "stages": saved}
 
 
@@ -1733,12 +1981,19 @@ def audit_volume_stage(
     if span > 30:
         issues.append(f"当前阶段跨度达 {span} 章（超过 30 章），建议拆分为两个更紧凑的中观阶段。")
     # 检查相邻阶段是否跳章或重叠
+    range_issues: list[str] = []
     idx_in_list = next((i for i, s in enumerate(siblings) if s["id"] == stage["id"]), -1)
     if idx_in_list > 0:
         prev_end = siblings[idx_in_list - 1]["end_chapter"]
         if stage["start_chapter"] != prev_end + 1:
-            issues.append(f"与上一阶段（止于第 {prev_end} 章）章节区间不连续，当前起点为第 {stage['start_chapter']} 章。")
+            range_issues.append(f"与上一阶段（止于第 {prev_end} 章）章节区间不连续，当前起点为第 {stage['start_chapter']} 章。")
 
+    if 0 <= idx_in_list < len(siblings) - 1:
+        next_start = siblings[idx_in_list + 1]["start_chapter"]
+        if stage["end_chapter"] + 1 != next_start:
+            range_issues.append(f"与下一阶段（始于第 {next_start} 章）章节区间不连续，当前终点为第 {stage['end_chapter']} 章。")
+
+    issues.extend(range_issues)
     gate = "pass" if not issues else ("block" if len(issues) >= 3 else "revise")
     md_lines = [
         f"### 阶段结构体检结论：{'✅ 通过（可展开章纲）' if gate == 'pass' else ('⚠️ 建议微调' if gate == 'revise' else '🚫 建议先修结构再展开')}",
@@ -1762,6 +2017,7 @@ def audit_volume_stage(
     final_gate = gate
     final_md = offline_md
     model_used = ""
+    book_ctx_aud = ""
     if use_ai:
         sys_prompt = (
             "你是资深商业网文总编，请对当前「阶段故事线」做前置结构审稿（审改分离，不直接写正文）。\n"
@@ -1784,7 +2040,7 @@ def audit_volume_stage(
             )
         book_ctx_aud = _read_outline_book_context(conn, pid, bid)
         user_prompt = (
-            f"当前阶段：第 {stage['stage_index']}/{len(siblings)} 阶段《{stage['stage_name']}》（第 {stage['start_chapter']}-{stage['end_chapter']} 章）\n"
+            f"当前阶段：第 {idx_in_list + 1}/{len(siblings)} 阶段《{stage['stage_name']}》（第 {stage['start_chapter']}-{stage['end_chapter']} 章）\n"
             f"定位：{stage['pacing_role']}\n"
             f"阶段概述：{stage['overview']}\n"
             f"作者思考：{stage['analysis_thinking']}\n"
@@ -1806,16 +2062,30 @@ def audit_volume_stage(
             if g_in in {"pass", "revise", "block"}:
                 final_gate = g_in
             final_md = str(parsed["review_markdown"]).strip()[:12000]
+            if range_issues:
+                # 章号可直接核实，模型的文学评价不能抵消空档或重叠。两边的意见都保留。
+                final_gate = "block" if "block" in (gate, final_gate) else "revise"
+                local = "### 本机结构检查\n" + "\n".join(f"- {issue}" for issue in issues)
+                combined = f"{local}\n\n### 模型审稿意见\n{final_md}"
+                tail = "…（模型意见过长，末尾已截断）"
+                final_md = combined if len(combined) <= 12000 else combined[:12000 - len(tail)] + tail
             model_used = str(cfg.get("model") or "")
         else:
             raise ValueError("模型未返回有效的阶段审稿意见，已中止写入（原有审稿记录未被覆盖），请点重试")
 
+    _check_outline_snapshot(conn, pid, bid, stage["volume_id"], meta)
+    if use_ai and book_ctx_aud != _read_outline_book_context(conn, pid, bid):
+        raise ValueError("审稿期间作品资料已变化，请重新审稿。")
     now_ts = service.now()
     conn.execute(
-        "UPDATE app_studio_volume_stage SET review_gate = ?, review_markdown = ?, updated_at = ? WHERE id = ?",
-        (final_gate, final_md, now_ts, stage_id),
+        "UPDATE app_studio_volume_stage SET review_gate = ?, review_markdown = ?, updated_at = ? "
+        "WHERE id = ? AND project_id = ? AND branch_id = ?",
+        (final_gate, final_md, now_ts, stage_id, pid, bid),
     )
-    updated_row = conn.execute("SELECT * FROM app_studio_volume_stage WHERE id = ?", (stage_id,)).fetchone()
+    updated_row = conn.execute(
+        "SELECT * FROM app_studio_volume_stage WHERE id = ? AND project_id = ? AND branch_id = ?",
+        (stage_id, pid, bid),
+    ).fetchone()
     if updated_row is None:
         raise LookupError("该阶段在审稿期间已被删除，请刷新阶段列表")
     return {

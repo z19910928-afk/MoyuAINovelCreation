@@ -371,7 +371,7 @@ class PlanningWorkflowTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM app_planning_event").fetchone()[0], count)
 
     def test_unchanged_active_job_polls_do_not_rewrite_attempt_or_append_events(self):
-        for status in ("queued", "running", "unknown"):
+        def check_polls(status):
             with self.subTest(status=status):
                 workflow = self.start(self.workflow())
                 self.conn.execute(
@@ -411,6 +411,9 @@ class PlanningWorkflowTests(unittest.TestCase):
                     )
                 ], events)
                 self.assertEqual(external_events, [])
+
+        for status in ("queued", "running", "unknown"):
+            check_polls(status)
 
     def test_changed_unknown_error_is_recorded_once_and_does_not_allow_retry(self):
         workflow = self.start(self.workflow())
@@ -573,5 +576,5 @@ if __name__ == "__main__":
     result = unittest.TextTestRunner(verbosity=2).run(
         unittest.defaultTestLoader.loadTestsFromTestCase(PlanningWorkflowTests)
     )
-    print(json.dumps({"passed": result.wasSuccessful()}, ensure_ascii=False))
-    raise SystemExit(0 if result.wasSuccessful() else 1)
+    print(json.dumps({"passed": result.testsRun > 0 and result.wasSuccessful()}, ensure_ascii=False))
+    raise SystemExit(0 if result.testsRun > 0 and result.wasSuccessful() else 1)

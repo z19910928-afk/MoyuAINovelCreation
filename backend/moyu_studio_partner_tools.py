@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import copy
-import difflib
+import hashlib
 import json
 import re
 import sqlite3
@@ -25,7 +25,7 @@ from . import moyu_studio_outline
 # 通用小工具
 # ---------------------------------------------------------------------------
 
-_LINE_PREFIX_RE = re.compile(r"^(?:L\d+:\s*)", re.IGNORECASE)
+_LINE_PREFIX_RE = re.compile(r"^(?:L\d+:[^\S\r\n]*)", re.IGNORECASE)
 
 READ_TOOL_NAMES = frozenset({
     "search_project",
@@ -166,10 +166,6 @@ def _short_uid(prefix: str) -> str:
     return f"{prefix}{uuid.uuid4().hex[:14]}"
 
 
-def _norm_ws(text: str) -> str:
-    return re.sub(r"[ \t\r]+", " ", str(text or "")).strip()
-
-
 def _char_count(text: str) -> int:
     return len(re.sub(r"\s+", "", str(text or "")))
 
@@ -179,12 +175,8 @@ def strip_line_number_prefixes(text: str) -> str:
     raw = str(text or "")
     if not raw:
         return ""
-    lines = raw.splitlines()
-    if not lines:
-        return raw
-    if any(_LINE_PREFIX_RE.match(ln) for ln in lines):
-        return "\n".join(_LINE_PREFIX_RE.sub("", ln, count=1) for ln in lines)
-    return raw
+    # 清除行号时保留每一行的结束符，包括选区末尾的换行。
+    return "".join(_LINE_PREFIX_RE.sub("", line, count=1) for line in raw.splitlines(keepends=True))
 
 
 def _format_val(val: Any) -> str:
@@ -387,7 +379,7 @@ WRITE_TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "type": "object",
                     "description": (
                         "规范字段键值对（严禁编造未列出字段）："
-                        "section=profile/charter 允许 title, genre, summary, goal, book_status, channel, platform, pov, protagonist, target_chapters, total_volumes, words_per_chapter, tags, cover_theme, preset_id；"
+                        "section=profile/charter 允许 title, genre, summary, goal(总目标字数，0 表示不设目标), book_status, channel, platform, pov, protagonist, target_chapters, total_volumes, words_per_chapter, tags, cover_theme, preset_id；"
                         "section=voice_profile 允许 preset_id(流派预设ID), platform_override(平台), renwei_enabled(bool), auto_temp_enabled(bool), anti_ai_enabled(bool), style_note(补充笔法), style_preset, banned_words(字符串数组), sample_text。"
                     ),
                 },
@@ -398,7 +390,7 @@ WRITE_TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "manage_outline",
-        "description": "管理全书总纲、分卷卷纲、阶段故事线与章纲：支持 update（更新）、create（新建分卷/阶段/章纲）、delete（删除，高风险需确认）、reorder（重排）、materialize（将章纲一键建为正文章节）。",
+        "description": "管理全书总纲、分卷卷纲、阶段故事线与章纲：支持 update（更新）、create（新建分卷/阶段/章纲）、delete（删除，高风险需确认）、reorder（仅限分卷或同一卷内的章纲）、materialize（将章纲一键建为正文章节）。",
         "parameters": {
             "type": "object",
             "properties": {
@@ -559,7 +551,7 @@ WRITE_TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "batch": {
                     "type": "object",
                     "description": (
-                        "batch_commit 批量台账对象，允许键："
+                        "batch_commit 批量台账对象，每批最多 16 条人物状态、12 条关系、8 条事件、10 条伏笔，一项不合格需整批更正。允许键："
                         "character_states:[{entity_name, attribute, value, chapter_ordinal?}], "
                         "relationships:[{from_name, to_name, relation_type, note?}], "
                         "timeline_events:[{title, event_time?, event_summary?}], "
@@ -591,7 +583,7 @@ def partner_capabilities_summary() -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# 2. 三层正文补丁定位（剥离行号前缀）
+# 2. 逐条审阅和整卡应用共用唯一原文定位与版本校验
 # ---------------------------------------------------------------------------
 
 def locate_prose_patch(
@@ -600,115 +592,87 @@ def locate_prose_patch(
     context_before: str = "",
     context_after: str = "",
 ) -> dict[str, Any]:
+    """正文与给定上下文必须逐字匹配，命中多处时不猜测。"""
     source = str(body or "")
-    target = strip_line_number_prefixes(str(old_text or ""))
-    before = strip_line_number_prefixes(str(context_before or ""))
-    after = strip_line_number_prefixes(str(context_after or ""))
-    if not target:
+    target = str(old_text or "")
+    before, after = str(context_before or ""), str(context_after or "")
+    needle = before + target + after
+    start = source.find(needle) if target else -1
+    if start < 0 or source.find(needle, start + 1) >= 0:
         return {"found": False, "tier": 0, "start": -1, "end": -1, "score": 0.0}
+    start += len(before)
+    return {"found": True, "tier": 1, "start": start, "end": start + len(target), "score": 1.0}
 
-    # Tier 1: 精确子串匹配（多处命中时用前后文消歧）
-    matches: list[int] = []
-    pos = 0
-    while True:
-        idx = source.find(target, pos)
-        if idx < 0:
-            break
-        matches.append(idx)
-        pos = idx + 1
-    if len(matches) == 1:
-        s = matches[0]
-        return {"found": True, "tier": 1, "start": s, "end": s + len(target), "score": 1.0}
-    if len(matches) > 1:
-        best_idx = matches[0]
-        best_score = -1.0
-        for idx in matches:
-            pre = source[max(0, idx - len(before) - 24):idx]
-            post = source[idx + len(target):idx + len(target) + len(after) + 24]
-            sc = 0.0
-            if before:
-                sc += difflib.SequenceMatcher(None, pre[-len(before):], before).ratio()
-            if after:
-                sc += difflib.SequenceMatcher(None, post[:len(after)], after).ratio()
-            if sc > best_score:
-                best_score = sc
-                best_idx = idx
-        return {"found": True, "tier": 1, "start": best_idx, "end": best_idx + len(target), "score": 1.0}
 
-    # Tier 2: 前后文锚定切片
-    if before or after:
-        b_idx = -1
-        for k in (48, 32, 20, 12):
-            frag = before[-k:].strip() if len(before) >= k else before.strip()
-            if len(frag) >= 6:
-                found = source.find(frag)
-                if found >= 0:
-                    b_idx = found + len(frag)
-                    break
-        a_idx = -1
-        for k in (48, 32, 20, 12):
-            frag = after[:k].strip() if len(after) >= k else after.strip()
-            if len(frag) >= 6:
-                search_from = max(0, b_idx) if b_idx >= 0 else 0
-                found = source.find(frag, search_from)
-                if found >= 0:
-                    a_idx = found
-                    break
-        if b_idx >= 0 and a_idx > b_idx and (a_idx - b_idx) <= max(len(target) * 2 + 120, 400):
-            cand = source[b_idx:a_idx]
-            sim = difflib.SequenceMatcher(None, _norm_ws(cand), _norm_ws(target)).ratio()
-            if sim >= 0.55:
-                return {"found": True, "tier": 2, "start": b_idx, "end": a_idx, "score": round(sim, 3)}
+def reviewed_prose_changes(
+    chapter: Mapping[str, Any],
+    edits: list[Mapping[str, Any]],
+    *,
+    source_revision_id: str = "",
+    source_body_hash: str = "",
+    reviewed_body_hash: str = "",
+) -> tuple[str, list[dict[str, Any]]]:
+    """以同一原稿定位所有改动，全部核对无误后再返回待写入文本。"""
+    body = str(chapter.get("body") or "")
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    if ((source_revision_id and source_revision_id != chapter.get("revision_id"))
+            or (source_body_hash and source_body_hash != digest)):
+        raise ValueError("原稿版本已变化，请重新审阅改稿建议。")
+    if not edits or len(edits) > 30:
+        raise ValueError("请提交 1–30 条改稿建议。")
+    spans = []
+    results = []
+    for idx, edit in enumerate(edits):
+        if (not isinstance(edit, Mapping) or not isinstance(edit.get("new_text"), str)
+                or not isinstance(edit.get("old_text"), str) or not isinstance(edit.get("id", ""), str)):
+            raise ValueError("改稿内容不完整，请重新生成。")
+        loc = locate_prose_patch(body, edit.get("old_text", ""), edit.get("context_before", ""), edit.get("context_after", ""))
+        if not loc["found"] or ("source_start" in edit and edit["source_start"] != loc["start"]):
+            raise ValueError(f"第 {idx+1} 处原文已变动或位置不唯一，本次未写入，请重新审阅。")
+        spans.append((loc["start"], loc["end"], edit["new_text"]))
+        results.append({"index": idx, "id": edit.get("id", ""), "applied": True, "tier": 1})
+    cursor = 0
+    parts = []
+    for start, end, replacement in sorted(spans):
+        if start < cursor:
+            raise ValueError("多处改稿范围重叠，本次未写入，请重新生成。")
+        parts.extend((body[cursor:start], replacement))
+        cursor = end
+    revised = "".join(parts) + body[cursor:]
+    if reviewed_body_hash and hashlib.sha256(revised.encode("utf-8")).hexdigest() != reviewed_body_hash:
+        raise ValueError("待写入正文与审阅结果不一致，本次未写入，请重新审阅。")
+    return revised, results
 
-    # Tier 3: 规范化滑动窗口模糊匹配（有界防卡顿）
-    n_target = _norm_ws(target)
-    if 6 <= len(n_target) <= 2400 and len(source) > 0:
-        win = len(target)
-        max_start = max(0, len(source) - max(1, int(win * 0.6)))
-        step = max(1, min(24, win // 8 or 1), (max_start // 600) + 1)
-        best_ratio = 0.0
-        best_span = (-1, -1)
-        for st in range(0, max_start + 1, step):
-            ed = min(len(source), st + win)
-            chunk = source[st:ed]
-            ratio = difflib.SequenceMatcher(None, _norm_ws(chunk), n_target).ratio()
-            if ratio > best_ratio:
-                best_ratio = ratio
-                best_span = (st, ed)
-        if best_ratio >= 0.72 and best_span[0] >= 0:
-            s0, e0 = best_span
-            best_local = (s0, e0, best_ratio)
-            refine_radius = min(step, 24)
-            for ds in range(-refine_radius, refine_radius + 1):
-                ns = max(0, s0 + ds)
-                ne = min(len(source), ns + win)
-                if ne <= ns:
-                    continue
-                r = difflib.SequenceMatcher(None, _norm_ws(source[ns:ne]), n_target).ratio()
-                if r > best_local[2]:
-                    best_local = (ns, ne, r)
-            return {
-                "found": True,
-                "tier": 3,
-                "start": best_local[0],
-                "end": best_local[1],
-                "score": round(best_local[2], 3),
-            }
 
-    return {"found": False, "tier": 0, "start": -1, "end": -1, "score": 0.0}
+def _covers_chapter(body: str, edits: list[dict[str, Any]]) -> bool:
+    """按命中的原文位置评估整章覆盖，分成多处或仅留下段间空白也需确认。"""
+    cursor = 0
+    for edit in sorted(edits, key=lambda item: item["source_start"]):
+        start = edit["source_start"]
+        if body[cursor:start].strip():
+            return False
+        cursor = max(cursor, start + len(edit["old_text"]))
+    return not body[cursor:].strip()
 
 
 def enrich_prose_edits(body: str, raw_edits: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
     source = str(body or "")
     enriched: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
     for idx, item in enumerate(raw_edits[:30]):
         if not isinstance(item, Mapping):
-            continue
-        old_text = strip_line_number_prefixes(str(item.get("old_text") or item.get("original") or "")).strip()
-        new_raw = item.get("new_text") if "new_text" in item else item.get("replacement", "")
-        new_text = strip_line_number_prefixes(str(new_raw if new_raw is not None else ""))
+            raise ValueError(f"第 {idx+1} 处改稿格式无效，请重新生成。")
+        # 只有明确提供空字符串才表示删除。缺项、空值、数组均不能转换成正文。
+        old_raw = item.get("old_text", item.get("original"))
+        new_raw = item.get("new_text", item.get("replacement"))
+        if not isinstance(old_raw, str) or not isinstance(new_raw, str):
+            raise ValueError(f"第 {idx+1} 处改稿须提供原文和改后文字，删除请明确填写空字符串。")
+        old_text = strip_line_number_prefixes(old_raw)
+        new_text = strip_line_number_prefixes(new_raw)
+        if new_raw.strip() and not new_text.strip():
+            raise ValueError(f"第 {idx+1} 处改稿只有行号，删除请明确填写空字符串。")
         reason = str(item.get("reason") or item.get("rationale") or "").strip()[:300]
-        if not old_text or old_text == new_text:
+        if not old_text.strip() or old_text == new_text:
             continue
         ctx_before = strip_line_number_prefixes(str(item.get("context_before") or ""))
         ctx_after = strip_line_number_prefixes(str(item.get("context_after") or ""))
@@ -719,13 +683,19 @@ def enrich_prose_edits(body: str, raw_edits: list[Mapping[str, Any]]) -> list[di
                 ctx_before = source[max(0, s - 120):s]
             if not ctx_after:
                 ctx_after = source[e:min(len(source), e + 120)]
+        # 逐条选择和撤销回执按编号对应，不能让模型给出的重复编号合并两处改稿。
+        edit_id = str(item.get("id") or "").strip()
+        while not edit_id or edit_id in used_ids:
+            edit_id = f"patch_{idx + 1}_{uuid.uuid4().hex[:6]}"
+        used_ids.add(edit_id)
         enriched.append({
-            "id": str(item.get("id") or f"patch_{idx + 1}_{uuid.uuid4().hex[:6]}"),
+            "id": edit_id,
             "old_text": old_text,
             "new_text": new_text,
             "reason": reason or "优化语句节奏与画面表现力",
             "context_before": ctx_before[-120:],
             "context_after": ctx_after[:120],
+            "source_start": loc["start"],
             "located": bool(loc["found"]),
             "tier": int(loc["tier"]),
         })
@@ -749,7 +719,36 @@ def _review_ts_sort_key(raw_ts: Any) -> tuple[float, str]:
         return (0.0, s)
 
 
-def _read_latest_review(conn: sqlite3.Connection, pid: str, bid: str, chapter_id: str) -> dict[str, Any] | None:
+def _stale_review(chapter_id: str) -> dict[str, Any]:
+    # 仅保留失效提示，不把过期的分数、建议和改稿指令交给助手，也不改写历史。
+    return {"chapter_id": chapter_id, "status": "stale", "review_valid": False,
+            "stale": True, "review_required": True,
+            "summary": "当前章或审稿依据已变化或无法核对，请重新审稿。"}
+
+
+def _story_review_current(
+    conn: sqlite3.Connection, pid: str, bid: str, chapter_id: str, review_id: str, data: Mapping[str, Any],
+) -> bool:
+    if (data.get("stale") or data.get("status") == "stale" or data.get("id") != review_id
+            or data.get("project_id") != pid or data.get("branch_id") != bid
+            or data.get("chapter_id") != chapter_id or not isinstance(data.get("findings"), list)):
+        return False
+    from . import moyu_analysis
+
+    scope = {"project_id": pid, "branch_id": bid}
+    try:
+        chapters, revisions = moyu_analysis._current_sources(conn, scope)
+        return moyu_analysis._review_current(data, chapters, revisions, conn=conn, scope=scope)
+    except (KeyError, TypeError, ValueError, AttributeError, sqlite3.DatabaseError):
+        # 残缺的旧记录只供查阅，不能当作当前建议。
+        return False
+
+
+def _read_latest_review(
+    conn: sqlite3.Connection, pid: str, bid: str, chapter_id: str, *,
+    chapter: Mapping[str, Any] | None = None, service: Any = None,
+) -> dict[str, Any] | None:
+    """历史查询保留原报告。给助手使用时传入已核对的章节，或只核对指定章。"""
     if not chapter_id:
         return None
     sr_item: dict[str, Any] | None = None
@@ -768,15 +767,35 @@ def _read_latest_review(conn: sqlite3.Connection, pid: str, bid: str, chapter_id
     meta_item: dict[str, Any] | None = None
     try:
         meta = conn.execute(
-            "SELECT review_status, review_json, reviewed_at FROM app_chapter_meta WHERE chapter_id=?",
-            (chapter_id,),
+            "SELECT m.review_json,m.reviewed_at,r.content_hash FROM app_chapter_meta m "
+            "JOIN document_node n ON n.id=m.chapter_id JOIN document_revision r ON r.id="
+            "(SELECT id FROM document_revision WHERE document_node_id=n.id ORDER BY rowid DESC LIMIT 1) "
+            "WHERE n.id=? AND n.project_id=? AND n.branch_id=? AND n.kind='chapter' "
+            "AND NOT EXISTS(SELECT 1 FROM app_deleted_node d WHERE d.chapter_id=n.id)",
+            (chapter_id, pid, bid),
         ).fetchone()
         if meta and meta["review_json"] and meta["review_json"] != "{}":
             parsed_m = _json_loads(meta["review_json"], {})
             if isinstance(parsed_m, dict) and parsed_m:
+                if chapter is not None or service is not None:
+                    fingerprint = parsed_m.get("fingerprint")
+                    current = bool(fingerprint) and parsed_m.get("source_hash") == meta["content_hash"]
+                    if chapter is not None:
+                        # 构造助手上下文和实时体检均已读过章节。只复用同一章同一份报告的结论。
+                        current = (current and chapter.get("id") == chapter_id
+                                   and chapter.get("project_id") == pid and chapter.get("branch_id") == bid
+                                   and chapter.get("review_valid") is True and chapter.get("review") == parsed_m)
+                    elif current:
+                        current = (service.project_id() == pid and service.branch_id() == bid
+                                   and service.review_fingerprint(conn, chapter_id) == fingerprint)
+                    if not current:
+                        parsed_m = _stale_review(chapter_id)
                 meta_item = {"source": "chapter_meta", "updated_at": str(meta["reviewed_at"] or ""), "data": parsed_m}
     except sqlite3.DatabaseError:
         meta_item = None
+    if (sr_item and (chapter is not None or service is not None)
+            and not _story_review_current(conn, pid, bid, chapter_id, sr_item["id"], sr_item["data"])):
+        sr_item["data"] = _stale_review(chapter_id)
     if meta_item and sr_item:
         if _review_ts_sort_key(meta_item["updated_at"]) >= _review_ts_sort_key(sr_item["updated_at"]):
             sr_data = sr_item["data"]
@@ -797,6 +816,17 @@ def _read_latest_review(conn: sqlite3.Connection, pid: str, bid: str, chapter_id
             return meta_item
         return sr_item
     return meta_item or sr_item
+
+
+def _chapter_for_tool(chapters: list[dict[str, Any]], key: str) -> dict[str, Any] | None:
+    """优先按章节编号定位。兼容旧版传入的章名，但重名时不能猜测。"""
+    if not key:
+        return None
+    direct = next((ch for ch in chapters if ch["id"] == key), None)
+    if direct is not None:
+        return direct
+    matches = [ch for ch in chapters if ch.get("title") == key]
+    return matches[0] if len(matches) == 1 else None
 
 
 def execute_read_tool(
@@ -962,18 +992,15 @@ def execute_read_tool(
                 ).fetchone()
             except sqlite3.DatabaseError:
                 pass
-            prof_keys = set(prof.keys()) if prof else set()
             from . import moyu_studio_ext as _mext_rp
             ch_props = _mext_rp._read_project_charter(conn, pid, bid) or {}
-            tc_val = int(prof["target_chapters"] or 0) if prof else 0
-            if tc_val <= 0:
-                tc_val = _mext_rp._safe_studio_int(ch_props.get("target_chapters"), 0)
-            tv_val = int(prof["total_volumes"] or 0) if ("total_volumes" in prof_keys and prof["total_volumes"] is not None) else 0
-            if tv_val <= 0:
-                tv_val = _mext_rp._safe_studio_int(ch_props.get("total_volumes"), 0)
-            wpc_val = int(prof["words_per_chapter"] or 0) if ("words_per_chapter" in prof_keys and prof["words_per_chapter"] is not None) else 0
-            if wpc_val <= 0:
-                wpc_val = _mext_rp._safe_studio_int(ch_props.get("words_per_chapter"), 0)
+            # 老书库可能缺少扩展列。仅在没有正数规划时沿用立项宪章。
+            profile = dict(prof) if prof is not None else {}
+
+            def plan_number(key: str) -> int:
+                value = _mext_rp._safe_studio_int(profile.get(key), 0)
+                return value if value > 0 else _mext_rp._safe_studio_int(ch_props.get(key), 0)
+
             res_obj = {
                 "project_id": pid,
                 "title": str(proj["name"]) if proj else "",
@@ -985,9 +1012,9 @@ def execute_read_tool(
                 "platform": str(prof["platform"]) if prof else str(ch_props.get("platform") or ""),
                 "pov": str(prof["pov"]) if prof else str(ch_props.get("pov") or ""),
                 "protagonist": str(prof["protagonist"]) if prof else str(ch_props.get("protagonist_name") or ""),
-                "target_chapters": tc_val,
-                "total_volumes": tv_val,
-                "words_per_chapter": wpc_val,
+                "target_chapters": plan_number("target_chapters"),
+                "total_volumes": plan_number("total_volumes"),
+                "words_per_chapter": plan_number("words_per_chapter"),
                 "tags": _json_loads(prof["tags_json"], []) if prof else list(ch_props.get("tropes") or []),
                 "voice_profile": {
                     "style_preset": str(voice["style_preset"]) if voice else "",
@@ -1247,11 +1274,11 @@ def execute_read_tool(
     if name == "read_chapter_text":
         cid = str(args.get("chapter_id") or default_chapter_id or "").strip()
         chapters = service.chapter_rows(conn)
-        ch = next((c for c in chapters if str(c.get("id") or "") == cid or (cid and str(c.get("title") or "") == cid)), None)
+        ch = _chapter_for_tool(chapters, cid)
         if not ch:
             return {
                 "ok": False,
-                "summary": f"未找到章节「{cid}」",
+                "summary": f"未找到唯一章节「{cid}」，请用章节编号重试",
                 "result": {
                     "error": "chapter_not_found",
                     "hint": "请使用下方有效 chapter_id 重新调用",
@@ -1383,10 +1410,11 @@ def execute_read_tool(
         cid = str(args.get("chapter_id") or default_chapter_id or "").strip()
 
         if ctype == "latest_review":
-            rev = _read_latest_review(conn, pid, bid, cid)
+            rev = _read_latest_review(conn, pid, bid, cid, service=service)
             if not rev:
                 return {"ok": True, "summary": "本章暂无历史审稿报告", "result": {"found": False, "chapter_id": cid}}
-            return {"ok": True, "summary": "已读取本章最新审稿报告", "result": {"found": True, "review": rev}}
+            summary = "旧审稿已失效，请重新审稿" if rev["data"].get("stale") else "已读取本章最新审稿报告"
+            return {"ok": True, "summary": summary, "result": {"found": True, "review": rev}}
 
         if ctype == "replace_preview":
             find_text = str(args.get("find_text") or "")
@@ -1471,7 +1499,7 @@ def execute_read_tool(
             "WHERE project_id=? AND branch_id=? AND archived=0 AND stage IN ('setup','develop') ORDER BY rowid ASC LIMIT 12",
             (pid, bid),
         ).fetchall()
-        rev = _read_latest_review(conn, pid, bid, cid) if cid else None
+        rev = _read_latest_review(conn, pid, bid, cid, chapter=target_ch) if target_ch else None
         return {
             "ok": True,
             "summary": f"实时体检完成：{len(findings)} 项提醒 · {len(unpaid_rows)} 条待收伏笔",
@@ -1512,7 +1540,10 @@ def _safe_int(val: Any, default: int = 0) -> int:
     if isinstance(val, int):
         return val
     if isinstance(val, float):
-        return int(val)
+        try:
+            return int(val)
+        except (ValueError, OverflowError):
+            return default
     s = str(val).strip()
     if not s:
         return default
@@ -1600,7 +1631,9 @@ _CHAPTER_PLAN_ALIASES: dict[str, str] = {
     "metrics": "target_metrics", "targets": "target_metrics", "progress": "target_metrics",
 }
 
-_CHAPTER_META_KEYS = frozenset({"title", "status", "chapter_goal", "pov", "hook", "recap", "next_brief"})
+_CHAPTER_META_LIMITS = {"title": 500, "status": 3, "chapter_goal": 5000, "pov": 500,
+                        "hook": 5000, "recap": 20000, "next_brief": 20000}
+_CHAPTER_META_KEYS = frozenset(_CHAPTER_META_LIMITS)
 _CHAPTER_META_ALIASES: dict[str, str] = {
     "name": "title", "goal": "chapter_goal", "summary": "recap", "end_hook": "hook", "next": "next_brief",
 }
@@ -1614,6 +1647,95 @@ _RECORD_ALIASES: dict[str, str] = {
 }
 
 _OUTLINE_ENVELOPE_KEYS = frozenset({"target_kind", "action", "target_id", "volume_id", "order_ids", "changes", "summary"})
+
+
+def chapter_meta_diffs(changes: Any, diffs: Any) -> list[dict[str, Any]]:
+    """仅将已展示字段的完整新值交给展开视图，不改旧卡原件或其他类型的预览。"""
+    if not isinstance(changes, Mapping) or not isinstance(diffs, list) or not diffs:
+        raise ValueError("章节信息提案缺少改动对照，请重新核对。")
+    result = []
+    seen: set[str] = set()
+    for diff in diffs:
+        field = diff.get("field") if isinstance(diff, Mapping) else None
+        if not isinstance(field, str) or field not in _CHAPTER_META_KEYS or field in seen:
+            raise ValueError("章节信息提案的改动字段无法核对。")
+        seen.add(field)
+        value = changes.get(field)
+        if (not isinstance(value, str) or len(value) > _CHAPTER_META_LIMITS[field]
+                or (field == "status" and value not in {"草稿", "进行中", "完成"})
+                or (field == "title" and not value.strip())):
+            raise ValueError("章节信息的新值不符合字段要求，请重新生成。")
+        # 旧卡只展示去掉首尾空白的前 1600 字，其他不一致不能推定为截断。
+        if (not isinstance(diff.get("before"), str) or len(diff["before"]) > 1200
+                or diff.get("after") not in (value, value.strip()[:1600])):
+            raise ValueError("章节信息的显示内容与实际改动不符，请重新生成。")
+        result.append({**diff, "after": value})
+    return result
+
+
+def _field_map(source: Mapping[str, Any], key: str) -> dict[str, Any]:
+    """兼容未传嵌套字段的旧工具。传了错误结构时不能忽略内层改动而只写外层。"""
+    value = source.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping) or not all(isinstance(k, str) for k in value):
+        raise ValueError(f"{key} 必须是字段名和字段值组成的对象")
+    return dict(value)
+
+
+def _validated_book_changes(changes: Mapping[str, Any]) -> dict[str, Any]:
+    """书名和作品基础字段沿用档案页规则，兼容旧工具把目标字数作为数字字符串发送。"""
+    from .moyu_studio_ext import _validate_project_profile_payload
+
+    fields = {key: changes[key] for key in ("title", "genre", "summary", "goal", "book_status") if key in changes}
+    raw_goal = fields.get("goal")
+    if isinstance(raw_goal, str) and raw_goal.strip().isdecimal():
+        fields["goal"] = int(raw_goal.strip())
+    core, _ = _validate_project_profile_payload(fields)
+    return {**changes, **core}
+
+
+def _state_text(*values: str | int | float | None) -> str:
+    """数字 0（如剩余钱数）是有效状态，不能因为它为假就改用另一个别名。"""
+    for value in values:
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return str(value)
+    return ""
+
+
+def _outline_order(
+    blueprint: Mapping[str, Any], kind: str, volume_id: str, args: Mapping[str, Any], *, apply: bool = False,
+) -> list[str]:
+    """预览与落库时都核对所属分卷及全部编号，未指定的节点保持相对顺序。"""
+    raw_ids = args.get("order_ids")
+    if not isinstance(raw_ids, list) or not raw_ids or not all(isinstance(i, str) and i.strip() for i in raw_ids):
+        raise ValueError("重排需要提供非空的 order_ids 编号列表")
+    order_ids = [i.strip() for i in raw_ids]
+    requested = set(order_ids)
+    if len(order_ids) != len(requested):
+        raise ValueError("重排编号重复，请重新核对")
+    nodes = blueprint.get("volumes")
+    if not isinstance(nodes, list):
+        raise ValueError("分卷列表不完整，未重排")
+    if kind == "chapter_plan":
+        volume = next((v for v in nodes if isinstance(v, Mapping) and v.get("id") == volume_id), None)
+        if not volume_id or volume is None:
+            raise ValueError("重排章纲时需要指定现有分卷的 volume_id")
+        nodes = volume.get("chapters")
+    elif kind != "volume":
+        raise ValueError("仅可重排分卷或同一卷内的章纲")
+    if not isinstance(nodes, list) or not all(
+        isinstance(n, Mapping) and isinstance(n.get("id"), str) and n["id"] for n in nodes
+    ):
+        raise ValueError("分卷或章纲列表不完整，未重排")
+    by_id = {n["id"]: n for n in nodes}
+    if len(by_id) != len(nodes) or not requested.issubset(by_id):
+        raise ValueError("重排编号与当前大纲不匹配，请核对所属分卷和节点编号")
+    if apply:
+        nodes[:] = [by_id[i] for i in order_ids] + [n for i, n in by_id.items() if i not in requested]
+    return order_ids
 
 
 def _normalize_changes_map(
@@ -1722,24 +1844,33 @@ def _normalize_batch_commit(raw_batch: Mapping[str, Any]) -> tuple[dict[str, lis
         "timeline_events": [],
         "foreshadow_updates": [],
     }
-    for st in (raw_batch.get("character_states") or [])[:16]:
-        if not isinstance(st, Mapping):
-            continue
+
+    def items(key: str, limit: int) -> list[Mapping[str, Any]]:
+        group = raw_batch.get(key)
+        if group is None:
+            return []
+        if not isinstance(group, list) or not all(isinstance(item, Mapping) for item in group):
+            raise ValueError(f"batch.{key} 必须是对象数组，整批未写入")
+        if len(group) > limit:
+            raise ValueError(f"batch.{key} 一次最多写入 {limit} 条，请分批提交")
+        return group
+
+    for st in items("character_states", 16):
         ename = str(st.get("entity_name") or st.get("name") or st.get("entity") or "").strip()
         attr = str(st.get("attribute") or st.get("attr") or st.get("key") or "").strip()
-        val = str(st.get("value") or st.get("val") or st.get("state") or "").strip()
+        val = _state_text(st.get("value"), st.get("val"), st.get("state"))
         if ename and attr and val:
             item: dict[str, Any] = {"entity_name": ename, "attribute": attr, "value": val}
-            if st.get("chapter_ordinal"):
+            if st.get("chapter_ordinal") is not None:
                 try:
                     item["chapter_ordinal"] = int(st["chapter_ordinal"])
-                except Exception:
+                except (ValueError, TypeError, OverflowError):
                     pass
             out["character_states"].append(item)
+        else:
+            raise ValueError("batch.character_states 需要人物名、属性和状态，整批未写入")
 
-    for rel in (raw_batch.get("relationships") or [])[:12]:
-        if not isinstance(rel, Mapping):
-            continue
+    for rel in items("relationships", 12):
         fn = str(rel.get("from_name") or rel.get("from") or rel.get("source") or rel.get("source_name") or "").strip()
         tn = str(rel.get("to_name") or rel.get("to") or rel.get("target") or rel.get("target_name") or "").strip()
         rt = str(rel.get("relation_type") or rel.get("type") or rel.get("relation") or "").strip()
@@ -1749,10 +1880,10 @@ def _normalize_batch_commit(raw_batch: Mapping[str, Any]) -> tuple[dict[str, lis
                 "from_name": fn, "to_name": tn, "from": fn, "to": tn,
                 "relation_type": rt, "note": nt,
             })
+        else:
+            raise ValueError("batch.relationships 需要两个不同的对象和关系类型，整批未写入")
 
-    for ev in (raw_batch.get("timeline_events") or [])[:8]:
-        if not isinstance(ev, Mapping):
-            continue
+    for ev in items("timeline_events", 8):
         title = str(ev.get("title") or ev.get("name") or "").strip()
         if title:
             ev_sum = str(ev.get("event_summary") or ev.get("summary") or ev.get("description") or "").strip()
@@ -1762,10 +1893,10 @@ def _normalize_batch_commit(raw_batch: Mapping[str, Any]) -> tuple[dict[str, lis
                 "event_summary": ev_sum,
                 "summary": ev_sum,
             })
+        else:
+            raise ValueError("batch.timeline_events 需要事件标题，整批未写入")
 
-    for fs in (raw_batch.get("foreshadow_updates") or [])[:10]:
-        if not isinstance(fs, Mapping):
-            continue
+    for fs in items("foreshadow_updates", 10):
         pid_f = str(fs.get("plot_id") or fs.get("id") or "").strip()
         ptext = str(fs.get("plot_text") or fs.get("text") or fs.get("content") or fs.get("title") or "").strip()
         stage = str(fs.get("stage") or fs.get("action") or "develop").strip().lower()
@@ -1776,6 +1907,8 @@ def _normalize_batch_commit(raw_batch: Mapping[str, Any]) -> tuple[dict[str, lis
                 "plot_id": pid_f, "plot_text": ptext, "stage": stage,
                 "note": str(fs.get("note") or "").strip(),
             })
+        else:
+            raise ValueError("batch.foreshadow_updates 需要伏笔编号或内容，整批未写入")
 
     total = sum(len(v) for v in out.values())
     return out, total
@@ -1805,22 +1938,30 @@ def prepare_write_operation(
         "propose_prose_edits": "edit_chapter_prose",
     }
     tool_name = alias.get(raw_name, raw_name)
+    try:
+        nested = _field_map(args, "changes")
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
 
     # --- 1. manage_project_settings ---
     if tool_name == "manage_project_settings":
         section = str(args.get("section") or "profile").strip().lower()
         if section not in {"profile", "charter", "voice_profile"}:
             return {"ok": False, "error": f"无效 section={section}，仅支持 profile / charter / voice_profile"}
-        raw_changes = dict(args.get("changes")) if isinstance(args.get("changes"), Mapping) else {}
-        if not raw_changes:
+        if not nested:
             return {"ok": False, "error": "changes 不能为空对象"}
         allowed_sec = _VOICE_PROFILE_KEYS if section == "voice_profile" else _PROJECT_PROFILE_KEYS
         alias_sec = _VOICE_PROFILE_ALIASES if section == "voice_profile" else _PROJECT_PROFILE_ALIASES
-        changes, unknown_keys = _normalize_changes_map(raw_changes, allowed_sec, alias_sec)
+        changes, unknown_keys = _normalize_changes_map(nested, allowed_sec, alias_sec)
         if unknown_keys:
             return _unknown_fields_error(f"manage_project_settings({section})", unknown_keys, allowed_sec)
         if not changes:
             return {"ok": False, "error": "changes 中没有有效可写字段", "allowed_fields": sorted(allowed_sec)}
+        if section != "voice_profile":
+            try:
+                changes = _validated_book_changes(changes)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
         before_map: dict[str, Any] = {}
         if section == "voice_profile":
             try:
@@ -1898,7 +2039,7 @@ def prepare_write_operation(
             return {"ok": False, "error": f"无效的 action=「{action}」"}
         target_id = str(args.get("target_id") or (focus_id if focus_kind == target_kind else "")).strip()
         vol_id = str(args.get("volume_id") or focus_volume_id or (target_id if target_kind == "volume" else "")).strip()
-        raw_changes = dict(args.get("changes")) if isinstance(args.get("changes"), Mapping) else {}
+        raw_changes = nested
         if not raw_changes and action in {"update", "create"}:
             raw_changes = {k: v for k, v in args.items() if k not in _OUTLINE_ENVELOPE_KEYS and v is not None}
 
@@ -1920,9 +2061,10 @@ def prepare_write_operation(
         vols = [v for v in (bp.get("volumes") or []) if isinstance(v, Mapping)]
 
         if action == "reorder":
-            order_ids = [str(x).strip() for x in (args.get("order_ids") or []) if str(x).strip()]
-            if not order_ids:
-                return {"ok": False, "error": "reorder 需要提供非空的 order_ids 列表"}
+            try:
+                order_ids = _outline_order(bp, target_kind, vol_id, args)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
             return {
                 "ok": True,
                 "kind": "outline_patch",
@@ -2088,21 +2230,20 @@ def prepare_write_operation(
         cid = str(args.get("chapter_id") or (default_chapter_id if action not in {"create", "restore", "reorder"} else "")).strip()
 
         if action == "create":
-            nested_c = dict(args.get("changes")) if isinstance(args.get("changes"), Mapping) else {}
-            title = str(args.get("title") or nested_c.get("title") or nested_c.get("name") or "").strip()
+            title = str(args.get("title") or nested.get("title") or nested.get("name") or "").strip()
             if not title:
                 return {"ok": False, "error": "新建章节必须提供 title"}
-            body = str(args.get("body") if args.get("body") is not None else (args.get("content") or args.get("text") or nested_c.get("body") or nested_c.get("content") or ""))
+            body = str(args.get("body") if args.get("body") is not None else (args.get("content") or args.get("text") or nested.get("body") or nested.get("content") or ""))
             payload = {
                 "action": "create",
                 "title": title,
                 "body": body,
-                "status": str(args.get("status") or nested_c.get("status") or "草稿"),
-                "volume_id": str(args.get("volume_id") or nested_c.get("volume_id") or ""),
-                "plan_id": str(args.get("plan_id") or nested_c.get("plan_id") or ""),
-                "chapter_goal": str(args.get("chapter_goal") or args.get("goal") or nested_c.get("chapter_goal") or nested_c.get("goal") or ""),
-                "pov": str(args.get("pov") or nested_c.get("pov") or ""),
-                "hook": str(args.get("hook") or nested_c.get("hook") or ""),
+                "status": str(args.get("status") or nested.get("status") or "草稿"),
+                "volume_id": str(args.get("volume_id") or nested.get("volume_id") or ""),
+                "plan_id": str(args.get("plan_id") or nested.get("plan_id") or ""),
+                "chapter_goal": str(args.get("chapter_goal") or args.get("goal") or nested.get("chapter_goal") or nested.get("goal") or ""),
+                "pov": str(args.get("pov") or nested.get("pov") or ""),
+                "hook": str(args.get("hook") or nested.get("hook") or ""),
                 "diffs": [{"field": "title", "label": "新建章节", "before": "", "after": f"《{title}》（初始 {_char_count(body)} 字）"}],
             }
             return {
@@ -2143,35 +2284,46 @@ def prepare_write_operation(
                 "payload": {"action": "restore", "chapter_id": cid, "diffs": [{"field": "status", "label": "恢复章节", "before": "回收站", "after": str(drow["title"])}]},
             }
 
-        ch = next((c for c in chapters if str(c["id"]) == cid or (cid and str(c.get("title") or "") == cid)), None)
+        ch = _chapter_for_tool(chapters, cid)
         if not ch:
             return {
                 "ok": False,
-                "error": f"未找到章节「{cid}」，请确认真实 chapter_id",
+                "error": f"未找到唯一章节「{cid}」，请确认真实 chapter_id",
                 "available_chapters": [{"id": str(c["id"]), "title": str(c.get("title") or "")} for c in chapters[:30]],
             }
         cid = str(ch["id"])
         ctitle = str(ch.get("title") or cid)
+        source = {"source_revision_id": ch["revision_id"], "source_body_hash": ch["body_hash"]}
 
         if action == "update_meta":
-            raw_meta: dict[str, Any] = {}
-            if isinstance(args.get("changes"), Mapping):
-                raw_meta.update(args["changes"])
+            raw_meta = dict(nested)
             for k in ("title", "status", "chapter_goal", "pov", "hook", "recap", "next_brief", "goal", "end_hook", "next"):
                 if k in args and args[k] is not None and k not in raw_meta:
                     raw_meta[k] = args[k]
             changes, unknown_keys = _normalize_changes_map(raw_meta, _CHAPTER_META_KEYS, _CHAPTER_META_ALIASES)
             if unknown_keys:
                 return _unknown_fields_error("manage_chapter(update_meta)", unknown_keys, _CHAPTER_META_KEYS)
+            if any(not isinstance(value, str) for value in raw_meta.values()):
+                return {"ok": False, "error": "章节信息的新值必须是文字。", "invalid_chapter_meta": True}
             diffs = build_diff_fields(ch, changes)
             if not diffs:
                 return {"ok": False, "error": "没有需要更新的章节元信息字段（或新值与原值一致）"}
+            try:
+                diffs = chapter_meta_diffs(changes, diffs)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc), "invalid_chapter_meta": True}
             return {
                 "ok": True, "kind": "chapter_op", "tool_name": tool_name, "risk_level": "L1",
                 "action": "update_meta", "target_kind": "chapter", "target_id": cid,
                 "title": f"更新章节信息 · {ctitle}",
                 "summary": str(args.get("summary") or f"更新《{ctitle}》{len(diffs)} 项元信息").strip()[:400],
-                "payload": {"action": "update_meta", "chapter_id": cid, "changes": changes, "diffs": diffs},
+                # 提案只携带已展示的改动。比较完整原值，避免预览截断或去空格掩盖手改。
+                "payload": {
+                    "action": "update_meta", "chapter_id": cid, "diffs": diffs,
+                    "changes": {d["field"]: changes[d["field"]] for d in diffs},
+                    "source_meta_hash": service.hash_text(json.dumps(
+                        {d["field"]: ch.get(d["field"], "") for d in diffs}, ensure_ascii=False, sort_keys=True)),
+                },
             }
 
         if action == "assign_volume":
@@ -2194,7 +2346,7 @@ def prepare_write_operation(
                 "action": "append_prose", "target_kind": "chapter", "target_id": cid,
                 "title": f"章末续写追加 · {ctitle}（+{_char_count(add_text)} 字）",
                 "summary": str(args.get("summary") or f"在《{ctitle}》末尾追加新段落").strip()[:400],
-                "payload": {"action": "append_prose", "chapter_id": cid, "body": add_text, "diffs": [{"field": "body", "label": "文末追加正文", "before": "（保留前文全部内容）", "after": add_text[:1400]}]},
+                "payload": {**source, "action": "append_prose", "chapter_id": cid, "body": add_text, "diffs": [{"field": "body", "label": "文末追加正文", "before": "（保留前文全部内容）", "after": add_text}]},
             }
 
         if action == "replace_body":
@@ -2208,7 +2360,7 @@ def prepare_write_operation(
                 "action": "replace_body", "target_kind": "chapter", "target_id": cid,
                 "title": f"整章正文重写 · {ctitle}（{old_wc} → {new_wc} 字）",
                 "summary": str(args.get("summary") or f"高风险操作：以新正文覆盖《{ctitle}》（将保留历史修订）").strip()[:400],
-                "payload": {"action": "replace_body", "chapter_id": cid, "body": new_body, "diffs": [{"field": "body", "label": "整章覆盖预览", "before": str(ch.get("body") or "")[:600], "after": new_body[:1000]}]},
+                "payload": {**source, "action": "replace_body", "chapter_id": cid, "body": new_body, "diffs": [{"field": "body", "label": "整章覆盖预览", "before": str(ch.get("body") or ""), "after": new_body}]},
             }
 
         if action == "soft_delete":
@@ -2217,18 +2369,18 @@ def prepare_write_operation(
                 "action": "soft_delete", "target_kind": "chapter", "target_id": cid,
                 "title": f"移入回收站 · {ctitle}",
                 "summary": str(args.get("summary") or f"高风险操作：软删除章节《{ctitle}》（可从回收站恢复）").strip()[:400],
-                "payload": {"action": "soft_delete", "chapter_id": cid, "reason": str(args.get("reason") or "AI 助手按指令移入回收站"), "diffs": [{"field": "status", "label": "移入回收站", "before": ctitle, "after": "已移入回收站（可恢复）"}]},
+                "payload": {**source, "action": "soft_delete", "chapter_id": cid, "reason": str(args.get("reason") or "AI 助手按指令移入回收站"), "diffs": [{"field": "status", "label": "移入回收站", "before": ctitle, "after": "已移入回收站（可恢复）"}]},
             }
 
     # --- 4. edit_chapter_prose (含 propose_prose_edits) ---
     if tool_name == "edit_chapter_prose":
         cid = str(args.get("chapter_id") or default_chapter_id or "").strip()
         chapters = service.chapter_rows(conn)
-        ch = next((c for c in chapters if str(c["id"]) == cid or (cid and str(c.get("title") or "") == cid)), None)
+        ch = _chapter_for_tool(chapters, cid)
         if not ch:
             return {
                 "ok": False,
-                "error": f"未找到目标章节「{cid}」，严禁替其他章节修改",
+                "error": f"未找到目标章节「{cid}」或存在同名章节，请提供准确章节编号",
                 "available_chapters": [{"id": str(c["id"]), "title": str(c.get("title") or "")} for c in chapters[:30]],
             }
         cid = str(ch["id"])
@@ -2236,7 +2388,10 @@ def prepare_write_operation(
         raw_edits = args.get("edits") if isinstance(args.get("edits"), list) else []
         if not raw_edits:
             return {"ok": False, "error": "edits 必须为非空数组，每项包含 old_text 和 new_text"}
-        enriched = enrich_prose_edits(body, raw_edits)
+        try:
+            enriched = enrich_prose_edits(body, raw_edits)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
         if not enriched:
             return {"ok": False, "error": "edits 中没有产生实际文本变化的条目（old_text 为空或与 new_text 相同）"}
         unlocated = [e for e in enriched if not e.get("located")]
@@ -2247,7 +2402,7 @@ def prepare_write_operation(
                 "ok": False,
                 "error": f"全部 {len(unlocated)} 条改稿均未在《{ch.get('title')}》正文中定位到原文",
                 "missed_samples": missed,
-                "hint": "请先调用 read_chapter_text 获取干净原文（不要带 L1: 行号前缀），再将一字不差的原句填入 old_text 重试。",
+                "hint": "请先调用 read_chapter_text 核对原文，勿带行号。原句重复时需给出能唯一定位的紧邻前后文。",
             }
         # 仅保留成功定位的条目（若部分未定位，显式写入 summary 与 missed_samples 提醒模型补修，绝不静默丢漏）
         display_title = f"正文逐条改稿 · {ch.get('title') or '当前章节'}（{len(located)} 处）"
@@ -2255,11 +2410,16 @@ def prepare_write_operation(
         missed_samples = [e["old_text"][:50] for e in unlocated[:4]] if unlocated else []
         if unlocated:
             summary += f"（注意：另有 {len(unlocated)} 处原文未精确匹配已跳过）"
+        covers_chapter = _covers_chapter(body, located)
+        if covers_chapter:
+            change = "覆盖整章" if any(e["new_text"].strip() for e in located) else "清空整章"
+            display_title = f"高风险 · {change} · {ch.get('title') or '当前章节'}"
+            summary = f"这些改动合计将{change}，请单独核对后再写入。" + summary
         return {
             "ok": True,
             "kind": "prose_edits",
             "tool_name": tool_name,
-            "risk_level": "L2",
+            "risk_level": "L3" if covers_chapter else "L2",
             "action": "edit_prose",
             "target_kind": "chapter",
             "target_id": cid,
@@ -2268,6 +2428,8 @@ def prepare_write_operation(
             "payload": {
                 "chapter_id": cid,
                 "chapter_title": str(ch.get("title") or ""),
+                "source_revision_id": ch.get("revision_id"),
+                "source_body_hash": service.hash_text(body),
                 "edits": located,
                 "skipped_unlocated": len(unlocated),
                 "missed_samples": missed_samples,
@@ -2277,11 +2439,13 @@ def prepare_write_operation(
     # --- 5. manage_record_and_state (含 propose_record_patch) ---
     if tool_name == "manage_record_and_state":
         target = str(args.get("target") or "record").strip().lower()
-        nested_r = dict(args.get("changes")) if isinstance(args.get("changes"), Mapping) else {}
         if target == "character_state":
-            ename = str(args.get("name") or args.get("entity_name") or args.get("entity") or nested_r.get("name") or nested_r.get("entity_name") or "").strip()
-            attr = str(args.get("attribute") or args.get("attr") or nested_r.get("attribute") or nested_r.get("attr") or "").strip()[:60]
-            val = str(args.get("value") or args.get("val") or args.get("state") or nested_r.get("value") or nested_r.get("state") or "").strip()[:160]
+            ename = str(args.get("name") or args.get("entity_name") or args.get("entity") or nested.get("name") or nested.get("entity_name") or "").strip()
+            attr = str(args.get("attribute") or args.get("attr") or nested.get("attribute") or nested.get("attr") or "").strip()[:60]
+            val = _state_text(
+                args.get("value"), args.get("val"), args.get("state"),
+                nested.get("value"), nested.get("state"),
+            )[:160]
             if not ename or not attr or not val:
                 return {"ok": False, "error": "更新 character_state 必须提供 name（人物名）、attribute（属性）和 value（最新状态）"}
             return {
@@ -2298,7 +2462,7 @@ def prepare_write_operation(
                     "entity_name": ename,
                     "attribute": attr,
                     "value": val,
-                    "chapter_ordinal": _safe_int(args.get("chapter_ordinal") if args.get("chapter_ordinal") is not None else nested_r.get("chapter_ordinal"), 0),
+                    "chapter_ordinal": _safe_int(args.get("chapter_ordinal") if args.get("chapter_ordinal") is not None else nested.get("chapter_ordinal"), 0),
                     "diffs": [{"field": attr, "label": f"{ename} · {attr}", "before": "旧状态", "after": val}],
                 },
             }
@@ -2306,19 +2470,24 @@ def prepare_write_operation(
         action = str(args.get("action") or args.get("mode") or "update").strip().lower()
         if action not in {"create", "update", "archive", "restore"}:
             return {"ok": False, "error": f"无效设定卡操作 action=「{action}」"}
-        raw_rec_fields: dict[str, Any] = dict(nested_r)
+        raw_rec_fields: dict[str, Any] = dict(nested)
         for k in ("name", "title", "entity_name", "type", "kind", "category", "aliases", "description", "desc", "content", "detail", "append_description", "append", "scope"):
             if k in args and args[k] is not None and k not in raw_rec_fields:
                 raw_rec_fields[k] = args[k]
         norm_rec, unknown_rec = _normalize_changes_map(raw_rec_fields, _RECORD_KEYS, _RECORD_ALIASES)
         if unknown_rec:
             return _unknown_fields_error("manage_record_and_state(record)", unknown_rec, _RECORD_KEYS)
+        if "scope" in norm_rec and not isinstance(norm_rec["scope"], Mapping):
+            return {"ok": False, "error": "设定卡的 scope 必须是可见范围对象"}
         rid = str(args.get("record_id") or (focus_id if focus_kind == "record" and action != "create" else "")).strip()
         records = load_records(conn, pid, include_archived=(action == "restore"))
         existing = next((r for r in records if r["id"] == rid), None)
         lookup_name = str(norm_rec.get("name") or "").strip()
-        if not existing and lookup_name and action != "create":
-            existing = next((r for r in records if r["name"] == lookup_name or lookup_name in r["aliases"]), None)
+        if not rid and lookup_name and action != "create":
+            matches = [r for r in records if r["name"] == lookup_name or lookup_name in r["aliases"]]
+            if len(matches) > 1:
+                return {"ok": False, "error": "名称或别名匹配到多张设定卡，请用 record_id 指定目标"}
+            existing = matches[0] if matches else None
 
         if action == "create":
             rname = lookup_name
@@ -2399,10 +2568,9 @@ def prepare_write_operation(
         if target not in {"wiki_note", "relation"} or action not in {"upsert", "delete"}:
             return {"ok": False, "error": "manage_wiki_and_graph 仅支持 target=wiki_note|relation 且 action=upsert|delete"}
         risk = "L3" if action == "delete" else "L1"
-        nested_w = dict(args.get("changes")) if isinstance(args.get("changes"), Mapping) else {}
         if target == "wiki_note":
-            title_s = str(args.get("title") or args.get("name") or nested_w.get("title") or nested_w.get("name") or "").strip()
-            note_id = str(args.get("note_id") or args.get("id") or nested_w.get("note_id") or "").strip()
+            title_s = str(args.get("title") or args.get("name") or nested.get("title") or nested.get("name") or "").strip()
+            note_id = str(args.get("note_id") or args.get("id") or nested.get("note_id") or "").strip()
             if action == "upsert" and not title_s and not note_id:
                 return {"ok": False, "error": "创建或更新 Wiki 笔记必须提供 title 或 note_id"}
             if action == "delete" and not note_id and not title_s:
@@ -2412,14 +2580,26 @@ def prepare_write_operation(
                 if bk in args and args[bk] is not None:
                     body_val = args[bk]
                     break
-                if bk in nested_w and nested_w[bk] is not None:
-                    body_val = nested_w[bk]
+                if bk in nested and nested[bk] is not None:
+                    body_val = nested[bk]
                     break
-            note_type_val = str(args.get("note_type") or args.get("type") or args.get("kind") or nested_w.get("note_type") or "设定")
-            aliases_val = args.get("aliases") if isinstance(args.get("aliases"), list) else (nested_w.get("aliases") if isinstance(nested_w.get("aliases"), list) else None)
-            tags_val = args.get("tags") if isinstance(args.get("tags"), list) else (nested_w.get("tags") if isinstance(nested_w.get("tags"), list) else None)
-            props_val = dict(args["properties"]) if isinstance(args.get("properties"), Mapping) else (dict(nested_w["properties"]) if isinstance(nested_w.get("properties"), Mapping) else None)
-            pinned_val = args.get("pinned") if "pinned" in args else (nested_w.get("pinned") if "pinned" in nested_w else None)
+            # 局部更新时未传的字段保持缺省。执行器只在首次新建时补默认分类。
+            note_type_val = args.get("note_type") or args.get("type") or args.get("kind") or nested.get("note_type")
+            aliases_val = args.get("aliases")
+            if aliases_val is None:
+                aliases_val = nested.get("aliases")
+            tags_val = args.get("tags")
+            if tags_val is None:
+                tags_val = nested.get("tags")
+            if any(v is not None and not isinstance(v, list) for v in (aliases_val, tags_val)):
+                return {"ok": False, "error": "Wiki 笔记的别名和标签需要使用数组"}
+            props = args.get("properties")
+            if props is None:
+                props = nested.get("properties")
+            if props is not None and not isinstance(props, Mapping):
+                return {"ok": False, "error": "Wiki 笔记的 properties 必须是属性对象"}
+            props_val = dict(props) if props is not None else None
+            pinned_val = args.get("pinned", nested.get("pinned"))
             payload = {
                 "target": "wiki_note",
                 "action": action,
@@ -2441,11 +2621,11 @@ def prepare_write_operation(
                 "payload": payload,
             }
         # relation
-        rel_id = str(args.get("relation_id") or args.get("id") or nested_w.get("relation_id") or "").strip()
-        fn = str(args.get("from_name") or args.get("from") or args.get("source") or args.get("source_name") or nested_w.get("from_name") or nested_w.get("from") or "").strip()
-        tn = str(args.get("to_name") or args.get("to") or args.get("target_name") or args.get("dest_name") or nested_w.get("to_name") or nested_w.get("to") or "").strip()
-        rt = str(args.get("relation_type") or args.get("type") or args.get("relation") or nested_w.get("relation_type") or nested_w.get("type") or "").strip()
-        rel_note = str(args.get("note") or args.get("description") or args.get("detail") or nested_w.get("note") or "")[:240]
+        rel_id = str(args.get("relation_id") or args.get("id") or nested.get("relation_id") or "").strip()
+        fn = str(args.get("from_name") or args.get("from") or args.get("source") or args.get("source_name") or nested.get("from_name") or nested.get("from") or "").strip()
+        tn = str(args.get("to_name") or args.get("to") or args.get("target_name") or args.get("dest_name") or nested.get("to_name") or nested.get("to") or "").strip()
+        rt = str(args.get("relation_type") or args.get("type") or args.get("relation") or nested.get("relation_type") or nested.get("type") or "").strip()
+        rel_note = str(args.get("note") or args.get("description") or args.get("detail") or nested.get("note") or "")[:240]
         if action == "upsert" and (not fn or not tn or fn == tn or not rt):
             return {"ok": False, "error": "写入关系边必须提供不同的 from_name、to_name 和 relation_type"}
         if action == "delete" and not rel_id and not (fn and tn):
@@ -2471,20 +2651,30 @@ def prepare_write_operation(
             replace_text = str(args.get("replace_text") or "")
             if not find_text or find_text == replace_text:
                 return {"ok": False, "error": "replace_across_book 需要提供非空且不同的 find_text 与 replace_text"}
-            scope_ids = {str(x).strip() for x in (args.get("chapter_ids") or []) if str(x).strip()}
+            ids = args.get("chapter_ids")
+            if "chapter_ids" in args and (
+                not isinstance(ids, list) or not ids or not all(isinstance(x, str) and x.strip() for x in ids)
+            ):
+                return {"ok": False, "error": "指定章节时请选择有效的章节，未执行全书替换。"}
+            scope_ids = {x.strip() for x in (ids or [])}
             hit_chapters = []
             total_hits = 0
-            for ch in service.chapter_rows(conn):
+            chapters = service.chapter_rows(conn)
+            if scope_ids - {ch["id"] for ch in chapters}:
+                return {"ok": False, "error": "所选章节已失效，请核对章节后重新生成。"}
+            covers_chapter = False
+            for ch in chapters:
                 if scope_ids and str(ch["id"]) not in scope_ids:
                     continue
-                cnt = str(ch.get("body") or "").count(find_text)
+                body = str(ch.get("body") or "")
+                cnt = body.count(find_text)
                 if cnt > 0:
                     total_hits += cnt
-                    hit_chapters.append({"chapter_id": str(ch["id"]), "title": str(ch.get("title") or ""), "count": cnt})
+                    covers_chapter |= not body.replace(find_text, "").strip()
+                    hit_chapters.append({"chapter_id": ch["id"], "revision_id": ch["revision_id"]})
             if total_hits == 0:
                 return {"ok": False, "error": f"全书未命中「{find_text}」，无法替换"}
-            # 超过 20 处或超过 3 章自动升格为 L3 强制确认
-            risk = "L2" if (total_hits <= 20 and len(hit_chapters) <= 3) else "L3"
+            risk = "L3" if covers_chapter or total_hits > 20 or len(hit_chapters) > 3 else "L2"
             return {
                 "ok": True, "kind": "world_ledger_op", "tool_name": tool_name, "risk_level": risk,
                 "action": "apply", "target_kind": "replace_across_book", "target_id": pid,
@@ -2493,6 +2683,7 @@ def prepare_write_operation(
                 "payload": {
                     "target": "replace_across_book", "find_text": find_text, "replace_text": replace_text,
                     "chapter_ids": [h["chapter_id"] for h in hit_chapters], "total_hits": total_hits,
+                    "source_revisions": {h["chapter_id"]: h["revision_id"] for h in hit_chapters},
                     "diffs": [{"field": "replace", "label": f"影响 {len(hit_chapters)} 章 / {total_hits} 处", "before": find_text, "after": replace_text}],
                 },
             }
@@ -2522,11 +2713,10 @@ def prepare_write_operation(
             }
 
         if target == "timeline":
-            nested_t = dict(args.get("changes")) if isinstance(args.get("changes"), Mapping) else {}
-            ev_id = str(args.get("event_id") or args.get("id") or nested_t.get("event_id") or "").strip()
-            ev_title = str(args.get("title") or args.get("name") or nested_t.get("title") or "").strip()
-            ev_time = str(args.get("event_time") or args.get("time") or args.get("when") or nested_t.get("event_time") or nested_t.get("time") or "")
-            ev_summary = str(args.get("event_summary") or args.get("description") or args.get("detail") or nested_t.get("event_summary") or nested_t.get("summary") or nested_t.get("description") or "")
+            ev_id = str(args.get("event_id") or args.get("id") or nested.get("event_id") or "").strip()
+            ev_title = str(args.get("title") or args.get("name") or nested.get("title") or "").strip()
+            ev_time = str(args.get("event_time") or args.get("time") or args.get("when") or nested.get("event_time") or nested.get("time") or "")
+            ev_summary = str(args.get("event_summary") or args.get("description") or args.get("detail") or nested.get("event_summary") or nested.get("summary") or nested.get("description") or "")
             if action == "create" and not ev_title:
                 return {"ok": False, "error": "新建时间线事件必须提供 title"}
             if action in {"update", "delete"} and not ev_id:
@@ -2542,7 +2732,7 @@ def prepare_write_operation(
                     "event_time": ev_time,
                     "chapter_id": str(args.get("chapter_id") or default_chapter_id or ""),
                     "event_summary": ev_summary,
-                    "status": str(args.get("status") or nested_t.get("status") or "occurred"),
+                    "status": args.get("status") or nested.get("status") or ("occurred" if action == "create" else None),
                     "diffs": [{"field": "title", "label": "时间线事件", "before": "", "after": f"{ev_time} {ev_title} {ev_summary}".strip()[:500]}],
                 },
             }
@@ -2569,8 +2759,10 @@ def prepare_write_operation(
             }
 
         if target == "batch_commit":
-            raw_batch = dict(args.get("batch")) if isinstance(args.get("batch"), Mapping) else {}
-            norm_batch, valid_total = _normalize_batch_commit(raw_batch)
+            try:
+                norm_batch, valid_total = _normalize_batch_commit(_field_map(args, "batch"))
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
             if valid_total == 0:
                 return {
                     "ok": False,
@@ -2617,6 +2809,30 @@ def _ensure_entity_by_name(conn: sqlite3.Connection, service: Any, pid: str, nam
     return eid
 
 
+def selected_prose_edits(
+    payload: Mapping[str, Any], options: Mapping[str, Any] | None,
+) -> list[Mapping[str, Any]]:
+    """选区复核和实际落库使用同一份采纳范围。"""
+    edits = payload.get("edits")
+    if not isinstance(edits, list) or not edits:
+        raise ValueError("提案缺少改稿内容，请重新生成。")
+    # 旧提案也需一处改稿对应一个有效编号，避免部分选择被扩大或漏记。
+    edit_ids = [e.get("id") if isinstance(e, Mapping) else None for e in edits]
+    if (any(not isinstance(key, str) or not key.strip() for key in edit_ids)
+            or len(set(edit_ids)) != len(edits)):
+        raise ValueError("提案的改稿编号缺失或重复，请重新生成，本次未写入正文。")
+    if options is not None and "accepted_ids" in options:
+        accepted_ids = options["accepted_ids"]
+        if (not isinstance(accepted_ids, list) or not accepted_ids
+                or any(not isinstance(key, str) or not key.strip() for key in accepted_ids)):
+            raise ValueError("所选改稿编号无效，请重新核对，本次未写入正文。")
+        id_set = set(accepted_ids)
+        if len(id_set) != len(accepted_ids) or not id_set.issubset(edit_ids):
+            raise ValueError("所选改稿编号重复或与提案不符，本次未写入正文。")
+        edits = [e for e in edits if e["id"] in id_set]
+    return edits
+
+
 def execute_structured_operation(
     conn: sqlite3.Connection,
     service: Any,
@@ -2632,7 +2848,7 @@ def execute_structured_operation(
     # 1. project_settings
     if op_kind == "project_settings":
         section = str(payload.get("section") or "profile")
-        raw_changes = payload.get("changes") if isinstance(payload.get("changes"), Mapping) else {}
+        raw_changes = _field_map(payload, "changes")
         allowed_sec = _VOICE_PROFILE_KEYS if section == "voice_profile" else _PROJECT_PROFILE_KEYS
         alias_sec = _VOICE_PROFILE_ALIASES if section == "voice_profile" else _PROJECT_PROFILE_ALIASES
         changes, _ = _normalize_changes_map(raw_changes, allowed_sec, alias_sec)
@@ -2691,6 +2907,7 @@ def execute_structured_operation(
                 {"style_preset": style_preset, "preset_id": preset_id, "banned_words": bw_list[:50]},
             )
         from . import moyu_studio_ext as _mext_t
+        changes = _validated_book_changes(changes)
         _mext_t._ensure_project_profile_schema(conn)
         old_proj = conn.execute("SELECT name FROM project WHERE id=?", (pid,)).fetchone()
         old_meta = conn.execute("SELECT summary, genre, goal, book_status FROM app_project_meta WHERE project_id=?", (pid,)).fetchone()
@@ -2699,7 +2916,7 @@ def execute_structured_operation(
         if section == "charter":
             try:
                 old_charter_row = conn.execute(
-                    "SELECT id, title, tags_json, properties_json, markdown_body FROM app_studio_wiki_note "
+                    "SELECT id, title, tags_json, properties_json, markdown_body, pinned FROM app_studio_wiki_note "
                     "WHERE project_id=? AND branch_id=? AND slug=? ORDER BY rowid DESC LIMIT 1",
                     (pid, bid, _mext_t._CHARTER_NOTE_SLUG),
                 ).fetchone()
@@ -2716,15 +2933,13 @@ def execute_structured_operation(
             "charter_existed": old_charter_row is not None,
             "charter_note": dict(old_charter_row) if old_charter_row else {},
         }
-        if "title" in changes and str(changes["title"] or "").strip():
-            conn.execute("UPDATE project SET name=? WHERE id=?", (str(changes["title"]).strip()[:200], pid))
-        summary = str(changes.get("summary", old_meta["summary"] if old_meta else ""))[:4000]
-        genre = str(changes.get("genre", old_meta["genre"] if old_meta else ""))[:120]
-        try:
-            goal = max(1000, int(changes.get("goal", old_meta["goal"] if old_meta else 50000)))
-        except Exception:
-            goal = int(old_meta["goal"]) if old_meta else 50000
-        book_status = str(changes.get("book_status", old_meta["book_status"] if old_meta else "writing"))[:40]
+        if "title" in changes:
+            conn.execute("UPDATE project SET name=? WHERE id=?", (changes["title"], pid))
+        # 局部修改不能截断原简介，也不能把“不设总目标”的零改成正数。
+        summary = changes.get("summary", old_meta["summary"] if old_meta else "")
+        genre = changes.get("genre", old_meta["genre"] if old_meta else "")
+        goal = changes.get("goal", old_meta["goal"] if old_meta else 50000)
+        book_status = changes.get("book_status", old_meta["book_status"] if old_meta else "writing")
         conn.execute(
             "INSERT INTO app_project_meta(project_id,summary,genre,goal,book_status,updated_at) VALUES(?,?,?,?,?,?) "
             "ON CONFLICT(project_id) DO UPDATE SET summary=excluded.summary, genre=excluded.genre, "
@@ -2792,7 +3007,9 @@ def execute_structured_operation(
         target_kind = str(payload.get("target_kind") or "")
         target_id = str(payload.get("target_id") or "")
         vol_id = str(payload.get("volume_id") or "")
-        changes = payload.get("changes") if isinstance(payload.get("changes"), Mapping) else {}
+        changes = _field_map(payload, "changes")
+        if action in {"create", "update"} and not changes:
+            raise ValueError("大纲缺少改动字段，本次未写入")
         bp_row = service.workspace.blueprint_row(conn, pid, bid)
         before_bp = json.loads(_json_dumps(bp_row.get("blueprint") or {}))
         bp = json.loads(_json_dumps(before_bp))
@@ -2841,21 +3058,8 @@ def execute_structured_operation(
             return {"target_kind": "chapter_plan", "plan_id": target_id, "chapter_id": new_cid, "volume_id": vol_id}, before_snap, {"chapter_id": new_cid}
 
         if action == "reorder":
-            order_ids = [str(x) for x in (payload.get("order_ids") or [])]
-            if target_kind == "volume":
-                vols = bp.get("volumes") if isinstance(bp.get("volumes"), list) else []
-                by_id = {str(v.get("id") or ""): v for v in vols if isinstance(v, dict)}
-                reordered = [by_id[i] for i in order_ids if i in by_id] + [v for v in vols if isinstance(v, dict) and str(v.get("id") or "") not in set(order_ids)]
-                bp["volumes"] = reordered
-                service.workspace.put_blueprint(conn, pid, bid, {"blueprint": bp, "expected_version": bp_ver})
-            elif target_kind == "chapter_plan":
-                vols = bp.get("volumes") if isinstance(bp.get("volumes"), list) else []
-                for v in vols:
-                    if isinstance(v, dict) and str(v.get("id") or "") == vol_id:
-                        chs = v.get("chapters") if isinstance(v.get("chapters"), list) else []
-                        by_id = {str(c.get("id") or ""): c for c in chs if isinstance(c, dict)}
-                        v["chapters"] = [by_id[i] for i in order_ids if i in by_id] + [c for c in chs if isinstance(c, dict) and str(c.get("id") or "") not in set(order_ids)]
-                service.workspace.put_blueprint(conn, pid, bid, {"blueprint": bp, "expected_version": bp_ver})
+            order_ids = _outline_order(bp, target_kind, vol_id, payload, apply=True)
+            service.workspace.put_blueprint(conn, pid, bid, {"blueprint": bp, "expected_version": bp_ver})
             return {"target_kind": target_kind, "reordered": order_ids}, before_snap, {"order_ids": order_ids}
 
         if action == "delete":
@@ -2876,6 +3080,8 @@ def execute_structured_operation(
             vols = bp.setdefault("volumes", [])
             if target_kind == "volume":
                 changes_v, _ = _normalize_changes_map(changes, _VOLUME_KEYS, _VOLUME_ALIASES, volume_mode=True)
+                if not changes_v:
+                    raise ValueError("新建分卷缺少有效字段，本次未写入")
                 new_vid = target_id or _short_uid("vol_")
                 vols.append({"id": new_vid, "title": str(changes_v.get("title") or "新分卷").strip(), "summary": str(changes_v.get("summary") or ""), "chapters": []})
                 service.workspace.put_blueprint(conn, pid, bid, {"blueprint": bp, "expected_version": bp_ver})
@@ -2885,6 +3091,8 @@ def execute_structured_operation(
                 return {"target_kind": "volume", "volume_id": new_vid, "action": "create", "written_fields": sorted(changes_v.keys())}, before_snap, {"volume_id": new_vid}
             if target_kind == "stage":
                 changes_s, _ = _normalize_changes_map(changes, _STAGE_KEYS, _STAGE_ALIASES)
+                if not changes_s or not any(isinstance(v, Mapping) and v.get("id") == vol_id for v in vols):
+                    raise ValueError("新建阶段缺少有效字段或所属分卷已失效，本次未写入")
                 new_sid = target_id or _short_uid("stg_")
                 stage_obj = {
                     "id": new_sid,
@@ -2901,6 +3109,8 @@ def execute_structured_operation(
                 return {"target_kind": "stage", "volume_id": vol_id, "stage_id": new_sid, "action": "create", "written_fields": sorted(changes_s.keys())}, before_snap, {"stage_id": new_sid}
             if target_kind == "chapter_plan":
                 changes_p, _ = _normalize_changes_map(changes, _CHAPTER_PLAN_KEYS, _CHAPTER_PLAN_ALIASES)
+                if not changes_p:
+                    raise ValueError("新建章纲缺少有效字段，本次未写入")
                 v = next((x for x in vols if isinstance(x, dict) and str(x.get("id") or "") == vol_id), None)
                 if v is None:
                     raise LookupError(f"未找到所属分卷 {vol_id}")
@@ -3039,18 +3249,17 @@ def execute_structured_operation(
             if linked_cid and bp_plan_dirty:
                 linked_ch = next((c for c in service.chapter_rows(conn) if str(c["id"]) == linked_cid), None)
                 if linked_ch is not None:
-                    ch_patch: dict[str, Any] = {
-                        "chapter_goal": pc.get("goal", ""),
-                        "pov": pc.get("pov", ""),
-                        "hook": pc.get("hook", ""),
-                    }
+                    ch_patch = {field: pc[key] for key, field in (
+                        ("goal", "chapter_goal"), ("pov", "pov"), ("hook", "hook")
+                    ) if key in written_p}
                     if "title" in changes_p and str(changes_p.get("title") or "").strip():
-                        before_snap["linked_chapter_title_before"] = {
-                            "chapter_id": linked_cid,
-                            "title": str(linked_ch.get("title") or ""),
-                        }
                         ch_patch["title"] = str(pc.get("title") or "").strip()
-                    service.update_chapter(conn, linked_cid, ch_patch)
+                    if ch_patch:
+                        before_snap["linked_chapter_before"] = {
+                            "chapter_id": linked_cid, "before": {key: linked_ch[key] for key in ch_patch},
+                        }
+                        if not service.update_chapter(conn, linked_cid, ch_patch):
+                            raise ValueError("关联章节已变化，未更新章纲。")
             return {"target_kind": "chapter_plan", "volume_id": vol_id, "plan_id": target_id, "written_fields": written_p}, before_snap, dict(changes_p)
 
     # 3. chapter_op
@@ -3104,6 +3313,12 @@ def execute_structured_operation(
         if ch is None:
             raise LookupError(f"未找到目标章节 {cid}")
 
+        if action in {"append_prose", "replace_body", "soft_delete"} and (
+            payload.get("source_revision_id") != ch["revision_id"]
+            or payload.get("source_body_hash") != ch["body_hash"]
+        ):
+            raise ValueError("章节已变动或旧提案缺少版本信息，本次未写入，请重新生成提案。")
+
         if action == "soft_delete":
             reason = str(payload.get("reason") or "AI 助手软删除")
             conn.execute("INSERT OR REPLACE INTO app_deleted_node(chapter_id,deleted_at,reason) VALUES(?,?,?)", (cid, now_iso, reason))
@@ -3124,37 +3339,45 @@ def execute_structured_operation(
             return {"target_kind": "chapter", "chapter_id": cid, "volume_id": vid}, before_snap, {"volume_id": vid}
 
         if action == "update_meta":
-            changes = dict(payload.get("changes") or {})
+            diffs = chapter_meta_diffs(payload.get("changes"), payload.get("diffs"))
+            changes = {d["field"]: d["after"] for d in diffs}
+            current = {key: ch.get(key, "") for key in changes}
+            if "source_meta_hash" in payload:
+                matches = payload["source_meta_hash"] == service.hash_text(
+                    json.dumps(current, ensure_ascii=False, sort_keys=True))
+            else:
+                # 旧卡只在对照原值完整可比时继续使用，未展示的字段不写入。
+                matches = all(isinstance(d.get("before"), str) and len(d["before"]) < 1200
+                              and d["before"] == current[d["field"]] for d in diffs)
+            if not matches or len(changes) != len(diffs):
+                raise ValueError("章节信息已变化或原值无法核对，已保留当前内容，请重新核对。")
             before_snap: dict[str, Any] = {
                 "kind": "chapter_body_or_meta",
                 "chapter_id": cid,
-                "before": {k: ch.get(k, "") for k in ("title", "status", "chapter_goal", "pov", "hook", "recap", "next_brief")},
+                "before": {k: ch.get(k, "") for k in changes if k in _CHAPTER_META_KEYS},
             }
             service.update_chapter(conn, cid, changes)
             # 标题改动时同步联动蓝图关联章纲标题，避免目录与大纲双轨漂移
             if "title" in changes and str(changes.get("title") or "").strip():
-                try:
-                    st_row = conn.execute("SELECT volume_id, plan_id FROM app_chapter_structure WHERE chapter_id=?", (cid,)).fetchone()
-                    plan_id_link = str(st_row["plan_id"] or "") if st_row else ""
-                    bp_row = service.workspace.blueprint_row(conn, pid, bid)
-                    bp_v = bp_row.get("version")
-                    bp_obj = copy.deepcopy(bp_row.get("blueprint") or {})
-                    changed_bp = False
-                    for vol_i in bp_obj.get("volumes") or []:
-                        for pc_i in vol_i.get("chapters") or []:
-                            if not isinstance(pc_i, dict):
-                                continue
-                            if (plan_id_link and str(pc_i.get("id") or "") == plan_id_link) or str(pc_i.get("chapter_id") or "") == cid:
-                                before_snap["plan_title_before"] = {"plan_id": str(pc_i.get("id") or ""), "title": str(pc_i.get("title") or "")}
-                                pc_i["title"] = str(changes["title"]).strip()
-                                changed_bp = True
-                                break
-                        if changed_bp:
+                st_row = conn.execute("SELECT volume_id, plan_id FROM app_chapter_structure WHERE chapter_id=?", (cid,)).fetchone()
+                plan_id_link = str(st_row["plan_id"] or "") if st_row else ""
+                bp_row = service.workspace.blueprint_row(conn, pid, bid)
+                bp_v = bp_row.get("version")
+                bp_obj = copy.deepcopy(bp_row.get("blueprint") or {})
+                changed_bp = False
+                for vol_i in bp_obj.get("volumes") or []:
+                    for pc_i in vol_i.get("chapters") or []:
+                        if not isinstance(pc_i, dict):
+                            continue
+                        if (plan_id_link and str(pc_i.get("id") or "") == plan_id_link) or str(pc_i.get("chapter_id") or "") == cid:
+                            before_snap["plan_title_before"] = {"plan_id": str(pc_i.get("id") or ""), "title": str(pc_i.get("title") or "")}
+                            pc_i["title"] = str(changes["title"]).strip()
+                            changed_bp = True
                             break
                     if changed_bp:
-                        service.workspace.put_blueprint(conn, pid, bid, {"blueprint": bp_obj, "expected_version": bp_v})
-                except Exception:
-                    pass
+                        break
+                if changed_bp:
+                    service.workspace.put_blueprint(conn, pid, bid, {"blueprint": bp_obj, "expected_version": bp_v})
             return {"target_kind": "chapter", "chapter_id": cid, "action": "update_meta"}, before_snap, changes
 
         if action == "append_prose":
@@ -3181,38 +3404,20 @@ def execute_structured_operation(
     # 4. prose_edits
     if op_kind == "prose_edits":
         cid = str(payload.get("chapter_id") or "")
-        edits = list(payload.get("edits") or [])
-        accepted_ids = (options or {}).get("accepted_ids")
-        if isinstance(accepted_ids, list):
-            id_set = {str(x) for x in accepted_ids}
-            edits = [e for e in edits if str(e.get("id") or "") in id_set]
-            if not edits:
-                raise ValueError("未勾选任何待应用的改稿条目，本次未写入正文。")
+        edits = selected_prose_edits(payload, options)
         ch = next((c for c in service.chapter_rows(conn) if str(c["id"]) == cid), None)
         if ch is None:
             raise LookupError("未找到目标正文章节")
         old_body = str(ch.get("body") or "")
-        cur_body = old_body
-        applied_count = 0
-        results: list[dict[str, Any]] = []
-        for idx, patch in enumerate(edits):
-            loc = locate_prose_patch(cur_body, str(patch.get("old_text") or ""), str(patch.get("context_before") or ""), str(patch.get("context_after") or ""))
-            if not loc["found"]:
-                results.append({"index": idx, "id": patch.get("id", ""), "applied": False, "reason": "未在当前正文中定位到原文"})
-                continue
-            matched_seg = cur_body[loc["start"]:loc["end"]]
-            rep_txt = str(patch.get("new_text") or "")
-            if matched_seg.startswith("\u3000\u3000") and not rep_txt.startswith("\u3000") and rep_txt.strip():
-                rep_txt = "\u3000\u3000" + rep_txt.lstrip(" ")
-            elif matched_seg.startswith("\u3000") and not rep_txt.startswith("\u3000") and rep_txt.strip():
-                rep_txt = "\u3000" + rep_txt.lstrip(" ")
-            cur_body = cur_body[:loc["start"]] + rep_txt + cur_body[loc["end"]:]
-            applied_count += 1
-            results.append({"index": idx, "id": patch.get("id", ""), "applied": True, "tier": loc["tier"]})
-        if edits and applied_count == 0:
-            raise ValueError("未能定位任何待修改原文（可能正文已变动），本次未写入，请重新生成改稿建议。")
-        if applied_count > 0:
-            service.update_chapter(conn, cid, {"body": cur_body})
+        cur_body, results = reviewed_prose_changes(
+            ch, edits,
+            source_revision_id=payload.get("source_revision_id", ""),
+            source_body_hash=payload.get("source_body_hash", ""),
+            reviewed_body_hash=(options or {}).get("reviewed_body_hash", ""),
+        )
+        if not service.update_chapter(conn, cid, {"body": cur_body}):
+            raise LookupError("未找到目标正文章节")
+        applied_count = len(results)
         return (
             {"target_kind": "chapter", "chapter_id": cid, "applied_count": applied_count, "total_count": len(edits), "results": results},
             {"kind": "chapter_body_or_meta", "chapter_id": cid, "before": {"body": old_body}},
@@ -3222,8 +3427,17 @@ def execute_structured_operation(
     # 5. record_patch
     if op_kind == "record_patch":
         action = str(payload.get("action") or payload.get("mode") or "update")
-        rid = str(payload.get("record_id") or "")
-        changes = payload.get("changes") if isinstance(payload.get("changes"), Mapping) else {}
+        rid = str(payload.get("record_id") or "").strip()
+        if action not in {"create", "update", "archive", "restore"} or (action != "create" and not rid):
+            raise ValueError("设定卡操作或编号无效，本次未写入")
+        changes = _field_map(payload, "changes")
+        if action == "create" and not str(changes.get("name") or "").strip():
+            raise ValueError("新建设定卡必须填写名称")
+        if action == "update" and not any(
+            key in changes and changes[key] is not None for key in ("name", "type", "aliases", "description", "scope")
+        ):
+            raise ValueError("设定卡缺少有效的改动字段，本次未写入")
+        scope_patch = _field_map(changes, "scope")
         aliases_raw = changes.get("aliases")
         if isinstance(aliases_raw, str):
             aliases = [x.strip() for x in re.split(r"[、,，\n]+", aliases_raw) if x.strip()]
@@ -3232,13 +3446,13 @@ def execute_structured_operation(
         else:
             aliases = None
 
-        if action == "create" or not rid:
+        if action == "create":
             new_id = service.uid("ent_")
             rtype = service.bounded_text(changes.get("type") or "其他", 100, "record type")
-            rname = service.bounded_text(changes.get("name") or "未命名", 500, "record name")
+            rname = service.bounded_text(changes["name"], 500, "record name")
             rdesc = service.bounded_text(changes.get("description") or "", 20_000, "record description")
             raliases = service.aliases_input(aliases or [])
-            decl = service.records_store.normalize_scope(changes.get("scope") if isinstance(changes.get("scope"), Mapping) else {})
+            decl = service.records_store.normalize_scope(scope_patch)
             conn.execute(
                 "INSERT INTO entity(id,project_id,kind,canonical_name,aliases_json,status) VALUES(?,?,?,?,?,?)",
                 (new_id, pid, rtype, rname, service.json_text(raliases), "active"),
@@ -3283,7 +3497,7 @@ def execute_structured_operation(
         if isinstance(old_aliases, dict):
             old_aliases = old_aliases.get("aliases", [])
         raliases = service.aliases_input(aliases if aliases is not None else old_aliases)
-        decl = service.records_store.normalize_scope(changes.get("scope") if isinstance(changes.get("scope"), Mapping) else {}, prev_scope)
+        decl = service.records_store.normalize_scope(scope_patch, prev_scope)
         conn.execute("UPDATE entity SET kind=?, canonical_name=?, aliases_json=? WHERE id=? AND project_id=?", (rtype, rname, service.json_text(raliases), rid, pid))
         conn.execute("INSERT OR REPLACE INTO app_entity_meta(entity_id,description,updated_at) VALUES(?,?,?)", (rid, rdesc, now_iso))
         service.records_store.write_scope(conn, rid, decl, now_iso)
@@ -3294,7 +3508,9 @@ def execute_structured_operation(
     if op_kind == "character_state_op":
         ename = str(payload.get("entity_name") or "").strip()
         attr = str(payload.get("attribute") or "").strip()
-        val = str(payload.get("value") or "").strip()
+        val = _state_text(payload.get("value"))
+        if not ename or not attr or not val:
+            raise ValueError("人物状态缺少人物名、属性或状态值，本次未写入")
         ord_num = int(payload.get("chapter_ordinal") or 0)
         created_entities: list[str] = []
         eid = _ensure_entity_by_name(conn, service, pid, ename, "人物", now_iso, created_entities)
@@ -3335,7 +3551,12 @@ def execute_structured_operation(
             if nid:
                 existing = conn.execute("SELECT * FROM app_studio_wiki_note WHERE id=? AND project_id=? AND branch_id=?", (nid, pid, bid)).fetchone()
             if existing is None and title_s:
-                existing = conn.execute("SELECT * FROM app_studio_wiki_note WHERE project_id=? AND branch_id=? AND title=? LIMIT 1", (pid, bid, title_s)).fetchone()
+                named = conn.execute("SELECT * FROM app_studio_wiki_note WHERE project_id=? AND branch_id=? AND title=? LIMIT 2", (pid, bid, title_s)).fetchall()
+                if len(named) > 1 or (nid and named):
+                    raise LookupError("Wiki 笔记编号与标题不匹配或存在同名笔记，请核对编号")
+                existing = named[0] if named else None
+            if existing is None and not title_s:
+                raise LookupError("未找到指定的 Wiki 笔记")
             if action == "delete":
                 if existing is None:
                     raise LookupError("未找到待删除的 Wiki 笔记")
@@ -3383,12 +3604,16 @@ def execute_structured_operation(
         nt = str(payload.get("note") or "").strip()
         if action == "delete":
             row = conn.execute("SELECT * FROM app_story_relation WHERE id=? AND project_id=? AND branch_id=?", (rel_id, pid, bid)).fetchone() if rel_id else None
-            if row is None and fn and tn:
-                row = conn.execute(
+            if not rel_id and fn and tn:
+                matches = conn.execute(
                     "SELECT r.* FROM app_story_relation r JOIN entity ef ON ef.id=r.from_entity_id JOIN entity et ON et.id=r.to_entity_id "
-                    "WHERE r.project_id=? AND r.branch_id=? AND ef.canonical_name=? AND et.canonical_name=? AND r.status!='archived' LIMIT 1",
-                    (pid, bid, fn, tn),
-                ).fetchone()
+                    "WHERE r.project_id=? AND r.branch_id=? AND ef.canonical_name=? AND et.canonical_name=? AND r.status!='archived' "
+                    "AND (?='' OR r.relation_type=?) LIMIT 2",
+                    (pid, bid, fn, tn, rt, rt),
+                ).fetchall()
+                if len(matches) > 1:
+                    raise LookupError("两者有多条关系，请用 relation_id 指定要删除的连线")
+                row = matches[0] if matches else None
             if row is None:
                 raise LookupError("未找到待删除的人物关系连线")
             conn.execute("UPDATE app_story_relation SET status='archived', updated_at=? WHERE id=?", (now_iso, row["id"]))
@@ -3396,29 +3621,40 @@ def execute_structured_operation(
             return {"target_kind": "relation", "deleted_id": str(row["id"])}, {"kind": "relation_updated", "row": dict(row)}, {"deleted": True}
 
         created_entities: list[str] = []
-        feid = _ensure_entity_by_name(conn, service, pid, fn, "人物", now_iso, created_entities)
-        teid = _ensure_entity_by_name(conn, service, pid, tn, "人物", now_iso, created_entities)
-        dup = conn.execute(
-            "SELECT * FROM app_story_relation WHERE project_id=? AND branch_id=? AND from_entity_id=? AND to_entity_id=? AND relation_type=? AND status!='archived'",
-            (pid, bid, feid, teid, rt),
-        ).fetchone()
-        if dup is not None:
-            before_snap = {"kind": "relation_updated", "row": dict(dup)}
-            conn.execute("UPDATE app_story_relation SET note=?, updated_at=? WHERE id=?", (nt or dup["note"], now_iso, dup["id"]))
-            conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
-            return {"target_kind": "relation", "relation_id": str(dup["id"]), "mode": "update"}, before_snap, {"relation_id": str(dup["id"])}
-        new_rid = f"rel_{uuid.uuid4().hex[:12]}"
-        conn.execute(
-            "INSERT INTO app_story_relation(id,project_id,branch_id,from_entity_id,to_entity_id,relation_type,note,status,created_at,updated_at) "
-            "VALUES(?,?,?,?,?,?,?,'active',?,?)",
-            (new_rid, pid, bid, feid, teid, rt, nt, now_iso, now_iso),
-        )
+        if rel_id:
+            # 指定编号后不能按名称另找一条关系，更不能顺手新建人物。
+            dup = conn.execute(
+                "SELECT r.* FROM app_story_relation r JOIN entity ef ON ef.id=r.from_entity_id JOIN entity et ON et.id=r.to_entity_id "
+                "WHERE r.id=? AND r.project_id=? AND r.branch_id=? AND r.status!='archived' "
+                "AND ef.canonical_name=? AND et.canonical_name=? AND r.relation_type=?",
+                (rel_id, pid, bid, fn, tn, rt),
+            ).fetchone()
+            if dup is None:
+                raise LookupError("关系编号、人物或关系类型已不匹配，请重新核对")
+        else:
+            feid = _ensure_entity_by_name(conn, service, pid, fn, "人物", now_iso, created_entities)
+            teid = _ensure_entity_by_name(conn, service, pid, tn, "人物", now_iso, created_entities)
+            dup = conn.execute(
+                "SELECT * FROM app_story_relation WHERE project_id=? AND branch_id=? AND from_entity_id=? AND to_entity_id=? AND relation_type=? AND status!='archived'",
+                (pid, bid, feid, teid, rt),
+            ).fetchone()
+            if dup is None:
+                new_rid = f"rel_{uuid.uuid4().hex[:12]}"
+                conn.execute(
+                    "INSERT INTO app_story_relation(id,project_id,branch_id,from_entity_id,to_entity_id,relation_type,note,status,created_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,'active',?,?)",
+                    (new_rid, pid, bid, feid, teid, rt, nt, now_iso, now_iso),
+                )
+                conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
+                return (
+                    {"target_kind": "relation", "relation_id": new_rid, "mode": "create"},
+                    {"kind": "relation_created", "relation_id": new_rid, "created_entities": created_entities},
+                    {"relation_id": new_rid},
+                )
+        before_snap = {"kind": "relation_updated", "row": dict(dup)}
+        conn.execute("UPDATE app_story_relation SET note=?, updated_at=? WHERE id=?", (nt or dup["note"], now_iso, dup["id"]))
         conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
-        return (
-            {"target_kind": "relation", "relation_id": new_rid, "mode": "create"},
-            {"kind": "relation_created", "relation_id": new_rid, "created_entities": created_entities},
-            {"relation_id": new_rid},
-        )
+        return {"target_kind": "relation", "relation_id": str(dup["id"]), "mode": "update"}, before_snap, {"relation_id": str(dup["id"])}
 
     # 8. world_ledger_op
     if op_kind == "world_ledger_op":
@@ -3431,10 +3667,12 @@ def execute_structured_operation(
             scope_ids = set(payload.get("chapter_ids") or [])
             before_bodies: dict[str, str] = {}
             total_hits = 0
-            for ch in service.chapter_rows(conn):
+            chapters = [ch for ch in service.chapter_rows(conn) if ch["id"] in scope_ids]
+            if (not find_text or not scope_ids or len(chapters) != len(scope_ids)
+                    or payload.get("source_revisions") != {ch["id"]: ch["revision_id"] for ch in chapters}):
+                raise ValueError("替换范围或章节已变化，请重新生成提案。")
+            for ch in chapters:
                 cid_r = str(ch["id"])
-                if scope_ids and cid_r not in scope_ids:
-                    continue
                 old_b = str(ch.get("body") or "")
                 cnt = old_b.count(find_text)
                 if cnt > 0:
@@ -3458,6 +3696,8 @@ def execute_structured_operation(
                 row = conn.execute("SELECT * FROM app_plot_item WHERE id=? AND project_id=? AND branch_id=?", (plot_id, pid, bid)).fetchone()
             elif plot_text:
                 row = conn.execute("SELECT * FROM app_plot_item WHERE project_id=? AND branch_id=? AND archived=0 AND text=?", (pid, bid, plot_text)).fetchone()
+            if action == "update" and row is None:
+                raise LookupError("未找到要更新的伏笔，本次未新建")
             if action == "archive":
                 if row is None:
                     raise LookupError("未找到要归档的伏笔")
@@ -3544,8 +3784,7 @@ def execute_structured_operation(
             return {"target_kind": "memory", "memory_id": new_mid}, {"kind": "memory_created", "memory_id": new_mid}, {"memory_id": new_mid}
 
         if target == "batch_commit":
-            raw_batch = payload.get("batch") if isinstance(payload.get("batch"), Mapping) else {}
-            batch, _ = _normalize_batch_commit(raw_batch)
+            batch, _ = _normalize_batch_commit(_field_map(payload, "batch"))
             ch_id = str(payload.get("chapter_id") or "")
             sub_snaps: list[dict[str, Any]] = []
             counts = {"character_states": 0, "relationships": 0, "timeline_events": 0, "foreshadow_updates": 0}
@@ -3588,6 +3827,230 @@ def execute_structured_operation(
 # 6. 逆序快照回滚引擎（绝不违反不可变 document_revision 约束）
 # ---------------------------------------------------------------------------
 
+_UNDO_ROWS = {
+    "wiki_note_created": ("app_studio_wiki_note", "note_id"),
+    "wiki_note_updated": ("app_studio_wiki_note", ""),
+    "wiki_note_deleted": ("app_studio_wiki_note", ""),
+    "relation_created": ("app_story_relation", "relation_id"),
+    "relation_updated": ("app_story_relation", ""),
+    "character_state_inserted": ("character_state", "state_id"),
+    "plot_created": ("app_plot_item", "plot_id"),
+    "plot_updated": ("app_plot_item", ""),
+    "timeline_created": ("app_timeline_event", "event_id"),
+    "timeline_updated": ("app_timeline_event", ""),
+    "timeline_deleted": ("app_timeline_event", ""),
+    "memory_created": ("candidate_memory", "memory_id"),
+    "memory_updated": ("candidate_memory", ""),
+}
+
+
+def _record_undo_state(
+    conn: sqlite3.Connection, pid: str, bid: str, snap: Mapping[str, Any],
+) -> dict[str, Any]:
+    """只读撤销会影响的记录。复合台账按整批写完时的最终状态核对。"""
+    invalid = "撤销记录不完整，已保留当前内容，本次未撤销。"
+    changed = "相关资料在写入后有新改动，已保留当前内容，本次未撤销。"
+
+    def identifier(value: object) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(invalid)
+        return value
+
+    def content(row: sqlite3.Row | None) -> dict[str, Any]:
+        if row is None:
+            raise ValueError(changed)
+        # 同批连续修改同一项时，逆序恢复会刷新保存时间。
+        data = dict(row)
+        data.pop("updated_at", None)
+        return data
+
+    def scoped_row(table: str, key: object) -> dict[str, Any]:
+        return content(conn.execute(
+            f"SELECT * FROM {table} WHERE id=? AND project_id=? AND branch_id=?",
+            (identifier(key), pid, bid),
+        ).fetchone())
+
+    def entity(key: object, *, archiving: bool) -> dict[str, Any]:
+        eid = identifier(key)
+        card = content(conn.execute(
+            """SELECT e.*,COALESCE(m.description,'') AS description,COALESCE(s.scope_json,'{}') AS scope_json
+               FROM entity e LEFT JOIN app_entity_meta m ON m.entity_id=e.id
+               LEFT JOIN app_entity_scope s ON s.entity_id=e.id WHERE e.id=? AND e.project_id=?""",
+            (eid, pid),
+        ).fetchone())
+        if archiving:
+            # 设定卡跨分支共享。不能把作者后来挂上关系或状态的人物一并归档。
+            card["references"] = [tuple(r) for r in conn.execute(
+                """SELECT 'relation',id FROM app_story_relation WHERE project_id=?1 AND status!='archived'
+                      AND (from_entity_id=?2 OR to_entity_id=?2)
+                   UNION ALL SELECT 'state',id FROM character_state WHERE project_id=?1 AND entity_id=?2
+                   UNION ALL SELECT 'memory',id FROM candidate_memory WHERE project_id=?1 AND entity_id=?2
+                      AND status!='rejected'
+                   UNION ALL SELECT 'timeline',id FROM app_timeline_event WHERE project_id=?1
+                      AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(entity_ids_json)
+                          THEN entity_ids_json ELSE '[]' END) WHERE value=?2)
+                   ORDER BY 1,2""", (pid, eid),
+            )]
+            # 新书首次写入设定卡时，笔记表可能尚未按需创建。
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_studio_wiki_note'").fetchone():
+                card["references"].extend(tuple(r) for r in conn.execute(
+                    "SELECT 'wiki',id FROM app_studio_wiki_note WHERE project_id=? AND source_entity_id=? ORDER BY id",
+                    (pid, eid),
+                ))
+        return card
+
+    kind = identifier(snap.get("kind"))
+    state: dict[str, Any] = {}
+    if kind == "composite":
+        batch = snap.get("sub_snapshots")
+        if not isinstance(batch, list) or not batch:
+            raise ValueError(invalid)
+        items = []
+        for sub in batch:
+            if not isinstance(sub, Mapping) or identifier(sub.get("kind")) not in _UNDO_ROWS:
+                raise ValueError(invalid)
+            items.append(_record_undo_state(conn, pid, bid, sub))
+        state["items"] = items
+    elif kind in {"record_created", "record_updated"}:
+        state["record"] = entity(
+            snap.get("record_id"), archiving=kind == "record_created" or snap.get("status") == "archived",
+        )
+    elif kind in _UNDO_ROWS:
+        table, id_field = _UNDO_ROWS[kind]
+        if id_field:
+            key = identifier(snap.get(id_field))
+        else:
+            old = snap.get("row")
+            if not isinstance(old, Mapping) or old.get("project_id") != pid or old.get("branch_id") != bid:
+                raise ValueError(invalid)
+            key = identifier(old.get("id"))
+        if kind in {"wiki_note_deleted", "timeline_deleted"}:
+            # 主键是全库唯一的。即使是另一作品重用了编号，也不能覆盖。
+            if conn.execute(f"SELECT 1 FROM {table} WHERE id=?", (key,)).fetchone():
+                raise ValueError(changed)
+            state["absent"] = key
+        else:
+            state["row"] = scoped_row(table, key)
+        if kind in {"character_state_inserted", "relation_created"}:
+            created = snap.get("created_entities")
+            if not isinstance(created, list):
+                raise ValueError(invalid)
+            state["cards"] = [entity(eid, archiving=True) for eid in created]
+        if kind == "character_state_inserted":
+            reopen = snap.get("reopen_ids")
+            if not isinstance(reopen, list):
+                raise ValueError(invalid)
+            state["closed"] = [scoped_row("character_state", sid) for sid in reopen]
+        if kind == "plot_created":
+            state["links"] = [content(r) for r in conn.execute(
+                "SELECT * FROM app_foreshadow_link WHERE project_id=? AND branch_id=? AND plot_id=? ORDER BY id",
+                (pid, bid, key),
+            )]
+        elif kind == "plot_updated" and snap.get("created_link_id"):
+            state["link"] = scoped_row("app_foreshadow_link", snap["created_link_id"])
+    elif kind == "voice_profile":
+        state["voice"] = content(conn.execute(
+            "SELECT * FROM app_studio_voice_profile WHERE project_id=?", (pid,),
+        ).fetchone())
+    elif kind == "project_profile":
+        state["project"] = content(conn.execute("SELECT name FROM project WHERE id=?", (pid,)).fetchone())
+        for table in ("app_project_meta", "app_studio_project_profile"):
+            state[table] = content(conn.execute(f"SELECT * FROM {table} WHERE project_id=?", (pid,)).fetchone())
+        if snap.get("charter_synced"):
+            from . import moyu_studio_ext
+            state["charter"] = [content(r) for r in conn.execute(
+                "SELECT * FROM app_studio_wiki_note WHERE project_id=? AND branch_id=? AND slug=? ORDER BY id",
+                (pid, bid, moyu_studio_ext._CHARTER_NOTE_SLUG),
+            )]
+            if not state["charter"]:
+                raise ValueError(changed)
+    else:
+        raise ValueError(invalid)
+    return state
+
+
+def chapter_undo_fingerprint(
+    conn: sqlite3.Connection, pid: str, bid: str, snap: Mapping[str, Any],
+) -> str:
+    """核对撤销涉及的正文、规划和资料。逆序撤销会产生新修订，故比较内容。"""
+    from . import moyu_workspace
+
+    def chapter(cid: object, fields=None):
+        if not isinstance(cid, str) or not cid.strip():
+            raise ValueError("撤销记录缺少有效的章节编号，未修改作品。")
+        row = conn.execute(
+            """SELECT n.id,n.title,r.content_hash AS body,m.status,m.chapter_goal,m.pov,m.hook,
+                      m.recap,m.next_brief,m.scene_plan,m.foreshadowing_op,
+                      s.volume_id,s.plan_id,s.scenes_json,d.deleted_at
+               FROM document_node n
+               JOIN document_revision r ON r.id=(SELECT id FROM document_revision
+                   WHERE document_node_id=n.id ORDER BY rowid DESC LIMIT 1)
+               LEFT JOIN app_chapter_meta m ON m.chapter_id=n.id
+               LEFT JOIN app_chapter_structure s ON s.chapter_id=n.id
+               LEFT JOIN app_deleted_node d ON d.chapter_id=n.id
+               WHERE n.id=? AND n.project_id=? AND n.branch_id=? AND n.kind='chapter'""",
+            (cid, pid, bid),
+        ).fetchone()
+        if row is None:
+            raise ValueError("撤销涉及的章节已不存在，未修改作品。")
+        if fields is None:
+            return dict(row)
+        return {key: row[key] for key in ("id", "deleted_at", *fields)}
+
+    kind = snap.get("kind")
+    cid = snap.get("chapter_id")
+    state: dict[str, Any] = {}
+    if kind == "chapter_body_or_meta":
+        state["chapter"] = chapter(cid, snap["before"])
+        if snap.get("plan_title_before"):
+            plan_id = snap["plan_title_before"]["plan_id"]
+            blueprint = moyu_workspace.blueprint_row(conn, pid, bid)["blueprint"]
+            state["plan_titles"] = [p["title"] for v in blueprint["volumes"] for p in v["chapters"]
+                                    if p["id"] == plan_id]
+    elif kind == "multi_chapter_bodies":
+        state["chapters"] = [chapter(key, ("body",)) for key in sorted(snap["before_bodies"])]
+    elif kind in {"chapter_created", "chapter_restored", "chapter_soft_deleted"}:
+        state["chapter"] = chapter(cid)
+    elif kind == "chapter_volume":
+        state["chapter"] = chapter(cid, ("volume_id", "plan_id", "scenes_json"))
+    elif kind == "chapter_reorder":
+        state["order"] = [tuple(row) for row in conn.execute(
+            "SELECT id,ordinal FROM document_node WHERE project_id=? AND branch_id=? AND kind='chapter' ORDER BY id",
+            (pid, bid),
+        )]
+    elif kind == "outline_snapshot":
+        state["blueprint"] = moyu_workspace.blueprint_row(conn, pid, bid)["blueprint"]
+        meta = moyu_studio_outline.read_outline_meta(conn, pid, bid)
+        for group in meta.values():
+            for entry in group.values():
+                for item in entry if isinstance(entry, list) else [entry]:
+                    item.pop("updated_at", None)
+        state["outline_meta"] = meta
+        if snap.get("created_chapter_id"):
+            state["created"] = chapter(snap["created_chapter_id"])
+        if snap.get("linked_chapter_before"):
+            linked = snap["linked_chapter_before"]
+            state["linked"] = chapter(linked["chapter_id"], linked["before"])
+    else:
+        # 保持既有章节摘要兼容。资料同时绑定原记录，防止缺项或错指其他对象。
+        state = {"before": snap, "current": _record_undo_state(conn, pid, bid, snap)}
+    raw = json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _undo_row(
+    snap: Mapping[str, Any], pid: str, bid: str, fields: tuple[str, ...],
+) -> Mapping[str, Any]:
+    """撤销只使用完整的原值，缺少原值时不能用默认值改写作者的资料。"""
+    row = snap.get("row")
+    if not isinstance(row, Mapping) or row.get("project_id") != pid or row.get("branch_id") != bid:
+        raise ValueError("撤销资料所属作品或分支不符，本次未撤销。")
+    key = row.get("id")
+    if not isinstance(key, str) or not key.strip() or any(field not in row for field in fields):
+        raise ValueError("撤销记录不完整，已保留当前内容，本次未撤销。")
+    return row
+
+
 def rollback_single_snapshot(
     conn: sqlite3.Connection,
     service: Any,
@@ -3597,44 +4060,43 @@ def rollback_single_snapshot(
     now_iso: str,
 ) -> None:
     kind = str(snap.get("kind") or "")
-    if not kind:
-        return
-
     if kind == "composite":
-        for sub in reversed(list(snap.get("sub_snapshots") or [])):
-            if isinstance(sub, Mapping):
-                rollback_single_snapshot(conn, service, pid, bid, sub, now_iso)
+        batch = snap.get("sub_snapshots")
+        if not isinstance(batch, list) or not batch or not all(isinstance(sub, Mapping) for sub in batch):
+            raise ValueError("批量撤销记录不完整，本次未撤销。")
+        for sub in reversed(batch):
+            rollback_single_snapshot(conn, service, pid, bid, sub, now_iso)
         return
 
     if kind == "chapter_body_or_meta":
         cid = str(snap.get("chapter_id") or "")
         before = snap.get("before") if isinstance(snap.get("before"), Mapping) else {}
-        if cid and before:
-            service.update_chapter(conn, cid, dict(before))
+        if not cid or not before or not service.update_chapter(conn, cid, dict(before)):
+            raise ValueError("撤销涉及的章节已变化，未修改作品。")
         plan_tb = snap.get("plan_title_before") if isinstance(snap.get("plan_title_before"), Mapping) else None
         if plan_tb and plan_tb.get("plan_id"):
-            try:
-                bp_row = service.workspace.blueprint_row(conn, pid, bid)
-                bp_v = bp_row.get("version")
-                bp_obj = copy.deepcopy(bp_row.get("blueprint") or {})
-                changed_bp = False
-                for vol_i in bp_obj.get("volumes") or []:
-                    for pc_i in vol_i.get("chapters") or []:
-                        if isinstance(pc_i, dict) and str(pc_i.get("id") or "") == str(plan_tb["plan_id"]):
-                            pc_i["title"] = str(plan_tb.get("title") or "")
-                            changed_bp = True
-                            break
-                    if changed_bp:
+            bp_row = service.workspace.blueprint_row(conn, pid, bid)
+            bp_v = bp_row.get("version")
+            bp_obj = copy.deepcopy(bp_row.get("blueprint") or {})
+            changed_bp = False
+            for vol_i in bp_obj.get("volumes") or []:
+                for pc_i in vol_i.get("chapters") or []:
+                    if isinstance(pc_i, dict) and str(pc_i.get("id") or "") == str(plan_tb["plan_id"]):
+                        pc_i["title"] = str(plan_tb.get("title") or "")
+                        changed_bp = True
                         break
                 if changed_bp:
-                    service.workspace.put_blueprint(conn, pid, bid, {"blueprint": bp_obj, "expected_version": bp_v})
-            except Exception:
-                pass
+                    break
+            if changed_bp:
+                service.workspace.put_blueprint(conn, pid, bid, {"blueprint": bp_obj, "expected_version": bp_v})
+            else:
+                raise ValueError("关联章纲已变化，本次未撤销。")
         return
 
     if kind == "multi_chapter_bodies":
         for cid_r, old_b in (snap.get("before_bodies") or {}).items():
-            service.update_chapter(conn, str(cid_r), {"body": str(old_b)})
+            if not service.update_chapter(conn, str(cid_r), {"body": str(old_b)}):
+                raise ValueError("撤销涉及的章节已变化，未修改作品。")
         return
 
     if kind == "chapter_created":
@@ -3683,7 +4145,7 @@ def rollback_single_snapshot(
         conn.execute("DELETE FROM app_studio_volume_stage WHERE project_id=? AND branch_id=?", (pid, bid))
         for vid, slist in (snap.get("stages_by_volume") or {}).items():
             if isinstance(slist, list) and slist:
-                moyu_studio_outline.save_volume_stages(conn, pid, bid, str(vid), slist, now_iso, replace_all=False)
+                moyu_studio_outline.save_volume_stages(conn, pid, bid, str(vid), slist, now_iso, restore_reviews=True)
         conn.execute("DELETE FROM app_studio_chapter_plan_ext WHERE project_id=? AND branch_id=?", (pid, bid))
         exts = list((snap.get("chapter_plan_exts") or {}).values())
         if exts:
@@ -3691,12 +4153,9 @@ def rollback_single_snapshot(
         created_cid = str(snap.get("created_chapter_id") or "")
         if created_cid:
             conn.execute("INSERT OR REPLACE INTO app_deleted_node(chapter_id,deleted_at,reason) VALUES(?,?,?)", (created_cid, now_iso, "撤销章纲实体化"))
-        linked_tb = snap.get("linked_chapter_title_before") if isinstance(snap.get("linked_chapter_title_before"), Mapping) else None
-        if linked_tb and linked_tb.get("chapter_id"):
-            try:
-                service.update_chapter(conn, str(linked_tb["chapter_id"]), {"title": str(linked_tb.get("title") or "")})
-            except Exception:
-                pass
+        linked = snap.get("linked_chapter_before")
+        if linked and not service.update_chapter(conn, linked["chapter_id"], linked["before"]):
+            raise ValueError("关联章节已变化，未撤销章纲。")
         conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
         return
 
@@ -3736,20 +4195,27 @@ def rollback_single_snapshot(
         conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
         return
 
-    if kind in {"wiki_note_updated", "wiki_note_deleted"}:
-        r = snap.get("row") if isinstance(snap.get("row"), Mapping) else {}
-        if r.get("id"):
-            conn.execute(
-                "INSERT OR REPLACE INTO app_studio_wiki_note(id,project_id,branch_id,slug,title,note_type,aliases_json,tags_json,properties_json,markdown_body,outlinks_json,source_entity_id,pinned,updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    r["id"], pid, bid, r.get("slug", ""), r.get("title", ""), r.get("note_type", "设定"),
-                    r.get("aliases_json", "[]"), r.get("tags_json", "[]"), r.get("properties_json", "{}"),
-                    r.get("markdown_body", ""), r.get("outlinks_json", "[]"), r.get("source_entity_id", ""),
-                    int(r.get("pinned") or 0), now_iso,
-                ),
-            )
-            conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
+    if kind in {"wiki_note_updated", "wiki_note_deleted", "timeline_updated", "timeline_deleted"}:
+        # 恢复删除仅允许插入空出的编号。恢复更新则原位修改，保留行序及其他列。
+        table = _UNDO_ROWS[kind][0]
+        fields = (
+            "slug,title,note_type,aliases_json,tags_json,properties_json,markdown_body,outlinks_json,source_entity_id,pinned"
+            if kind.startswith("wiki_note_") else
+            "title,event_time,chapter_id,entity_ids_json,summary,status,ordinal,created_at"
+        ).split(",")
+        old = _undo_row(snap, pid, bid, tuple(fields))
+        values = [old[field] for field in fields] + [now_iso, old["id"], pid, bid]
+        if kind.endswith("_deleted"):
+            columns = ",".join([*fields, "updated_at", "id", "project_id", "branch_id"])
+            markers = ",".join("?" for _ in values)
+            conn.execute(f"INSERT INTO {table}({columns}) VALUES({markers})", values)
+        else:
+            assignments = ",".join(f"{field}=?" for field in fields)
+            if not conn.execute(
+                f"UPDATE {table} SET {assignments},updated_at=? WHERE id=? AND project_id=? AND branch_id=?", values,
+            ).rowcount:
+                raise ValueError("相关资料已变化，本次未撤销。")
+        conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
         return
 
     if kind == "relation_created":
@@ -3760,49 +4226,46 @@ def rollback_single_snapshot(
         return
 
     if kind == "relation_updated":
-        r = snap.get("row") if isinstance(snap.get("row"), Mapping) else {}
-        if r.get("id"):
-            conn.execute(
-                "UPDATE app_story_relation SET relation_type=?, note=?, status=?, updated_at=? WHERE id=?",
-                (r.get("relation_type", ""), r.get("note", ""), r.get("status", "active"), now_iso, r["id"]),
-            )
-            conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
+        old = _undo_row(snap, pid, bid, ("relation_type", "note", "status"))
+        if not conn.execute(
+            "UPDATE app_story_relation SET relation_type=?, note=?, status=?, updated_at=? WHERE id=? AND project_id=? AND branch_id=?",
+            (old["relation_type"], old["note"], old["status"], now_iso, old["id"], pid, bid),
+        ).rowcount:
+            raise ValueError("人物关系已变化，本次未撤销。")
+        conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
         return
 
     if kind == "plot_created":
         if snap.get("created_link_id"):
-            conn.execute("DELETE FROM app_foreshadow_link WHERE id=?", (str(snap["created_link_id"]),))
+            conn.execute("DELETE FROM app_foreshadow_link WHERE id=? AND project_id=? AND branch_id=?", (str(snap["created_link_id"]), pid, bid))
         conn.execute("UPDATE app_plot_item SET archived=1, updated_at=? WHERE id=? AND project_id=? AND branch_id=?", (now_iso, str(snap.get("plot_id") or ""), pid, bid))
         conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
         return
 
     if kind == "plot_updated":
-        if snap.get("created_link_id"):
-            conn.execute("DELETE FROM app_foreshadow_link WHERE id=?", (str(snap["created_link_id"]),))
-        r = snap.get("row") if isinstance(snap.get("row"), Mapping) else {}
-        if r.get("id"):
-            conn.execute("UPDATE app_plot_item SET stage=?, text=?, archived=?, updated_at=? WHERE id=?", (r.get("stage", "setup"), r.get("text", ""), int(r.get("archived") or 0), now_iso, r["id"]))
-            conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
+        old = _undo_row(snap, pid, bid, ("stage", "text", "archived"))
+        link_id = snap.get("created_link_id")
+        if link_id and not conn.execute(
+            "SELECT 1 FROM app_foreshadow_link WHERE id=? AND plot_id=? AND project_id=? AND branch_id=?",
+            (link_id, old["id"], pid, bid),
+        ).fetchone():
+            raise ValueError("伏笔与章节的关联已变化，本次未撤销。")
+        if not conn.execute(
+            "UPDATE app_plot_item SET stage=?, text=?, archived=?, updated_at=? WHERE id=? AND project_id=? AND branch_id=?",
+            (old["stage"], old["text"], old["archived"], now_iso, old["id"], pid, bid),
+        ).rowcount:
+            raise ValueError("伏笔已变化，本次未撤销。")
+        if link_id:
+            conn.execute(
+                "DELETE FROM app_foreshadow_link WHERE id=? AND plot_id=? AND project_id=? AND branch_id=?",
+                (link_id, old["id"], pid, bid),
+            )
+        conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
         return
 
     if kind == "timeline_created":
         conn.execute("DELETE FROM app_timeline_event WHERE id=? AND project_id=? AND branch_id=?", (str(snap.get("event_id") or ""), pid, bid))
         conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
-        return
-
-    if kind in {"timeline_updated", "timeline_deleted"}:
-        r = snap.get("row") if isinstance(snap.get("row"), Mapping) else {}
-        if r.get("id"):
-            conn.execute(
-                "INSERT OR REPLACE INTO app_timeline_event(id,project_id,branch_id,title,event_time,chapter_id,entity_ids_json,summary,status,ordinal,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    r["id"], pid, bid, r.get("title", ""), r.get("event_time", ""), r.get("chapter_id"),
-                    r.get("entity_ids_json", "[]"), r.get("summary", ""), r.get("status", "occurred"),
-                    int(r.get("ordinal") or 0), r.get("created_at", now_iso), now_iso,
-                ),
-            )
-            conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
         return
 
     if kind == "memory_created":
@@ -3811,10 +4274,13 @@ def rollback_single_snapshot(
         return
 
     if kind == "memory_updated":
-        r = snap.get("row") if isinstance(snap.get("row"), Mapping) else {}
-        if r.get("id"):
-            conn.execute("UPDATE candidate_memory SET status=?, reviewed_at=? WHERE id=?", (r.get("status", "candidate"), now_iso, r["id"]))
-            conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
+        old = _undo_row(snap, pid, bid, ("status", "reviewed_at"))
+        if not conn.execute(
+            "UPDATE candidate_memory SET status=?, reviewed_at=? WHERE id=? AND project_id=? AND branch_id=?",
+            (old["status"], old["reviewed_at"], old["id"], pid, bid),
+        ).rowcount:
+            raise ValueError("记忆已变化，本次未撤销。")
+        conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
         return
 
     if kind == "voice_profile":
@@ -3852,7 +4318,7 @@ def rollback_single_snapshot(
             m = snap.get("meta") or {}
             conn.execute(
                 "INSERT OR REPLACE INTO app_project_meta(project_id,summary,genre,goal,book_status,updated_at) VALUES(?,?,?,?,?,?)",
-                (pid, m.get("summary", ""), m.get("genre", ""), int(m.get("goal") or 50000), m.get("book_status", "writing"), now_iso),
+                (pid, m.get("summary", ""), m.get("genre", ""), int(m.get("goal", 50000)), m.get("book_status", "writing"), now_iso),
             )
         else:
             conn.execute("DELETE FROM app_project_meta WHERE project_id=?", (pid,))
@@ -3883,12 +4349,8 @@ def rollback_single_snapshot(
                 cn = snap.get("charter_note") or {}
                 cn_id = cn.get("id")
                 conn.execute(
-                    "DELETE FROM app_studio_wiki_note WHERE project_id=? AND branch_id=? AND slug=? AND id<>?",
-                    (pid, bid, _mext_rb._CHARTER_NOTE_SLUG, cn_id),
-                )
-                conn.execute(
-                    "UPDATE app_studio_wiki_note SET title=?, tags_json=?, properties_json=?, markdown_body=?, updated_at=? WHERE id=?",
-                    (cn.get("title", _mext_rb._CHARTER_NOTE_TITLE), cn.get("tags_json", "[]"), cn.get("properties_json", "{}"), cn.get("markdown_body", ""), now_iso, cn_id),
+                    "UPDATE app_studio_wiki_note SET title=?, tags_json=?, properties_json=?, markdown_body=?, pinned=?, updated_at=? WHERE id=? AND project_id=? AND branch_id=?",
+                    (cn.get("title", _mext_rb._CHARTER_NOTE_TITLE), cn.get("tags_json", "[]"), cn.get("properties_json", "{}"), cn.get("markdown_body", ""), cn["pinned"], now_iso, cn_id, pid, bid),
                 )
             else:
                 conn.execute(
@@ -3897,3 +4359,5 @@ def rollback_single_snapshot(
                 )
         conn.execute("UPDATE app_state_version SET version=version+1 WHERE project_id=?", (pid,))
         return
+
+    raise ValueError("不支持的撤销记录，已保留当前内容，本次未撤销。")

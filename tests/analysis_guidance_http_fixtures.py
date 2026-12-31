@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+from typing import ClassVar
 import unittest
 from unittest.mock import patch
 
@@ -43,7 +44,7 @@ def digest(value):
 
 
 class AnalysisGuidanceHTTP(unittest.TestCase):
-    observations = []
+    observations: ClassVar[list[dict]] = []
     process = legacy_fixture.MaterialLegacyHTTP.process
     preview = legacy_fixture.MaterialLegacyHTTP.preview
     body = legacy_fixture.MaterialLegacyHTTP.body
@@ -51,6 +52,12 @@ class AnalysisGuidanceHTTP(unittest.TestCase):
     queue = legacy_fixture.MaterialLegacyHTTP.queue
     analyses = legacy_fixture.MaterialLegacyHTTP.analyses
     confirm = legacy_fixture.MaterialLegacyHTTP.confirm
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        Provider.total_calls = 0
+        cls.observations = []
 
     def setUp(self):
         self.exchanges = []
@@ -85,7 +92,7 @@ class AnalysisGuidanceHTTP(unittest.TestCase):
     def structured(self):
         result = legacy_fixture.MaterialLegacyHTTP.structured(self, "chapter_analysis")
         # New subjects exercise guidance changes caused by the analysis itself.
-        for candidate, name in zip(result["candidates"], ("合成来客", "合成信使")):
+        for candidate, name in zip(result["candidates"], ("合成来客", "合成信使"), strict=True):
             candidate["subject_name"] = name
         return result
 
@@ -482,7 +489,7 @@ def main():
     after = fingerprints()
     after_capture = freeze_sources("after", after)
     report = safe_report({
-        "passed": result.wasSuccessful() and before == after,
+        "passed": result.testsRun > 0 and result.wasSuccessful() and before == after,
         "checks": result.testsRun, "cases": result.cases,
         "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
         "observations": copy.deepcopy(AnalysisGuidanceHTTP.observations),

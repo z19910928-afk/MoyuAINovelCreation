@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+from typing import ClassVar
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
@@ -70,10 +71,10 @@ def candidate_for(stage, blueprint):
 
 
 class LocalPlanningProvider(BaseHTTPRequestHandler):
-    calls = []
-    fail_once = set()
-    unknown_once = set()
-    wrong_ids_once = set()
+    calls: ClassVar[list[dict]] = []
+    fail_once: ClassVar[set[str]] = set()
+    unknown_once: ClassVar[set[str]] = set()
+    wrong_ids_once: ClassVar[set[str]] = set()
     lock = threading.Lock()
 
     def do_POST(self):
@@ -560,6 +561,140 @@ class PlanningHTTPTests(unittest.TestCase):
         self.assertEqual(status, 409, rejected)
         self.assertEqual(self.queue_snapshot(), snapshot)
         self.assertEqual(self.manuscript_snapshot(), self.manuscript)
+
+    @staticmethod
+    def cancel_payload(workflow):
+        attempt = workflow.get("attempt") or {}
+        return {"expected_stage": workflow["stage"], "expected_version": workflow["version"],
+                "attempt_id": attempt.get("id"), "expected_attempt_status": attempt.get("status")}
+
+    def test_delayed_retry_cannot_start_another_generation_after_second_failure(self):
+        workflow = self.complete_stage(self.complete_stage(self.workflow()))
+        url = "/api/planning-workflows/" + workflow["id"] + "/start"
+
+        def start_payload(row):
+            return {**self.start_payload(row), **self.cancel_payload(row)}
+
+        def fail(attempt):
+            with LocalPlanningProvider.lock:
+                LocalPlanningProvider.fail_once.add("chapters")
+            return self.process(attempt, expected="failed")
+
+        first = fail(self.start(workflow))
+        second = fail(self.start(first))
+        self.assertEqual(workflow["version"], second["version"])
+        self.assertNotEqual(first["attempt"]["id"], second["attempt"]["id"])
+        snapshot = self.queue_snapshot()
+        payload = start_payload(second)
+        with patch.object(server, "start_ai_worker") as worker:
+            for request, expected in [
+                (start_payload(workflow), 409),
+                (start_payload(first), 409),
+                ({**payload, "expected_attempt_status": "canceled"}, 409),
+                ({k: v for k, v in payload.items() if k != "attempt_id"}, 400),
+                ({k: v for k, v in payload.items() if k != "expected_attempt_status"}, 400),
+            ]:
+                with self.subTest(request=request):
+                    request.pop("defer")
+                    status, result = self.request("POST", url, request)
+                    self.assertEqual(status, expected, result)
+                    worker.assert_not_called()
+                    self.assertEqual(self.queue_snapshot(), snapshot)
+                    self.assertEqual(self.detail(second), second)
+        status, started = self.request("POST", url, payload)
+        self.assertEqual(status, 202, started)
+        self.assertEqual(started["attempt"]["attempt_no"], 3)
+        self.assertEqual(self.process(started)["attempt"]["status"], "complete")
+        self.assertEqual(self.manuscript_snapshot(), self.manuscript)
+        self.assertEqual(self.blueprint(), self.source_blueprint)
+
+    def test_old_stop_cannot_cancel_a_job_started_in_another_window(self):
+        before = self.workflow()
+        url = "/api/planning-workflows/" + before["id"] + "/cancel"
+        queued = self.start(before)
+        identity = self.cancel_payload(queued)
+        snapshot = self.queue_snapshot()
+        with patch.object(server, "cancel_ai_job") as signal:
+            for payload, expected in [
+                (self.cancel_payload(before), 409),
+                ({**identity, "attempt_id": "another-attempt"}, 409),
+                ({**identity, "expected_version": queued["version"] + 1}, 409),
+                ({**identity, "expected_stage": "scenes"}, 409),
+                ({**identity, "expected_attempt_status": "complete"}, 409),
+                ({**identity, "expected_version": False}, 400),
+                ({**identity, "expected_attempt_status": None}, 400),
+                ({**identity, "attempt_id": None}, 400),
+                ({**identity, "expected_attempt_status": ["running"]}, 400),
+                *(({k: v for k, v in identity.items() if k != name}, 400) for name in identity),
+            ]:
+                with self.subTest(payload=payload):
+                    status, conflict = self.request("POST", url, payload)
+                    self.assertEqual(status, expected, conflict)
+                    signal.assert_not_called()
+                    self.assertEqual(self.queue_snapshot(), snapshot)
+                    self.assertEqual(self.detail(queued), queued)
+            for _ in range(2):
+                status, result = self.request("POST", url, identity)
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result["status"], "canceled")
+            signal.assert_called_once_with(queued["attempt"]["job_id"])
+        self.assertEqual(self.manuscript_snapshot(), self.manuscript)
+
+    def test_stop_during_generation_cannot_discard_a_finished_or_confirmed_stage(self):
+        queued = self.start(self.workflow())
+        attempt = queued["attempt"]
+        url = "/api/planning-workflows/" + queued["id"] + "/cancel"
+        status, job = self.request("POST", "/api/ai/jobs/" + attempt["job_id"] + "/process", {})
+        self.assertEqual((status, job["status"]), (200, "success"))
+        with patch.object(server, "cancel_ai_job") as signal:
+            # The planning page hasn't polled the completed job yet.
+            status, conflict = self.request("POST", url, self.cancel_payload(queued))
+            self.assertEqual(status, 409, conflict)
+            complete = self.detail(queued)
+            self.assertEqual(complete["attempt"]["status"], "complete")
+            next_stage = self.start(self.confirm(complete))
+            status, conflict = self.request("POST", url, self.cancel_payload(complete))
+            self.assertEqual(status, 409, conflict)
+            signal.assert_not_called()
+            self.assertEqual(self.detail(next_stage), next_stage)
+        self.assertEqual(self.manuscript_snapshot(), self.manuscript)
+
+    def test_stop_on_same_stage_cannot_cancel_a_retry_or_an_unrelated_job(self):
+        workflow = self.complete_stage(self.complete_stage(self.workflow()))
+        with LocalPlanningProvider.lock:
+            LocalPlanningProvider.fail_once.add("chapters")
+        failed = self.process(self.start(workflow), expected="failed")
+        retry = self.start(failed)
+        self.assertEqual(failed["version"], retry["version"])
+        self.assertNotEqual(failed["attempt"]["id"], retry["attempt"]["id"])
+        url = "/api/planning-workflows/" + workflow["id"] + "/cancel"
+        with patch.object(server, "cancel_ai_job") as signal:
+            status, conflict = self.request("POST", url, self.cancel_payload(failed))
+            self.assertEqual(status, 409, conflict)
+            signal.assert_not_called()
+            self.assertEqual(self.detail(retry), retry)
+            # A queued job remains the same target when a worker begins processing it.
+            job_id = retry["attempt"]["job_id"]
+            with server.connect() as conn:
+                conn.execute("UPDATE app_ai_job SET status='running' WHERE id=?", (job_id,))
+            status, result = self.request("POST", url, self.cancel_payload(retry))
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result["status"], "canceled")
+            self.assertEqual(result["attempt"]["status"], "unknown")
+            signal.assert_called_once_with(job_id)
+        self.assertEqual(self.manuscript_snapshot(), self.manuscript)
+
+    def test_explicit_stop_before_generation_and_after_preview(self):
+        for stage in (self.workflow(), self.process(self.start(self.workflow()))):
+            with self.subTest(status=(stage["attempt"] or {}).get("status")):
+                url = "/api/planning-workflows/" + stage["id"] + "/cancel"
+                with patch.object(server, "cancel_ai_job") as signal:
+                    code, result = self.request("POST", url, self.cancel_payload(stage))
+                    self.assertEqual(code, 200, result)
+                    self.assertEqual(result["status"], "canceled")
+                    signal.assert_not_called()
+        self.assertEqual(self.manuscript_snapshot(), self.manuscript)
+
 
     def test_wrong_confirmation_identity_cannot_advance_or_write_any_data(self):
         workflow = self.process(self.start(self.workflow()))

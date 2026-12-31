@@ -21,7 +21,7 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 ENGINE_VERSION = 1
 
@@ -164,9 +164,7 @@ def _overlap(a_start: Any, a_end: Any, b_start: Any, b_end: Any) -> bool:
     """判断两个有效区间是否重叠；无法解析的边界一律视为重叠（保守）。"""
     if a_start and b_end and _iso(a_start) and _iso(b_end) and str(a_start) > str(b_end):
         return False
-    if b_start and a_end and _iso(b_start) and _iso(a_end) and str(b_start) > str(a_end):
-        return False
-    return True
+    return not (b_start and a_end and _iso(b_start) and _iso(a_end) and str(b_start) > str(a_end))
 
 
 def _finding(
@@ -1155,6 +1153,8 @@ def _resolve_scope(
         if row is None:
             raise SystemExit("数据库里没有任何作品")
         project_id = row[0]
+    if not isinstance(project_id, str) or not project_id.strip():
+        raise SystemExit("作品编号缺失或无效")
     if not branch_id:
         row = conn.execute(
             "SELECT id FROM branch WHERE project_id=? AND status='active' ORDER BY rowid LIMIT 1",
@@ -1163,6 +1163,8 @@ def _resolve_scope(
         if row is None:
             raise SystemExit(f"作品 {project_id} 没有 active 分支")
         branch_id = row[0]
+    if not isinstance(branch_id, str) or not branch_id.strip():
+        raise SystemExit("稿件分支编号缺失或无效")
     return project_id, branch_id
 
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sqlite3
 import stat
 import sys
 import tempfile
@@ -16,6 +15,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,12 +26,11 @@ os.environ["MOYU_AI_MODEL"] = ""
 from backend import server
 from backend import moyu_settings
 from backend import moyu_backups
-from backend.moyu_provider import ProviderCanceled
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    calls: list[dict] = []
+    calls: ClassVar[list[dict]] = []
     active = 0
     max_active = 0
     lock = threading.Lock()
@@ -121,6 +120,10 @@ class Handler(BaseHTTPRequestHandler):
 class IntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        # 本轮只关闭自己创建的线程池。类清理时恢复调用方原来的线程池。
+        cls.enterClassContext(patch.object(server, "_AI_EXECUTOR", None))
+        with Handler.lock:
+            Handler.calls = []
         cls.provider = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         cls.provider.daemon_threads = True
         cls.provider_thread = threading.Thread(target=cls.provider.serve_forever, daemon=True)
@@ -138,7 +141,13 @@ class IntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix="moyu-provider-integration-")
         self.root = Path(self.tmp.name)
+        self.addCleanup(setattr, server, "DB_PATH", server.DB_PATH)
         server.DB_PATH = self.root / "book.sqlite3"
+        previous_dir = os.environ.get("MOYU_CREDENTIALS_DIR")
+        if previous_dir is None:
+            self.addCleanup(os.environ.pop, "MOYU_CREDENTIALS_DIR", None)
+        else:
+            self.addCleanup(os.environ.update, MOYU_CREDENTIALS_DIR=previous_dir)
         os.environ["MOYU_CREDENTIALS_DIR"] = str(self.root / "private-keys")
         server.init_db()
         with server.connect() as conn:

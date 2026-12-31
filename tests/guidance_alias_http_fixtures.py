@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+from typing import ClassVar
 import unittest
 from unittest.mock import patch
 from datetime import datetime, timezone
@@ -24,7 +25,7 @@ def encode(value):
 
 
 class Provider(BaseHTTPRequestHandler):
-    requests = []
+    requests: ClassVar[list[dict]] = []
     total_calls = 0
 
     def do_POST(self):
@@ -53,6 +54,11 @@ class App(server.Handler):
 
 
 class GuidanceAliasHTTP(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        Provider.total_calls = 0
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="moyu-guidance-alias-")
         self.environment = patch.dict(os.environ, {
@@ -61,7 +67,8 @@ class GuidanceAliasHTTP(unittest.TestCase):
             "MOYU_CREDENTIALS_DIR": str(Path(self.temporary.name) / "credentials"),
         })
         self.environment.start()
-        server.DB_PATH = Path(self.temporary.name) / "book.sqlite3"
+        self.addCleanup(self.environment.stop)
+        self.enterContext(patch.object(server, "DB_PATH", Path(self.temporary.name) / "book.sqlite3"))
         server.init_db()
         Provider.requests = []
         self.provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
@@ -114,7 +121,6 @@ class GuidanceAliasHTTP(unittest.TestCase):
         for instance in (self.http, self.provider):
             instance.shutdown()
             instance.server_close()
-        self.environment.stop()
         self.temporary.cleanup()
 
     def call(self, method, route, payload=None, project="default-project"):
@@ -323,7 +329,7 @@ def main():
     result = unittest.TextTestRunner(verbosity=2, resultclass=ReportResult).run(suite)
     after = fingerprints()
     report = {
-        "passed": result.wasSuccessful(),
+        "passed": result.testsRun > 0 and result.wasSuccessful(),
         "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
         "checks": result.testsRun, "cases": result.cases,
         "free_provider_calls": Provider.total_calls, "paid_provider_calls": 0,

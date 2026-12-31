@@ -25,6 +25,7 @@ blind-key-private.json
 .audit-cache/
 build/
 dist/
+dist-preview/
 
 # Agent team coordination state (local only)
 .agent-teams/

@@ -69,14 +69,19 @@ function gate() {
     release: () => release(), entered: () => entered()};
 }
 async function retainEditor(page) {
-  return page.evaluate(() => {
+  const before = await page.evaluate(async () => {
     const body = document.querySelector('#chapterBody');
-    body.focus(); body.setSelectionRange(19, 43, 'backward'); body.scrollTop = 330;
+    // 浏览器在下一帧会把刚选中的文字滚入视口。等选区稳定，再模拟作者继续往下阅读。
+    body.focus({preventScroll: true}); body.setSelectionRange(19, 43, 'backward');
     captureSelection(); globalThis.__scopeEditor = body;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    body.scrollTop = 330;
     return {body: body.value, start: body.selectionStart, end: body.selectionEnd,
       direction: body.selectionDirection, scroll: body.scrollTop,
       focused: document.body.classList.contains('workbench-focus')};
   });
+  assert.equal(before.scroll, 330);
+  return before;
 }
 async function editorSnapshot(page) {
   return page.evaluate(() => {
@@ -199,6 +204,17 @@ async function main() {
     await page.locator('[data-memory-evidence-dialog] [data-close]').click();
     assert.deepEqual(await editorSnapshot(page), {same: true, ...before});
   });
+  await test('正文保留焦点重绘时，已滚出视口的选区不能把阅读位置拖回去', async () => {
+    const before = await retainEditor(page);
+    const focused = await page.evaluate(async () => {
+      render();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return document.activeElement === document.querySelector('#chapterBody');
+    });
+    assert.equal(focused, true);
+    const after = await editorSnapshot(page);
+    assert.deepEqual(after, {same: false, ...before});
+  });
   for (const transition of ['page', 'chapter', 'project', 'branch']) {
     await test(`证据迟到时 ${transition} 切换使旧结果失效`, async () => {
       await openEditor(page);
@@ -269,24 +285,60 @@ async function main() {
     }
     await page.locator('[data-memory-evidence-dialog] [data-close]').click();
   });
-  for (const stage of ['重新定位原文', '原文范围起点', '原文范围终点']) {
-    await test(`证据${stage}输入框取消与 Esc 都不保存`, async () => {
+  const snapshot = async () => {
+    const state = await api('/api/state');
+    return {expected_memory: state.memory.find(item => item.id === memory.id),
+      expected_revision_id: state.chapters.find(item => item.id === first.id).revision_id};
+  };
+  const repeated = '雨水从屋檐坠下。';
+  const picker = async () => {
+    await page.locator(`[data-memory-reanchor="${memory.id}"]`).click();
+    const dialog = await textDialog(page, '重新定位原文');
+    return {dialog, input: dialog.locator('[data-text-input]'),
+      confirm: dialog.locator('[data-text-submit]'), options: dialog.locator('input[name=memory-match]')};
+  };
+  for (const stage of ['原句唯一', '多处命中', '已经选择第二处']) {
+    await test(`定位${stage}时取消与 Esc 都不保存`, async () => {
       await openEditor(page); await openView(page, 'memory'); await saved(page);
       const before = await api(`/api/memory/${memory.id}`), count = memoryWrites.length;
       for (const mode of ['cancel', 'escape']) {
-        await page.locator(`[data-memory-reanchor="${memory.id}"]`).click();
-        const quoteDialog = await textDialog(page, '重新定位原文');
-        assert.equal(await quoteDialog.locator('textarea[data-text-input]').inputValue(), quote);
-        if (stage !== '重新定位原文') await submitText(page, '重新定位原文', quote);
-        if (stage === '原文范围终点') await submitText(page, '原文范围起点', '0');
-        const dialog = await textDialog(page, stage);
-        await dialog.locator('textarea[data-text-input]').fill('不会保存的定位输入');
-        await cancelText(page, stage, mode);
+        const {input, confirm, options} = await picker();
+        assert.equal(await input.inputValue(), quote);
+        assert.ok(await confirm.isEnabled());
+        if (stage !== '原句唯一') {
+          await input.fill(repeated);
+          assert.ok(await confirm.isDisabled());
+          assert.equal(await options.count(), 5);
+          if (stage === '已经选择第二处') {
+            await options.nth(1).check(); assert.ok(await confirm.isEnabled());
+          }
+        }
+        await cancelText(page, '重新定位原文', mode);
         assert.equal(memoryWrites.length, count);
         assert.deepEqual(await api(`/api/memory/${memory.id}`), before);
       }
     });
   }
+  await test('空白、找不到的摘录和没选位置的重复句均不能发送，换页后需重选', async () => {
+    await openEditor(page); await openView(page, 'memory'); await saved(page);
+    const count = memoryWrites.length;
+    const {dialog, input, confirm, options} = await picker();
+    for (const value of ['  ', '这是错误章节', repeated]) {
+      await input.fill(value); assert.ok(await confirm.isDisabled());
+      await dialog.locator('form').evaluate(form => form.requestSubmit());
+      assert.ok(await dialog.isVisible());
+      assert.equal(memoryWrites.length, count);
+    }
+    await options.first().check(); assert.ok(await confirm.isEnabled());
+    await dialog.getByRole('button', {name:'下一组'}).click();
+    assert.ok(await confirm.isDisabled());
+    assert.equal(await options.count(), 5);
+    await options.last().check();
+    await input.fill('信压在门缝前。');
+    assert.ok(await confirm.isDisabled());
+    await cancelText(page, '重新定位原文', 'escape');
+    assert.equal(memoryWrites.length, count);
+  });
   await test('拒绝记忆的理由输入取消与 Esc 都保持原状态', async () => {
     await openEditor(page); await openView(page, 'memory'); await saved(page);
     const before = await api(`/api/memory/${memory.id}`), count = memoryWrites.length;
@@ -315,13 +367,9 @@ async function main() {
           await openView(page, 'memory'); await saved(page);
           await page.locator(`[data-memory-${action === 'reanchor' ? 'reanchor' : 'reject'}="${memory.id}"]`).click();
           title = action === 'reanchor' ? '重新定位原文' : '拒绝记忆';
-          if (action === 'reanchor' && transition === 'branch') {
-            await submitText(page, title, quote);
-            await submitText(page, '原文范围起点', '0'); title = '原文范围终点';
-          }
         }
         const dialog = await textDialog(page, title);
-        await dialog.locator('textarea[data-text-input]').fill('已经过期的旧作品输入');
+        await dialog.locator('textarea[data-text-input]').fill(action === 'reanchor' ? quote : '已经过期的旧作品输入');
         await page.evaluate(() => {
           const dialog = document.querySelector('dialog[data-text-request]');
           globalThis.__staleTextForm = dialog.querySelector('form');
@@ -358,18 +406,17 @@ async function main() {
   }
   await test('同一作品完整重新定位原文只发送一次且保留原文范围', async () => {
     await openEditor(page); await openView(page, 'memory'); await saved(page);
-    const count = memoryWrites.length;
-    await page.locator(`[data-memory-reanchor="${memory.id}"]`).click();
-    await submitText(page, '重新定位原文', quote);
-    await submitText(page, '原文范围起点', '0');
+    const count = memoryWrites.length, expected = await snapshot();
+    const {input, confirm} = await picker();
+    assert.equal(await input.inputValue(), quote);
     const response = page.waitForResponse(item => item.request().method() === 'POST' &&
       new URL(item.url()).pathname === `/api/memory/${memory.id}/reanchor`);
-    await submitText(page, '原文范围终点', String(Array.from(quote).length));
+    await confirm.click();
     assert.equal((await response).status(), 200); await saved(page);
     assert.equal(memoryWrites.length, count + 1);
     assert.deepEqual(memoryWrites.at(-1), {
       route: `/api/memory/${memory.id}/reanchor`, method: 'POST',
-      payload: {source_chapter_id: first.id, source_quote: quote, source_start: 0,
+      payload: {...expected, source_chapter_id: first.id, source_quote: quote, source_start: 0,
         source_end: Array.from(quote).length}, project: 'default-project', branch: 'main',
     });
     const detail = await api(`/api/memory/${memory.id}`);
@@ -378,9 +425,39 @@ async function main() {
     assert.equal(Number(detail.memory.source_end), Array.from(quote).length);
     assert.equal(await page.locator('dialog[data-text-request]').count(), 0);
   });
+  await test('改为重复句的第二处后需重审，重新确认、定位、再读与选中范围一致', async () => {
+    await openEditor(page); await openView(page, 'memory'); await saved(page);
+    const count = memoryWrites.length;
+    const {input, confirm, options} = await picker();
+    await input.fill(repeated); await options.nth(1).check();
+    const start = Array.from(first.body.slice(0,first.body.indexOf(repeated,first.body.indexOf(repeated)+1))).length;
+    const end = start + Array.from(repeated).length;
+    const before = await snapshot();
+    const response = page.waitForResponse(r => r.request().method() === 'POST' &&
+      new URL(r.url()).pathname === `/api/memory/${memory.id}/reanchor`);
+    await confirm.click();
+    assert.equal((await response).status(), 200); await saved(page);
+    assert.equal(memoryWrites.length, count + 1);
+    assert.deepEqual(memoryWrites.at(-1).payload, {...before, source_chapter_id:first.id,
+      source_quote:repeated, source_start:start, source_end:end});
+    const current = (await snapshot()).expected_memory;
+    assert.equal(current.source_start, start); assert.equal(current.source_end, end);
+    assert.equal(current.source_quote, repeated);
+    assert.equal(current.status, 'candidate');
+    const accept = page.waitForResponse(r => r.request().method() === 'PATCH' &&
+      new URL(r.url()).pathname === `/api/memory/${memory.id}`);
+    await page.locator(`[data-memory="${memory.id}"]`).click();
+    assert.equal((await accept).status(), 200); await saved(page);
+    assert.equal(memoryWrites.length, count + 2);
+    assert.equal((await snapshot()).expected_memory.status, '已确认');
+    await page.locator(`[data-memory-source="${memory.id}"]`).click();
+    const selected = await page.locator('#chapterBody').evaluate(el =>
+      [el.value.slice(el.selectionStart,el.selectionEnd),el.selectionStart,el.selectionEnd]);
+    assert.deepEqual(selected, [repeated,start,end]);
+  });
   await test('同一作品确认拒绝记忆只发送一次并保存理由', async () => {
     await openEditor(page); await openView(page, 'memory'); await saved(page);
-    const count = memoryWrites.length, reason = '本条只是角色猜测，不能作为已发生事实。';
+    const count = memoryWrites.length, expected = await snapshot(), reason = '本条只是角色猜测，不能作为已发生事实。';
     await page.locator(`[data-memory-reject="${memory.id}"]`).click();
     const response = page.waitForResponse(item => item.request().method() === 'PATCH' &&
       new URL(item.url()).pathname === `/api/memory/${memory.id}`);
@@ -388,7 +465,7 @@ async function main() {
     assert.equal((await response).status(), 200); await saved(page);
     assert.equal(memoryWrites.length, count + 1);
     assert.deepEqual(memoryWrites.at(-1), {route: `/api/memory/${memory.id}`, method: 'PATCH',
-      payload: {status: 'rejected', reason}, project: 'default-project', branch: 'main'});
+      payload: {...expected, status: 'rejected', reason}, project: 'default-project', branch: 'main'});
     assert.equal((await api(`/api/memory/${memory.id}`)).memory.status, '已拒绝');
     await openEditor(page);
   });

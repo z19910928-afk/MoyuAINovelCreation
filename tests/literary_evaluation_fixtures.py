@@ -204,14 +204,14 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(case["output_contract"]["target_characters"], 725)
 
     def test_actual_prompt_uses_frozen_contract_without_changing_material(self) -> None:
-        for case, contract in (
+        for source_case, contract in (
                 (self.plan["cases"][0], {"minimum_characters": 600,
                                         "maximum_characters": 850, "target_characters": 620}),
                 (next(case for case in self.plan["cases"] if case["task"] == "polish"),
                  {"minimum_characters": 120, "maximum_characters": 185,
                   "target_characters": 150})):
-            with self.subTest(task=case["task"]):
-                case = copy.deepcopy(case)
+            with self.subTest(task=source_case["task"]):
+                case = copy.deepcopy(source_case)
                 case["output_contract"] = contract
                 before = copy.deepcopy(case)
                 constraints = moyu_output.output_prompt_constraints(
@@ -1644,11 +1644,12 @@ class EvaluationTests(unittest.TestCase):
                     if pair["case_id"] == self.plan["cases"][-1]["id"])
         for path in (self.out / "grades").glob("*.json"):
             observation = evaluation.read_json(path)
-            if observation["pair_id"] == pair["id"] and observation["judge_model"] == "judge-two":
-                if observation["order"] == "BA":
-                    observation["status"] = "incomplete"
-                    evaluation.write_json(path, observation)
-                    break
+            if (observation["pair_id"] == pair["id"]
+                    and observation["judge_model"] == "judge-two"
+                    and observation["order"] == "BA"):
+                observation["status"] = "incomplete"
+                evaluation.write_json(path, observation)
+                break
         report = evaluation.report(self.plan, self.out)
         self.assertEqual(report["judging"]["valid_grades"], 119)
         self.assertEqual(report["distinct_story_coverage"]["reviewed_by_comparator"], {"baseline": 29})

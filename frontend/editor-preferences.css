@@ -193,6 +193,45 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:none;bor
 .modal{background:var(--studio-elevated);color:var(--ink);border:1px solid var(--studio-border);border-radius:14px;box-shadow:var(--studio-shadow-md)}
 .modal h3{color:var(--ink);font-weight:650}
 .modal-help{color:var(--muted)}
+/* 两个窗口同时手改候选。保留文字为默认操作，窄屏按阅读顺序核对。 */
+[data-candidate-conflict]:not([hidden]){
+ display:block;max-width:100%;height:auto;margin:8px 0 12px;padding:8px 12px;
+ color:var(--studio-accent,var(--accent));font-size:13px;line-height:1.6;
+ white-space:normal;text-align:left;border:1px solid currentColor;
+}
+dialog[data-candidate-conflict-dialog]{
+ width:min(820px,calc(100vw - 32px));max-height:calc(100dvh - 24px);padding:22px;
+}
+dialog[data-merge-dialog]{max-width:calc(100vw - 28px);overscroll-behavior:contain}
+dialog[data-merge-dialog]::backdrop,
+dialog[data-candidate-conflict-dialog]::backdrop{background:rgba(10,16,22,.44)}
+.candidate-edit-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.candidate-edit-columns label{min-width:0;color:var(--ink);font-size:13px}
+.candidate-edit-columns textarea{
+ display:block;width:100%;margin-top:5px;height:clamp(128px,28dvh,300px);min-height:0;
+ line-height:1.75;font-size:14px;overflow-wrap:anywhere;white-space:pre-wrap;
+}
+[data-candidate-conflict-dialog] .modal-help{margin:12px 0;line-height:1.6}
+[data-candidate-conflict-dialog] .form-error:empty{display:none}
+[data-candidate-conflict-dialog] .modal-actions{gap:10px;margin-top:14px}
+[data-candidate-conflict-dialog] [data-export-both]{margin-right:auto}
+[data-candidate-conflict-dialog] button{height:auto;min-height:38px;line-height:1.45;white-space:normal}
+[data-candidate-conflict-dialog] :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:660px){
+ dialog[data-candidate-conflict-dialog]{padding:16px}
+ .candidate-edit-columns{grid-template-columns:minmax(0,1fr);gap:10px}
+ .candidate-edit-columns textarea{height:clamp(88px,16dvh,138px)}
+ [data-candidate-conflict-dialog] .modal-actions{display:grid;grid-template-columns:minmax(0,1fr);gap:7px}
+ [data-candidate-conflict-dialog] [data-export-both]{margin:0}
+}
+@media(min-width:661px) and (max-height:490px){
+ dialog[data-candidate-conflict-dialog]{padding:14px 18px}
+ dialog[data-candidate-conflict-dialog] h3{margin:0 0 8px;font-size:17px}
+ .candidate-edit-columns textarea{height:clamp(72px,26dvh,118px)}
+ [data-candidate-conflict-dialog] .modal-help{margin:6px 0}
+ [data-candidate-conflict-dialog] .modal-actions{margin-top:8px}
+}
+
 .candidate-modal{max-width:960px;width:min(960px,calc(100vw - 40px))}
 .candidate-columns section{background:var(--studio-subtle);border:1px solid var(--studio-border);border-radius:10px;padding:12px}
 .candidate-columns h4{color:var(--muted);margin:0 0 8px;font-size:12px}
@@ -458,6 +497,7 @@ html[data-theme="dark"] .workbench-results .workbench-rail-nav [aria-selected="t
 .studio-plot-dropzone{display:grid;gap:9px;align-content:start;min-height:160px}
 .studio-plot-col.is-drop-target{border-color:var(--studio-accent)!important;background:var(--accent-soft)!important;box-shadow:var(--studio-ring)}
 .studio-plot-card{display:grid;gap:8px;cursor:grab;transition:opacity .15s ease,border-color .15s ease,transform .15s ease}
+.studio-plot-card[hidden]{display:none}
 .studio-plot-card:active{cursor:grabbing}
 .studio-plot-card.is-dragging{opacity:.45}
 .studio-plot-card-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
@@ -1115,6 +1155,8 @@ html[data-theme="dark"] .danger-btn{color:#fca5a5 !important;border-color:rgba(2
 .studio-recycle-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .studio-recycle-sec h4{margin:0 0 8px;font-size:13.5px}
 .studio-recycle-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 11px;margin-bottom:8px;border-radius:9px;border:1px solid var(--studio-border);background:var(--studio-subtle)}
+.studio-recycle-item>div{min-width:0;overflow-wrap:anywhere}
+.studio-recycle-item>button{flex-shrink:0}
 .studio-recycle-item strong{display:block;font-size:13px}
 .studio-recycle-item small{color:var(--muted);font-size:11.5px}
 .studio-export-actions{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
@@ -3825,10 +3867,106 @@ dialog[open]{
 }
 .studio-settings-stack{
   display:grid;
+  grid-template-columns:minmax(0,1fr);
   gap:18px;
   max-width:1040px;
   margin:0 auto;
   width:100%;
+}
+/* 文风说明允许折行，避免整列设置被长文字撑出手机屏幕。 */
+.studio-settings-stack>*{
+  min-width:0;
+}
+.studio-settings-stack .studio-voice-toggles .studio-autopilot-toggle{
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+/* 主栏可能同时被目录和助手占用，按用量栏的实际宽度给数据与操作留位。 */
+#studioSettingsQuotaHost .studio-quota-card,
+#studioTasksQuotaHost .studio-quota-card{
+  container:quota / inline-size;
+}
+#studioSettingsQuotaHost .studio-quota-strip-row,
+#studioTasksQuotaHost .studio-quota-strip-row,
+#studioSettingsQuotaHost .studio-ai-activity-drawer>summary,
+#studioTasksQuotaHost .studio-ai-activity-drawer>summary{
+  line-height:1.8;
+}
+#studioSettingsQuotaHost .studio-quota-controls{
+  display:flex;
+  align-items:center;
+  min-height:26px;
+  gap:8px;
+  margin-top:8px;
+}
+#studioSettingsQuotaHost .studio-quota-strip-actions{
+  flex:none;
+  flex-wrap:nowrap;
+}
+#studioSettingsQuotaHost [data-quota-reuse-shared]{
+  height:26px;
+  min-height:26px;
+  min-width:0;
+  padding:0 8px;
+  font-size:12px;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+@container quota (max-width:600px){
+  .studio-quota-strip-row{min-height:calc(3.6em + 8px);align-content:start}
+  .studio-quota-pill:nth-child(3){display:block;flex:1 0 100%;min-width:0;overflow-wrap:anywhere}
+  .studio-quota-pill:nth-child(3) strong{margin-inline-end:5px}
+  .studio-quota-pill strong{flex:none}
+  .studio-quota-model-name{display:none}
+}
+@container quota (max-width:410px){
+  .studio-quota-strip-row{min-height:calc(5.4em + 8px)}
+  .studio-quota-extra{display:none}
+  #studioSettingsQuotaHost [data-quota-reuse-shared],
+  #studioSettingsQuotaHost .studio-quota-strip-actions .ghost-btn{padding-inline:5px}
+}
+@container quota (max-width:230px){
+  #studioSettingsQuotaHost .studio-quota-controls{flex-direction:column;align-items:start;min-height:60px}
+  #studioSettingsQuotaHost .studio-quota-strip-actions{margin-left:0}
+}
+.studio-settings-stack .studio-role-slot{
+  grid-template-columns:minmax(0,1fr);
+}
+.studio-settings-stack .studio-role-slot select{
+  min-width:0;
+  text-overflow:ellipsis;
+}
+/* 收起助手后，固定在右侧的入口仍要占用一小段可点区域。 */
+@media(min-width:700px){
+  body.studio-right-collapsed #main:has(.studio-settings-stack,#studioTasksQuotaHost){
+    padding-inline-end:44px;
+  }
+}
+@media(max-width:699px){
+  /* 给固定在右侧的助手入口留出操作区域。 */
+  .studio-settings-stack{
+    padding-inline-end:32px;
+  }
+  #main:has(#studioTasksQuotaHost){
+    padding-inline-end:48px;
+  }
+  #main:has(.studio-settings-stack,#studioTasksQuotaHost)~.studio-right-reopen-pill{
+    width:40px;
+    padding-inline:6px;
+    writing-mode:horizontal-tb;
+    white-space:normal;
+    overflow-wrap:anywhere;
+  }
+  #main:has(.studio-settings-stack,#studioTasksQuotaHost)~#agentChat{
+    position:fixed;
+    inset:auto 0 0 auto;
+    width:min(390px,100vw);
+    height:min(660px,80dvh);
+    z-index:40;
+    box-shadow:0 -6px 24px rgba(15,23,42,.12);
+  }
+
 }
 .studio-settings-stack .settings-connection-section,
 .studio-settings-stack .settings-form,
@@ -4513,8 +4651,11 @@ body.is-resizing-panes *{
     background:transparent;
     outline:none;
   }
+  /* 拖动条跟随目录实际占用的第一列，窄屏限宽后也不覆盖正文。 */
   body.is-writing-workbench .studio-pane-resizer.is-left{
-    left:calc(var(--studio-left-pane-width,228px) - 5px);
+    grid-column:2 / 3;
+    grid-row:1 / 2;
+    left:-5px;
   }
   body:not(.is-project-hub) .studio-pane-resizer.is-right{
     left:-4px;
@@ -4811,6 +4952,9 @@ body.is-resizing-panes *{
   gap:10px;
   flex-wrap:wrap;
 }
+#studioRoleRoutingHost[aria-busy="true"] #studioRoleRoutingCard{
+  opacity:.65;
+}
 .studio-role-routing-status{
   margin:0;
   font-size:12px;
@@ -4946,6 +5090,10 @@ html[data-theme="dark"] .studio-conception-prompt-dock{
   color:var(--studio-accent);
   border:1px solid color-mix(in oklab,var(--studio-accent) 32%,var(--studio-border));
   white-space:nowrap;
+}
+.studio-v33-pro-drawer .studio-conception-model-pill{
+  white-space:normal;
+  overflow-wrap:anywhere;
 }
 .studio-conception-model-pill.is-offline{
   background:var(--studio-subtle);
@@ -5551,6 +5699,7 @@ html[data-theme="dark"] .studio-bible-audit-tags span.is-risk{color:#fcd34d}
   color:var(--muted);
 }
 .studio-bp-prompt-bar{
+  min-width:0;
   margin:0 0 16px;
   padding:14px 16px;
   border-radius:12px;
@@ -5621,7 +5770,8 @@ html[data-theme="dark"] .studio-bp-suite-pill.is-warn{color:#fcd34d}
   background:var(--studio-subtle);
   color:var(--ink);
   font-size:12px;
-  max-width:260px;
+  width:220px;
+  max-width:100%;
 }
 .studio-bp-prompt-editor{
   display:grid;
@@ -5636,7 +5786,11 @@ html[data-theme="dark"] .studio-bp-suite-pill.is-warn{color:#fcd34d}
   flex-wrap:wrap;
   gap:8px;
 }
-.studio-bp-prompt-note,.studio-bp-prompt-loading{
+.studio-bp-suite-pill.studio-bp-prompt-loading{
+  border:1px solid transparent;
+  color:var(--studio-accent);
+}
+.studio-bp-prompt-note{
   margin:0;
   font-size:12px;
   color:var(--studio-accent);
@@ -6946,6 +7100,21 @@ html[data-theme="dark"] .studio-eic-prio.is-p1{color:#fcd34d}
   background:var(--studio-surface);
   box-shadow:0 14px 36px rgba(15,23,42,.18),0 2px 8px rgba(15,23,42,.08);
   backdrop-filter:blur(10px);
+}
+/* 为横向导航和搜索保留完整标签，窄屏由输入框让出空间。 */
+#main > .search-box > #searchInput{min-width:0;flex:1 1 auto}
+#main > .search-box > [data-action="search"]{flex:none;white-space:nowrap}
+@media (max-width:620px){
+  body:not(.is-writing-workbench) .sidebar .nav-list .nav-group-label{
+    flex:none;
+    white-space:nowrap;
+    align-self:center;
+    padding-block:0;
+  }
+}
+/* 原句定位后仍会收到选区更新，顶栏下拉打开期间让出点击区域。 */
+body:has(.topbar .studio-top-menu:not([hidden])) .studio-selection-menu.is-floating{
+  display:none;
 }
 html[data-theme="dark"] .studio-selection-menu.is-floating{
   box-shadow:0 16px 40px rgba(0,0,0,.52);
@@ -9043,8 +9212,38 @@ html[data-theme="paper"] .story-node rect{
   .studio-chain-backdrop{padding:8px}
   .studio-chain-modal{height:94vh;max-height:94vh;border-radius:12px}
   .studio-chain-layout{
-    grid-template-columns:1fr;
+    grid-template-columns:minmax(0,1fr);
     overflow-y:auto;
+  }
+  /* 笔记三栏改为纵向排列。按实际内容留高，编辑时先显示正文和保存操作。 */
+  .studio-chain-layout:not(.is-full-graph){
+    grid-auto-rows:max-content;
+    align-content:start;
+    overflow-wrap:anywhere;
+  }
+  .studio-chain-layout.is-editing .studio-chain-center{
+    grid-row:1;
+    min-width:0;
+    padding:0 12px 12px;
+  }
+  .studio-chain-layout.is-editing .studio-chain-center-head{
+    position:sticky;
+    top:0;
+    z-index:2;
+    padding:8px 0;
+    background:var(--studio-surface);
+  }
+  .studio-chain-layout.is-editing .studio-chain-breadcrumb h3{
+    max-width:100%;
+    white-space:nowrap;
+    text-overflow:ellipsis;
+    overflow:hidden;
+    font-size:14px;
+  }
+  .studio-chain-layout.is-editing .studio-chain-note-actions{margin-left:auto}
+  .studio-chain-layout.is-editing :is(input,textarea,select){
+    min-width:0;
+    scroll-margin-top:90px;
   }
   .studio-chain-left,
   .studio-chain-center,
@@ -11079,6 +11278,13 @@ html[data-theme="dark"] .theme-switcher-btn svg{
 html[data-theme="dark"] .theme-switcher-btn:hover svg{
   color:var(--studio-accent) !important;
 }
+/* 待办在加载中、零项和 99+ 之间切换时，后续按钮留在原位。 */
+.topbar #writingInboxBtn small{
+  width:2.4em;
+  padding:0 2px;
+  text-align:center;
+  font-variant-numeric:tabular-nums;
+}
 html[data-theme="paper"] .topbar #writingInboxBtn small,
 html[data-theme="paper"] #writingInboxBtn .task-count{
   background:#9a3b26 !important;
@@ -11196,6 +11402,9 @@ body:not(.is-project-hub) .studio-top-chain-pill .studio-chain-label{
   font-weight:500;
 }
 body:not(.is-project-hub) .studio-top-chain-pill .studio-chain-stats{
+  /* 记忆图稍后返回。预留统计宽度，避免挤走已经按下的创作台按钮。 */
+  width:10em;
+  text-align:center;
   padding:0;
   border:0;
   background:transparent;
@@ -11496,6 +11705,10 @@ body.is-writing-workbench .desktop-workbench .editor-footer .studio-chapter-goal
   font-variant-numeric:tabular-nums;
   white-space:nowrap;
   flex-shrink:0;
+}
+/* 正文字数更新会重绘进度条，鼠标始终由目标按钮接收。 */
+.studio-chapter-goal-pill > :is(span, .studio-goal-mini){
+  pointer-events:none;
 }
 body.is-writing-workbench .desktop-workbench .editor-footer .studio-chapter-goal-pill:hover{
   background:var(--studio-subtle);
@@ -12315,6 +12528,18 @@ html[data-theme="dark"] #workbenchResults .workbench-results-head .workbench-rai
   font-size:11px;
   color:var(--muted);
 }
+#workbenchCandidateSection #aiModelRetry{
+  flex:none;
+  height:26px;
+  min-height:26px;
+  padding:2px 4px;
+  font-size:11px;
+  border:0;
+  background:transparent;
+  color:var(--ink);
+  text-decoration:underline;
+  white-space:nowrap;
+}
 #workbenchCandidateSection .studio-ed-head-right .studio-ed-audit-current-btn{
   border-color:var(--studio-border-strong) !important;
   background:var(--studio-elevated) !important;
@@ -12672,6 +12897,15 @@ html[data-theme="dark"] #workbenchResults .workbench-results-head .workbench-rai
   font-size:12px;
   color:var(--muted);
   min-width:0;
+}
+#studioStageWorkspace .studio-ws-head-top{
+  max-width:100%;
+}
+.studio-stage-volume-name{
+  max-width:100%;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
 }
 .studio-volume-meta strong{
   display:inline-flex;
@@ -13045,6 +13279,7 @@ html[data-theme="dark"] .studio-vol-stage-tools .ghost-btn.is-ai-action{
   vertical-align:-2px;
   color:var(--muted);
 }
+.chapter-mini-btn.danger-btn .studio-tree-svg{color:inherit}
 .studio-volume-head.is-volume-active .studio-tree-svg,
 .studio-volplan-head:hover .studio-tree-svg,
 .studio-volume-meta .studio-tree-svg{
@@ -13708,11 +13943,31 @@ html[data-theme="dark"] .studio-stage-gate.is-fail{color:#fca5a5}
 .workbench-manuscript.is-prose-reviewing .studio-outline-bar{
   display:none !important;
 }
+/* 只有正在逐条处理的操作栏需要固定。旧稿对照框跟随页面滚动，避免挡住新正文。 */
+@media (min-height: 481px) and (min-width: 700px), (min-height: 600px) {
+  .workbench-manuscript.is-prose-reviewing > .studio-prose-review-bar {
+    position: sticky;
+    top: 0;
+    z-index: 24;
+  }
+}
+@media (max-width: 699px) and (max-height: 599px) {
+  .studio-prose-review-sheet :is(.studio-patch-hunk, .studio-patch-plain) {
+    scroll-margin-top: var(--studio-topbar-height, 120px);
+  }
+}
+@media (max-width: 699px) and (min-height: 600px) {
+  .workbench-manuscript.is-prose-reviewing > .studio-prose-review-bar {
+    top: var(--studio-topbar-height, 120px);
+  }
+  .studio-prose-review-sheet :is(.studio-patch-hunk, .studio-patch-plain) {
+    scroll-margin-top: calc(var(--studio-topbar-height, 120px) + 180px);
+  }
+}
 .studio-prose-review-bar{
   --pr-focus-accent:var(--studio-accent,#0f766e);
-  position:sticky;
-  top:0;
-  z-index:24;
+  min-width:0;
+  overflow-wrap:anywhere;
   width:100%;
   max-width:max(680px,var(--editor-content-width,var(--studio-sheet-default)));
   margin:0 auto 14px;
@@ -13815,7 +14070,13 @@ html[data-theme="dark"] .studio-stage-gate.is-fail{color:#fca5a5}
   color:var(--muted);
 }
 .studio-pr-reason span{flex-shrink:0;font-size:11px;font-weight:600}
-.studio-pr-reason strong{color:var(--ink);font-weight:550;min-width:0}
+.studio-pr-reason strong{
+  color:var(--ink);
+  font-weight:550;
+  min-width:0;
+  max-height:4.5em;
+  overflow:auto;
+}
 .studio-prose-review-sheet{
   width:100%;
   padding:4px 2px 44px;
@@ -14194,6 +14455,8 @@ body.is-writing-workbench #agentChat .agent-chat-scope{
   background:var(--accent-soft);
 }
 #agentChat .studio-head-archive-btn .studio-right-badge{
+  /* 评分只作提示。按住期间任务回读会更新分数，点击仍交给档案按钮。 */
+  pointer-events:none;
   display:inline-flex;
   align-items:center;
   justify-content:center;
@@ -14688,7 +14951,7 @@ body.is-writing-workbench .desktop-workbench .chapter-editor{
 }
 .record-grid.studio-world-grid{
   display:grid;
-  grid-template-columns:repeat(auto-fill,minmax(330px,1fr));
+  grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr));
   align-items:start;
   gap:14px;
 }
@@ -14800,10 +15063,6 @@ body.is-writing-workbench .desktop-workbench .chapter-editor{
   align-items:center;
   gap:8px;
 }
-.studio-bp-prompt-actions #bpSuiteSelect{
-  min-width:180px;
-  max-width:250px;
-}
 
 /* 8. 模型与风格：1M / 256K 激活态 */
 .studio-quota-strip-actions .ghost-btn.is-active{
@@ -14903,6 +15162,8 @@ body.is-writing-workbench .desktop-workbench .chapter-editor{
     grid-template-columns:minmax(0,1fr);
   }
 }
+.author-form:has(#manuscriptMode) :is(.modal-help,.form-error){overflow-wrap:anywhere}
+.author-form:has(#manuscriptMode) [hidden]{display:none!important}
 .studio-backup-mode-card{
   display:flex;
   flex-direction:column;
@@ -16252,6 +16513,12 @@ html[data-theme="dark"] .studio-v49-ch-badge,
 html[data-theme="dark"] .studio-v33-scenes-drawer>summary,
 html[data-theme="dark"] .studio-v33-dir-tag,
 html[data-theme="dark"] .studio-v49-badge,
+html[data-theme="dark"] .studio-v33-pro-drawer .studio-conception-model-pill:not(.is-offline),
+html[data-theme="dark"] .studio-v33-pro-drawer .studio-conception-preset-card[aria-pressed="true"] .studio-conception-preset-top strong,
+html[data-theme="dark"] .studio-v33-pro-drawer .studio-conception-tab[aria-selected="true"],
+html[data-theme="dark"] .studio-v33-pro-drawer .studio-conception-preview-part strong,
+html[data-theme="dark"] .studio-wiz-modal .ghost-btn:hover,
+html[data-theme="dark"] .studio-wiz-head-btn[aria-expanded="true"],
 html[data-theme="dark"] .studio-wiz-head-model-pill.is-connected,
 html[data-theme="dark"] .studio-style-card.is-active strong,
 html[data-theme="dark"] .nav-item.active,
@@ -16371,6 +16638,43 @@ html[data-theme="dark"] .primary-btn:focus-visible{
 .partner-model-select{
   white-space:nowrap;
 }
+.studio-wiz-stepper.is-4step > li:only-child{
+  grid-column:1 / -1;
+}
+/* 题材库回复会更新模型名称。给它预留宽度，避免将鼠标下的“跳过引导”挤到另一行。 */
+@media (max-width: 1080px){
+  .studio-wiz-head-model-pill{
+    display:block;
+    width:clamp(112px, 24vw, 204px);
+    max-width:100%;
+    min-width:0;
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+}
+@media (max-height: 480px){
+  .studio-wiz-modal{
+    padding:10px 14px;
+  }
+  .studio-wiz-head h3{
+    font-size:16px;
+    line-height:1.25;
+  }
+  .studio-wiz-head .modal-help{
+    margin:4px 0 0;
+    line-height:1.35;
+  }
+  .studio-wiz-stepper li{
+    padding:4px 6px;
+  }
+  .studio-wiz-stepper{
+    margin:6px 0;
+  }
+  .studio-wiz-modal>.modal-actions{
+    margin-top:6px;
+    padding-top:6px;
+  }
+}
 @media (max-width: 768px){
   .studio-wiz-custom-scale,
   .studio-role-routing-grid{
@@ -16395,6 +16699,12 @@ html[data-theme="dark"] .primary-btn:focus-visible{
     max-width:100%;
     min-width:0;
     gap:6px;
+  }
+  .studio-v33-head-tools{
+    width:100%;
+  }
+  .studio-wiz-head-model-pill{
+    flex-grow:1;
   }
   body.is-project-hub .topbar,
   body:not(.is-project-hub) .topbar{
@@ -16442,10 +16752,6 @@ html[data-theme="dark"] .primary-btn:focus-visible{
     margin:0 !important;
   }
   body:not(.is-project-hub) .topbar #saveState{
-    max-width:96px !important;
-    height:28px !important;
-    line-height:28px !important;
-    padding:0 7px !important;
     font-size:11px !important;
   }
   body:not(.is-project-hub) .topbar .top-actions #themeToggleBtn{
@@ -16455,6 +16761,14 @@ html[data-theme="dark"] .primary-btn:focus-visible{
     margin-right:0 !important;
   }
 }
+@media (max-width: 360px){
+  .studio-v44-charter-desk{
+    padding-inline:6px;
+  }
+  .studio-v44-step-block:not(.studio-v44-step-top){
+    padding-inline:4px;
+  }
+}
 @media (max-width: 480px){
   .studio-wiz-scale-guard{
     padding:7px 9px;
@@ -16462,5 +16776,276 @@ html[data-theme="dark"] .primary-btn:focus-visible{
   }
   .studio-editorial-actions{
     flex-wrap:wrap;
+  }
+}
+
+/* 为“连接中断，草稿已保留”等提示留两行，保存状态切换时不挤动相邻操作。 */
+body:not(.is-project-hub) .topbar #saveState:is([data-status="error"], [data-status="conflict"]) {
+  color: var(--studio-del-ink);
+}
+@media (max-width: 1280px) {
+  body:not(.is-project-hub) .topbar #saveState {
+    display: block;
+    /* 参与整行宽度的计算，避免保存提示撑出预留宽度后将导出和主题按钮推到屏幕外。 */
+    flex: 0 0 auto;
+    width: 12em;
+    max-width: 12em;
+    height: 30px;
+    padding-inline: 4px;
+    line-height: 14px;
+    text-align: center;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    overflow: auto;
+  }
+}
+@media (min-width: 769px) and (max-width: 1280px) {
+  body:not(.is-project-hub) .topbar .top-actions {
+    flex-shrink: 0;
+  }
+}
+@media (min-width: 769px) and (max-width: 980px) {
+  body:not(.is-project-hub) .topbar {
+    padding-inline: 10px;
+  }
+  body:not(.is-project-hub) .topbar .studio-top-book-pill {
+    display: none !important;
+  }
+  body:not(.is-project-hub) .topbar .top-actions :is(.top-action-btn, #writingInboxBtn) {
+    padding-inline: 4px;
+  }
+}
+/* 极窄屏保持两排操作，避免第三排挡住助手的收起按钮。 */
+@media (max-width: 359px) {
+  body:not(.is-project-hub) .topbar .top-actions {
+    gap: 4px 2px !important;
+  }
+  body:not(.is-project-hub) .topbar .top-actions :is(.top-action-btn, #writingInboxBtn) {
+    padding-inline: 5px !important;
+  }
+}
+
+/* 矮窗口允许滚动到最后一项，手机菜单按整条顶栏对齐。 */
+body:not(.is-project-hub) .topbar .studio-top-menu {
+  max-height: calc(100dvh - var(--studio-topbar-height, 64px) - 12px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (max-width: 768px) {
+  body:not(.is-project-hub) .topbar .studio-top-dropdown {
+    position: static;
+  }
+  body:not(.is-project-hub) .topbar .studio-top-menu {
+    top: 100%;
+    inset-inline: 12px;
+    margin-inline: auto;
+    min-width: 0;
+  }
+  /* 窄屏设定库的卡片很长，助手入口避开右侧操作，展开后仍在视口内。 */
+  #main:has(.view-head-actions [data-action="newRecord"]) ~ #agentChat {
+    position: fixed;
+    inset: auto 0 0 auto;
+    width: min(390px, 100vw);
+    height: min(660px, calc(100dvh - 120px));
+    min-height: 0;
+    z-index: 40;
+    box-shadow: 0 -6px 24px rgba(15,23,42,.12);
+  }
+  body.is-writing-workbench .studio-right-reopen-pill,
+  #main:has(.view-head-actions [data-action="newRecord"]) ~ .studio-right-reopen-pill {
+    z-index: 46;
+    top: 8px;
+    right: 12px;
+    transform: none;
+    writing-mode: horizontal-tb;
+    max-width: 48vw;
+    min-height: 30px;
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--studio-border);
+    border-radius: 8px;
+    box-shadow: none;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+
+/* 平板展开助手后，把目录移至正文上方，给两栏各留出足够的宽度。 */
+@media (min-width: 700px) and (max-width: 959px) {
+  body.is-writing-workbench:not(.studio-right-collapsed) .desktop-workbench {
+    display: block;
+    overflow-y: auto;
+  }
+  body.is-writing-workbench:not(.studio-right-collapsed) .desktop-workbench > .workbench-library {
+    height: auto;
+    max-height: 30dvh;
+    border-bottom: 1px solid var(--studio-border);
+  }
+  body.is-writing-workbench:not(.studio-right-collapsed) .desktop-workbench > .workbench-manuscript {
+    height: auto;
+  }
+  body.is-writing-workbench:not(.studio-right-collapsed) .studio-pane-resizer.is-left {
+    display: none;
+  }
+}
+
+/* 横屏高度有限，分卷工具跟随内容滚动，留出编辑与底部操作空间。 */
+@media (max-width: 699px) and (max-height: 480px) {
+  body.is-writing-workbench :is(#studioVolumeWorkspace, #studioStageWorkspace) .studio-volume-topbar.is-two-row {
+    position: static;
+  }
+}
+
+/* 手机不再沿用桌面双栏和横向滚动的旧目录。 */
+@media (max-width: 699px) {
+  body.is-writing-workbench .sidebar {
+    display: none;
+  }
+  body.is-writing-workbench #main {
+    padding: 0;
+  }
+  body.is-writing-workbench .desktop-workbench {
+    display: block;
+    min-height: 0;
+  }
+  body.is-writing-workbench .desktop-workbench > .workbench-library {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0;
+    max-height: clamp(180px, 30dvh, 270px);
+    overflow-y: auto;
+    padding: 0;
+    border: 0;
+    border-bottom: 1px solid var(--studio-border);
+  }
+  .desktop-workbench .workbench-library-tabs {
+    justify-content: flex-end;
+  }
+  .desktop-workbench .workbench-library :is(#workbenchFilter, [role="tabpanel"]) {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+  .desktop-workbench .workbench-library .chapter-group,
+  .desktop-workbench .workbench-library .chapter-group h3 {
+    display: block;
+  }
+  body.is-writing-workbench .desktop-workbench > .workbench-manuscript {
+    padding: 10px 14px 32px;
+  }
+  body.is-writing-workbench :is(#studioVolumeWorkspace, #studioStageWorkspace) .studio-volume-topbar.is-two-row {
+    top: var(--studio-topbar-height, 120px);
+  }
+  body.is-writing-workbench #studioStageWorkspace {
+    scroll-margin-top: calc(var(--studio-topbar-height, 120px) + 12px);
+  }
+  body.is-writing-workbench #agentChat,
+  body.is-writing-workbench #workbenchResults {
+    position: fixed;
+    inset: var(--studio-topbar-height, 120px) 0 0;
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    z-index: 26;
+  }
+  body.is-writing-workbench.studio-right-results #agentChat {
+    display: none;
+  }
+}
+
+/* 窄屏与触控设备直接展示会改动稿件的操作，避免误触透明按钮。 */
+@media (max-width: 959px), (hover: none), (any-pointer: coarse) {
+  body.is-writing-workbench .desktop-workbench .editor-toolbar.studio-editor-bottom-tools,
+  .workbench-library .studio-vol-add-ch {
+    opacity: 1;
+  }
+}
+
+/* 触控操作占用实际布局空间，避免把点按区域覆盖在卷名或旁边的按钮上。 */
+@media (hover: none), (any-pointer: coarse) {
+  .workbench-library .studio-volume-head :is(.studio-tree-caret, .studio-vol-add-ch, .studio-vol-quick-adopt) {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  .workbench-library .studio-volume-head .studio-vol-add-ch {
+    font-size: 18px;
+    background: var(--studio-hover);
+  }
+  body.is-writing-workbench .desktop-workbench .studio-editor-bottom-tools > button,
+  body.is-writing-workbench .desktop-workbench .editor-toolbar .studio-toolbar-more > summary {
+    min-width: 36px;
+    min-height: 36px;
+  }
+}
+
+/* 触屏没有悬停状态。调序、删除与章名分开，窄目录下工具另起一行。 */
+@media (max-width: 959px) {
+  .desktop-workbench .workbench-library .chapter-item-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .desktop-workbench .workbench-library .chapter-select {
+    flex: 1 0 min(170px, 100%);
+    min-width: 0;
+    max-width: none;
+  }
+  .desktop-workbench .workbench-library .chapter-row-tools {
+    position: static;
+    margin-inline-start: auto;
+    opacity: 1;
+    box-shadow: none;
+  }
+  .desktop-workbench .workbench-library .chapter-mini-btn {
+    width: 32px;
+    height: 32px;
+  }
+}
+
+/* 窄桌面保留悬停工具，透明区域不拦截点击章名。 */
+@media (min-width: 960px) and (max-width: 1180px) {
+  .workbench-library .chapter-row-tools {
+    right: 1px;
+    pointer-events: none;
+  }
+  .workbench-library .chapter-item-row:is(:hover, :focus-within) .chapter-mini-btn {
+    pointer-events: auto;
+  }
+}
+
+/* 换行后的“码字工具”按钮可能靠在正文区边缘，面板跟随整条工具栏定位。 */
+@media (max-width: 1180px) {
+  body.is-writing-workbench .studio-editor-bottom-tools {
+    position: relative;
+  }
+  body.is-writing-workbench .studio-toolbar-more {
+    position: static;
+  }
+  body.is-writing-workbench .studio-toolbar-more-panel {
+    inset-inline: 0;
+    margin-inline: auto;
+    max-width: 100%;
+  }
+  body.is-writing-workbench.workbench-focus .studio-right-reopen-pill {
+    display: none;
+  }
+}
+/* 主题开关已固定成 30 像素方形，保留图标、可读名称及悬停说明。 */
+body:not(.is-project-hub) #themeToggleBtn .theme-switcher-label {
+  display: none;
+}
+
+/* 档案和助手共享同一个位置。底下的输入框也必须退出键盘焦点顺序。 */
+body.is-writing-workbench.studio-right-results #agentChat {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* 手机上助手或档案覆盖编辑区，保留后台排版和滚动位置，防止误改隐藏的章名、正文。 */
+@media (max-width: 699px) {
+  body.is-writing-workbench:not(.studio-right-collapsed):not(.workbench-focus):not(.studio-zen-mode)
+    .desktop-workbench > :is(.workbench-library, .workbench-manuscript) {
+    visibility: hidden;
+    pointer-events: none;
   }
 }

@@ -24,6 +24,7 @@ import xml.etree.ElementTree as ET
 from xml.parsers import expat
 import zipfile
 
+from .moyu_publication import CHAPTER_HEADING as _CHAPTER_HEADING, EPUB_RATIO_CHECK_BYTES, MAX_EPUB_RATIO
 from .moyu_context import ScopePolicy, paragraph_ranges, search_materials, text_hash
 
 
@@ -31,7 +32,6 @@ MAX_SOURCE_BYTES = 32 * 1024 * 1024
 MAX_EPUB_MEMBER_BYTES = 16 * 1024 * 1024
 MAX_EPUB_EXPANDED_BYTES = 128 * 1024 * 1024
 MAX_EPUB_ENTRIES = 4096
-MAX_EPUB_RATIO = 200
 MAX_CHAPTERS = 2000
 MAX_CHAPTER_CHARS = 2_000_000
 MAX_SEARCH_SECTIONS = 4000
@@ -45,13 +45,6 @@ MAX_XML_DEPTH = 128
 MAX_XML_ELEMENTS = 250_000
 _OPF = "http://www.idpf.org/2007/opf"
 _CONTAINER = "urn:oasis:names:tc:opendocument:xmlns:container"
-_CHAPTER_HEADING = re.compile(
-    r"^(?:第[ \t]*[0-9０-９零〇一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾佰仟]+"
-    r"[ \t]*[章节回卷部](?:[ \t:：、.．].*|[^。！？!?]{0,100})?"
-    r"|(?:序章|楔子|序言|前言|引子|尾声|后记|终章|番外)(?:[ \t:：、].*)?"
-    r"|chapter[ \t]+[0-9]+(?:[ \t:：.-].*)?)$",
-    re.IGNORECASE,
-)
 _BLOCKS = {
     "address", "article", "aside", "blockquote", "dd", "div", "dl", "dt",
     "figcaption", "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6",
@@ -143,7 +136,8 @@ def _split_text(text: str, filename: str, digest: str, markdown: bool) -> tuple[
         boundaries.insert(0, (0, "导入前言"))
     heading_starts = {start for start, _, _ in headings + natural}
     chapters = []
-    for ordinal, (start, title) in enumerate(boundaries):
+    for ordinal, (section_start, title) in enumerate(boundaries):
+        start = section_start
         end = boundaries[ordinal + 1][0] if ordinal + 1 < len(boundaries) else len(text)
         section_end = end
         part = 0
@@ -206,7 +200,7 @@ def _safe_archive(raw: bytes) -> zipfile.ZipFile:
                 raise ImportRejected("EPUB 含有符号链接，不能导入。")
             if info.file_size > MAX_EPUB_MEMBER_BYTES:
                 raise ImportRejected("EPUB 的单个内部文件超过 16 MB。")
-            if info.file_size > 1024 * 1024 and info.file_size > max(1, info.compress_size) * MAX_EPUB_RATIO:
+            if info.file_size > EPUB_RATIO_CHECK_BYTES and info.file_size > max(1, info.compress_size) * MAX_EPUB_RATIO:
                 raise ImportRejected("EPUB 的压缩膨胀比例异常，不能导入。")
             total += info.file_size
             if total > MAX_EPUB_EXPANDED_BYTES:
@@ -322,8 +316,8 @@ def _visible_text(body: ET.Element) -> str:
 
 def _exact_preview(raw: bytes, filename: str, fmt: str, encoding: str,
                    payload: Mapping[str, Any], source_digest: str, warnings: list[str],
-                   extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """Use the bounded publication payload, not the rendered chapter headings."""
+                   extra: Mapping[str, Any] | None = None, *, revised: bool = False) -> dict[str, Any]:
+    """Preview the body slices of the chosen publication version."""
     digest = _digest(raw)
     chapters, cursor = [], 0
     for ordinal, chapter in enumerate(payload["chapters"]):
@@ -341,16 +335,18 @@ def _exact_preview(raw: bytes, filename: str, fmt: str, encoding: str,
     title = project.get("title") if isinstance(project, dict) else None
     return _preview(
         raw, filename, fmt, encoding, chapters,
-        warnings + ["已核对本应用的原文清单；章名、正文、空格和换行按导出前原稿恢复。"],
-        {"extraction": "moyu_exact_manuscript", "exact_decoded_text": True,
-         "manuscript_text_roundtrip": True, "format_roundtrip": False,
+        warnings + (["按文件中可见的章名和正文导入，请核对分章。"] if revised else
+                    ["已核对本应用的原文清单；章名、正文、空格和换行按导出前原稿恢复。"]),
+        {"extraction": ("moyu_revised_epub" if fmt == "epub" else "moyu_revised_markdown")
+         if revised else "moyu_exact_manuscript",
+         "exact_decoded_text": True, "manuscript_text_roundtrip": not revised, "format_roundtrip": False,
          "manuscript_source_sha256": source_digest,
          **({"suggested_title": title[:200]} if isinstance(title, str) and title.strip() else {}),
          **dict(extra or {})},
     )
 
 
-def _markdown_manuscript(text: str) -> tuple[Mapping[str, Any], str] | None:
+def _markdown_manuscript(text: str) -> tuple[Mapping[str, Any], str, str] | None:
     from . import moyu_publication
 
     claimed = list(re.finditer(r"<!--\s*moyu-manuscript-v1\b", text))
@@ -367,10 +363,108 @@ def _markdown_manuscript(text: str) -> tuple[Mapping[str, Any], str] | None:
         raise ImportRejected("出版文件的原文清单校验失败，请重新导出文件。") from exc
     if not isinstance(payload, dict):
         raise ImportRejected("出版文件的原文清单格式无效。")
-    return payload, markers[0].group(1)
+    marker = markers[0]
+    # Preserve any edits after the hidden marker. The export appends one newline.
+    visible = text[:marker.start()] + re.sub(r"^\r?\n", "", text[marker.end():], count=1)
+    return payload, marker.group(1), visible
 
 
-def _epub_manuscript(archive: zipfile.ZipFile, reading_count: int) -> tuple[Mapping[str, Any], str] | None:
+_MD_RESERVED = re.compile(r"(?:<|&lt;)!--(?=\s*moyu-manuscript-v1\b)")
+_MD_REVIEW = "部分原文标记无法核对，已保留文件中的转义文字，请检查含 &lt;!-- 的位置。"
+
+
+def _restore_markdown_markers(original, payload, *, deduplicate):
+    """仅在章节一一对应且字段与原展示完全相符时，还原被导出转义的保留标记。"""
+    from . import moyu_publication
+
+    def heading(value):
+        return re.sub(r"[\r\n]+", " ", value)
+
+    def displayed(value):
+        return _MD_RESERVED.sub("&lt;!--", value.replace("\x00", "\ufffd"))
+
+    src = original["chapters"]
+    chapters = payload["chapters"]
+    titles = [heading(ch["title"]) for ch in src]
+    shown = [displayed(name) for name in titles]
+    if len(set(shown)) != len(shown) or shown != [ch["title"] for ch in chapters]:
+        return [_MD_REVIEW]
+
+    notes = []
+
+    def restore(value, source):
+        if not _MD_RESERVED.search(value):
+            return value
+        if displayed(source).replace("\r\n", "\n") != value.replace("\r\n", "\n"):
+            notes.append(_MD_REVIEW)
+            return value
+        # Change only the matched tokens. Keep literal entities and the file's line endings.
+        tokens = _MD_RESERVED.finditer(source)
+        result = _MD_RESERVED.sub(lambda _: next(tokens).group(), value)
+        if result != value:
+            notes.append("已核对未改动的字段，并按原稿还原其中的保留标记。")
+        return result
+
+    project_title = heading(original["project"].get("title") or "未命名作品")
+    payload["project"]["title"] = restore(payload["project"]["title"], project_title)
+    for chapter, old, title in zip(chapters, src, titles, strict=True):
+        chapter["title"] = restore(chapter["title"], title)
+        body = moyu_publication.display_body(title, old["body"]) if deduplicate else old["body"]
+        chapter["body"] = restore(chapter["body"], body)
+    return list(dict.fromkeys(notes))
+
+
+def _markdown_revision(raw, filename, encoding, original, digest, visible, warnings):
+    from . import moyu_publication
+
+    if not visible.strip("\ufeff \t\r\n"):  # Legacy marker-only files.
+        return None
+    # Strip only our known metadata block. An unfamiliar structure is kept intact.
+    prose = re.sub(
+        r"\A\ufeff?---\r?\nformat: moyu-markdown-v2\r?\n"
+        r"(?:[a-z0-9_]+: [^\r\n]*\r?\n){6}(?:display_headings: once\r?\n)?---\r?\n\r?\n", "", visible, count=1,
+    )
+    # Old v2 files kept a second copy of an imported heading. Check only
+    # the layout used by this export so a deliberate visible edit is retained.
+    prefix = visible[:len(visible) - len(prose)]
+    expected = moyu_publication.markdown_prose(
+        original["project"], original["chapters"], deduplicate="\ndisplay_headings: once" in prefix,
+    ) + "\n"
+    if prose == expected or prose.replace("\r\n", "\n") == expected.replace("\r\n", "\n"):
+        return None
+
+    has_markers = bool(_MD_RESERVED.search(prose))
+    # Numbered export headings are distinct from ordinary "##" inside the prose.
+    title = re.match(r"# ([^\r\n]+)\r?\n\r?\n", prose)
+    headings = list(re.finditer(r"^## ([0-9]{1,4})\. ([^\r\n]+)\r?\n\r?\n", prose, re.M))
+    chapters = []
+    if title and headings and title.end() == headings[0].start():
+        for index, heading in enumerate(headings):
+            end = headings[index + 1].start() if index + 1 < len(headings) else len(prose)
+            body = re.sub(r"(?:\r?\n){2}\Z", "", prose[heading.end():end])
+            name = heading.group(2)
+            if (int(heading.group(1)) != index + 1 or not name.strip() or len(name) > 500
+                    or len(body) > MAX_CHAPTER_CHARS):
+                break
+            chapters.append({"title": name, "body": body})
+        else:
+            payload = {"project": {"title": title.group(1)}, "chapters": chapters}
+            if has_markers:
+                warnings = warnings + _restore_markdown_markers(
+                    original, payload, deduplicate="\ndisplay_headings: once" in prefix,
+                )
+            return _exact_preview(raw, filename, "md", encoding, payload, digest, warnings,
+                                  {"source_version": "revised"}, revised=True)
+    # Do not discard added prefaces, unnumbered headings or unfamiliar formatting.
+    if has_markers:
+        warnings = warnings + [_MD_REVIEW]
+    chapters, notes = _split_text(prose, filename, _digest(raw), True)
+    return _preview(raw, filename, "md", encoding, chapters,
+                    warnings + ["文件结构有变动，已保留可见标题行，请检查分章。"] + notes,
+                    {"source_version": "revised", "extraction": "markdown_visible_text"})
+
+
+def _epub_manuscript(archive: zipfile.ZipFile, reading_count: int) -> tuple[Mapping[str, Any], str, bool] | None:
     from . import moyu_publication
 
     manifest_path = "META-INF/moyu-export-manifest.json"
@@ -404,7 +498,7 @@ def _epub_manuscript(archive: zipfile.ZipFile, reading_count: int) -> tuple[Mapp
                 count != len(chapters) or count != reading_count or
                 not isinstance(entries, list) or len(entries) != count):
             raise ImportRejected("出版包的章节数量与原文清单不一致。")
-        for chapter, entry in zip(chapters, entries):
+        for chapter, entry in zip(chapters, entries, strict=True):
             if (not isinstance(entry, dict) or entry.get("title") != chapter["title"] or
                     entry.get("body_sha256") != text_hash(chapter["body"]) or
                     isinstance(entry.get("body_codepoints"), bool) or
@@ -415,7 +509,35 @@ def _epub_manuscript(archive: zipfile.ZipFile, reading_count: int) -> tuple[Mapp
         if isinstance(exc, ImportRejected):
             raise
         raise ImportRejected("出版包的原文清单校验失败，请重新导出文件。") from exc
-    return payload, reference["sha256"]
+    return payload, reference["sha256"], reference.get("display_headings") == "once"
+
+
+def _epub_display_chapter(body: ET.Element) -> dict[str, str] | None:
+    """Recognize the exported layout only. Never discard prose outside the pre element."""
+    if len(body) != 2 or _local_name(body[0]) != "h1" or _local_name(body[1]) != "pre":
+        return None
+    if (body.text or "").strip() or any(len(item) or (item.tail or "").strip() for item in body):
+        return None
+    title, text = body[0].text or "", body[1].text or ""
+    if not title.strip() or len(title) > 500 or len(text) > MAX_CHAPTER_CHARS:
+        return None
+    return {"title": title, "body": text}
+
+
+def _epub_matches_source(title: str, visible: list[dict[str, str]], source: Mapping[str, Any],
+                         deduplicate: bool) -> bool:
+    from .moyu_publication import display_body, epub_text
+
+    if title != epub_text(source["project"].get("title") or "未命名长篇"):
+        return False
+    for item, chapter in zip(visible, source["chapters"], strict=True):
+        heading, text = chapter["title"], chapter["body"]
+        # Older packages printed the first heading a second time in the pre element.
+        if deduplicate:
+            text = display_body(heading, text)
+        if item["title"] != epub_text(heading) or item["body"] != epub_text(text):
+            return False
+    return True
 
 
 def _parse_epub(raw: bytes, filename: str, digest: str) -> dict[str, Any]:
@@ -469,6 +591,8 @@ def _parse_epub(raw: bytes, filename: str, digest: str) -> dict[str, Any]:
                     warnings.append("未列入阅读顺序的附属文字已追加保留，请在预览中确认脚注或附录。")
         title = next((item.text for item in package.iter() if _local_name(item) == "title" and item.text), None)
         chapters, cursor = [], 0
+        exact = _epub_manuscript(archive, len(reading))
+        visible: list[dict[str, str]] = []
         for item_id, supplemental in reading:
             item = items[item_id]
             if item["media_type"] != "application/xhtml+xml":
@@ -481,6 +605,10 @@ def _parse_epub(raw: bytes, filename: str, digest: str) -> dict[str, Any]:
             body = next((element for element in document if _local_name(element) == "body"), None)
             if body is None:
                 raise ImportRejected("EPUB 的章节缺少正文区域。")
+            if exact is not None:
+                item_text = _epub_display_chapter(body)
+                if item_text is not None:
+                    visible.append(item_text)
             text = _visible_text(body)
             heading = next(
                 ("".join(element.itertext()).strip() for element in body.iter() if _local_name(element) in {"h1", "h2", "h3"} and "".join(element.itertext()).strip()),
@@ -515,12 +643,32 @@ def _parse_epub(raw: bytes, filename: str, digest: str) -> dict[str, Any]:
                 })
                 chapters.append(section)
             cursor += len(text)
-        exact = _epub_manuscript(archive, len(reading))
         if exact is not None:
-            return _exact_preview(
+            original = _exact_preview(
                 raw, filename, "epub", "utf-8 manuscript JSON",
                 exact[0], exact[1], warnings, {"package_path": opf_path},
             )
+            if len(visible) == len(reading):
+                if _epub_matches_source(title or "", visible, exact[0], exact[2]):
+                    return original
+                revised = _exact_preview(
+                    raw, filename, "epub", "utf-8/utf-16 XHTML",
+                    {"project": {"title": title}, "chapters": visible}, exact[1], warnings,
+                    {"package_path": opf_path, "source_version": "revised"}, revised=True,
+                )
+            else:
+                # If the author changed the layout, keep all visible paragraphs,
+                # including added prefaces, headings, notes and chapter endings.
+                revised = _preview(
+                    raw, filename, "epub", "utf-8/utf-16 XHTML", chapters,
+                    warnings + ["文件结构有变动，已保留可见标题行，请检查分章。"],
+                    {"suggested_title": str(title or posixpath.splitext(filename)[0])[:200],
+                     "source_version": "revised", "extraction": "visible_xhtml_text",
+                     "format_roundtrip": False, "package_path": opf_path},
+                )
+            original["revision_preview"] = revised
+            original["metadata"]["source_version"] = "original"
+            return original
     return _preview(
         raw, filename, "epub", "utf-8/utf-16 XHTML", chapters, warnings,
         {"suggested_title": str(title or posixpath.splitext(filename)[0])[:200],
@@ -571,7 +719,12 @@ def parse_import(rawbytes: bytes, filename: str) -> dict[str, Any]:
         if suffix != ".txt":
             exact = _markdown_manuscript(text)
             if exact is not None:
-                return _exact_preview(rawbytes, filename, "md", encoding, exact[0], exact[1], warnings)
+                parsed = _exact_preview(rawbytes, filename, "md", encoding, exact[0], exact[1], warnings)
+                revised = _markdown_revision(rawbytes, filename, encoding, *exact, warnings)
+                if revised is not None:
+                    parsed["revision_preview"] = revised
+                    parsed["metadata"]["source_version"] = "original"
+                return parsed
         chapters, split_warnings = _split_text(text, filename, _digest(rawbytes), suffix != ".txt")
         return _preview(rawbytes, filename, "txt" if suffix == ".txt" else "md", encoding, chapters, warnings + split_warnings)
     except ImportRejected:
@@ -580,12 +733,29 @@ def parse_import(rawbytes: bytes, filename: str) -> dict[str, Any]:
         raise ImportRejected("文件格式损坏，无法安全导入；当前作品没有改动。") from exc
 
 
+def import_request_hash(data: dict[str, Any]) -> str:
+    """只向同一份导入请求重放回执。分段计算，避免再复制全书。"""
+    digest = hashlib.sha256()
+    encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    for part in encoder.iterencode(data):
+        digest.update(part.encode("utf-8"))
+    return digest.hexdigest()
+
+
 def validate_import_selection(parsed: Mapping[str, Any], data: Mapping[str, Any]) -> dict[str, Any]:
     """Allow chapter retitling/splitting while requiring all source text in order."""
     if not isinstance(parsed, Mapping) or not isinstance(data, Mapping):
         raise ImportRejected("导入确认格式错误。")
     if data.get("source_sha256") != parsed.get("source_sha256"):
         raise ImportRejected("预览对应的原文件已经改变，请重新选择文件。")
+    choice = data.get("source_version")
+    if "revision_preview" in parsed:
+        if choice not in ("original", "revised"):
+            raise ImportRejected("文件中的文字与导出时的原稿不同，请先选择修订稿或原稿。")
+        if choice == "revised":
+            parsed = parsed["revision_preview"]
+    elif choice is not None:
+        raise ImportRejected("导入版本与预览不一致，请重新选择文件。")
     mode = data.get("mode", "manuscript")
     if mode not in {"project", "manuscript", "reference"}:
         raise ImportRejected("请选择导入新作品或加入参考库。")
@@ -633,6 +803,7 @@ def validate_import_selection(parsed: Mapping[str, Any], data: Mapping[str, Any]
         raise ImportRejected("拆章后原文有缺失、重复、改字或顺序改变；请保留完整原文，导入后再编辑正文。")
     return {
         "mode": mode, "title": title.strip(), "filename": parsed["filename"],
+        **({"source_version": choice} if choice else {}),
         "source_sha256": parsed["source_sha256"], "chapters": validated,
         "metadata": copy.deepcopy(parsed["metadata"]), "warnings": list(parsed.get("warnings", [])),
     }
@@ -776,7 +947,22 @@ def save_reference(conn: sqlite3.Connection, scope: Mapping[str, Any], parsed: M
             (project, branch, parsed["source_sha256"]),
         ).fetchone()
         if existing:
-            return {**_reference_record(existing), "reused": True}
+            record = _reference_record(existing)
+            if (record["text_sha256"] != checked["metadata"]["text_sha256"]
+                    or record["metadata"].get("source_version", "original") != checked.get("source_version", "original")):
+                raise ImportRejected("参考库中已有这份文件的另一版本，请核对后再导入。")
+            # 同一原文件也可能有新的标题或拆章。不能把原有条目当成本次修改已经写入。
+            rows = conn.execute(
+                "SELECT ordinal,title,body FROM app_reference_section "
+                "WHERE document_id=? AND project_id=? AND branch_id=? ORDER BY ordinal,rowid",
+                (record["id"], project, branch),
+            )
+            if (record["title"] != checked["title"]
+                    or any(tuple(next(rows, ())) != (index, chapter["title"], chapter["body"])
+                           for index, chapter in enumerate(checked["chapters"]))
+                    or next(rows, None) is not None):
+                raise ImportRejected("参考库已有同一文件，但名称或分章不同。已保留原条目，本次修改未导入。")
+            return {**record, "reused": True}
         document_id = "reference_" + uuid.uuid4().hex
         stamp = datetime.now(timezone.utc).isoformat()
         metadata = {**checked["metadata"], "warnings": checked["warnings"], "chapter_count": len(checked["chapters"])}

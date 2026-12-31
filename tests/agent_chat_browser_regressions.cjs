@@ -1,5 +1,7 @@
 'use strict';
 
+const {seedBranch, openBranch} = require('./_workspace_branch.cjs');
+
 const {openView, clickExportAction, clickProjectProfile, openWorkbenchSection, closeWorkbenchResults} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -15,7 +17,7 @@ const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'moyu-agent-chat-ui-'));
 const report = {passed: false, cases: [], screenshots: [], page_errors: [], paid_provider_calls: 0,
   artifacts: temporary,
   scope: '真实桌面 Chrome 与隔离作品数据库；聊天与写作任务响应由本机受控接口模拟，仅验证前端交互、请求身份与隔离，不证明模型或聊天后端可用。',
-  branch_identity_test: 'Synthetic frontend branch identity; no branch-management UI claim.'};
+  branch_identity_test: 'Temporary SQLite branch and separate controlled chat responses. No branch-management UI claim.'};
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const timestamp = () => new Date().toISOString();
 const store = new Map(), requests = [], writingRequests = [], routeGates = [], rejectedWrites = new Set();
@@ -264,6 +266,7 @@ async function writingRoute(route) {
       assert.equal(row.mode, 'plan'); assert.equal(row.status, 'awaiting_plan_application');
       Object.assign(row, {status: 'review_ready', checkpoint_id: 'applied_' + crypto.randomUUID(), updated_at: timestamp()});
       row.planning_workflow.applied = true;
+      row.planning_workflow.application ??= {result_version: (await api('/api/blueprint', 'GET', undefined, project)).version};
     }
     return respond(route, observation, {session: row});
   }
@@ -305,6 +308,83 @@ async function sent(page, text) {
   await until(() => page.locator('#agentChatSaveState').textContent().then(value =>
     value.includes('已保存')), 'saved label');
 }
+// 首轮回复可以先进入“停止”状态，再收到服务分配的会话号。
+// 用独立页面按次序放行两步，确保“停止”仍指向同一条流，并保留下一条手写草稿。
+async function checkFirstStreamStop(browser, base, book) {
+  const context = await browser.newContext({viewport: {width: 1440, height: 1000}});
+  const errors = [];
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(12000);
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route('**/*', route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
+    await page.addInitScript(() => {
+      const fetch = window.fetch.bind(window);
+      const probe = window.firstStream = {sent: 0, stopped: 0, signals: []};
+      window.fetch = (url, options) => {
+        if (url === '/api/studio/partner/cancel-turn') {
+          const data = JSON.parse(options.body);
+          probe.signals.push({data, headers: options.headers, keep: options.keepalive});
+          return Promise.resolve(Response.json({...data, status: 'signaled', request_id: 'wrong-receipt'}));
+        }
+        if (url !== '/api/studio/partner/stream-turn') return fetch(url, options);
+        probe.original = {data: JSON.parse(options.body), headers: options.headers};
+        probe.sent++;
+        return Promise.resolve(new Response(new ReadableStream({start(controller) {
+          const session = {id: 'initial-stream', title: '首轮会话'};
+          probe.assign = () => controller.enqueue(new TextEncoder().encode(
+            'event: session\ndata: ' + JSON.stringify({session}) + '\n\n'));
+          options.signal.addEventListener('abort', () => {
+            probe.stopped++;
+            controller.error(new DOMException('停止', 'AbortError'));
+          }, {once: true});
+        }}), {headers: {'Content-Type': 'text/event-stream'}}));
+      };
+    });
+    await page.goto(base);
+    await page.locator('[data-project-open="' + book + '"]').click();
+    await page.waitForFunction(id => requestedProject === id && view === 'editor' && backendOnline && !authorProjectSwitchActive, book);
+    const mode = page.locator('[data-partner-exec-mode="consult"]');
+    const saved = page.waitForResponse(r => r.url().endsWith('/partner/prefs') && r.request().method() === 'POST');
+    await mode.click();
+    assert.equal((await saved).status(), 200);
+    const input = page.locator('#agentChatInput'), button = page.locator('#agentChatSend');
+    await input.fill('请讨论这个开头。');
+    await button.click();
+    await page.waitForFunction(() => firstStream.sent === 1);
+    await page.locator('#agentChatSend[data-stopping="true"]:enabled').waitFor();
+    const draft = '这条草稿还没写完。';
+    await input.fill(draft);
+    await button.focus();
+    await page.keyboard.down('Space');
+    try {
+      await page.evaluate(() => firstStream.assign());
+      await page.waitForFunction(() => document.querySelector('#agentChatTitle').textContent === '首轮会话');
+    } finally {
+      await page.keyboard.up('Space');
+    }
+    await page.locator('#agentChatSend[data-stopping="false"]:enabled').waitFor();
+    assert.deepEqual(await page.evaluate(() => [firstStream.sent, firstStream.stopped]), [1, 1]);
+    assert.equal(await input.inputValue(), draft);
+    const {original, signals} = await page.evaluate(() => ({
+      original: firstStream.original, signals: firstStream.signals
+    }));
+    assert.equal(original.data.stop_on_disconnect, true);
+    assert.equal(original.data.session_id, '');
+    assert.ok(original.data.request_id);
+    assert.deepEqual(signals, [{
+      data: {session_id: '', request_id: original.data.request_id, before_headers: false},
+      headers: original.headers, keep: true
+    }]);
+    assert.match(await page.locator('#agentChatNotice').innerText(), /尚未确认后台状态/);
+    await page.locator('[data-chat-message][data-role="user"]').filter({hasText: '请讨论这个开头。'}).waitFor();
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
+
 async function main() {
   const port = await freePort(); base = `http://127.0.0.1:${port}`;
   app = spawn(process.env.MOYU_TEST_PYTHON || 'python3', ['server.py'], {cwd: root,
@@ -325,6 +405,8 @@ async function main() {
   const otherState = await api('/api/state', 'GET', undefined, otherId);
   const otherBranch = otherState.branch_id || otherState.project.branch_id;
   const baseline = await api('/api/state');
+  const draftBranch = 'chat-drafts';
+  const draftChapter = seedBranch(path.join(temporary, 'story.sqlite3'), 'default-project', draftBranch);
   browser = await chromium.launch({headless: true, executablePath: process.env.MOYU_CHROME_PATH || undefined});
   const context = await browser.newContext({viewport: {width: 1440, height: 1000}});
   const page = await context.newPage();
@@ -476,19 +558,24 @@ async function main() {
 
   await test('切换作品与前端分支分别恢复各自草稿，不把旧稿写入新作品', async () => {
     await page.locator('#agentChatInput').fill('主作品的未发送草稿。');
-    await page.evaluate(id => authorSwitchProject(id), otherId);
+    assert.equal(await page.evaluate(id => authorSwitchProject(id), otherId), true);
     assert.equal(await page.locator('#agentChatInput').inputValue(), '');
     await page.locator('#agentChatInput').fill('另一作品的未发送草稿。');
-    await page.evaluate(() => authorSwitchProject('default-project'));
+    assert.equal(await page.evaluate(() => authorSwitchProject('default-project')), true);
     assert.equal(await page.locator('#agentChatInput').inputValue(), '主作品的未发送草稿。');
-    await page.evaluate(() => {state.branch_id = 'chat-ui-synthetic'; render();});
+    await openBranch(page, 'default-project', draftBranch);
+    assert.equal(await page.evaluate(() => activeChapter), draftChapter);
     assert.equal(await page.locator('#agentChatInput').inputValue(), '');
     await page.locator('#agentChatInput').fill('另一分支的未发送草稿。');
-    await page.evaluate(() => {state.branch_id = 'main'; render();});
+    await openBranch(page, 'default-project', 'main');
     assert.equal(await page.locator('#agentChatInput').inputValue(), '主作品的未发送草稿。');
-    await page.evaluate(id => authorSwitchProject(id), otherId);
+    assert.equal(await page.evaluate(id => authorSwitchProject(id), otherId), true);
     assert.equal(await page.locator('#agentChatInput').inputValue(), '另一作品的未发送草稿。');
-    await page.evaluate(() => authorSwitchProject('default-project'));
+    assert.equal(await page.evaluate(() => authorSwitchProject('default-project')), true);
+    await openBranch(page, 'default-project', draftBranch);
+    assert.equal(await page.locator('#agentChatInput').inputValue(), '另一分支的未发送草稿。');
+    await openBranch(page, 'default-project', 'main');
+    assert.equal(await page.locator('#agentChatInput').inputValue(), '主作品的未发送草稿。');
   });
 
   await test('会话创建回应丢失时复用原身份，消息保存丢失后重试不重复发送', async () => {
@@ -577,6 +664,51 @@ async function main() {
   await test('停止与动作确认通过真实请求入口，失败时不跳转或改稿', async () => {
     await openView(page, 'editor');
     delayedReply = true;
+    // 用户正在按“停止”时上一轮自行结束，松开不能把下一条草稿误发出去。
+    for (const via of ['鼠标', '空格', '同时按住']) {
+      await sent(page, '等待自然结束的回复，' + via);
+      const button = page.locator('#agentChatSend');
+      const input = page.locator('#agentChatInput');
+      const next = '尚未确认的下一条草稿，' + via;
+      await page.locator('#agentChatSend[data-stopping="true"]:enabled').waitFor();
+      await input.fill(next);
+      const run = [...workspace('default-project', 'main').runs.values()].at(-1);
+      assert.equal(run.status, 'running');
+      const writes = () => requests.filter(row => row.method === 'POST').length;
+      const count = writes();
+      await button.evaluate(el => {
+        const controller = new AbortController();
+        const options = {capture: true, signal: controller.signal};
+        const result = {clicks: 0, submits: 0};
+        el.form.addEventListener('click', event => {if (el.contains(event.target)) result.clicks++;}, options);
+        el.form.addEventListener('submit', () => result.submits++, options);
+        el.finishProbe = () => {controller.abort(); delete el.finishProbe; return result;};
+      });
+      if (via !== '鼠标') {
+        await button.focus();
+        await page.keyboard.down('Space');
+      }
+      if (via !== '空格') {
+        const box = await button.boundingBox();
+        await page.mouse.move(box.x + 4, box.y + box.height / 2);
+        await page.mouse.down();
+      }
+      try {
+        run.status = 'success';
+        await page.locator('#agentChatSend[data-stopping="false"]:enabled').waitFor();
+      } finally {
+        if (via !== '空格') await page.mouse.up();
+        if (via !== '鼠标') await page.keyboard.up('Space');
+      }
+      const result = await button.evaluate(el => el.finishProbe());
+      assert.ok(result.clicks >= 1);
+      assert.equal(result.submits, 0);
+      assert.equal(await input.inputValue(), next);
+      assert.equal(writes(), count);
+    }
+
+    const sample = await api('/api/projects', 'POST', {title: '首轮分段接收样书'});
+    await checkFirstStreamStop(browser, base, sample.project?.id || sample.state?.project?.id);
     await sent(page, '这次先停止回复。');
     await page.locator('#agentChatSend[data-stopping="true"]').waitFor();
     await page.locator('#agentChatSend').click();
@@ -1196,7 +1328,7 @@ async function main() {
         task: {status, stage: action === 'confirm' ? 'overview' : 'scenes', calls_used: action === 'confirm' ? 1 : 4,
           steps: taskSteps('plan', action === 'confirm' ? {overview: 'success'} :
             {overview: 'confirmed', volumes: 'confirmed', chapters: 'confirmed', scenes: 'confirmed'}),
-          planning_workflow: {attempt: action === 'confirm' ? {id: 'ui_lost_attempt',
+          planning_workflow: {id: 'ui_lost_' + action, attempt: action === 'confirm' ? {id: 'ui_lost_attempt',
             candidate_hash: 'ui_lost_hash', candidate: {premise: '回应丢失时的规划候选。'}} : null,
             blueprint: {premise: '回应丢失时的完整规划。', volumes: []},
             final_blueprint: action === 'apply' ? {premise: '回应丢失时的完整规划。', volumes: []} : null}}});
@@ -1616,6 +1748,96 @@ async function main() {
     await page.screenshot({path: screenshot}); report.screenshots.push(screenshot);
     assert.deepEqual((await api('/api/state')).chapters, baseline.chapters);
     assert.deepEqual(report.page_errors, []);
+  });
+
+  // 聊天和写作助手是两个入口。这里只改变已送达的回执及其后对原任务的核对。
+  async function checkChatPlanReceipt(fault, delivery = 'normal') {
+    const data = workspace('default-project', 'main');
+    const label = '聊天规划核对 ' + fault + ' ' + delivery;
+    const fixture = fixtureSession(data, firstId, label, {mode: 'plan', task: {
+      status: 'awaiting_plan_application', stage: 'scenes', calls_used: 4,
+      steps: taskSteps('plan', {overview: 'confirmed', volumes: 'confirmed', chapters: 'confirmed', scenes: 'confirmed'}),
+      planning_workflow: {id: 'plan_' + crypto.randomUUID(), applied: false, final_blueprint: {premise: label, volumes: []}}
+    }});
+    const row = fixture.row, id = row.id;
+    const card = await selectChat(page, fixture);
+    const apply = card.locator('[data-chat-plan-apply]:not([disabled])');
+    await apply.waitFor();
+    const gate = gateOnce(request => request.id === id && request.method === 'POST' && request.body?.action === 'apply',
+      delivery === 'lost' ? 'abort' : 'success');
+    const readForm = () => page.evaluate(() => ({value: authorBlueprint, version: authorBlueprintVersion, dirty: authorBlueprintDirty}));
+    const path = '**/api/blueprint';
+    let planReads = 0;
+    const reply = await api('/api/blueprint');
+    const showPlan = async route => {
+      const request = route.request();
+      assert.equal(request.method(), 'GET');
+      assert.equal(request.headers()['x-moyu-project'], 'default-project');
+      assert.equal(request.headers()['x-moyu-branch'], 'main');
+      planReads++;
+      await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify(reply)});
+    };
+    const good = fault === 'valid' || delivery === 'corrected';
+    try {
+      await apply.click();
+      await bounded(gate.entered, label);
+      const before = await readForm();
+      assert.equal(before.dirty, false);
+      assert.equal(await page.evaluate(() => authorBlueprintLocked()), true);
+      const reads = exactReads(id).length;
+      // 新版号确保旧版过滤不会替错误回执挡掉这次回填。仅读取窗口，未向真实规划写入数据。
+      reply.version = Math.max(reply.version, before.version ?? 0) + 1;
+      reply.blueprint.premise = label;
+      await page.route(path, showPlan);
+      for (const target of [gate.snapshot.session, row]) {
+        const workflow = target.planning_workflow;
+        workflow.application = {result_version: reply.version};
+        if (target === row && delivery === 'corrected') continue;
+        if (fault === 'different-workflow') workflow.id = 'different_id';
+        if (fault === 'missing-id') delete workflow.id;
+        if (fault === 'missing-version') delete workflow.application.result_version;
+        if (fault === 'missing-application') delete workflow.application;
+        if (fault === 'wrong-version') workflow.application.result_version--;
+      }
+      await releaseGate(page, gate);
+      await page.waitForFunction(() => !authorBlueprintLocked());
+      assert.equal(taskPosts(id, 'apply').length, 1, label + ' 只发一次采用请求');
+      if (delivery !== 'normal' || !good) assert.ok(exactReads(id).length > reads, label + ' 需要重新核对原任务');
+      const after = await readForm();
+      if (good) {
+        assert.equal(planReads, 1, label + ' 有效回执只读一次规划');
+        assert.deepEqual(after, {value: reply.blueprint, version: reply.version, dirty: false});
+        await card.locator('[data-chat-task-status="review_ready"]').waitFor();
+        assert.equal(await card.locator('[data-chat-task-error]').count(), 0);
+      } else {
+        assert.deepEqual(after, before, label + ' 不能覆盖当前总纲');
+        if (fault !== 'wrong-version') assert.equal(planReads, 0, label + ' 规划身份或版本尚未证实');
+        else assert.ok(planReads > 0, label + ' 已与实际规划版本核对');
+        await card.locator('[data-chat-task-status="unverified"]').waitFor();
+        assert.match(await card.locator('[data-chat-task-error]').textContent(), /核对/);
+      }
+      assert.equal(await card.locator('[data-chat-task-retry],[data-chat-plan-apply]').count(), 0);
+    } finally {
+      gate.release();
+      await page.unroute(path, showPlan);
+    }
+  }
+
+  await test('聊天采用规划时拒绝错配编号和版本，旧模拟缺失采用记录也不能回填', async () => {
+    await openView(page, 'memory');
+    for (const fault of ['different-workflow', 'missing-application', 'wrong-version']) await checkChatPlanReceipt(fault);
+  });
+
+  await test('聊天采用回复中断后只核对原任务，仍缺规划编号或版本时保留当前总纲', async () => {
+    for (const fault of ['missing-id', 'missing-version']) await checkChatPlanReceipt(fault, 'lost');
+  });
+
+  await test('聊天采用可读取保留必要字段的旧任务，首次回复错配后以原任务核实结果为准', async () => {
+    const old = await api('/api/blueprint');
+    await checkChatPlanReceipt('valid');
+    await checkChatPlanReceipt('different-workflow', 'corrected');
+    assert.deepEqual(await api('/api/blueprint'), old);
+    assert.deepEqual((await api('/api/state')).chapters, baseline.chapters);
   });
 
   assert.deepEqual(report.page_errors, [], '全部用例的页面异常都必须为空');

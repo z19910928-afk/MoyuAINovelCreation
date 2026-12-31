@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+from typing import ClassVar
 import unittest
 from unittest.mock import patch
 
@@ -37,7 +38,7 @@ SOURCES = (
 
 
 class AuthorResolutionMaterialHTTP(unittest.TestCase):
-    observations = []
+    observations: ClassVar[list[dict]] = []
     process = legacy_fixture.MaterialLegacyHTTP.process
     preview = legacy_fixture.MaterialLegacyHTTP.preview
     body = legacy_fixture.MaterialLegacyHTTP.body
@@ -51,6 +52,12 @@ class AuthorResolutionMaterialHTTP(unittest.TestCase):
     reviews = legacy_fixture.MaterialLegacyHTTP.reviews
     decide = legacy_fixture.MaterialLegacyHTTP.decide
     gate = legacy_fixture.MaterialLegacyHTTP.gate
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        Provider.total_calls = 0
+        cls.observations = []
 
     def setUp(self):
         self.exchanges = []
@@ -332,7 +339,7 @@ def main():
     after = fingerprints()
     after_capture = freeze_sources("after", after)
     report = {
-        "passed": result.wasSuccessful(), "checks": result.testsRun, "cases": result.cases,
+        "passed": result.testsRun > 0 and result.wasSuccessful(), "checks": result.testsRun, "cases": result.cases,
         "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
         "observations": copy.deepcopy(AuthorResolutionMaterialHTTP.observations),
         "free_provider_calls": Provider.total_calls, "paid_provider_calls": 0,

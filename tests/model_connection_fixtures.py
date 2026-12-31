@@ -300,6 +300,19 @@ class ModelConnectionTests(unittest.TestCase):
         self.worker.assert_not_called()
         self.assertEqual(sum(len(provider.calls) for provider, _ in self.providers), calls_before)
 
+    def test_use_as_default_preserves_explicit_output_limit_equal_to_the_factory_default(self) -> None:
+        with self.connect() as conn:
+            self.assertIs(settings.public_settings(conn, PROJECT)["can_auto_set_max_tokens"], True)
+            manual = settings.save_settings(conn, PROJECT, {"parameters": {"max_tokens": 3000}})
+            self.assertIs(manual["can_auto_set_max_tokens"], False)
+            with self.assertRaises(ValueError):
+                settings.save_settings(conn, PROJECT, {"can_auto_set_max_tokens": True})
+        result = self.probe(model="deepseek-flash")
+        saved = self.save_probe(result, use_as_default=True)
+        self.assertTrue(saved["settings"]["model_capabilities"]["known"])
+        self.assertEqual(saved["settings"]["parameters"]["max_tokens"], 3000)
+        self.assertNotIn("_manual_generation_fields", json.dumps(saved))
+
     def test_save_requires_a_successful_probe_receipt(self) -> None:
         for data in ({}, {"name": "unverified"},
                      {"verification_token": "unissued-synthetic-receipt-" + "x" * 24},

@@ -9,7 +9,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import sys
 import tempfile
 import threading
@@ -268,6 +267,136 @@ class PublicationAssistantFixtures(unittest.TestCase):
                     stored = conn.execute("SELECT source_bytes FROM app_manuscript_import WHERE project_id=?",
                                           (imported["project"]["id"],)).fetchone()[0]
                     self.assertEqual(bytes(stored), raw)
+
+    def test_markdown_visible_revision_must_be_selected_and_survives_backup(self):
+        raw = self.export("markdown")
+        self.assertNotIn("revision_preview", moyu_import.parse_import(raw, "书.md"))
+        line_endings = raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        self.assertNotIn("revision_preview", moyu_import.parse_import(line_endings, "书.md"))
+        edited = raw.decode().replace("旧信放回", "新信藏回").replace("## 1. 同名章节", "## 1. 修订章名").encode()
+        expected = BODY_A.replace("旧信放回", "新信藏回")
+        for mode, version in (("manuscript", "revised"), ("manuscript", "original"), ("reference", "revised")):
+            status, preview = self.request("POST", "/api/import/preview", {
+                "filename": "书.md", "data_base64": base64.b64encode(edited).decode(),
+            }, self.project)
+            self.assertEqual(status, 200, preview)
+            revised = preview["revision_preview"]["chapters"]
+            self.assertEqual([item["body"] for item in revised], [expected, BODY_B])
+            self.assertEqual(revised[0]["title"], "修订章名")
+            self.assertEqual(preview["chapters"][0]["body"], BODY_A)
+            confirm = {"preview_id": preview["preview_id"], "source_sha256": preview["source_sha256"], "mode": mode}
+            before = self.snapshot()
+            for extra in ({}, {"source_version": "revised", "chapters": preview["chapters"]}):
+                status, result = self.request("POST", "/api/import/apply", {**confirm, **extra}, self.project)
+                self.assertEqual(status, 400, result)
+                self.assertEqual(self.snapshot(), before)
+            confirm["source_version"] = version
+            status, result = self.request("POST", "/api/import/apply", confirm, self.project)
+            self.assertEqual(status, 201, result)
+            if mode == "manuscript":
+                pid = result["project"]["id"]
+                self.assertEqual(result["state"]["chapters"][0]["body"], expected if version == "revised" else BODY_A)
+            else:
+                pid = self.project
+                self.assertEqual(result["reference"]["metadata"]["source_version"], version)
+            with server.connect() as conn:
+                payload = moyu_backups.capture(conn, pid)
+                restored = server.uid("restored_")
+                moyu_backups.transplant(conn, payload, restored)
+                if mode == "reference":
+                    restored_body = conn.execute(
+                        "SELECT body FROM app_reference_section WHERE project_id=? ORDER BY ordinal", (restored,)
+                    ).fetchone()[0]
+                    self.assertEqual(restored_body, expected)
+                conn.commit()
+            if mode == "manuscript":
+                status, state = self.request("GET", "/api/state", project=restored)
+                self.assertEqual(status, 200)
+                self.assertEqual(state["chapters"][0]["body"], expected if version == "revised" else BODY_A)
+            status, cancel = self.request("POST", "/api/import/cancel", {"preview_id": preview["preview_id"]}, self.project)
+            self.assertEqual((status, cancel["cancelled"]), (200, False))
+            status, receipt = self.request("POST", "/api/import/apply", confirm, self.project)
+            self.assertEqual((status, receipt["idempotent"]), (200, True))
+            status, _ = self.request("POST", "/api/import/apply", {
+                **confirm, "source_version": "original" if version == "revised" else "revised"}, self.project)
+            self.assertEqual(status, 400)
+
+    def test_markdown_reserved_markers_only_restore_verified_fields(self):
+        marker = "<!-- moyu-manuscript-v1 摘录 -->"
+        literal = marker.replace("<", "&lt;")
+        title = "第一章 " + marker
+        body = marker + "\n" + literal + "\n这句不变。&lt;标签&gt;"
+        visible = body.replace(marker, literal)
+        project = {"title": "归途 " + marker}
+        rows = [{"title": title, "body": title + "\n" + body}, {"title": "第二章", "body": "旧字。"}]
+
+        def export(chapters):
+            state = {"project": project}
+            source = moyu_publication.source_bytes(state, chapters)
+            manifest = {"source_sha256": hashlib.sha256(source).hexdigest(), "loss_manifest": {}}
+            return moyu_publication.markdown(state, chapters, manifest, source).decode()
+
+        def parse(text):
+            return moyu_import.parse_import(text.encode(), "归途.md")
+
+        def uncertain(text):
+            revised = parse(text)["revision_preview"]
+            self.assertTrue(any("转义文字" in note for note in revised["warnings"]))
+            combined = "".join(ch["title"] + ch["body"] for ch in revised["chapters"])
+            self.assertNotIn(marker, combined)
+            self.assertIn(literal, combined)
+            return revised
+
+        raw = export(rows)
+        self.assertNotIn("revision_preview", parse(raw))
+        edited = raw.replace("旧字。", "新字。")
+        parsed = parse(edited.replace("\n", "\r\n"))
+        self.assertEqual(parsed["chapters"][0]["body"], rows[0]["body"])
+        revised = parsed["revision_preview"]
+        self.assertEqual(revised["metadata"]["suggested_title"], project["title"])
+        self.assertEqual(revised["chapters"][0]["title"], title)
+        self.assertEqual(revised["chapters"][0]["body"], body.replace("\n", "\r\n"))
+        self.assertEqual(revised["chapters"][1]["body"], "新字。")
+        self.assertTrue(any("还原" in note for note in revised["warnings"]))
+
+        changed = parse(raw.replace("这句不变。", "此处也修改。"))["revision_preview"]
+        self.assertEqual(changed["chapters"][0]["title"], title)
+        self.assertEqual(changed["chapters"][0]["body"], visible.replace("这句不变。", "此处也修改。"))
+        self.assertTrue(any("转义文字" in note for note in changed["warnings"]))
+        duplicate = export([rows[0], {"title": title.replace(marker, literal), "body": "旧字。"}])
+        uncertain(duplicate.replace("旧字。", "新字。"))
+        shown = title.replace(marker, literal)
+        first = "## 1. " + shown + "\n\n" + visible
+        second = "## 2. 第二章\n\n旧字。"
+        reordered = "## 1. 第二章\n\n旧字。\n\n## 2. " + shown + "\n\n" + visible
+        uncertain(raw.replace(first + "\n\n" + second, reordered))
+        uncertain(raw.replace(second, second + "\n\n## 3. 新章\n\n新增正文。"))
+        uncertain(raw.replace("## 1.", "序言\n\n## 1."))
+
+    def test_markdown_added_text_outside_exported_chapters_is_not_lost(self):
+        raw = self.export("markdown")
+        for text in (raw.decode() + "新尾声", raw.decode().replace("## 1.", "外部新前言\n\n## 1.")):
+            parsed = moyu_import.parse_import(text.encode(), "书.md")
+            revised = "".join(item["body"] for item in parsed["revision_preview"]["chapters"])
+            self.assertIn("新尾声" if "新尾声" in text else "外部新前言", revised)
+            self.assertNotIn("moyu-manuscript-v1", revised)
+
+    def test_import_preview_cancellation_scoped_repeatable_and_releases_slots(self):
+        for _ in range(6):
+            status, preview = self.request("POST", "/api/import/preview", {
+                "filename": "书.txt", "data_base64": base64.b64encode(b"chapter").decode(),
+            }, self.project)
+            self.assertEqual(status, 200, preview)
+            ticket = {"preview_id": preview["preview_id"]}
+            self.assertEqual(self.request("POST", "/api/import/cancel", ticket)[0], 400)
+            self.assertIn(preview["preview_id"], server._IMPORT_PREVIEWS)
+            for _ in range(2):
+                self.assertEqual(self.request("POST", "/api/import/cancel", ticket, self.project),
+                                 (200, {"cancelled": True}))
+            self.assertNotIn(preview["preview_id"], server._IMPORT_PREVIEWS)
+            status, _ = self.request("POST", "/api/import/apply", {
+                **ticket, "source_sha256": preview["source_sha256"]}, self.project)
+            self.assertEqual(status, 400)
 
     def test_source_bounds_types_empty_chapters_and_marker_damage(self):
         payload = {"format": "moyu-manuscript-v1", "version": 1, "project": {"title": "空章仍保留"},
@@ -606,9 +735,10 @@ class PublicationAssistantFixtures(unittest.TestCase):
                 status, response = self.request("GET", "/api/ai/settings", project=project)
                 self.assertEqual(status, 200, response)
                 public = response["settings"]
-                self.assertTrue(public["configured"])
+                self.assertFalse(public["configured"])
                 self.assertFalse(public["api_key_configured"])
-                for key in ("base_url", "model", "models", "styles", "parameters", "daily_limit"):
+                self.assertEqual(public["base_url"], "")
+                for key in ("model", "models", "styles", "parameters", "daily_limit"):
                     self.assertEqual(public[key], preferences[key])
                 self.assertIsNone(public["last_probe"])
                 with server.connect() as conn:
@@ -618,10 +748,13 @@ class PublicationAssistantFixtures(unittest.TestCase):
                     self.assertIsNone(internal["_credential_ref"])
                     self.assertEqual(moyu_settings.provider_settings(conn, project)["api_key"], "")
         status, saved = self.request("PUT", "/api/ai/settings", {
+            "base_url": preferences["base_url"],
             "api_key": "fixture-private-restored",
         }, new_projects[0])
         self.assertEqual(status, 200, saved)
         self.assertTrue(saved["settings"]["api_key_configured"])
+        self.assertTrue(saved["settings"]["configured"])
+        self.assertEqual(saved["settings"]["base_url"], preferences["base_url"])
         with server.connect() as conn:
             copied_ref = json.loads(conn.execute(
                 "SELECT settings_json FROM app_model_settings WHERE project_id=?", (new_projects[0],)

@@ -18,8 +18,7 @@ const hash = text => crypto.createHash('sha256').update(text).digest('hex');
 const sourceFiles = fs.readdirSync(root).filter(file => /\.py$/.test(file))
   .concat(fs.readdirSync(path.join(root, 'backend'))
     .filter(file => /\.py$/.test(file)).map(file => 'backend/' + file))
-  .concat(fs.readdirSync(path.join(root, 'frontend'))
-    .filter(file => /\.(js|css|html)$/.test(file)).map(file => 'frontend/' + file))
+  .concat(require('./_frontend_sources.cjs').files)
   .concat(['tests/desktop_author_flow_regressions.cjs']).sort();
 const fingerprints = () => Object.fromEntries(sourceFiles.map(file =>
   [file, hash(fs.readFileSync(path.join(root, file)))]));

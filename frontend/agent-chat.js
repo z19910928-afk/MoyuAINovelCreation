@@ -32,7 +32,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
-(() => {
+function installAgentChat(){
  const host=document.querySelector('#agentChat');if(!host)return;
  const icons={
   plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
@@ -54,6 +54,8 @@
  };
  const icon=name=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]||icons.chat}</svg>`;
  const button=(name,label,attr='')=>`<button type="button" class="agent-chat-icon" title="${label}" aria-label="${label}" ${attr}>${icon(name)}</button>`;
+ const automaticModelLabel='自动或离线';
+ const automaticModelHint='未指定模型。优先使用写作总管，总管不可用时按编辑分工或连接顺序自动选择，也可能使用本机离线助手。想指定模型，请从列表中选择。';
  host.innerHTML=`<header class="agent-chat-head">
    <button type="button" class="agent-chat-title-trigger" data-chat-history title="切换或管理历史对话" aria-label="历史对话">
     <span class="agent-chat-brand-ico" aria-hidden="true">${icon('spark')}</span>
@@ -102,7 +104,7 @@
     <textarea id="agentChatInput" aria-label="给 AI 助手的消息" maxlength="6000" placeholder="交代任务：改正文、调大纲、建设定卡（先出对比卡片确认）…" rows="2"></textarea>
     <div class="partner-composer-bar" id="partnerComposerBar">
      <div class="partner-composer-left">
-      <select id="agentChatModelSelect" class="partner-model-select" aria-label="切换 AI 助手模型" title="快捷切换 AI 助手模型"><option value="">默认模型</option></select>
+      <select id="agentChatModelSelect" class="partner-model-select" aria-label="切换 AI 助手模型" title="${automaticModelHint}" aria-description="${automaticModelHint}"><option value="">${automaticModelLabel}</option></select>
       <button type="button" class="partner-chip-toggle" id="agentChatThinkingToggle" aria-pressed="true" title="开启或关闭深度思考过程">思考</button>
       <div class="partner-capsule-tools">
        <button type="button" class="partner-ctx-tool" data-chat-mention title="输入 @ 引用人物、设定、伏笔或章节">@</button>
@@ -122,288 +124,15 @@
  let observed='',observedScope=null,epoch=0,sessionEpoch=0,session=null,sessions=[],messages=[],activeRun=null,settings=null,contextSummary=null;
  let timer=null,loading=false,sessionsLoadedForScope=false,sendOperation=null,actionOperation=null,creating=false,polling=false,bundleRevision=0;
  let references=[],draftRevision=0,pendingSend=null,pendingCreation=null,historyOpen=false,messageSignature='',notice='',loadError='',disclosureState=new Map();
- let partnerPrefs={model_connection_id:'',thinking_enabled:true,execution_mode:'propose'},partnerModels=[],partnerCapabilities=[],partnerHasNamedConnections=false,partnerModeExplicit=null,partnerStream=null;
+ const readOnlyPrefs=()=>({model_connection_id:'',thinking_enabled:true,execution_mode:'consult',updated_at:''});
+ let partnerPrefs=readOnlyPrefs(),prefsOperation=null,prefsReadOnly=false,partnerModels=[],partnerCapabilities=[],partnerHasNamedConnections=false,partnerModeExplicit=null,partnerStream=null;
  let partnerProposals=[],partnerTransactions=[],partnerTurnMeta={},partnerAntiSpoiler={active:false,label:''},pendingAuditContext=null,ctxPreviewOpen=false,moreMenuOpen=false,activityStripExpanded=false,finalizing=false;
  let expandedProposalDiffs=new Set(),expandedBatchGroups=new Set(),autoSelDismissedKey='',lastFocusChapterId='',feedHadVisibleHeight=false;
  let studioActivities=[],studioActivitySeq=0,studioActivityTimer=null,activityStripSig='';
  const writingTasks=new Map(),actionErrors=new Map(),messageTraceLinks=new Map();
 
  /* ========== AI 实时运行过程与思考流订阅器（统一汇入灵感助手，兼顾开书弹窗） ========== */
- const traceHub=(()=>{
-  let supported=null,es=null,retryTimer=null,tickTimer=null,notifyTimer=null,retryDelay=1500;
-  let scopePid='',scopeBid='',traces=[],dockExpanded=false,historyExpanded=false;
-  const openThoughts=new Map(),userToggled=new Set(),listeners=new Set();
-  const fmtSec=ms=>{
-   const sec=Math.max(0,Number(ms||0))/1000;
-   return sec>=60?`${Math.floor(sec/60)}分${(sec%60).toFixed(0)}秒`:`${sec.toFixed(1)}s`;
-  };
-  const fmtTok=t=>{
-   const parts=[];
-   if(t.prompt_tokens>0)parts.push(`输入 ${t.prompt_tokens.toLocaleString()}`);
-   if(t.reasoning_tokens>0)parts.push(`思考 ${t.reasoning_tokens.toLocaleString()}`);
-   if(t.completion_tokens>0)parts.push(`输出 ${t.completion_tokens.toLocaleString()}`);
-   return parts.length?`${parts.join(' · ')} tok`:'';
-  };
-  const liveElapsed=t=>{
-   if(t.status==='running'&&typeof t._clientSeenMono==='number'){
-    return Math.max(Number(t.elapsed_ms||0),Number(t._baseElapsed||0)+(performance.now()-t._clientSeenMono));
-   }
-   return Number(t.elapsed_ms||0);
-  };
-  const hydrateTrace=raw=>{
-   if(!raw||typeof raw!=='object'||!raw.id)return null;
-   return {...raw,_baseElapsed:Number(raw.elapsed_ms||0),_clientSeenMono:performance.now()};
-  };
-  const notifyListeners=(immediate=false)=>{
-   if(immediate){
-    if(notifyTimer){clearTimeout(notifyTimer);notifyTimer=null}
-    for(const fn of [...listeners]){try{fn(traces)}catch{}}
-    syncTicker();
-    return;
-   }
-   if(notifyTimer)return;
-   notifyTimer=setTimeout(()=>{
-    notifyTimer=null;
-    const flush=()=>{
-     for(const fn of [...listeners]){try{fn(traces)}catch{}}
-     syncTicker();
-    };
-    if(typeof requestAnimationFrame==='function'&&!document.hidden)requestAnimationFrame(flush);
-    else flush();
-   },180);
-  };
-  const syncTicker=()=>{
-   const hasRunning=traces.some(item=>item.status==='running');
-   if(hasRunning&&!tickTimer){
-    tickTimer=setInterval(()=>{
-     if(!traces.some(item=>item.status==='running')){clearInterval(tickTimer);tickTimer=null;return}
-     updateLiveTimers();
-    },250);
-   }else if(!hasRunning&&tickTimer){
-    clearInterval(tickTimer);tickTimer=null;
-   }
-  };
-  const updateLiveTimers=()=>{
-   document.querySelectorAll('[data-trace-elapsed]').forEach(el=>{
-    const item=traces.find(t=>t.id===el.dataset.traceElapsed);
-    if(item)el.textContent=fmtSec(liveElapsed(item));
-   });
-  };
-  const upsertTrace=raw=>{
-   const item=hydrateTrace(raw);if(!item)return;
-   if(item.project_id&&scopePid&&item.project_id!==scopePid)return;
-   if(item.branch_id&&scopeBid&&item.branch_id!==scopeBid)return;
-   let immediate=item.status!=='running';
-   const idx=traces.findIndex(row=>row.id===item.id);
-   if(idx>=0){
-    const prev=traces[idx];
-    if(item.thinking_text_unchanged&&!item.thinking_text&&prev.thinking_text){
-     item.thinking_text=prev.thinking_text;
-     if(item.thinking_truncated===undefined)item.thinking_truncated=prev.thinking_truncated;
-    }
-    if(prev.status==='running'&&item.status!=='running'&&!userToggled.has(item.id)){
-     // 运行结束自动收拢思考框，保持界面清爽；若用户手动点开过则尊重用户选择
-     openThoughts.set(item.id,false);
-     if(!traces.some((r,i)=>i!==idx&&r.status==='running'))dockExpanded=false;
-    }
-    traces[idx]=item;
-   }else{
-    immediate=true;
-    traces.unshift(item);
-    if(traces.length>30)traces.length=30;
-    if(item.status==='running'){
-     if(!userToggled.has(item.id))openThoughts.set(item.id,true);
-    }
-   }
-   notifyListeners(immediate);
-  };
-  const replaceSnapshot=list=>{
-   const fresh=(Array.isArray(list)?list:[]).map(hydrateTrace).filter(Boolean).slice(0,30);
-   traces=fresh;
-   notifyListeners(true);
-  };
-  const closeStream=()=>{
-   if(notifyTimer){clearTimeout(notifyTimer);notifyTimer=null}
-   if(retryTimer){clearTimeout(retryTimer);retryTimer=null}
-   if(tickTimer){clearInterval(tickTimer);tickTimer=null}
-   if(es){try{es.close()}catch{}es=null}
-  };
-  const scheduleReconnect=()=>{
-   if(supported===false||!backendOnline||document.hidden||!scopePid)return;
-   if(retryTimer)return;
-   retryTimer=setTimeout(()=>{
-    retryTimer=null;
-    if(!document.hidden&&backendOnline&&scopePid&&supported!==false)openStream();
-   },retryDelay);
-   retryDelay=Math.min(10000,Math.round(retryDelay*1.7));
-  };
-  const openStream=()=>{
-   if(supported===false||!backendOnline||!scopePid||typeof EventSource==='undefined')return;
-   closeStream();
-   const url=`/api/studio/ai-trace/stream?project_id=${encodeURIComponent(scopePid)}&branch_id=${encodeURIComponent(scopeBid)}`;
-   const source=new EventSource(url);
-   es=source;
-   source.addEventListener('snapshot',ev=>{
-    retryDelay=1500;
-    try{const data=JSON.parse(ev.data||'{}');replaceSnapshot(data.traces)}catch{}
-   });
-   source.addEventListener('trace',ev=>{
-    retryDelay=1500;
-    try{upsertTrace(JSON.parse(ev.data||'{}'))}catch{}
-   });
-   source.addEventListener('cleared',()=>{
-    traces=traces.filter(item=>item.status==='running');
-    historyExpanded=false;
-    notifyListeners(true);
-   });
-   source.addEventListener('reconnect',()=>{
-    closeStream();
-    retryDelay=800;
-    scheduleReconnect();
-   });
-   source.onerror=()=>{
-    if(es===source){closeStream();scheduleReconnect()}
-   };
-  };
-  async function connect(pid,bid){
-   const nextPid=String(pid||'default-project'),nextBid=String(bid||'main');
-   if(nextPid===scopePid&&nextBid===scopeBid&&(es||supported===false))return;
-   scopePid=nextPid;scopeBid=nextBid;
-   closeStream();
-   traces=[];dockExpanded=false;historyExpanded=false;openThoughts.clear();userToggled.clear();
-   notifyListeners(true);
-   if(!backendOnline||supported===false||location.protocol==='file:')return;
-   try{
-    const resp=await fetch(`/api/studio/ai-trace/recent?project_id=${encodeURIComponent(scopePid)}&branch_id=${encodeURIComponent(scopeBid)}&limit=20`,{
-     headers:{'X-Moyu-Project':scopePid,'X-Moyu-Branch':scopeBid}
-    });
-    if(scopePid!==nextPid||scopeBid!==nextBid)return;
-    if(resp.status===404){supported=false;return}
-    if(!resp.ok)return;
-    supported=true;
-    const data=await resp.json().catch(()=>({}));
-    replaceSnapshot(data.traces);
-    openStream();
-   }catch{}
-  }
-  async function clearFinished(){
-   if(!scopePid||!backendOnline||supported===false)return;
-   traces=traces.filter(item=>item.status==='running');
-   dockExpanded=false;historyExpanded=false;
-   notifyListeners(true);
-   try{
-    await fetch('/api/studio/ai-trace/clear',{
-     method:'POST',
-     headers:{'Content-Type':'application/json','X-Moyu-Project':scopePid,'X-Moyu-Branch':scopeBid},
-     body:'{}'
-    });
-   }catch{}
-  }
-  const thoughtOpenFor=trace=>{
-   if(openThoughts.has(trace.id))return openThoughts.get(trace.id);
-   return trace.status==='running'&&trace.thinking_chars>0;
-  };
-  function renderThoughtBlock(trace,{compact=false}={}){
-   if(!trace)return '';
-   const isRun=trace.status==='running';
-   const hasThought=trace.thinking_chars>0&&typeof trace.thinking_text==='string'&&trace.thinking_text.length>0;
-   const isOpen=thoughtOpenFor(trace);
-   const secStr=trace.thinking_ms>0?fmtSec(trace.thinking_ms):fmtSec(liveElapsed(trace));
-   if(hasThought){
-    const label=isRun&&trace.stage==='thinking'
-     ?`🧠 深度思考中（${secStr} · ${trace.thinking_chars} 字）`
-     :`🧠 ${isRun?'已完成思考':'思考过程'}（${secStr} · ${trace.thinking_chars} 字）`;
-    return `<details class="agent-chat-thought-box ${isRun&&trace.stage==='thinking'?'is-live':''} ${compact?'is-compact':''}" data-trace-thought="${esc(trace.id)}" ${isOpen?'open':''}>
-     <summary><span>${esc(label)}</span><span class="agent-chat-thought-chevron" aria-hidden="true">▾</span></summary>
-     <div class="agent-chat-thought-body" data-trace-scroll="${esc(trace.id)}">${esc(trace.thinking_text)}${trace.thinking_truncated?'\n\n…（思考内容较长，已展示前 24,000 字）':''}</div>
-    </details>`;
-   }
-   if(trace.thinking_mode==='hidden_tokens'&&trace.reasoning_tokens>0){
-    return `<div class="agent-chat-thought-note">🧠 模型已完成内部推理（约 ${trace.reasoning_tokens.toLocaleString()} token；该接口未公开思考原文）</div>`;
-   }
-   if(trace.thinking_mode==='direct'){
-    return `<div class="agent-chat-thought-note">⚡ 当前模型为直出模式（未返回思考过程）${trace.output_chars>0?` · 已输出 ${trace.output_chars} 字`:''}</div>`;
-   }
-   if(trace.thinking_mode==='disabled'){
-    return `<div class="agent-chat-thought-note">⚡ 已按模型设置关闭思考，直接生成输出${trace.output_chars>0?` · 已输出 ${trace.output_chars} 字`:''}</div>`;
-   }
-   if(isRun){
-    return `<div class="agent-chat-thought-note is-live">⏳ 已发送至 ${esc(trace.returned_model||trace.model||'当前模型')}，等待首个思考或正文分片…</div>`;
-   }
-   return '';
-  }
-  function cleanTraceTitle(trace){
-   const raw=String(trace?.title||trace?.role_label||'AI 运行');
-   return raw
-    .replace(/\s*[（(]\s*editorial_audit\s*[)）]/gi,' · 审校')
-    .replace(/\s*[（(]\s*[a-z0-9_.-]+\s*[)）]/gi,'')
-    .trim()||'AI 运行';
-  }
-  function renderTraceCard(trace,{compact=false,hideHeader=false}={}){
-   if(!trace)return '';
-   const isRun=trace.status==='running';
-   const modelName=trace.returned_model||trace.model||'本机模型';
-   const tokStr=fmtTok(trace);
-   const stepsHtml=(Array.isArray(trace.steps)?trace.steps:[]).map(step=>{
-    const ico=step.status==='done'?'✓':step.status==='running'?'●':step.status==='error'?'✕':'○';
-    return `<span class="agent-chat-trace-step" data-step-status="${esc(step.status)}" title="${esc(step.detail||step.label)}"><i>${ico}</i><span>${esc(step.label)}</span></span>`;
-   }).join('');
-   const ctxChips=(Array.isArray(trace.context_summary)?trace.context_summary:[]).map(item=>`<span>${esc(item)}</span>`).join('');
-   const outputNote=isRun&&trace.output_chars>0
-    ?`<div class="agent-chat-trace-output-bar">✍️ 正在实时输出 · 已收到 <strong>${trace.output_chars}</strong> 字</div>`:'';
-   const errNote=trace.error?`<p class="agent-chat-trace-error">${esc(trace.error)}</p>`:'';
-   return `<div class="agent-chat-trace-card is-${esc(trace.status)} ${compact?'is-compact':''}" data-trace-card="${esc(trace.id)}">
-    ${hideHeader?'':`<div class="agent-chat-trace-card-head">
-     <div class="agent-chat-trace-title"><span class="agent-chat-trace-dot" aria-hidden="true"></span><strong>${esc(cleanTraceTitle(trace))}</strong><span class="agent-chat-trace-model" title="实际调用模型">${esc(modelName)}</span></div>
-     <span class="agent-chat-trace-time" data-trace-elapsed="${esc(trace.id)}">${esc(fmtSec(liveElapsed(trace)))}</span>
-    </div>`}
-    <div class="agent-chat-trace-steps" aria-label="AI 运行步骤">${stepsHtml}</div>
-    ${ctxChips?`<div class="agent-chat-trace-ctx" aria-label="本轮带入资料">${ctxChips}</div>`:''}
-    ${renderThoughtBlock(trace,{compact})}
-    ${outputNote}
-    ${errNote}
-    ${!isRun&&(tokStr||trace.output_chars>0)?`<div class="agent-chat-trace-meta">${trace.output_chars>0?`<span>产出 ${trace.output_chars} 字</span>`:''}${tokStr?`<span>${esc(tokStr)}</span>`:''}</div>`:''}
-   </div>`;
-  }
-  function bindThoughtToggles(container){
-   if(!container)return;
-   container.querySelectorAll('details[data-trace-thought]').forEach(node=>{
-    const id=node.dataset.traceThought;
-    const summary=node.querySelector('summary');
-    if(summary){
-     summary.addEventListener('click',()=>{
-      userToggled.add(id);
-      openThoughts.set(id,!node.open);
-     });
-    }
-    const body=node.querySelector('[data-trace-scroll]');
-    if(body&&node.open){
-     const item=traces.find(t=>t.id===id);
-     if(item&&item.status==='running')body.scrollTop=body.scrollHeight;
-    }
-   });
-  }
-  return {
-   connect,
-   clearFinished,
-   closeStream,
-   onVisible:()=>{if(supported!==false&&backendOnline&&scopePid&&!es)openStream()},
-   getTraces:()=>traces,
-   getRunningChat:()=>traces.find(t=>t.channel==='chat'&&t.status==='running')||null,
-   getChatTraces:()=>traces.filter(t=>t.channel==='chat'),
-   isDockExpanded:()=>dockExpanded,
-   setDockExpanded:v=>{dockExpanded=Boolean(v);notifyListeners(true)},
-   isHistoryExpanded:()=>historyExpanded,
-   setHistoryExpanded:v=>{historyExpanded=Boolean(v);notifyListeners(true)},
-   renderThoughtBlock,
-   renderTraceCard,
-   bindThoughtToggles,
-   fmtSec,
-   liveElapsed,
-   subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn)}
-  };
- })();
- globalThis.MoyuStudioAITrace=traceHub;
+
 
  function renderTraceDock(){
   if(!traceDock)return;
@@ -426,6 +155,10 @@
   const isRun=primary.status==='running';
   const expanded=traceHub.isDockExpanded();
   const showHistory=traceHub.isHistoryExpanded();
+  // 进度会不断更新。保留同一条记录的展开按钮，切换任务或清空记录时立即重绘。
+  if(authorDeferControlRefresh(traceDock,renderTraceDock,button=>
+   button.matches('[data-trace-toggle-dock]')&&button.getAttribute('aria-expanded')===String(expanded)&&
+   button.querySelector('[data-trace-elapsed]')?.dataset.traceElapsed===String(primary.id)))return;
   const statusIcon=isRun?'⚡':primary.status==='success'?'✓':primary.status==='canceled'?'■':'!';
   const cleanTitle=String(primary.title||primary.role_label||'AI 运行')
    .replace(/\s*[（(]\s*editorial_audit\s*[)）]/gi,' · 审校')
@@ -499,7 +232,7 @@
  const terminal=new Set(['success','failed','canceled','cancelled','interrupted','unknown','complete','completed']);
  const legacyRunActive=()=>Boolean(activeRun&&!terminal.has(activeRun.status));
  const running=()=>Boolean(partnerStream)||legacyRunActive();
- const currentExecMode=()=>['consult','propose','agent'].includes(partnerPrefs.execution_mode)?partnerPrefs.execution_mode:'propose';
+ const currentExecMode=()=>!prefsOperation&&['consult','propose','agent'].includes(partnerPrefs.execution_mode)?partnerPrefs.execution_mode:'consult';
  const usePartnerEngine=()=>partnerModeExplicit==='partner'||(partnerModeExplicit===null&&(partnerHasNamedConnections||partnerModels.length>0||Boolean(partnerPrefs.model_connection_id)))||Boolean(pendingAuditContext);
  const getCenterFocus=()=>{
   try{
@@ -523,7 +256,12 @@
   const response=await fetch('/api/studio/partner'+path,{...options,headers:{'Content-Type':'application/json',
    'X-Moyu-Project':captured.project,'X-Moyu-Branch':captured.branch,...options.headers}});
   const data=await response.json().catch(()=>({}));
-  if(!response.ok)throw new Error(data.error||`请求失败（${response.status}）`);
+  if(!response.ok){
+   const error=new Error(data?.error||`请求失败（${response.status}）`);
+   error.responseStatus=response.status;
+   if(path==='/prefs'&&response.status===409)error.currentPrefs=data.prefs;
+   throw error;
+  }
   return data;
  }
  function renderAntiSpoilerBadge(){
@@ -564,69 +302,98 @@
   renderAntiSpoilerBadge();
  }
  function renderPartnerComposerControls(){
+  const prefsLocked=!backendOnline||!!session?.restored_read_only||!!prefsOperation||!!sendOperation;
   const sel=$('#agentChatModelSelect');
   if(sel){
-   const defaultLabel=(()=>{
-    const firstNamed=partnerModels.find(m=>m.id==='__agent_chat__')||partnerModels[0];
-    if(firstNamed?.model)return firstNamed.model;
-    if(settings?.model)return settings.model;
-    return '默认模型';
-   })();
-   const opts=[`<option value="">${esc(defaultLabel)}</option>`,...partnerModels.map(m=>`<option value="${esc(m.id)}">${esc(m.label||m.model||m.id)}</option>`)].join('');
+   // 未指定时由服务在发送时解析分工。列表首项不一定是实际使用的模型。
+   sel.title=partnerPrefs.model_connection_id?'快捷切换 AI 助手模型':automaticModelHint;
+   sel.setAttribute('aria-description',sel.title);
+   const opts=[`<option value="">${automaticModelLabel}</option>`,...partnerModels.map(m=>`<option value="${esc(m.id)}">${esc(m.label||m.model||m.id)}</option>`)].join('');
    if(sel.innerHTML!==opts)sel.innerHTML=opts;
    sel.value=partnerPrefs.model_connection_id||'';
-   sel.disabled=!backendOnline||!!session?.restored_read_only;
+   sel.disabled=prefsLocked;
   }
   const thinkBtn=$('#agentChatThinkingToggle');
   if(thinkBtn){
    thinkBtn.setAttribute('aria-pressed',String(partnerPrefs.thinking_enabled!==false));
-   thinkBtn.disabled=!backendOnline||!!session?.restored_read_only;
+   thinkBtn.disabled=prefsLocked;
   }
   const mode=currentExecMode();
   host.querySelectorAll('[data-partner-exec-mode]').forEach(btn=>{
    const active=btn.dataset.partnerExecMode===mode;
    btn.setAttribute('aria-pressed',String(active));
    btn.classList.toggle('is-active',active);
-   btn.disabled=!backendOnline||!!session?.restored_read_only;
+   btn.disabled=prefsLocked;
   });
   const finBtn=$('[data-chat-finalize]');
   if(finBtn){
    finBtn.hidden=!messages.length||!!session?.restored_read_only;
-   finBtn.disabled=!backendOnline||finalizing||!!running()||!!session?.restored_read_only||!messages.length;
+   finBtn.disabled=prefsLocked||finalizing||!!running()||!messages.length;
   }
   const ctxBtn=$('[data-chat-ctx-preview]');
   if(ctxBtn)ctxBtn.disabled=!backendOnline;
   const ctxChip=$('[data-chat-ctx-chip]');
   if(ctxChip)ctxChip.disabled=!backendOnline;
  }
- async function loadPartnerPrefs(){
-  if(!backendOnline||!scope().project)return;
-  const captured=capture();
+ // 偏好属于作品和分支。切换会话仍共享设置，离开再返回同一本书也要丢弃旧请求。
+ async function syncPartnerPrefs(patch=null){
+  if(!backendOnline||!scope().project||prefsOperation?.saving)return;
+  const captured=capture(),operation={saving:!!patch};
+  const active=()=>prefsOperation===operation&&captured.epoch===epoch&&scopeKey(captured)===scopeKey();
+  prefsOperation=operation;updateControls();
   try{
-   const data=await partnerRequest('/prefs',{},captured);
-   if(scopeKey(captured)!==observed)return;
-   if(data.prefs)partnerPrefs={model_connection_id:'',thinking_enabled:true,execution_mode:'propose',...data.prefs};
+   const options={signal:AbortSignal.timeout(15000)};
+   if(patch)Object.assign(options,{method:'POST',body:JSON.stringify({...patch,expected_updated_at:partnerPrefs.updated_at})});
+   const data=await partnerRequest('/prefs',options,captured);
+   if(!active())return;
+   if(!data.prefs||!['consult','propose','agent'].includes(data.prefs.execution_mode)||
+    (patch&&Object.keys(patch).some(key=>patch[key]!==data.prefs[key])))throw new Error('本机未确认设置');
+   // 其他字段的保存回执不能重新开启刚因失败而暂停的自动执行。
+   if(patch&&!patch.execution_mode&&partnerPrefs.execution_mode!==data.prefs.execution_mode)prefsReadOnly=true;
+   partnerPrefs={...readOnlyPrefs(),...data.prefs};
    partnerModels=Array.isArray(data.models)?data.models:[];
    partnerCapabilities=Array.isArray(data.capabilities)?data.capabilities:[];
    partnerHasNamedConnections=Boolean(data.has_named_connections);
-   renderPartnerComposerControls();
-   updateControls();
-  }catch{}
+   if(patch?.execution_mode)prefsReadOnly=false;
+   if(prefsReadOnly)partnerPrefs.execution_mode='consult';
+   if(patch?.execution_mode||patch?.model_connection_id||partnerPrefs.execution_mode==='consult')partnerModeExplicit='partner';
+   if(patch?.execution_mode){
+    const modeToast={consult:'已切至「问」只读咨询模式（不修改稿件）',propose:'已切至「改」提案审阅模式（先出对比卡片确认）',agent:'已切至「执行」自动写入模式（支持撤销）'};
+    toast(modeToast[patch.execution_mode]);
+   }
+  }catch(error){
+   if(!active())return;
+   if(error?.currentPrefs){
+    partnerPrefs={...readOnlyPrefs(),...error.currentPrefs,execution_mode:'consult'};
+    prefsReadOnly=true;partnerModeExplicit='partner';
+    toast('本书助手设置已有变化，未覆盖较新的设置。本次保持只读，请核对后重新选择。');
+   }else if(!patch||patch.execution_mode){
+    partnerPrefs=patch?{...partnerPrefs,execution_mode:'consult'}:readOnlyPrefs();
+    prefsReadOnly=true;partnerModeExplicit='partner';
+    toast((patch?'模式未能保存':'未能读取本书的助手设置')+'，本次已切到只读咨询，请重新选择模式。');
+   }else toast('助手设置未能保存，已保留原设置。请重试。');
+  }finally{
+   if(active()){prefsOperation=null;updateControls()}
+  }
  }
- async function loadPartnerProposals(sid,{preserveTurnId=''}={}){
+ // 发起新查询或写入成功后，迟到的旧列表不能把已处理的提案与撤销入口还原。
+ let proposalReadSequence=0;
+ let unverifiedPartnerChange=null;
+ async function loadPartnerProposals(sid,{preserveTurnId='',signal}={}){
+  const sequence=++proposalReadSequence;
   if(!backendOnline||!sid){partnerProposals=[];partnerTransactions=[];partnerTurnMeta={};partnerAntiSpoiler={active:false,label:''};renderAntiSpoilerBadge();return}
   const captured=capture();
   try{
-   const data=await partnerRequest('/proposals?session_id='+encodeURIComponent(sid),{},captured);
-   if(scopeKey(captured)!==observed||(session?.id||null)!==sid)return;
-   const remoteProps=Array.isArray(data.proposals)?data.proposals:[];
-   if(preserveTurnId&&!remoteProps.some(p=>p.turn_id===preserveTurnId)){
-    const localKeep=partnerProposals.filter(p=>p.turn_id===preserveTurnId);
-    partnerProposals=[...remoteProps,...localKeep];
-   }else{
-    partnerProposals=remoteProps;
-   }
-   partnerTransactions=Array.isArray(data.transactions)?data.transactions:[];
+   const data=await partnerRequest('/proposals?session_id='+encodeURIComponent(sid),{signal},captured);
+   if(sequence!==proposalReadSequence||!current(captured)||captured.sessionId!==sid||captured.bundleRevision!==bundleRevision)return;
+   if(data?.ok!==true||!Array.isArray(data.proposals)||!Array.isArray(data.transactions))return;
+   const remoteProps=data.proposals;
+   // A read between tool steps may contain only the first card of this turn.
+   const received=new Set(remoteProps.map(p=>p.id));
+   const localKeep=preserveTurnId?partnerProposals.filter(p=>p.turn_id===preserveTurnId&&!received.has(p.id)):[];
+   partnerProposals=[...remoteProps,...localKeep];
+   partnerTransactions=data.transactions;
+   if(unverifiedPartnerChange&&current(unverifiedPartnerChange))unverifiedPartnerChange=null;
    const remoteMeta=data.turn_meta&&typeof data.turn_meta==='object'?data.turn_meta:{};
    if(preserveTurnId&&!remoteMeta[preserveTurnId]&&partnerTurnMeta[preserveTurnId]){
     partnerTurnMeta={...remoteMeta,[preserveTurnId]:partnerTurnMeta[preserveTurnId]};
@@ -636,8 +403,10 @@
    renderMessages();
   }catch{}
  }
- function jumpToPartnerTarget(jump){
+ async function jumpToPartnerTarget(jump){
   if(!jump||typeof jump!=='object')return;
+  const captured=capture(),mayEnter=authorBeginNavigation(()=>current(captured));
+  if(!await mayEnter('editor'))return;
   if(jump.kind==='chapter'&&jump.chapterId){globalThis.MoyuStudioCenter?.openChapter?.(jump.chapterId);return}
   if(jump.kind==='volume'&&jump.id){void globalThis.MoyuStudioCenter?.openTarget?.({kind:'volume',id:jump.id});return}
   if(jump.kind==='stage'&&jump.stageId){void globalThis.MoyuStudioCenter?.openTarget?.({kind:'stage',volumeId:jump.volumeId||'',stageId:jump.stageId});return}
@@ -679,30 +448,84 @@
    <div class="partner-process-body">${stepsHtml}${thoughtHtml}</div>
   </details>`;
  }
+ function inPartnerBatch(prop){
+  const txId=prop.tx_id||prop.result?.tx_id;
+  return !!txId&&partnerTransactions.some(tx=>tx.id===txId&&tx.op_count>1);
+ }
+ // 批量写入先回传标题，稍后才读到完整记录。只补充时间等字段时保留正在按下的撤销按钮。
+ function transactionLabels(tx){
+  const names=Array.isArray(tx.ops)?tx.ops.map(op=>op.title||op.tool_name||''):[];
+  const summary=names.slice(0,3).filter(Boolean).join('、')||tx.summary||'自动写入';
+  return {names,summary};
+ }
  function txBarMarkup(tx){
   if(!tx||!tx.id)return '';
   const rolled=tx.status==='rolled_back';
   const ops=Array.isArray(tx.ops)?tx.ops:[];
-  const titles=ops.slice(0,3).map(o=>o.title||o.tool_name).filter(Boolean).join('、');
+  const {summary}=transactionLabels(tx);
   const disabled=!!actionOperation||!!sendOperation||!!running()||!backendOnline||!!session?.restored_read_only;
   return `<section class="partner-tx-bar ${rolled?'is-rolled':''}" data-partner-tx="${esc(tx.id)}">
    <div class="partner-tx-info">
     <span class="partner-tx-badge">${rolled?'已撤销':'✓ 已执行'}</span>
-    <span class="partner-tx-text">${rolled?`已恢复原状（共 ${tx.op_count||ops.length} 项）`:`${esc(titles||tx.summary||'自动写入')}（共 ${tx.op_count||ops.length} 项）`}</span>
+    <span class="partner-tx-text">${rolled?`已恢复原状（共 ${tx.op_count||ops.length} 项）`:`${esc(summary)}（共 ${tx.op_count||ops.length} 项）`}</span>
    </div>
-   ${rolled?'':`<button type="button" class="partner-undo-btn" data-partner-tx-rollback="${esc(tx.id)}" ${disabled?'disabled':''}>${icon('undo')}<span>撤销</span></button>`}
+   ${rolled?'':`<button type="button" class="partner-undo-btn" data-partner-tx-rollback="${esc(tx.id)}" ${disabled?'disabled':''}>${icon('undo')}<span>${tx.op_count>1?'撤销整批':'撤销'}</span></button>`}
   </section>`;
+ }
+ // 精修回执中的 total_count 只计入送审的条目，原提案可能还有作者未采纳的改稿。
+ function proseReceipt(row,original=row){
+  if(row.kind!=='prose_edits'||!['applied','rolled_back'].includes(row.status))return null;
+  const edits=original.payload?.edits,returned=row.payload?.edits,result=row.result,items=result?.results;
+  const unknown={edits:[],label:'请核对正文'};
+  if(!Array.isArray(edits)||!edits.length||!Array.isArray(returned)||returned.length!==edits.length||
+   !Array.isArray(items)||!items.length||result.applied_count!==items.length||result.total_count!==items.length||
+   !row.tx_id||row.tx_id!==result.tx_id||!result.chapter_id||result.chapter_id!==original.payload.chapter_id||
+   result.chapter_id!==row.payload.chapter_id||row.session_id!==original.session_id)return unknown;
+  const ids=new Set(),accepted=new Set();
+  for(const [i,edit] of edits.entries()){
+   const other=returned[i];
+   if(typeof edit?.id!=='string'||!edit.id.trim()||ids.has(edit.id)||edit.id!==other?.id||
+    edit.old_text!==other.old_text||edit.new_text!==other.new_text)return unknown;
+   ids.add(edit.id);
+  }
+  for(const item of items){
+   if(item?.applied!==true||!ids.has(item.id)||accepted.has(item.id))return unknown;
+   accepted.add(item.id);
+  }
+  const label=row.status==='rolled_back'?'已撤销':'已写入';
+  return {edits:edits.filter(edit=>accepted.has(edit.id)),label:`${label} ${accepted.size}/${edits.length} 处`};
+ }
+ function brokenProseCard(prop){
+  if(prop?.kind!=='prose_edits'||!['pending','dismissed'].includes(prop.status||'pending'))return false;
+  const edits=prop.payload?.edits,seen=new Set();
+  if(!Array.isArray(edits)||!edits.length)return true;
+  for(const edit of edits){
+   if(typeof edit?.id!=='string'||!edit.id.trim()||seen.has(edit.id)||
+    typeof edit.old_text!=='string'||!edit.old_text||typeof edit.new_text!=='string')return true;
+   seen.add(edit.id);
+  }
+  return false;
+ }
+ function brokenProseMarkup(prop){
+  const disabled=!!actionOperation||!!sendOperation||!!running()||!backendOnline||!!session?.restored_read_only;
+  const action=prop.status==='dismissed'?'已放弃':
+   `<button type="button" class="ghost-btn" data-partner-prop-dismiss="${esc(prop.id)}" ${disabled?'disabled':''}>放弃</button>`;
+  return `<div class="partner-compact-prop-row" data-partner-proposal="${esc(prop.id)}">
+   <span class="partner-compact-prop-main">改稿条目不完整，请重新生成。</span>
+   <span class="partner-compact-prop-ops">${action}</span></div>`;
  }
  function proposalMarkup(prop,{hasBatchBar=false}={}){
   if(!prop||!prop.id)return '';
+  if(brokenProseCard(prop))return brokenProseMarkup(prop);
   const st=prop.status||'pending';
   const payload=prop.payload||{};
   const isProse=prop.kind==='prose_edits';
   const diffs=Array.isArray(payload.diffs)?payload.diffs:[];
-  const edits=Array.isArray(payload.edits)?payload.edits:[];
+  const receipt=proseReceipt(prop);
+  const edits=receipt?receipt.edits:Array.isArray(payload.edits)?payload.edits:[];
   const isHighRisk=(prop.risk_level||payload._risk_level)==='L3';
-  const stLabel=st==='applied'?'✓ 已写入':st==='rolled_back'?'已撤销':st==='dismissed'?'已放弃':(isHighRisk?'高风险 · 待确认':'待确认');
-  const stCls=st==='applied'?'is-applied':st==='rolled_back'?'is-rolled':st==='dismissed'?'is-dismissed':(isHighRisk?'is-risk':'is-pending');
+  const stLabel=receipt?receipt.label:st==='applied'?'✓ 已写入':st==='rolled_back'?'已撤销':st==='dismissed'?'已放弃':(isHighRisk?'高风险 · 待确认':'待确认');
+  const stCls=receipt&&!edits.length?'is-pending':st==='applied'?'is-applied':st==='rolled_back'?'is-rolled':st==='dismissed'?'is-dismissed':(isHighRisk?'is-risk':'is-pending');
   const disabled=!!actionOperation||!!sendOperation||!!running()||!backendOnline||!!session?.restored_read_only;
   const expanded=expandedProposalDiffs.has(prop.id);
   const clip=(s,n)=>expanded||String(s||'').length<=n?String(s||''):String(s||'').slice(0,n)+'…';
@@ -721,18 +544,19 @@
    ?(isProse
     ?`<div class="partner-prop-actions"><button type="button" class="${hasBatchBar?'ghost-btn':'primary-btn'}" data-partner-prop-review="${esc(prop.id)}" ${disabled?'disabled':''}>逐条审阅</button><button type="button" class="ghost-btn" data-partner-prop-apply="${esc(prop.id)}" ${disabled?'disabled':''}>写入本卡</button><button type="button" class="ghost-btn is-quiet" data-partner-prop-dismiss="${esc(prop.id)}" ${disabled?'disabled':''}>放弃</button></div>`
     :`<div class="partner-prop-actions"><button type="button" class="${cardBtnCls}" data-partner-prop-apply="${esc(prop.id)}" ${disabled?'disabled':''}>${isHighRisk?riskActionLabel:'✓ 确认写入'}</button><button type="button" class="ghost-btn is-quiet" data-partner-prop-dismiss="${esc(prop.id)}" ${disabled?'disabled':''}>放弃</button></div>`)
-   :(st==='applied'&&txId
+   :(st==='applied'&&txId&&(!receipt||edits.length)&&!inPartnerBatch(prop)
     ?`<div class="partner-prop-actions is-done-bar"><span class="partner-prop-done-hint">已写入项目</span><button type="button" class="partner-undo-btn" data-partner-prop-rollback="${esc(prop.id)}" ${disabled?'disabled':''}>${icon('undo')}<span>撤销</span></button></div>`
     :'');
   return `<section class="partner-proposal-card ${stCls}" data-partner-proposal="${esc(prop.id)}">
-   <div class="partner-prop-head"><strong>${esc(prop.title||'修改提案')}</strong><span class="partner-prop-status ${stCls}">${stLabel}</span></div>
-   ${prop.summary?`<p class="partner-prop-summary">${esc(prop.summary)}</p>`:''}
+   <div class="partner-prop-head"><strong>${esc(receipt?'正文精修 · '+(payload.chapter_title||'当前章'):prop.title||'修改提案')}</strong><span class="partner-prop-status ${stCls}">${stLabel}</span></div>
+   ${!receipt&&prop.summary?`<p class="partner-prop-summary">${esc(prop.summary)}</p>`:''}
    ${bodyHtml}
    ${expandBtn}
    ${actionsHtml}
   </section>`;
  }
  function compactProposalRowMarkup(prop){
+  if(brokenProseCard(prop))return brokenProseMarkup(prop);
   const status=prop.status||'pending';
   const diffs=Array.isArray(prop?.payload?.diffs)?prop.payload.diffs:[];
   const firstDiff=diffs[0]||null;
@@ -741,29 +565,31 @@
   const label=afterShort
    ?(beforeShort&&beforeShort!==afterShort?`${beforeShort} → ${afterShort}`:afterShort)
    :String(prop.title||prop.summary||'修改提案').slice(0,36);
-  const stBadge={pending:'待确认',applied:'已写入',dismissed:'已放弃',rolled_back:'已撤销'}[status]||status;
-  const canAct=!session?.restored_read_only&&backendOnline&&!actionOperation;
+  const receipt=proseReceipt(prop);
+  const caption=receipt?receipt.label+' · '+(prop.payload?.chapter_title||'正文精修'):label;
+  const stBadge=receipt?receipt.label:{pending:'待确认',applied:'已写入',dismissed:'已放弃',rolled_back:'已撤销'}[status]||status;
+  const canAct=!session?.restored_read_only&&backendOnline&&!actionOperation&&!sendOperation&&!running();
   const busy=actionOperation?.actionId===prop.id;
   const ops=status==='pending'
    ?`<button type="button" class="partner-compact-btn is-ok" data-partner-prop-apply="${esc(prop.id)}" ${!canAct?'disabled':''}>${busy?'…':'写入'}</button><button type="button" class="partner-compact-btn" data-partner-prop-dismiss="${esc(prop.id)}" ${!canAct?'disabled':''}>放弃</button>`
-   :(status==='applied'
+   :(status==='applied'&&(!receipt||receipt.edits.length)&&!inPartnerBatch(prop)
     ?`<button type="button" class="partner-compact-btn" data-partner-prop-rollback="${esc(prop.id)}" ${!canAct?'disabled':''}>撤销</button>`
     :`<span class="partner-compact-st is-${esc(status)}">${esc(stBadge)}</span>`);
   return `<div class="partner-compact-prop-row is-${esc(status)}" data-partner-proposal="${esc(prop.id)}">
-   <span class="partner-compact-prop-main" title="${esc(prop.title||'')}${prop.summary?` · ${esc(prop.summary)}`:''}">${esc(label)}</span>
+   <span class="partner-compact-prop-main" title="${esc(receipt?caption:prop.title||'')}${!receipt&&prop.summary?` · ${esc(prop.summary)}`:''}">${esc(caption)}</span>
    <span class="partner-compact-prop-ops">${ops}</span>
   </div>`;
  }
  function proposalsGroupMarkup(turnKey,msgProposals,{streaming=false}={}){
   if(!Array.isArray(msgProposals)||!msgProposals.length)return '';
   const pendingIds=msgProposals.filter(p=>p.status==='pending').map(p=>p.id);
-  const batchableIds=msgProposals.filter(p=>p.status==='pending'&&p.risk_level!=='L3').map(p=>p.id);
+  const batchableIds=msgProposals.filter(p=>p.status==='pending'&&p.risk_level!=='L3'&&!brokenProseCard(p)).map(p=>p.id);
   const hasBatch=batchableIds.length>=2;
-  const canAct=!session?.restored_read_only&&backendOnline&&!actionOperation;
+  const canAct=!session?.restored_read_only&&backendOnline&&!actionOperation&&!sendOperation&&!running();
   // 4 项及以上批量提案默认折叠为紧凑汇总盒（顶置一键全部确认 + 每项单行速览），高风险 L3 提案强制单独确认不混入一键批量
   if(msgProposals.length>=4){
    const isExpanded=!streaming&&expandedBatchGroups.has(turnKey);
-   const appliedCnt=msgProposals.filter(p=>p.status==='applied').length;
+   const appliedCnt=msgProposals.filter(p=>p.status==='applied'&&proseReceipt(p)?.edits.length!==0).length;
    const statusTxt=streaming
     ?`正在准备批量修改提案（已就绪 ${msgProposals.length} 项）…`
     :(pendingIds.length
@@ -790,6 +616,19 @@
    ?`<div class="partner-batch-bar"><button type="button" class="primary-btn" data-partner-batch-apply='${esc(JSON.stringify(batchableIds))}' ${!canAct?'disabled':''}>✓ 全部确认写入（${batchableIds.length} 项）</button></div>`
    :'';
   return msgProposals.map(p=>proposalMarkup(p,{hasBatchBar:hasBatch})).join('')+batchBarHtml;
+ }
+ // 书库取最近一段历史。仅当整段都是原消息从某轮提问开始的相同后缀，
+ // 且最后一轮、任务与会话仍一致，才等正在操作本轮的作者松手。
+ function waitForDisplayedTurn(fresh,turnId){
+  const rows=fresh.messages,job=fresh.active_run;
+  if(!session?.id||fresh.session?.id!==session.id||fresh.session.project_id!==session.project_id||
+   fresh.session.branch_id!==session.branch_id||fresh.session.restored_read_only||session.restored_read_only||
+   !job?.id||job.id!==activeRun?.id||job.status!=='success'||activeRun.status!==job.status||job.error!==activeRun.error)return null;
+  if(!Array.isArray(rows)||rows.length>=messages.length||rows[0]?.role!=='user'||
+   typeof rows[0].id!=='string'||!rows[0].id.endsWith('_user')||rows.at(-2)?.id!==turnId+'_user'||rows.at(-1)?.id!==turnId+'_assistant')return null;
+  const start=messages.findIndex(m=>m.id===rows[0].id);
+  if(start<=0||JSON.stringify(messages.slice(start))!==JSON.stringify(rows))return null;
+  return authorWaitForControlRelease('[data-chat-message="'+CSS.escape(turnId+'_assistant')+'"]');
  }
  function scrollToSettledTurn(turnId){
   if(!feed)return;
@@ -823,80 +662,174 @@
    if(!okBp)throw new Error('当前创作规划存在未保存改动，请先保存后再确认写入');
   }
  }
+ // 旧页面的回读可能在作品、目录或提案之间被浏览器取消。离页后不再由它发起下一轮请求。
+ async function refreshPartnerWrite(captured,readable,{verify=false}={}){
+  if(!readable())return;
+  await globalThis.MoyuStudioCenter?.reloadAll?.();
+  if(!readable()||!current(captured)||!session?.id)return;
+  // 回执缺失时，等提案列表核对结束再开放旧卡和切换对话。已确认的操作仍可立即撤销。
+  if(verify)await loadPartnerProposals(session.id,{signal:AbortSignal.timeout(30000)});
+  else void loadPartnerProposals(session.id);
+ }
+ function reviewBlocksProposal(id){
+  if(!globalThis.MoyuProseReview?.blocksProposal?.(id))return false;
+  toast('这张提案正在逐条审阅。请先回到原章完成或放弃本次精修。',3500);
+  return true;
+ }
+ // 只有书库确认了这张卡或这笔事务，才允许切换状态。回复断线时只刷新，不重发。
+ async function requestPartnerChange(path,body,captured,readable,accepted){
+  // 上次回执和列表都未能读取，旧卡仍显示原状态。再次操作只核对，不让它直接重发。
+  if(unverifiedPartnerChange&&current(unverifiedPartnerChange)){
+   notify('上次操作还需核对，本次只刷新提案和正文。请核对后再操作。');
+   await refreshPartnerWrite(captured,readable,{verify:true});
+   return null;
+  }
+  try{
+   const signal=AbortSignal.timeout(30000);
+   const data=await partnerRequest(path,{method:'POST',body:JSON.stringify(body),signal},captured);
+   if(!signal.aborted&&data?.ok===true&&accepted(data))return data;
+  }catch(error){
+   if(error?.responseStatus>=400&&error.responseStatus<500)throw error;
+  }
+  if(!current(captured))return null;
+  ++bundleRevision;
+  unverifiedPartnerChange=captured;
+  notify('未收到完整的操作确认，请核对正文和提案状态。没有重复提交。');
+  await refreshPartnerWrite(captured,readable,{verify:true});
+  return null;
+ }
+ function appliedProposal(row,prop,txId,already=false){
+  if(!row||row.id!==prop.id||row.kind!==prop.kind||row.status!=='applied'||typeof txId!=='string'||!txId.trim()||
+   row.tx_id!==txId||row.result?.tx_id!==txId)return false;
+  const receipt=proseReceipt(row,prop);
+  return !receipt||receipt.edits.length>0&&(already||receipt.edits.length===prop.payload.edits.length);
+ }
+ function confirmsProposal(data,prop,kind){
+  const row=data.proposal;
+  if(kind==='dismiss')return row?.id===prop.id&&row.status==='dismissed';
+  if(kind==='apply'){
+   const tx=data.already_applied===true?row?.tx_id:data.tx_id;
+   return appliedProposal(row,prop,tx,data.already_applied===true)&&(data.tx_id===undefined||data.tx_id===tx);
+  }
+  if(kind!=='rollback')return false;
+  if(data.already_rolled_back===true&&!row)return data.proposal_id===prop.id;
+  const tx=prop.tx_id||prop.result?.tx_id;
+  return row?.id===prop.id&&row.status==='rolled_back'&&typeof tx==='string'&&!!tx.trim()&&
+   row.tx_id===tx&&data.tx_id===tx&&(data.rolled_back_ops===1||data.already_rolled_back===true);
+ }
  async function handlePartnerProposalAction(propId,kind){
   const prop=partnerProposals.find(p=>p.id===propId)||partnerStream?.proposals?.find(p=>p.id===propId);
-  if(!prop)return;
+  if(!prop||actionOperation||sendOperation||running()||session?.restored_read_only||!backendOnline)return;
+  if((prop.status||'pending')!==(kind==='rollback'?'applied':'pending'))return;
   if(kind==='review'){
    globalThis.MoyuProseReview?.open?.(prop);
    return;
   }
-  const captured=capture(),op={actionId:propId};
+  if((kind==='apply'||kind==='dismiss')&&reviewBlocksProposal(propId))return;
+  const captured=capture(),op={actionId:propId,proposalChange:true},readable=authorReadStillCurrent();
   actionOperation=op;renderMessages();
   try{
    if(kind==='apply'||kind==='rollback')await flushBeforePartnerWrite();
-   const res=await partnerRequest(`/proposals/${encodeURIComponent(propId)}/${kind}`,{method:'POST',body:'{}'},captured);
+   if(!current(captured))return;
+   const res=await requestPartnerChange(`/proposals/${encodeURIComponent(propId)}/${kind}`,{},captured,readable,
+    data=>confirmsProposal(data,prop,kind));
+   if(!res||!current(captured))return;
+   ++bundleRevision;
    if(res.proposal){
     partnerProposals=partnerProposals.map(p=>p.id===propId?res.proposal:p);
     if(!partnerProposals.some(p=>p.id===propId))partnerProposals.push(res.proposal);
+   }else if(kind==='rollback'&&res.already_rolled_back===true&&res.proposal_id===propId){
+    // 另一窗口已撤销时书库只返回提案编号。后续补读失败也不能继续显示旧撤销按钮。
+    partnerProposals=partnerProposals.map(p=>p.id===propId?{...p,status:'rolled_back'}:p);
    }
    if(kind==='apply'){
     notify('');
-    toast(`已确认写入：${prop.title}`);
-    await globalThis.MoyuStudioCenter?.reloadAll?.();
-    if(session?.id)void loadPartnerProposals(session.id);
+    const receipt=proseReceipt(res.proposal);
+    toast(res.already_applied===true?`这张提案此前已处理${receipt?'，'+receipt.label:''}，此次未重复写入。`:`已确认写入：${prop.title}`);
+    await refreshPartnerWrite(captured,readable);
    }else if(kind==='rollback'){
     notify('');
-    toast(`已撤销写入：${prop.title}`);
-    await globalThis.MoyuStudioCenter?.reloadAll?.();
-    if(session?.id)void loadPartnerProposals(session.id);
+    toast(res.already_rolled_back===true?'这项改动此前已撤销。':proseReceipt(res.proposal)?.label||`已撤销写入：${prop.title}`);
+    await refreshPartnerWrite(captured,readable);
    }else{
     toast('已放弃该修改提案');
    }
-  }catch(err){notify(publicError(err))}
+  }catch(err){if(current(captured))notify(publicError(err))}
   finally{if(actionOperation===op){actionOperation=null;renderMessages()}}
  }
  async function handlePartnerBatchApply(propIds){
-  if(!Array.isArray(propIds)||!propIds.length)return;
-  const safeIds=propIds.filter(id=>{
-   const p=partnerProposals.find(x=>x.id===id);
-   return !p||p.risk_level!=='L3';
-  });
-  if(!safeIds.length){notify('高风险改动（L3）需逐条单独核对确认');return}
-  const captured=capture(),op={actionId:'batch_'+safeIds[0]};
+  if(!Array.isArray(propIds)||!propIds.length||actionOperation||sendOperation||running()||session?.restored_read_only||!backendOnline)return;
+  if(propIds.some(reviewBlocksProposal))return;
+  const props=propIds.map(id=>partnerProposals.find(x=>x.id===id));
+  if(props.some(p=>p?.status!=='pending'||!['L1','L2'].includes(p.risk_level))){notify('部分提案已变化或需单独确认，请刷新后核对。');return}
+  const safeIds=props.map(p=>p.id);
+  const captured=capture(),op={actionId:'batch_'+safeIds[0],proposalChange:true},readable=authorReadStillCurrent();
   actionOperation=op;renderMessages();
   try{
    await flushBeforePartnerWrite();
-   const res=await partnerRequest('/proposals/batch-apply',{method:'POST',body:JSON.stringify({proposal_ids:safeIds})},captured);
+   if(!current(captured))return;
+   const res=await requestPartnerChange('/proposals/batch-apply',{proposal_ids:safeIds},captured,readable,
+    data=>data.applied_count===safeIds.length&&Array.isArray(data.proposals)&&data.proposals.length===safeIds.length&&
+     data.proposals.every((row,i)=>appliedProposal(row,props[i],data.tx_id)));
+   if(!res||!current(captured))return;
+   ++bundleRevision;
    if(Array.isArray(res.proposals)){
     const byId=new Map(res.proposals.map(p=>[p.id,p]));
     partnerProposals=partnerProposals.map(p=>byId.get(p.id)||p);
+    if(res.tx_id&&res.applied_count>1){
+     const batch={id:res.tx_id,turn_id:res.proposals[0].turn_id,mode:'propose',status:'committed',
+      op_count:res.applied_count,ops:res.proposals.map(p=>({title:p.title}))};
+     partnerTransactions=[...partnerTransactions.filter(tx=>tx.id!==batch.id),batch];
+    }
    }
    notify('');
-   toast(`已批量确认写入 ${res.applied_count||safeIds.length} 项改动（支持一键撤销）`);
-   await globalThis.MoyuStudioCenter?.reloadAll?.();
-   if(session?.id)void loadPartnerProposals(session.id);
-  }catch(err){notify(publicError(err))}
+   toast(`已批量确认写入 ${res.applied_count} 项改动（支持一键撤销）`);
+   await refreshPartnerWrite(captured,readable);
+  }catch(err){if(current(captured))notify(publicError(err))}
   finally{if(actionOperation===op){actionOperation=null;renderMessages()}}
  }
  async function handlePartnerTxRollback(txId){
-  if(!txId)return;
-  const captured=capture(),op={actionId:'tx_'+txId};
+  const tx=partnerTransactions.find(item=>item.id===txId);
+  if(!tx||tx.status!=='committed'||actionOperation||sendOperation||running()||session?.restored_read_only||!backendOnline)return;
+  const count=tx.op_count;
+  if(!Number.isInteger(count)||count<1||tx.ops?.length!==count){
+   notify('撤销记录不完整，请刷新后核对。');return;
+  }
+  if(count>1){
+   const list=tx.ops.map((item,i)=>(i+1)+'．'+(item.title||item.tool_name||'项目改动')).join('\n');
+   if(!window.confirm(`确认一起撤销这 ${count} 项改动吗？\n\n${list}\n\n取消将保留全部改动。`))return;
+  }
+  const captured=capture(),op={actionId:'tx_'+txId,proposalChange:true},readable=authorReadStillCurrent();
   actionOperation=op;renderMessages();
   try{
    await flushBeforePartnerWrite();
-   const res=await partnerRequest(`/tx/${encodeURIComponent(txId)}/rollback`,{method:'POST',body:'{}'},captured);
+   if(!current(captured))return;
+   const res=await requestPartnerChange(`/tx/${encodeURIComponent(txId)}/rollback`,{expected_op_count:count},captured,readable,
+    data=>data.tx_id===txId&&(data.already_rolled_back===true||data.rolled_back_ops===count));
+   if(!res||!current(captured))return;
+   ++bundleRevision;
    partnerTransactions=partnerTransactions.map(t=>t.id===txId?{...t,status:'rolled_back'}:t);
+   partnerProposals=partnerProposals.map(p=>(p.tx_id||p.result?.tx_id)===txId?{...p,status:'rolled_back'}:p);
    notify('');
-   toast(`已撤销本轮 ${res.rolled_back_ops||1} 项改动并恢复原状`);
-   await globalThis.MoyuStudioCenter?.reloadAll?.();
-   if(session?.id)void loadPartnerProposals(session.id);
-  }catch(err){notify(publicError(err))}
+   toast(res.already_rolled_back===true?'这批改动此前已撤销。':`已撤销 ${res.rolled_back_ops} 项改动`);
+   await refreshPartnerWrite(captured,readable);
+  }catch(err){if(current(captured))notify(publicError(err))}
   finally{if(actionOperation===op){actionOperation=null;renderMessages()}}
  }
  let ctxPreviewSeq=0;
+ function stopPartnerStream(stream){
+  if(stream.stopResult)return;
+  // Capture the original IDs. A new chat gets a server-assigned session ID mid-stream.
+  stream.stopResult=partnerRequest('/cancel-turn',{
+   method:'POST',keepalive:true,signal:AbortSignal.timeout(5000),
+   body:JSON.stringify({request_id:stream.requestId,session_id:stream.originalSessionId,before_headers:!stream.headersReceived})
+  },stream.scope).then(result=>result?.request_id===stream.requestId&&
+   result.session_id===stream.originalSessionId&&result.status==='signaled').catch(()=>false);
+  stream.controller.abort();
+ }
  function abortPartnerStream(){
   if(partnerStream){
-   try{partnerStream.controller?.abort()}catch{}
+   stopPartnerStream(partnerStream);
    partnerStream=null;
   }
  }
@@ -904,9 +837,9 @@
   const pop=$('#partnerCtxPopover');
   if(!pop)return;
   if(ctxPreviewOpen){ctxPreviewOpen=false;pop.hidden=true;return}
+  const captured=captureTarget();
   ctxPreviewOpen=true;pop.hidden=false;
   const seq=++ctxPreviewSeq;
-  const captured=capture();
   pop.innerHTML='<div class="partner-ctx-loading">正在统计本轮 7 层上下文构成…</div>';
   try{
    const focus=getCenterFocus();
@@ -925,7 +858,7 @@
      audit_context:pendingAuditContext||undefined
     })
    },captured);
-   if(!ctxPreviewOpen||seq!==ctxPreviewSeq||!current(captured))return;
+   if(!ctxPreviewOpen||seq!==ctxPreviewSeq||!current(captured)||captured.target!==chatTargetVersion())return;
    const items=Array.isArray(data.summary_items)?data.summary_items:[];
    partnerAntiSpoiler={active:Boolean(data.anti_spoiler_active),label:String(data.anti_spoiler_label||'')};
    renderAntiSpoilerBadge();
@@ -944,17 +877,18 @@
     ${capsHtml}`;
    pop.querySelector('[data-close-ctx]')?.addEventListener('click',()=>{ctxPreviewOpen=false;pop.hidden=true});
   }catch(err){
-   if(ctxPreviewOpen)pop.innerHTML=`<div class="partner-ctx-head"><strong>上下文预览失败</strong><button type="button" class="agent-chat-icon" data-close-ctx>${icon('close')}</button></div><p class="form-error">${esc(publicError(err))}</p>`;
+   if(!ctxPreviewOpen||seq!==ctxPreviewSeq||!current(captured)||captured.target!==chatTargetVersion())return;
+   pop.innerHTML=`<div class="partner-ctx-head"><strong>上下文预览失败</strong><button type="button" class="agent-chat-icon" data-close-ctx>${icon('close')}</button></div><p class="form-error">${esc(publicError(err))}</p>`;
    pop.querySelector('[data-close-ctx]')?.addEventListener('click',()=>{ctxPreviewOpen=false;pop.hidden=true});
   }
  }
  async function finalizeCurrentFocus(){
-  if(finalizing||running()||!backendOnline||session?.restored_read_only)return;
+  if(finalizing||running()||prefsOperation||!backendOnline||session?.restored_read_only)return;
   finalizing=true;renderPartnerComposerControls();notify('');
-  const captured=capture();
+  const captured=captureTarget();
   try{
    if(!await syncBackend())throw new Error('请先保存当前稿件后再定稿');
-   if(!current(captured))return;
+   if(!readyToSend(captured))return;
    const data=await partnerRequest('/finalize',{
     method:'POST',
     body:JSON.stringify({
@@ -965,6 +899,7 @@
     })
    },captured);
    if(!current(captured))return;
+   ++bundleRevision;
    if(data.proposal){
     partnerProposals=[...partnerProposals.filter(p=>p.id!==data.proposal.id),data.proposal];
    }
@@ -977,39 +912,34 @@
     }
    }
    toast('已按本轮讨论生成可视化定稿提案，请核对后确认写入');
-  }catch(err){notify(publicError(err))}
+  }catch(err){if(current(captured))notify(publicError(err))}
   finally{finalizing=false;renderPartnerComposerControls();renderMessages()}
  }
- async function sendPartnerStream(content,captured,revision,{overrideAudit=null}={}){
-  if(typeof authorBlueprintDirty!=='undefined'&&authorBlueprintDirty&&typeof authorSaveBlueprint==='function'){
-   try{await authorSaveBlueprint()}catch{}
+ function partnerAttachments(captured,refs,include){
+  const chapterFocus=getCenterFocus().kind==='chapter';
+  if(!refs.length&&chapterFocus&&hasLiveSelection()){
+   const sel=savedSelection;
+   refs.push({
+    project_id:captured.project,branch_id:captured.branch,chapter_id:sel.chapter_id,
+    range:{start:MoyuSync.codepointOffset(sel.body,sel.start),end:MoyuSync.codepointOffset(sel.body,sel.end),quote:sel.body.slice(sel.start,sel.end)},
+    mode:'replace'
+   });
   }
+  const mentionRefs=(mentionController?.getMentions()||[]).map(m=>({kind:m.kind,id:m.id||'',name:m.title,snippet:m.snippet}));
+  return {refs,include:chapterFocus&&include,mentionRefs,auditCtx:pendingAuditContext};
+ }
+ async function sendPartnerStream(content,captured,revision,{refs,include,mentionRefs,auditCtx}){
   const controller=new AbortController();
   const focus=getCenterFocus();
-  const isChapterFocus=focus.kind==='chapter';
-  const cid=isChapterFocus?(chapter()?.id||''):'';
-  const include=isChapterFocus?$('#agentChatIncludeChapter').checked:false;
-  const refs=references.map(ref=>MoyuSync.copy(ref));
-  // 若用户未手动点“引用选区”，但在正文中正划选着句子且未主动关闭选区芯片，自动随本轮发送精准带入
-  if(!refs.length&&isChapterFocus&&validSelection()){
-   const sel=savedSelection,c=chapter();
-   const selKey=`${c?.id}:${sel.start}:${sel.end}`;
-   if(selKey!==autoSelDismissedKey&&c){
-    refs.push({
-     project_id:captured.project,branch_id:captured.branch,chapter_id:c.id,
-     range:{start:MoyuSync.codepointOffset(sel.body,sel.start),end:MoyuSync.codepointOffset(sel.body,sel.end),quote:sel.body.slice(sel.start,sel.end)},
-     mode:'replace'
-    });
-   }
-  }
-  const mentionRefs=(mentionController?.getMentions?.()||[]).map(m=>({kind:m.kind,id:m.id||'',name:m.title,snippet:m.snippet}));
-  const auditCtx=overrideAudit||pendingAuditContext||null;
+  const cid=focus.kind==='chapter'?(chapter()?.id||''):'';
   const execMode=currentExecMode();
   partnerStream={
+   requestId:crypto.randomUUID(),originalSessionId:session?.id||'',headersReceived:false,stopResult:null,
+   scope:{project:captured.project,branch:captured.branch},
    controller,turnId:'',userText:content,reasoning:'',reply:'',toolEvents:[],proposals:[],txOps:[],txId:'',
    model:'',focusLabel:focus.label||'正文',executionMode:execMode,thinkingOpen:false
   };
-  let donePayload=null;
+  let donePayload=null,paintTimer=null,reader=null;
   const commitStreamMessages=(streamObj,{fallbackText='',status='success'}={})=>{
    const tid=donePayload?.turn_id||streamObj.turnId||`local_${Date.now()}`;
    const uTxt=streamObj.userText||'';
@@ -1017,13 +947,24 @@
    const hasSideOut=(streamObj.proposals?.length||0)>0||(streamObj.txOps?.length||0)>0;
    const aTxt=rawRep||(hasSideOut?(fallbackText||'已为你生成下方修改提案，请核对后确认写入。'):fallbackText);
    if(!uTxt&&!aTxt)return '';
-   const nowIso=new Date().toISOString();
    const uId=`${tid}_user`,aId=`${tid}_assistant`;
+   // 使用本轮已入库的任务号和时间，后续回读同一轮时保留正在按下的按钮。
+   // 旧服务、未完成的请求和其他轮次仍以回读结果为准。
+   const record=donePayload?.turn_record;
+   const confirmed=record&&status==='success'&&donePayload.status==='success'&&
+    typeof streamObj.turnId==='string'&&streamObj.turnId&&donePayload.turn_id===streamObj.turnId&&
+    captured.sessionId&&donePayload.session_id===captured.sessionId&&session?.id===captured.sessionId&&
+    session.project_id===captured.project&&session.branch_id===captured.branch&&!session.restored_read_only&&
+    captured.bundleRevision===bundleRevision&&!legacyRunActive()&&
+    typeof record.job_id==='string'&&record.job_id.trim()&&typeof record.created_at==='string'&&
+    Number.isFinite(Date.parse(record.created_at))&&!messages.some(m=>m.id===uId||m.id===aId);
+   const nowIso=confirmed?record.created_at:new Date().toISOString();
+   if(confirmed)activeRun={id:record.job_id,status,error:null};
    if(uTxt&&!messages.some(m=>m.id===uId)){
-    messages=[...messages,{id:uId,role:'user',content:uTxt,references:refs,created_at:nowIso}];
+    messages=[...messages,{id:uId,role:'user',content:uTxt,created_at:nowIso,references:refs}];
    }
    if(aTxt&&!messages.some(m=>m.id===aId)){
-    messages=[...messages,{id:aId,role:'assistant',content:aTxt,status,created_at:nowIso}];
+    messages=[...messages,{id:aId,role:'assistant',content:aTxt,created_at:nowIso,status,actions:[]}];
    }
    if(tid&&!partnerTurnMeta[tid]&&(streamObj.reasoning||streamObj.toolEvents?.length)){
     partnerTurnMeta[tid]={
@@ -1037,6 +978,7 @@
    }
    return tid;
   };
+  const myStream=partnerStream,readable=authorReadStillCurrent();
   renderMessages(true);
   try{
    const response=await fetch('/api/studio/partner/stream-turn',{
@@ -1044,8 +986,9 @@
     signal:controller.signal,
     headers:{'Content-Type':'application/json','X-Moyu-Project':captured.project,'X-Moyu-Branch':captured.branch},
     body:JSON.stringify({
-     session_id:session?.id||'',
-     request_id:crypto.randomUUID(),
+     session_id:myStream.originalSessionId,
+     request_id:myStream.requestId,
+     stop_on_disconnect:true,
      content,
      focus,
      chapter_id:cid,
@@ -1058,18 +1001,17 @@
      thinking_enabled:partnerPrefs.thinking_enabled!==false
     })
    });
+   myStream.headersReceived=true;
+   controller.signal.throwIfAborted();
+   if(!current(captured)||partnerStream!==myStream){stopPartnerStream(myStream);return}
    if(!response.ok){
     const errJson=await response.json().catch(()=>({}));
     throw new Error(errJson.error||`流式连接失败（${response.status}）`);
    }
-   if(draftRevision===revision&&input.value.trim()===content){
-    input.value='';autoGrowInput();references=[];mentionController?.clear();pendingAuditContext=null;++draftRevision;renderReferences();rememberDraft();
-   }
-   const reader=response.body.getReader();
+   reader=response.body.getReader();
    const dec=new TextDecoder('utf-8');
    let buf='',curEvent='message';
    let lastPaint=0;
-   let paintTimer=null;
    const patchPartnerStreamInPlace=()=>{
     const liveEl=feed.querySelector('.agent-chat-message.is-streaming');
     if(!liveEl||!partnerStream)return false;
@@ -1113,7 +1055,6 @@
      },Math.max(20,120-(nowMs-lastPaint)));
     }
    };
-   const myStream=partnerStream;
    const processBlock=block=>{
     let evName='message',dataLines=[];
     for(const line of block.split('\n')){
@@ -1123,13 +1064,19 @@
     if(!dataLines.length)return true;
     let payload={};
     try{payload=JSON.parse(dataLines.join('\n'))}catch{return true}
-    if(!partnerStream||partnerStream!==myStream||!current(captured)){try{controller.abort()}catch{};return false}
+    if(!partnerStream||partnerStream!==myStream||!current(captured)){stopPartnerStream(myStream);return false}
     if(evName==='session'&&payload.session){
-     const wasNew=!session;
-     session=payload.session;captured.sessionId=session.id;storage.set(lastKey(),session.id);
+     myStream.sessionAccepted=true;
+     // 流连接成功时，对话可能已在另一窗口删除。收到会话确认才清空本次输入。
+     if(auditCtx===pendingAuditContext)pendingAuditContext=null;
+     if(draftRevision===revision&&input.value.trim()===content){
+      input.value='';autoGrowInput();references=[];mentionController?.clear();++draftRevision;renderReferences();rememberDraft();
+     }
+     const wasNew=!session,oldKey=draftKey();
+     session=payload.session;captured.sessionId=session.id;windowDrafts.write(lastKey(),session.id);
      sessions=[session,...sessions.filter(r=>r.id!==session.id)];
      $('#agentChatTitle').textContent=session.title||'新对话';
-     if(wasNew)rememberDraft();
+     if(wasNew&&rememberDraft()&&oldKey!==draftKey())windowDrafts.discard(oldKey);
     }else if(evName==='meta'){
      partnerStream.turnId=payload.turn_id||'';
      partnerStream.model=payload.model||'';
@@ -1169,7 +1116,7 @@
     }else if(evName==='done'){
      donePayload=payload;
      partnerStream.thinkingOpen=false;
-     if(payload.session){session=payload.session;captured.sessionId=session.id;storage.set(lastKey(),session.id);$('#agentChatTitle').textContent=session.title||'新对话'}
+     if(payload.session){session=payload.session;captured.sessionId=session.id;windowDrafts.write(lastKey(),session.id);$('#agentChatTitle').textContent=session.title||'新对话'}
      if(Array.isArray(payload.proposals)){
       for(const pr of payload.proposals){
        partnerProposals=[...partnerProposals.filter(p=>p.id!==pr.id),pr];
@@ -1183,18 +1130,21 @@
        reasoning:payload.reasoning||partnerStream.reasoning,
        tool_events:payload.tool_events||partnerStream.toolEvents,
        model:payload.model||partnerStream.model,
+       focus_label:partnerStream.focusLabel,
        execution_mode:payload.execution_mode||partnerStream.executionMode,
-       tx_id:payload.tx_id||partnerStream.txId||'',
-       focus_label:partnerStream.focusLabel
+       tx_id:payload.tx_id||partnerStream.txId||''
       };
      }
+     // The terminal receipt is authoritative even if the socket stays open.
+     return false;
     }
     return true;
    };
    while(true){
     const {done,value}=await reader.read();
+    controller.signal.throwIfAborted();
     if(!current(captured)||partnerStream!==myStream){
-     if(!done)try{controller.abort()}catch{}
+     if(!done)stopPartnerStream(myStream);
      break;
     }
     if(done){
@@ -1204,7 +1154,7 @@
      break;
     }
     buf+=dec.decode(value,{stream:true});
-    const parts=buf.split('\n\n');
+    const parts=buf.split(/\r?\n\r?\n/);
     buf=parts.pop()||'';
     let keepGoing=true;
     for(const block of parts){
@@ -1216,103 +1166,149 @@
    const hadAutoExec=Boolean(myStream.txId||myStream.txOps?.length);
    const finishedSessionId=session?.id||null;
    const eofWithoutDone=!donePayload;
+   if(donePayload?.status==='failed')myStream.reply=donePayload.reply;
    const settledTurnId=commitStreamMessages(myStream,{
     fallbackText:eofWithoutDone?'连接提前结束，已保留目前已收到的内容与提案（如未完整可点重试）。':'',
-    status:eofWithoutDone?'interrupted':'success'
+    status:eofWithoutDone?'interrupted':(donePayload.status||'success')
    });
    if(eofWithoutDone)notify('流式连接提前结束，已尽量保留已收到内容并正在与本机对账。');
    if(paintTimer){clearTimeout(paintTimer);paintTimer=null}
    partnerStream=null;
    renderMessages(true);
    scrollToSettledTurn(settledTurnId);
-   if(hadAutoExec){
+   if(hadAutoExec&&readable()){
     void globalThis.MoyuStudioCenter?.reloadAll?.();
    }
-   if(finishedSessionId){
+   if(finishedSessionId&&readable()){
+    const settledTop=feed.scrollTop;
     const [fresh]=await Promise.all([
      request('/sessions/'+encodeURIComponent(finishedSessionId),{},captured).catch(()=>null),
      loadPartnerProposals(finishedSessionId,{preserveTurnId:settledTurnId})
     ]);
-    if(!current(captured))return;
+    if(!readable()||!current(captured)||captured.bundleRevision!==bundleRevision)return;
     // 防止服务端尚未落盘或旧快照覆盖刚提交的本轮消息与提案
     const freshHasTurn=!settledTurnId||settledTurnId.startsWith('local_')||(Array.isArray(fresh?.messages)&&fresh.messages.some(m=>m.id===`${settledTurnId}_user`));
     if(fresh&&freshHasTurn){
-     applyBundle(fresh,captured,{forceScroll:false});
-     scrollToSettledTurn(settledTurnId);
-    }else{
-     renderMessages(true);
+     const displayed=messages,release=waitForDisplayedTurn(fresh,settledTurnId);
+     if(release){
+      await release;
+      if(!readable()||!current(captured)||displayed!==messages||captured.bundleRevision!==bundleRevision)return;
+     }
+     // 长回复的提案常在底部。已经滚到提案时，回读不应把按钮移出指针下方。
+     const follow=feed.scrollTop===settledTop;
+     if(applyBundle(fresh,captured,{forceScroll:false})&&follow)scrollToSettledTurn(settledTurnId);
+    }else if(feed.scrollTop===settledTop){
+     // 提案读回已单独刷新。会话失败或缺少新一轮时，不重建按钮，也不抢回作者已滚动的位置。
      scrollToSettledTurn(settledTurnId);
     }
     void loadSessions(false);
    }
   }catch(err){
    if(!current(captured))return;
-   const aborted=err?.name==='AbortError';
-   const errMsg=aborted?'已停止本次流式回复':publicError(err);
+   const aborted=controller.signal.aborted||err?.name==='AbortError';
+   const confirmed=aborted&&await myStream.stopResult;
+   if(!current(captured)||partnerStream!==myStream)return;
+   const errMsg=aborted?(confirmed?'已停止本次流式回复。本机已收到停止指令，请核对先前的改动。':
+    '已停止接收，尚未确认后台状态，请核对本轮正文和提案。'):publicError(err);
    notify(errMsg);
    // 断流或报错时绝不静默蒸发已经收到的内容和提案：立刻落成可见轮次并与本机对账
    if(partnerStream&&partnerStream.controller===controller){
     const snap=partnerStream;
     const hadAny=Boolean(snap.reply?.trim()||snap.proposals?.length||snap.txOps?.length);
-    const partialTurnId=hadAny?commitStreamMessages(snap,{
-     fallbackText:aborted?'已停止本次生成，以下已产生的修改提案仍为你保留。':`生成过程中断（${errMsg}），已为你保留前序收到的内容与提案。`,
-     status:aborted?'canceled':'failed'
+    const partialTurnId=(hadAny||snap.sessionAccepted)?commitStreamMessages(snap,{
+     fallbackText:aborted?errMsg:`生成过程中断（${errMsg}），已为你保留前序收到的内容与提案。`,
+     status:aborted?(confirmed?'canceled':'interrupted'):'failed'
     }):'';
     if(paintTimer){clearTimeout(paintTimer);paintTimer=null}
     partnerStream=null;
     renderMessages(true);
     if(partialTurnId)scrollToSettledTurn(partialTurnId);
-    if(snap.txId||snap.txOps?.length){
+    if(readable()&&(snap.txId||snap.txOps?.length||(aborted&&snap.executionMode==='agent'))){
      void globalThis.MoyuStudioCenter?.reloadAll?.();
     }
     const sid=session?.id||null;
-    if(sid&&hadAny){
+    if(sid&&(hadAny||aborted)&&readable()){
+     const displayed=messages;
+     const proposalState=()=>JSON.stringify(partnerProposals.filter(p=>p.turn_id===partialTurnId));
+     const previous=proposalState();
      const [fresh]=await Promise.all([
       request('/sessions/'+encodeURIComponent(sid),{},captured).catch(()=>null),
       loadPartnerProposals(sid,{preserveTurnId:partialTurnId})
      ]);
-     if(current(captured)&&fresh&&Array.isArray(fresh.messages)&&(!partialTurnId||fresh.messages.some(m=>m.id===`${partialTurnId}_user`))){
-      applyBundle(fresh,captured,{forceScroll:false});
+     const canRefresh=()=>readable()&&current(captured)&&displayed===messages&&!partnerStream&&
+      !sendOperation&&!actionOperation&&captured.bundleRevision===bundleRevision;
+     if(canRefresh()&&Array.isArray(fresh?.messages)&&(!partialTurnId||fresh.messages.some(m=>m.id===`${partialTurnId}_user`))){
+      // A stop receipt may arrive while the author is pressing a proposal button.
+      if(partialTurnId&&previous===proposalState()){
+       const release=authorWaitForControlRelease('[data-chat-message="'+CSS.escape(partialTurnId+'_assistant')+'"]');
+       if(release)await release;
+      }
+      if(canRefresh())applyBundle(fresh,captured,{forceScroll:false});
      }
     }
    }
   }finally{
+   if(paintTimer)clearTimeout(paintTimer);
+   if(reader)reader.cancel().catch(()=>{});
    if(partnerStream&&partnerStream.controller===controller){partnerStream=null;renderMessages(true)}
   }
  }
+ function confirmChatRemoval(what){
+  return window.confirm(`确认删除${what}？\n相关提案和撤销记录将一起移除，已写入的正文和设定保持不变。\n任务历史和先前的备份中仍可能有相关文字。`);
+ }
  async function deleteTurnByMessage(messageId){
-  if(!messageId||!backendOnline||session?.restored_read_only||running())return;
+  if(!messageId||!backendOnline||!session||session.restored_read_only||running()||actionOperation||sendOperation)return;
+  if(!confirmChatRemoval('这一轮提问和回复'))return;
   const turnId=String(messageId).replace(/_(user|assistant)$/,'');
+  const captured=capture();
   try{
-   await partnerRequest('/turns/'+encodeURIComponent(turnId),{method:'DELETE'},capture());
+   const removed=await partnerRequest('/turns/'+encodeURIComponent(turnId),{method:'DELETE'},captured);
+   if(!current(captured))return;
+   if(removed.deleted_turn_id!==turnId||removed.session_id!==captured.sessionId)throw new Error('未能核对删除结果，请刷新对话记录');
+   ++bundleRevision;
    partnerProposals=partnerProposals.filter(p=>p.turn_id!==turnId);
+   partnerTransactions=partnerTransactions.filter(t=>t.turn_id!==turnId);
    delete partnerTurnMeta[turnId];
+   messages=messages.filter(m=>m.id!==turnId+'_user'&&m.id!==turnId+'_assistant');
+   renderMessages();
    await refreshCurrentSession();
-   toast('已删除该轮对话');
-  }catch(err){notify(publicError(err))}
+   if(current(captured))toast('已删除该轮对话');
+  }catch(err){if(current(captured))notify(publicError(err))}
+ }
+ // 历史重试和审校转交共用输入框。先核对是否空闲，拒绝时不能改字、改模式或发出请求。
+ function canStartAssistantDraft(){
+  if(session?.restored_read_only){
+   notify('这是只读历史，请先点右上角“＋”新建对话。');
+   return false;
+  }
+  if(loading||running()||sendOperation||actionOperation||creating||prefsOperation||finalizing){
+   notify('助手仍在处理上一次操作，请稍后再试。');
+   return false;
+  }
+  if(hasComposerDraft()||pendingAuditContext){
+   notify('已保留当前草稿。请先处理输入框中的文字和引用，再试一次。');
+   return false;
+  }
+  return true;
  }
  async function regenerateFromAssistantMessage(messageId){
-  if(!messageId||running()||session?.restored_read_only)return;
-  const idx=messages.findIndex(m=>m.id===messageId);
+  if(!messageId||!canStartAssistantDraft())return;
+  const idx=messages.findIndex(m=>m.id===messageId&&m.role==='assistant');
   const prevUser=idx>0?messages.slice(0,idx).reverse().find(m=>m.role==='user'):null;
   if(!prevUser?.content)return;
-  fillDraft(prevUser.content,{replace:true});
+  if(hasLiveSelection()){
+   notify('正文还有选中的文字。请先取消选区或移除选区引用，再重试。');
+   return;
+  }
+  if(!fillDraft(prevUser.content))return;
   await send();
  }
  function openWithAudit(audit,ch){
   ensureVisible({forceChat:true});
-  partnerModeExplicit='partner';
-  if(currentExecMode()==='consult'){
-   partnerPrefs.execution_mode='propose';
-   void partnerRequest('/prefs',{method:'POST',body:JSON.stringify({execution_mode:'propose'})}).catch(()=>{});
-  }
-  if(session?.restored_read_only){
-   session=null;messages=[];partnerProposals=[];partnerTransactions=[];partnerTurnMeta={};
-   $('#agentChatTitle').textContent='新对话';
-  }
+  if(!canStartAssistantDraft())return false;
   const eic=audit?.executive_editor||{};
   const orders=Array.isArray(eic.must_fix_orders)?eic.must_fix_orders:[];
-  pendingAuditContext={
+  const context={
    chapter_id:ch?.id||'',
    chapter_title:ch?.title||'',
    total_score:audit?.total_score,
@@ -1323,15 +1319,42 @@
   };
   const topHints=orders.slice(0,3).map((o,i)=>`${i+1}. ${o.order}${o.target_quote?`（原句：「${o.target_quote}」）`:''}`).join('\n');
   const prompt=`请结合总编审校意见（当前 ${audit?.total_score??'-'} 分），为《${ch?.title||'本章'}》生成逐条局部改稿提案卡片，优先解决以下必改项：\n${topHints||'强化开篇冲突与章末钩子。'}`;
+  if(!fillDraft(prompt))return false;
+  pendingAuditContext=context;
+  partnerModeExplicit='partner';
+  if(currentExecMode()==='consult')void syncPartnerPrefs({execution_mode:'propose'});
   renderPartnerComposerControls();
   updateFocusPill();
-  fillDraft(prompt,{replace:true});
+  return true;
  }
  const scope=()=>({project:requestedProject||state.project?.id||'',branch:state.branch_id||state.project?.branch_id||'main'});
  const scopeKey=(value=scope())=>JSON.stringify([value.project,value.branch]);
  const capture=()=>({...scope(),epoch,sessionEpoch,bundleRevision,sessionId:session?.id||null});
- const current=value=>value.epoch===epoch&&value.sessionEpoch===sessionEpoch&&scopeKey(value)===observed&&scopeKey(value)===scopeKey()&&
-  value.sessionId===(session?.id||null);
+ const currentScope=value=>value.epoch===epoch&&scopeKey(value)===observed&&scopeKey(value)===scopeKey();
+ const current=value=>currentScope(value)&&value.sessionEpoch===sessionEpoch&&value.sessionId===(session?.id||null);
+ // 等待正文或规划保存时，切章、换卡、切页再返回都需要作者重新核对目标。
+ let lastTargetKey='',targetVersion=0;
+ function chatTargetVersion(){
+  const focus=getCenterFocus();
+  const key=JSON.stringify([view,chapter()?.id,focus.kind,focus.id,focus.volumeId]);
+  if(lastTargetKey!==key){
+   lastTargetKey=key;++targetVersion;
+   if(ctxPreviewOpen){ctxPreviewOpen=false;++ctxPreviewSeq;$('#partnerCtxPopover').hidden=true}
+  }
+  return targetVersion;
+ }
+ const sendSettings=()=>JSON.stringify([usePartnerEngine(),currentExecMode(),partnerPrefs.model_connection_id,partnerPrefs.thinking_enabled]);
+ const captureTarget=()=>({...capture(),target:chatTargetVersion(),prefs:sendSettings()});
+ function readyToSend(captured){
+  if(!current(captured))return false;
+  if(captured.target!==chatTargetVersion()){
+   notify('已切换章节或编辑页面，消息未发送。请核对当前内容后再发送。');return false;
+  }
+  if(prefsOperation||sendSettings()!==captured.prefs){
+   notify('助手设置已变化，消息未发送。请核对模式和模型后再发送。');return false;
+  }
+  return true;
+ }
  const allActions=()=>messages.flatMap(message=>message.context_stale?[]:message.actions||[]);
  const boundAction=action=>allActions().find(item=>item.id===action.id&&item.kind===action.kind&&
   item.chapter_id===action.chapter_id&&item.instruction===action.instruction&&item.result?.writing_session_id===action.result?.writing_session_id);
@@ -1340,21 +1363,37 @@
   const saved=observedScope||scope();
   return `${KEY}:${saved.project||'default-project'}${suffix}`;
  };
- const draftKey=()=>localKey(`:agent-chat-draft:${(observedScope||scope()).branch}:${session?.id||'new'}`);
+ const draftKey=(sid=session?.id)=>localKey(`:agent-chat-draft:${(observedScope||scope()).branch}:${sid||'new'}`);
+ function hasComposerDraft(){
+  return !!(input.value||references.length||mentionController?.getMentions().length||pendingSend);
+ }
+ function hasUnsentChat(sid){
+  if(sid===session?.id)return hasComposerDraft();
+  try{
+   const draft=JSON.parse(windowDrafts.read(draftKey(sid))||'null');
+   return !!(draft?.content||draft?.references?.length||draft?.mentions?.length||draft?.pending);
+  }catch{return true}
+ }
  const lastKey=()=>localKey(`:agent-chat-last:${(observedScope||scope()).branch}`);
  const publicError=error=>error?.message||'连接暂时没有回应，请稍后重试';
  function notify(message=''){notice=message;$('#agentChatNotice').textContent=message}
- function openSettings(){view='settings';render();document.querySelector('#agentSettingsHost')?.scrollIntoView()}
+ async function openSettings(){
+  if(await authorNavigateTo('settings'))document.querySelector('#agentSettingsHost')?.scrollIntoView();
+ }
  function fillDraft(text,{replace=false}={}){
+  if(replace&&!canStartAssistantDraft())return false;
   if(session?.restored_read_only||sendOperation||creating){
    if(session?.restored_read_only)notify('当前是历史只读对话，请先点击右上角“＋”新建对话后再继续。');
    return false;
   }
-  const previous=replace?'':input.value.trim(),addition=String(text||'').trim();
+  const previous=input.value,addition=String(text||'').trim();
   if(!addition)return false;
   const combined=previous?previous+'\n\n'+addition:addition;
-  if(combined.length>input.maxLength){notify('输入草稿较长，请先整理后再添加。');return false}
-  input.value=combined;pendingSend=null;++draftRevision;rememberDraft();notify('');updateControls();
+  if(combined.length>input.maxLength){
+   notify(previous?'输入草稿较长，请先整理后再添加。':'这段文字超出了输入框长度限制，请缩短后再发送。');
+   return false;
+  }
+  input.value=combined;pendingSend=null;++draftRevision;notify('');rememberDraft();updateControls();
   input.scrollIntoView({block:'nearest'});input.focus();
   input.setSelectionRange(input.value.length,input.value.length);
   return true;
@@ -1421,20 +1460,33 @@
    if(current(captured))notify(copied?'回复已复制。':'复制暂时不可用，请选中回复文字后复制。');
   }
  }
- function rememberDraft(){
-  const value={content:input.value,references,include_chapter:$('#agentChatIncludeChapter').checked,pending:pendingSend,
+ let lastDraftKey='',lastDraftSnapshot='';
+ function currentDraft(){
+  const value={content:input.value,references,mentions:mentionController?.getMentions()||[],include_chapter:$('#agentChatIncludeChapter').checked,pending:pendingSend,
    session_request_id:pendingCreation};
-  const saved=storage.set(draftKey(),JSON.stringify(value));
+  return JSON.stringify(value);
+ }
+ function rememberDraft(){
+  const key=draftKey(),snapshot=currentDraft();
+  // 暂存失败后撤销到旧值，仍要替换等待补存的中间稿。
+  if(lastDraftKey===key&&snapshot===lastDraftSnapshot&&!windowDrafts.hasPending(key))return true;
+  const saved=windowDrafts.writeBuffered(key,snapshot);
+  if(saved){lastDraftKey=key;lastDraftSnapshot=snapshot}
   if(!saved)notify('浏览器未能保留输入草稿，请保持窗口打开。');
   return saved;
  }
  function restoreDraft(){
-  let draft;try{draft=JSON.parse(storage.get(draftKey())||'null')}catch{}
+  // 审校意见只跟随本次转交的草稿。切对话、清空输入后不能带入下一条提问。
+  pendingAuditContext=null;
+  if(ctxPreviewOpen){ctxPreviewOpen=false;++ctxPreviewSeq;$('#partnerCtxPopover').hidden=true}
+  let draft;try{draft=JSON.parse(windowDrafts.read(draftKey())||'null')}catch{}
   input.value=typeof draft?.content==='string'?draft.content:'';
+  mentionController?.restoreMentions(draft?.mentions);
   references=Array.isArray(draft?.references)?draft.references.slice(0,3):[];
   pendingSend=draft?.pending&&typeof draft.pending.request_id==='string'?draft.pending:null;
   pendingCreation=typeof draft?.session_request_id==='string'?draft.session_request_id:null;
   $('#agentChatIncludeChapter').checked=draft?.include_chapter!==false;
+  lastDraftKey=draftKey();lastDraftSnapshot=currentDraft();
   ++draftRevision;renderReferences();
  }
  async function request(path,options={},captured=capture()){
@@ -1452,16 +1504,26 @@
   if(activeRun?.status==='unknown')return '本次回复结果尚未确认';
   if(pendingSend)return '发送结果尚未确认';
   if(session?.restored_read_only)return '备份中的历史对话';
+  if(prefsOperation?.saving)return '正在保存助手设置…';
+  if(prefsOperation&&!session)return '正在读取本书的助手设置…';
   if(settings?.configured===false)return '请先连接 AI 模型';
   return session?'对话已保存在本机':'新对话';
+ }
+ // 同书对话切换会清空操作状态。收到回执或核对读回前，只暂停切换和新建，切书仍由 sync 接管。
+ function updateSessionControls(){
+  const locked=!!actionOperation?.proposalChange;
+  $('[data-chat-new]').disabled=creating||!!sendOperation||locked;
+  host.querySelectorAll('[data-chat-history-new],[data-chat-session]').forEach(button=>button.disabled=locked);
  }
  function updateControls(){
   const active=!!running(),readOnly=!!session?.restored_read_only;
   const send=$('#agentChatSend');
   const canSendUnconfigured=partnerModeExplicit==='partner'||partnerModels.length>0;
-  send.innerHTML=icon(active?'stop':'send');send.type=active?'button':'submit';
+  // 保留正在被按下的图标节点，避免刷新控件时 Firefox 丢失点击。
+  if(send.dataset.stopping!==String(active))send.innerHTML=icon(active?'stop':'send');
+  send.type=active?'button':'submit';
   send.dataset.stopping=String(active);send.title=active?'停止本次回复':'发送消息';send.setAttribute('aria-label',send.title);
-  send.disabled=!backendOnline||!!sendOperation||!!actionOperation||creating||readOnly||(!active&&((settings?.configured===false&&!canSendUnconfigured)||!input.value.trim()));
+  send.disabled=!backendOnline||!!sendOperation||!!actionOperation||creating||readOnly||(!active&&(!!prefsOperation||(settings?.configured===false&&!canSendUnconfigured)||!input.value.trim()));
   input.disabled=readOnly;
   const mode=currentExecMode();
   const modeHints={
@@ -1475,7 +1537,9 @@
   const stTxt=savedState();
   saveEl.textContent=stTxt;
   saveEl.dataset.stateKind=(loadError||!backendOnline||pendingSend||activeRun?.status==='unknown')?'warn':(running()||sendOperation||creating)?'busy':'quiet';
-  $('.agent-chat-connection').hidden=(settings?.configured!==false||partnerModels.length>0)||!backendOnline;
+  const connection=$('.agent-chat-connection'),hideConnection=settings?.configured!==false||partnerModels.length>0||!backendOnline;
+  // 连接提示在消息上方。按住提案时暂缓改变高度，松手后和消息详情一起按最新状态刷新。
+  if(connection.hidden!==hideConnection&&!authorDeferControlRefresh(feed,renderMessages,()=>true))connection.hidden=hideConnection;
   renderPartnerComposerControls();
   updateFocusPill();
   const summary=$('#agentChatContextSummary');
@@ -1490,15 +1554,13 @@
   }
   $('#agentChatReferenceCount').textContent=references.length?references.length+'处引用':'';
   host.querySelectorAll('[data-chat-starter],[data-chat-followup]').forEach(element=>element.disabled=readOnly||!!sendOperation||creating);
-  $('[data-chat-new]').disabled=creating||!!sendOperation;
+  updateSessionControls();
   const c=chapter(),included=$('#agentChatIncludeChapter');
   included.disabled=!c||readOnly;
   // 自动同步正文选区胶囊
   const selChip=$('#agentChatLiveSelChip');
   if(selChip){
-   const hasLiveSel=validSelection()&&!readOnly&&!references.length;
-   const selKey=hasLiveSel?`${c?.id}:${savedSelection.start}:${savedSelection.end}`:'';
-   const showLive=hasLiveSel&&selKey!==autoSelDismissedKey;
+   const showLive=hasLiveSelection()&&!readOnly&&!references.length;
    selChip.hidden=!showLive;
    if(showLive){
     const selLen=Array.from(savedSelection.body.slice(savedSelection.start,savedSelection.end)).length;
@@ -1676,6 +1738,25 @@
    clearInterval(studioActivityTimer);studioActivityTimer=null;
   }
  }
+ // 按钮按下到松开之间保留目标。输入框离开后补画等待中的最新状态。
+ let activityRenderPending=false;
+ activityStrip?.addEventListener('focusout',()=>{
+  if(activityRenderPending)setTimeout(()=>{if(activityRenderPending)renderActivityStripFromState()},0);
+ });
+ function activityStatusGlyph(status){
+  return status==='running'?'':status==='done'?'✓':status==='canceled'?'■':'!';
+ }
+ function bindActivityButtons(container){
+  container.querySelectorAll('[data-activity-act]').forEach(btn=>btn.onclick=()=>{
+   const key=btn.dataset.activityAct||'',split=key.lastIndexOf(':');
+   if(split<1)return;
+   const act=studioActivities.find(item=>item.id===key.slice(0,split));
+   const action=act?.actions?.[Number(key.slice(split+1))];
+   // 按住期间如果任务已变化，不能用旧按钮触发新操作。
+   if(!action||action.disabled||String(action.label||'')!==btn.textContent)return;
+   if(typeof action.onClick==='function')action.onClick(btn,act);
+  });
+ }
  function renderActivityStripFromState(){
   const studioTraces=traceHub.getTraces().filter(t=>t.channel!=='chat');
   const runningStudioTrace=(typeof view!=='undefined'&&view==='editor')
@@ -1685,9 +1766,7 @@
   const untrackedStudioTrace=(!hasRunningActivity&&runningStudioTrace)?runningStudioTrace:null;
   const centerFocus=typeof authorGetCenterFocusInfo==='function'?authorGetCenterFocusInfo():null;
   const visibleStudioActivities=studioActivities.filter(act=>!(act.kind==='prose'&&act.status!=='running'&&centerFocus&&centerFocus.kind!=='chapter'));
-  if(!activityStrip?.querySelector('.studio-feed-ai-card:focus-within')){
-   renderActivityStrip(visibleStudioActivities,untrackedStudioTrace,studioTraces);
-  }
+  renderActivityStrip(visibleStudioActivities,untrackedStudioTrace,studioTraces);
  }
  function upsertActivity(entry){
   if(!entry||!entry.id)return null;
@@ -1764,7 +1843,7 @@
   const timeAttr=linkedTrace
    ?`data-trace-elapsed="${esc(linkedTrace.id)}"`
    :(st==='running'?`data-activity-elapsed="${esc(act.id)}"`:'');
-  const statusGlyph=st==='running'?'':st==='done'?'✓':st==='canceled'?'■':'!';
+  const statusGlyph=activityStatusGlyph(st);
   const stepSig=linkedTrace&&Array.isArray(linkedTrace.steps)
    ?linkedTrace.steps.map(s=>`${s.key}:${s.status}`).join('|')
    :'';
@@ -1851,6 +1930,16 @@
  }
  function renderActivityStrip(visibleActs,untrackedTrace,studioTraces){
   if(!activityStrip)return;
+  const focused=document.activeElement;
+  const card=focused?.closest('.studio-feed-ai-card');
+  const editing=card&&activityStrip.contains(card)&&
+   (focused.matches('input,textarea,select')||focused.isContentEditable);
+  activityRenderPending=Boolean(editing&&visibleActs.some(act=>act.id===card.dataset.studioActivity));
+  if(activityRenderPending)return;
+  if(authorDeferControlRefresh(activityStrip,renderActivityStripFromState,button=>{
+   const owner=button.closest('[data-studio-activity]');
+   return owner?visibleActs.some(act=>act.id===owner.dataset.studioActivity):Boolean(visibleActs.length||untrackedTrace);
+  }))return;
   const allItems=[...visibleActs];
   if(untrackedTrace){
    const cleanTitle=String(untrackedTrace.title||untrackedTrace.role_label||'AI 运行')
@@ -1875,7 +1964,7 @@
    activityStripExpanded,primaryStatus,primary.id,primary.title,
    allItems.map(a=>{
     const lt=a._trace||resolveActivityTrace(a,studioTraces);
-    return [a.id,a.status||'running',a.title,a.summary||'',a.html?a.html.length:0,(a.actions||[]).map(x=>[x.label,Boolean(x.disabled)]),lt?lt.id:'',lt?lt.seq:0];
+    return [a.id,a.status||'running',a.title,a.summary||'',a.html||'',(a.actions||[]).map(x=>[x.label,Boolean(x.disabled)]),lt?lt.id:'',lt?lt.seq:0];
    })
   ]);
   if(stripSig===activityStripSig&&activityStrip.firstElementChild)return;
@@ -1918,7 +2007,7 @@
    :'';
   activityStrip.innerHTML=`<div class="partner-activity-bar ${isRun?'is-running':''}">
    <button type="button" class="partner-activity-toggle" data-activity-strip-toggle aria-expanded="${activityStripExpanded}">
-    <span class="studio-feed-ai-dot is-${esc(primary.status||'running')}" aria-hidden="true">${isRun?'':'✓'}</span>
+    <span class="studio-feed-ai-dot is-${esc(primary.status||'running')}" aria-hidden="true">${activityStatusGlyph(primaryStatus)}</span>
     <strong class="partner-activity-title">${esc(nextTitleTxt)}</strong>
     <span class="partner-activity-time" ${timeAttr}>${esc(elapsedTxt)}</span>
     <span class="partner-activity-caret" aria-hidden="true">${activityStripExpanded?'▴':'▾'}</span>
@@ -1928,12 +2017,7 @@
   activityStrip.querySelector('[data-activity-strip-toggle]')?.addEventListener('click',()=>{activityStripExpanded=!activityStripExpanded;activityStripSig='';renderActivityStripFromState()});
   activityStrip.querySelector('[data-activity-strip-clear]')?.addEventListener('click',()=>{clearActivities()});
   activityStrip.querySelectorAll('[data-activity-close]').forEach(btn=>btn.onclick=()=>removeActivity(btn.dataset.activityClose));
-  activityStrip.querySelectorAll('[data-activity-act]').forEach(btn=>btn.onclick=()=>{
-   const [aid,idxStr]=String(btn.dataset.activityAct||'').split(':');
-   const act=studioActivities.find(a=>a.id===aid);
-   const fn=act?.actions?.[Number(idxStr)]?.onClick;
-   if(typeof fn==='function')fn(btn,act);
-  });
+  bindActivityButtons(activityStrip);
   for(const act of allItems){
    if(typeof act.onMount==='function'){
     const cardEl=activityStrip.querySelector(`[data-studio-activity="${CSS.escape(act.id)}"]`);
@@ -1942,6 +2026,7 @@
   }
   traceHub.bindThoughtToggles(activityStrip);
  }
+ let messageDetailSignature='';
  function renderMessages(force=false){
   const liveChatTrace=running()?traceHub.getRunningChat():null;
   const studioTraces=traceHub.getTraces().filter(t=>t.channel!=='chat');
@@ -1957,25 +2042,30 @@
   const centerFocus=typeof authorGetCenterFocusInfo==='function'?authorGetCenterFocusInfo():null;
   const visibleStudioActivities=studioActivities.filter(act=>!(act.kind==='prose'&&act.status!=='running'&&centerFocus&&centerFocus.kind!=='chapter'));
   // 始终独立更新顶部活动胶囊，不因卡片内输入聚焦阻塞对话流渲染
-  if(!activityStrip?.querySelector('.studio-feed-ai-card:focus-within')){
-   renderActivityStrip(visibleStudioActivities,untrackedStudioTrace,studioTraces);
-  }
-  const signature=JSON.stringify([messages,activeRun?.id,activeRun?.status,activeRun?.error,session?.restored_read_only,loadError,loading,
+  renderActivityStrip(visibleStudioActivities,untrackedStudioTrace,studioTraces);
+  const visibleTransactions=partnerTransactions.filter(tx=>tx.mode==='agent'||tx.op_count>1);
+  const signature=JSON.stringify([epoch,sessionEpoch,session?.id,messages,activeRun?.id,activeRun?.status,activeRun?.error,session?.restored_read_only,loadError,loading,
    [...writingTasks].map(([id,entry])=>[id,entry.row,entry.verified,entry.error,entry.uncertain,!!entry.pending]),
    [...actionErrors],actionOperation?.actionId,!!sendOperation,!!creating,backendOnline,
    allActions().map(action=>[action.id,chapter(action.chapter_id)?.title]),
-   liveChatTrace?[liveChatTrace.id,liveChatTrace.seq]:null,msgTraceSigs,
-   partnerProposals,partnerTransactions,partnerTurnMeta,[...expandedProposalDiffs],[...expandedBatchGroups],
+   partnerProposals,visibleTransactions.map(tx=>[tx.id,tx.turn_id,tx.mode,tx.status,tx.op_count,transactionLabels(tx)]),
+   [...expandedProposalDiffs],[...expandedBatchGroups],
    centerFocus?[centerFocus.kind,centerFocus.id]:null,
    partnerStream?[partnerStream.turnId,partnerStream.reasoning.length,partnerStream.reply.length,partnerStream.toolEvents,partnerStream.proposals.length,partnerStream.txOps?.length||0,partnerStream.thinkingOpen]:null]);
+  const details=JSON.stringify([liveChatTrace?[liveChatTrace.id,liveChatTrace.seq]:null,msgTraceSigs,partnerTurnMeta]);
   if(feed.clientHeight<=0){feedHadVisibleHeight=false}
   const justBecameVisible=feed.clientHeight>0&&!feedHadVisibleHeight;
   if(justBecameVisible)feedHadVisibleHeight=true;
   if(!force&&signature===messageSignature){
-   if(justBecameVisible)feed.scrollTop=feed.scrollHeight;
-   updateControls();return;
+   // 仅思考过程或模型信息变化时保留消息操作。会话、任务或提案变化时不能操作旧内容。
+   if(details===messageDetailSignature||authorDeferControlRefresh(feed,()=>renderMessages(),
+    button=>button.closest('[data-chat-message]')&&!button.closest('[data-trace-scroll]'))){
+    if(justBecameVisible)feed.scrollTop=feed.scrollHeight;
+    updateControls();return;
+   }
   }
   messageSignature=signature;
+  messageDetailSignature=details;
   const nearBottom=justBecameVisible||(feed.scrollHeight-feed.scrollTop-feed.clientHeight<70),scroll=feed.scrollTop;
   const disclosureKey=node=>JSON.stringify([node.closest('[data-chat-action]')?.dataset.chatAction,node.dataset.chatDisclosure]);
   feed.querySelectorAll('[data-chat-disclosure]').forEach(node=>disclosureState.set(disclosureKey(node),
@@ -1993,8 +2083,8 @@
    turnProposalsByTurn.get(tk).push(pr);
   }
   const txByTurn=new Map();
-  for(const tx of partnerTransactions){
-   if(tx.mode==='agent'&&tx.turn_id){
+  for(const tx of visibleTransactions){
+   if(tx.turn_id){
     if(!txByTurn.has(tx.turn_id))txByTurn.set(tx.turn_id,[]);
     txByTurn.get(tx.turn_id).push(tx);
    }
@@ -2090,12 +2180,7 @@
    node.open=saved.open;const body=node.querySelector('.agent-chat-task-preview-body,.agent-chat-markdown');if(body)body.scrollTop=saved.scroll;
   });
   feed.querySelectorAll('[data-activity-close]').forEach(btn=>btn.onclick=()=>removeActivity(btn.dataset.activityClose));
-  feed.querySelectorAll('[data-activity-act]').forEach(btn=>btn.onclick=()=>{
-   const [aid,idxStr]=String(btn.dataset.activityAct||'').split(':');
-   const act=studioActivities.find(a=>a.id===aid);
-   const fn=act?.actions?.[Number(idxStr)]?.onClick;
-   if(typeof fn==='function')fn(btn,act);
-  });
+  bindActivityButtons(feed);
   for(const act of studioActivities){
    if(typeof act.onMount==='function'){
     const cardEl=feed.querySelector(`[data-studio-activity="${CSS.escape(act.id)}"]`);
@@ -2115,7 +2200,7 @@
   if(!current(captured)||captured.bundleRevision!==bundleRevision)return false;
   if(data.session&&(data.session.project_id!==captured.project||data.session.branch_id!==captured.branch))return false;
   if(data.session&&data.session.id!==captured.sessionId)return false;
-  if(data.session){session=data.session;storage.set(lastKey(),session.id)}
+  if(data.session){session=data.session;windowDrafts.write(lastKey(),session.id)}
   if(Array.isArray(data.messages))messages=data.messages;
   for(const action of allActions())if(action.status==='confirmed'&&actionErrors.get(action.id)?.kind==='confirm')actionErrors.delete(action.id);
   activeRun=data.active_run||null;settings=data.settings||settings;contextSummary=data.context_summary||null;loadError='';loading=false;
@@ -2172,28 +2257,38 @@
    }
   }
  }
+ let sessionListRequest=0;
  async function loadSessions(selectLast=false){
   if(!backendOnline||!scope().project){loading=false;renderMessages();return}
-  const captured=capture();
+  // 切书、打开历史和后台刷新可能同时取名单。只有最后发出的请求能更新列表和错误提示。
+  const captured=capture(),sequence=++sessionListRequest;
+  const isLatest=()=>sequence===sessionListRequest&&current(captured);
+  const restoreLast=selectLast||!sessionsLoadedForScope;
   try{
-   const data=await request('/sessions',{},captured);if(!current(captured))return;
+   const data=await request('/sessions',{},captured);if(!isLatest())return;
    sessionsLoadedForScope=true;
    sessions=Array.isArray(data.sessions)?data.sessions:[];settings=data.settings||settings;loadError='';
    renderHistory();
-   if(selectLast&&!session&&!partnerStream&&!sendOperation&&!creating){
-    const wanted=storage.get(lastKey()),row=wanted==='__new__'?null:sessions.find(item=>item.id===wanted)||sessions[0];
-    if(row)return selectSession(row.id);
+   if(restoreLast&&!session&&!partnerStream&&!sendOperation&&!creating){
+    const wanted=windowDrafts.read(lastKey());
+    const unsent=hasComposerDraft()||pendingCreation;
+    const row=wanted==='__new__'?null:sessions.find(item=>item.id===wanted)||(!unsent&&sessions[0]);
+    if(row)return selectSession(row.id,{automatic:true});
    }
    loading=false;renderMessages();
-  }catch(error){if(current(captured)){loadError=publicError(error);loading=false;renderMessages()}}
+  }catch(error){if(isLatest()){loadError=publicError(error);loading=false;renderMessages()}}
  }
- async function selectSession(id){
+ async function selectSession(id,{automatic=false}={}){
+  if(actionOperation?.proposalChange||!rememberDraft())return;
   abortPartnerStream();
   pollFailures=0;
-  rememberDraft();++sessionEpoch;clearTimeout(timer);session=sessions.find(item=>item.id===id)||{id};
+  ++sessionEpoch;clearTimeout(timer);session=sessions.find(item=>item.id===id)||{id};
   writingTasks.clear();actionErrors.clear();actionOperation=null;++bundleRevision;feedHadVisibleHeight=false;
-  messages=[];activeRun=null;contextSummary=null;pendingSend=null;pendingCreation=null;loadError='';loading=true;notify('');historyOpen=false;
-  $('.agent-chat-history').hidden=true;restoreDraft();renderMessages(true);
+  messages=[];activeRun=null;contextSummary=null;pendingSend=null;pendingCreation=null;loadError='';loading=true;notify('');
+  // 自动接续只更新当前项，不能替作者关掉刚打开的历史。
+  if(automatic)renderHistory();
+  else{historyOpen=false;$('.agent-chat-history').hidden=true}
+  restoreDraft();renderMessages(true);
   const captured=capture();
   partnerProposals=[];partnerTransactions=[];partnerTurnMeta={};partnerAntiSpoiler={active:false,label:''};renderAntiSpoilerBadge();expandedProposalDiffs.clear();expandedBatchGroups.clear();
   try{
@@ -2212,16 +2307,16 @@
   catch(error){if(current(captured)&&captured.bundleRevision===bundleRevision){loadError=publicError(error);notify(loadError);updateControls()}}
  }
  async function newSession(){
-  if(creating||sendOperation)return;
+  if(actionOperation?.proposalChange||creating||sendOperation||!rememberDraft())return;
   abortPartnerStream();
   pollFailures=0;
-  rememberDraft();++sessionEpoch;clearTimeout(timer);session=null;messages=[];activeRun=null;contextSummary=null;pendingSend=null;pendingCreation=null;
+  ++sessionEpoch;clearTimeout(timer);session=null;messages=[];activeRun=null;contextSummary=null;pendingSend=null;pendingCreation=null;
   partnerProposals=[];partnerTransactions=[];partnerTurnMeta={};partnerAntiSpoiler={active:false,label:''};renderAntiSpoilerBadge();pendingAuditContext=null;expandedProposalDiffs.clear();expandedBatchGroups.clear();
   writingTasks.clear();actionErrors.clear();actionOperation=null;++bundleRevision;feedHadVisibleHeight=false;
   loading=false;loadError='';historyOpen=false;$('.agent-chat-history').hidden=true;notify('');
   const titleEl=$('#agentChatTitle');if(titleEl)titleEl.textContent='新对话';
-  references=[];input.value='';++draftRevision;renderReferences();renderMessages(true);
-  storage.set(lastKey(),'__new__');rememberDraft();input.focus();
+  restoreDraft();renderMessages(true);
+  windowDrafts.write(lastKey(),'__new__');input.focus();
  }
  async function ensureSession(captured){
   if(session)return session;
@@ -2231,14 +2326,18 @@
    const data=await request('/sessions',{method:'POST',body:JSON.stringify({request_id:pendingCreation})},captured);
    if(!current(captured))return null;
    const created=data.session||data;if(!created.id)throw new Error('本机未返回已保存的对话');
-   const oldKey=draftKey();session=created;pendingCreation=null;captured.sessionId=session.id;storage.set(lastKey(),session.id);
-   storage.remove(oldKey);rememberDraft();sessions=[session,...sessions.filter(row=>row.id!==session.id)];
+   const oldKey=draftKey();session=created;pendingCreation=null;captured.sessionId=session.id;windowDrafts.write(lastKey(),session.id);
+   if(rememberDraft())windowDrafts.discard(oldKey);
+   sessions=[session,...sessions.filter(row=>row.id!==session.id)];
    $('#agentChatTitle').textContent=session.title||'新对话';return session;
   }finally{if(creating===operation)creating=false;updateControls()}
  }
  function validSelection(){
   const c=chapter(),selected=savedSelection;
   return !!(view==='editor'&&c&&selected?.chapter_id===c.id&&selected.body===c.body&&selected.end>selected.start);
+ }
+ function hasLiveSelection(){
+  return validSelection()&&autoSelDismissedKey!==`${savedSelection.chapter_id}:${savedSelection.start}:${savedSelection.end}`;
  }
  function renderReferences(){
   $('#agentChatReferences').innerHTML=references.map((ref,index)=>`<div class="agent-chat-reference">
@@ -2273,7 +2372,7 @@
    const source={project_id:captured.project,branch_id:captured.branch,chapter_id:c.id,source_revision_id:chapter(c.id)?.revision_id,
     source_body_hash:await sha256(body),range:{start:MoyuSync.codepointOffset(body,selected.start),
      end:MoyuSync.codepointOffset(body,selected.end),quote:body.slice(selected.start,selected.end)},mode:'replace'};
-   if(!current(captured)||chapter()?.body!==body)return;
+   if(!current(captured)||chapter()?.id!==c.id||chapter()?.body!==body)return;
    if(references.some(ref=>ref.chapter_id===source.chapter_id&&ref.range?.start===source.range.start&&ref.range?.end===source.range.end))return;
    references=references.filter(ref=>ref.chapter_id===source.chapter_id&&ref.source_body_hash===source.source_body_hash);
    references.push(source);pendingSend=null;++draftRevision;rememberDraft();renderReferences();notify('');updateControls();input.focus();
@@ -2282,24 +2381,31 @@
  async function send(event){
   event?.preventDefault();if(running())return cancel();
   if(sendOperation||actionOperation||creating||!input.value.trim()||session?.restored_read_only)return;
+  if(prefsOperation)return notify('正在核对本书的助手设置，消息未发送，请稍后再试。');
   pollFailures=0;
-  const operation={},captured=capture(),content=input.value.trim(),revision=draftRevision;
+  const operation={},captured=captureTarget(),content=input.value.trim(),revision=draftRevision;
   const refs=references.map(ref=>MoyuSync.copy(ref)),include=$('#agentChatIncludeChapter').checked,cid=chapter()?.id||null;
+  // 只发送点击时的资料。等待保存期间新增的选区和提及属于下一份草稿。
+  const attachments=usePartnerEngine()?partnerAttachments(captured,refs,include):null;
+  const mentionBlock=attachments?'':mentionController?.formatContextBlock()||'';
   sendOperation=operation;captured.bundleRevision=++bundleRevision;notify('');renderMessages();
   try{
    if(!backendOnline)throw new Error('请先连接本机服务。');
-   if(usePartnerEngine()){
+   if(attachments){
     if(!await syncBackend())throw new Error('请先保存或合并当前稿件。');
-    if(!current(captured))return;
+    if(!readyToSend(captured))return;
+    if(typeof authorBlueprintDirty!=='undefined'&&authorBlueprintDirty&&typeof authorSaveBlueprint==='function'){
+     if(!await authorSaveBlueprint())throw new Error('大纲未保存，暂未发送本轮请求。请先保存大纲再试。');
+     if(!readyToSend(captured))return;
+    }
     sendOperation=null;
-    await sendPartnerStream(content,captured,revision);
+    await sendPartnerStream(content,captured,revision,attachments);
     return;
    }
    if(settings?.configured===false)throw new Error('请先连接灵感助手模型。');
    if(!await syncBackend())throw new Error('请先保存或合并当前稿件。');
-   if(!current(captured))return;
-   if(!await ensureSession(captured))return;
-   const mentionBlock=mentionController?.formatContextBlock()||'';
+   if(!readyToSend(captured))return;
+   if(!await ensureSession(captured)||!readyToSend(captured))return;
    const outboundContent=mentionBlock?`${content}\n\n${mentionBlock}`:content;
    const payload={content:outboundContent,chapter_id:cid,include_chapter:include,references:refs};
    const signature=JSON.stringify(payload);
@@ -2316,7 +2422,8 @@
  }
  async function cancel(){
   if(partnerStream){
-   try{partnerStream.controller.abort()}catch{}
+   if(!partnerStream.stopResult)notify('正在停止本轮回复…');
+   stopPartnerStream(partnerStream);
    return;
   }
   if(!running()||sendOperation||actionOperation)return;
@@ -2402,16 +2509,15 @@
   return JSON.stringify([row.stage,workflow?.id,workflow?.version,workflow?.source_version,
    workflow?.attempt?.id,workflow?.attempt?.candidate_hash]);
  }
- async function receiveAppliedPlan(row,captured,valid){
-  const workflow=row.planning_workflow;
-  if(row.mode!=='plan'||row.status!=='review_ready'||workflow?.applied!==true)
-   throw new Error(row.error||'完整规划尚未确认采用，请核对本次任务。');
+ async function receiveAppliedPlan(row,captured,valid,identity,workflowId){
+  const active=()=>valid()&&authorBlueprintApply===identity&&authorBlueprintLocked();
+  if(!active())return;
+  const version=authorAppliedTaskVersion(row,workflowId);
   const data=await authorJSON('/api/blueprint',{headers:{'X-Moyu-Project':captured.project,'X-Moyu-Branch':captured.branch}});
-  if(!valid())return;
+  if(!active())return;
   if(authorBlueprintDirty||authorBlueprintConflict||authorBlueprintPromise)
    throw new Error('规划已采用，本机还有规划草稿，请先保存或合并再查看。');
-  const version=workflow.application?.result_version;
-  if(version!=null&&data.version!==version)throw new Error('规划已采用，现有规划又有更新，请在创作规划中核对。');
+  if(data.version!==version)throw new Error('规划已采用，现有规划又有更新，请在创作规划中核对。');
   authorReceiveBlueprint(data);
  }
  async function resumePlanningTask(action,kind,captured,retry=null){
@@ -2431,8 +2537,10 @@
    throw new Error('规划阶段或候选已变化，请阅读卡片中的最新成果后再继续。');
   if(authorBlueprintLocked()||authorBlueprintDirty||authorBlueprintPromise||authorBlueprintConflict)
    throw new Error('当前规划正在变化，请先保存或合并。');
+  const workflowId=row.planning_workflow?.id;
   if(kind==='apply'){
-   authorBlueprintApply=identity;clearTimeout(authorBlueprintTimer);authorRenderBlueprint();
+   if(typeof workflowId!=='string'||!workflowId.trim())throw new Error('本次任务缺少规划编号，请先核对原任务。');
+   authorBeginBlueprintApply(identity);
   }
   ++entry.sequence;entry.pending=null;entry.verified=false;entry.error='';entry.nextRead=Infinity;
   markTaskUncertain(action,entry,{action:kind,checkpoint:row.checkpoint_id,status:row.status,
@@ -2445,7 +2553,7 @@
    entry.row=data.session;entry.verified=true;markTaskUncertain(action,entry,null);entry.nextRead=Date.now()+taskDelay(data.session);
    if(data.session.status==='requires_action')throw new Error(data.session.error||'规划未能继续，请查看任务记录。');
    if(data.session.checkpoint_id===row.checkpoint_id)throw new Error('任务进度已经变化，本次未重复执行，请核对卡片。');
-   if(kind==='apply')await receiveAppliedPlan(data.session,captured,valid);
+   if(kind==='apply')await receiveAppliedPlan(data.session,captured,valid,identity,workflowId);
    else scheduleQueue(0);
   }catch(error){
    if(!valid())return;
@@ -2454,27 +2562,29 @@
    entry.error=problem;entry.verified=false;renderMessages();
    const latest=await readWritingTask(action,{force:true,captured});
    if(!valid())return;
-   if(kind==='apply'&&latest?.status==='review_ready'&&latest.planning_workflow?.applied===true){
-    try{await receiveAppliedPlan(latest,captured,valid)}
-    catch(refreshError){if(valid())entry.error=publicError(refreshError)}
+   if(kind==='apply'&&latest?.status==='review_ready'){
+    try{await receiveAppliedPlan(latest,captured,valid,identity,workflowId)}
+    catch(refreshError){if(valid()){entry.verified=false;entry.error=publicError(refreshError)}}
    }else if(taskCanRetry(entry,action))entry.error='未自动重发。请核对后手动恢复原步骤。';
    else if(!latest||entry.uncertain)entry.error=problem+(entry.error?' '+entry.error:'');
    else if(latest.status==='requires_action'||latest.checkpoint_id===row.checkpoint_id)entry.error=publicError(error);
   }finally{
-   if(authorBlueprintApply===identity){authorBlueprintApply=null;authorRenderBlueprint()}
+   authorEndBlueprintApply(identity);
   }
  }
  async function performAction(action,kind){
   if(!action||actionOperation||sendOperation||creating||session?.restored_read_only&&kind!=='result')return;
   const captured=capture(),startingChapter=activeChapter,operation={actionId:action.id};actionOperation=operation;
+  const navigation=currentNavigation();
+  const mayEnter=kind==='result'||kind==='confirm'?authorBeginNavigation(()=>current(captured)):null;
   captured.bundleRevision=++bundleRevision;actionErrors.delete(action.id);renderMessages();
   let reconcileConfirm=false;
   try{
    if(!await syncBackend())throw new Error('请先保存或合并当前稿件。');
    if(!current(captured))return;
    if(kind==='result'){
-    if(activeChapter!==startingChapter)return;
-    await openActionResult(action,captured,startingChapter);return;
+    if(!navigation())return;
+    await openActionResult(action,captured,startingChapter,mayEnter);return;
    }
    if(kind==='start'){await startWritingTask(action,captured);return}
    if(kind==='plan-confirm'||kind==='plan-apply'){await resumePlanningTask(action,kind==='plan-confirm'?'confirm':'apply',captured);return}
@@ -2493,13 +2603,13 @@
    ++bundleRevision;
    const updated=mergeAction(action,result);
    if(kind==='confirm'){
-    if(result.job?.id){jobSources.set(result.job.id,result.job.source);scheduleQueue(0)}
+    if(result.job?.id){rememberJobSource(result.job.id,result.job.source);scheduleQueue(0)}
     if(updated.result.writing_session_id){
      const entry=taskEntry(updated);
      if(result.writing_session&&taskMatches(updated,result.writing_session))entry.row=result.writing_session;
      renderMessages();await readWritingTask(updated,{force:true,captured});
     }else if(updated.kind==='save_inspiration')notify('灵感已保存到设定库。');
-    else await openActionResult(updated,captured);
+    else if(navigation())await openActionResult(updated,captured,startingChapter,mayEnter);
    }
   }catch(error){
    if(current(captured)){
@@ -2511,10 +2621,11 @@
    if(actionOperation===operation){actionOperation=null;if(current(captured)){++bundleRevision;renderMessages();schedule(0);if(reconcileConfirm)void refreshCurrentSession()}}
   }
  }
- async function openActionResult(action,captured=capture(),startingChapter=activeChapter){
+ async function openActionResult(action,captured,startingChapter,mayEnter){
   const result=action.result||{},cid=action.chapter_id;
+  const navigation=currentNavigation();
   if(result.writing_session_id){
-   const resultCurrent=()=>current(captured)&&activeChapter===startingChapter&&!!boundAction(action);
+   const resultCurrent=()=>navigation()&&current(captured)&&activeChapter===startingChapter&&!!boundAction(action);
    const row=await readWritingTask(action,{force:true,captured});
    if(!resultCurrent())return;
    if(!row)throw new Error(taskEntry(action)?.error||'任务状态尚未核实，请先核对进度。');
@@ -2524,7 +2635,8 @@
      throw new Error(row.restored_read_only?
       '这条历史任务没有保留对应的创作规划，无法打开原规划；为避免误开其他规划，本次不跳转。':
       '本次任务缺少规划记录，无法打开原规划；为避免误开其他规划，本次不跳转。');
-    authorPlanningSelected=workflowId;view='blueprint';render();return;
+    if(await mayEnter('blueprint')&&resultCurrent())actions.openPlanning(workflowId);
+    return;
    }
    if(['awaiting_memory','review_ready'].includes(row.status)){
     const analysis=row.status==='awaiting_memory',id=row.result_refs?.[analysis?'chapter_analysis':'semantic_review']?.id;
@@ -2535,41 +2647,62 @@
     if(!resultCurrent())return;
     const reports=analysis?data.analyses:authorReviewRows(data),report=reports?.find(item=>item.id===id);
     if(!report)throw new Error('本次成果已不存在，请核对原任务。');
-    activeChapter=cid;storage.set(cacheKey(':active'),cid);view='editor';render();
+    if(!await mayEnter('editor')||!resultCurrent())return;
+    openWorkspaceChapter(cid);render();
     const reportScope=authorChapterReportScope(cid);
     if(analysis)authorShowAnalysis(report,cid,reportScope);else authorShowStoryReview(report,cid,reportScope);
     return;
    }
-   await authorOpenAgentSession(result.writing_session_id,cid,resultCurrent,row.status==='awaiting_adoption'?'workbenchCandidateSection':undefined);return;
+   await authorOpenAgentSession(result.writing_session_id,cid,resultCurrent,row.status==='awaiting_adoption'?'workbenchCandidateSection':undefined,mayEnter);return;
   }
   if(action.kind==='save_inspiration'&&result.record_id){
    if(!await hydrate())throw new Error('灵感已保存，页面暂未读到，请恢复连接后再查看。');
-   if(!current(captured))return;
+   if(!navigation()||!current(captured))return;
    if(mergePending)throw new Error('灵感已保存，请先处理当前稿件的合并再查看。');
-   view='world';render();return;
+   await authorNavigateTo('world',null,mayEnter);return;
   }
   if(action.kind==='next_chapter'&&result.chapter_id){
    if(!await hydrate())throw new Error('章节交接已保存，页面暂未读到。恢复连接后可再查看结果。');
-   if(!current(captured))return;
+   if(!navigation()||!current(captured))return;
    if(mergePending)throw new Error('交接已保存，请先合并当前稿件，再打开下一章。');
    if(!chapter(result.chapter_id))throw new Error('下一章已不存在，请从目录核对章节。');
-   activeChapter=result.chapter_id;storage.set(cacheKey(':active'),activeChapter);
-   view='editor';render();toast('本章已归档，下一章已打开');return;
+   if(!await mayEnter('editor'))return;
+   openWorkspaceChapter(result.chapter_id);render();toast('本章已归档，下一章已打开');return;
   }
   if(result.job_id){
-   if(cid&&chapter(cid)){activeChapter=cid;view='editor';render();authorRevealWorkbenchSection('workbenchCandidateSection')}
-   else{view='tasks';render()}
+   if(cid&&chapter(cid)){
+    if(!await mayEnter('editor'))return;
+    openWorkspaceChapter(cid);render();authorRevealWorkbenchSection('workbenchCandidateSection');
+   }else await authorNavigateTo('tasks',null,mayEnter);
    scheduleQueue(0);return;
   }
   const target=result.view||action.view;
-  if(target==='review'&&cid&&chapter(cid)){activeChapter=cid;view='editor';render();actions.reviewChapter();return}
-  if(Object.hasOwn(views,target)){if(cid&&chapter(cid))activeChapter=cid;view=target;render()}
+  if((target==='editor'||target==='review')&&cid){
+   if(!chapter(cid))throw new Error('来源章节已不存在，请从目录核对章节。');
+   if(!await mayEnter('editor'))return;
+   if(!openWorkspaceChapter(cid))throw new Error('来源章节已不存在，请从目录核对章节。');
+   render();if(target==='review')actions.reviewChapter();return;
+  }
+  await authorNavigateTo(target,()=>{if(cid&&chapter(cid))selectWorkspaceChapter(cid)},mayEnter);
  }
+ let historyMarkup='';
  function renderHistory(){
-  $('.agent-chat-history-list').innerHTML=sessions.map(row=>{
+  const markup=sessions.map(row=>{
    const isCur=row.id===session?.id;
    return `<div class="agent-chat-history-row ${isCur?'is-current':''}"><button type="button" data-chat-session="${esc(row.id)}" aria-current="${isCur}"><span class="agent-chat-history-title-line"><strong>${esc(row.title||'新对话')}</strong>${isCur?'<em class="agent-chat-history-cur">当前</em>':''}</span><small>${esc(relativeDate(row.updated_at||row.created_at))}${row.restored_read_only?' · 历史只读':''}</small></button>${!row.restored_read_only?`<span class="agent-chat-history-ops"><button type="button" class="agent-chat-icon is-mini" data-chat-rename="${esc(row.id)}" title="重命名对话" aria-label="重命名对话">${icon('edit')}</button><button type="button" class="agent-chat-icon is-mini is-del" data-chat-delete-sess="${esc(row.id)}" title="删除对话" aria-label="删除对话">${icon('trash')}</button></span>`:''}</div>`;
   }).join('')||'<p>还没有保存的对话。</p>';
+  // 后台刷新若内容相同，保留作者正在按下的按钮和键盘焦点。
+  if(historyMarkup===markup)return;
+  const list=$('.agent-chat-history-list');
+  // 列表排序变化时不替换正在按下的会话。目标已删除或修改权限变化时立即撤下旧按钮。
+  if(historyOpen&&authorDeferControlRefresh(list,renderHistory,button=>{
+   const {chatSession,chatRename,chatDeleteSess}=button.dataset;
+   const row=sessions.find(item=>item.id===(chatSession||chatRename||chatDeleteSess));
+   return row&&(chatSession||!row.restored_read_only&&
+    button.closest('.agent-chat-history-row')?.querySelector('strong')?.textContent===(row.title||'新对话'));
+  }))return;
+  list.innerHTML=historyMarkup=markup;
+  updateSessionControls();
   $('.agent-chat-history-list').querySelectorAll('[data-chat-session]').forEach(element=>element.onclick=()=>selectSession(element.dataset.chatSession));
   $('.agent-chat-history-list').querySelectorAll('[data-chat-rename]').forEach(btn=>btn.onclick=async e=>{
    e.stopPropagation();
@@ -2577,46 +2710,65 @@
    const row=sessions.find(r=>r.id===sid);
    const nextTitle=window.prompt('输入新的对话标题：',row?.title||'新对话');
    if(!nextTitle||!nextTitle.trim())return;
+   const captured=capture();
    try{
     const res=await partnerRequest(`/sessions/${encodeURIComponent(sid)}/rename`,{method:'POST',body:JSON.stringify({title:nextTitle.trim()})});
-    if(res.session){
+    if(currentScope(captured)&&res.session){
+     ++sessionListRequest;
      sessions=sessions.map(r=>r.id===sid?res.session:r);
      if(session?.id===sid){session=res.session;$('#agentChatTitle').textContent=session.title}
      renderHistory();
      toast('对话标题已更新');
     }
-   }catch(err){notify(publicError(err))}
+   }catch(err){if(currentScope(captured))notify(publicError(err))}
   });
   $('.agent-chat-history-list').querySelectorAll('[data-chat-delete-sess]').forEach(btn=>btn.onclick=async e=>{
    e.stopPropagation();
    const sid=btn.dataset.chatDeleteSess;
-   if(!window.confirm('确认删除这条历史对话及其未采纳提案？'))return;
+   if(session?.id===sid&&(running()||actionOperation||sendOperation||finalizing))return toast('请先结束当前操作再删除对话。');
+   if(hasUnsentChat(sid))return toast('请先打开这条对话，核对并另存未发内容，再清空输入和引用。');
+   const row=sessions.find(item=>item.id===sid);
+   if(!row||row.restored_read_only||!confirmChatRemoval('历史对话「'+(row.title||'新对话')+'」及其中全部问答'))return;
+   const captured=capture();
    try{
-    await partnerRequest(`/sessions/${encodeURIComponent(sid)}`,{method:'DELETE'});
+    const removed=await partnerRequest(`/sessions/${encodeURIComponent(sid)}`,{method:'DELETE'},captured);
+    if(!currentScope(captured))return;
+    if(removed.deleted!==sid)throw new Error('未能核对删除结果，请刷新对话历史');
+    ++sessionListRequest;
     sessions=sessions.filter(r=>r.id!==sid);
-    if(session?.id===sid){await newSession()}
+    if(session?.id===sid){
+     if(hasComposerDraft()){
+      renderHistory();
+      notify('该对话已经删除，请先另存刚输入的文字，再新建对话。');
+      return;
+     }
+     await newSession();
+    }
     renderHistory();
     toast('已删除该条对话');
-   }catch(err){notify(publicError(err))}
+   }catch(err){if(currentScope(captured))notify(publicError(err))}
   });
  }
  function sync(){
+  chatTargetVersion();
   const next=scopeKey();
   const hasProj=Boolean(scope().project);
   if(next!==observed){
+   prefsOperation=null;prefsReadOnly=false;partnerPrefs=readOnlyPrefs();
    if(observed)rememberDraft();
    abortPartnerStream();
    feedHadVisibleHeight=false;
    document.querySelectorAll('[data-chat-reference-preview]').forEach(el=>el._close?el._close():el.remove());
+   $('#agentChatTitle').textContent='新对话';
    observed=next;observedScope={...scope()};++epoch;++sessionEpoch;clearTimeout(timer);timer=null;session=null;sessions=[];sessionsLoadedForScope=false;messages=[];activeRun=null;settings=null;contextSummary=null;
    partnerProposals=[];partnerTransactions=[];partnerTurnMeta={};partnerAntiSpoiler={active:false,label:''};renderAntiSpoilerBadge();partnerModels=[];partnerCapabilities=[];partnerHasNamedConnections=false;partnerModeExplicit=null;pendingAuditContext=null;ctxPreviewOpen=false;moreMenuOpen=false;activityStripExpanded=false;expandedProposalDiffs.clear();autoSelDismissedKey='';
    $('#partnerCtxPopover').hidden=true;if($('#partnerMoreMenu'))$('#partnerMoreMenu').hidden=true;
    studioActivities=[];++studioActivitySeq;syncActivityTicker();
    writingTasks.clear();actionErrors.clear();messageTraceLinks.clear();++bundleRevision;
    loading=backendOnline;loadError='';sendOperation=null;actionOperation=null;creating=false;references=[];mentionController?.clear();pendingSend=null;pendingCreation=null;
-   historyOpen=false;$('.agent-chat-history').hidden=true;notify('');restoreDraft();lastFocusChapterId=chapter()?.id||'';renderMessages(true);if(hasProj){loadSessions(true);void loadPartnerPrefs()}else{loading=false;sessionsLoadedForScope=true;renderMessages()}
+   historyOpen=false;$('.agent-chat-history').hidden=true;notify('');restoreDraft();lastFocusChapterId=chapter()?.id||'';renderMessages(true);if(hasProj){loadSessions(true);void syncPartnerPrefs()}else{loading=false;sessionsLoadedForScope=true;renderMessages()}
   }else{
-   if(backendOnline&&hasProj&&!sessionsLoadedForScope&&!loading){loading=true;loadSessions(true);void loadPartnerPrefs()}
+   if(backendOnline&&hasProj&&!sessionsLoadedForScope&&!loading){loading=true;loadSessions(true);void syncPartnerPrefs()}
    const curCid=chapter()?.id||'';
    const curFocus=getCenterFocus();
    if(curCid!==lastFocusChapterId||curFocus.kind!=='chapter'){
@@ -2642,13 +2794,31 @@
  }
  const mentionController=globalThis.MoyuStudioMention?.attach({
   input,chipHost:$('#agentChatMentions'),triggerButton:$('[data-chat-mention]'),
-  onChange:()=>{pendingSend=null;++draftRevision;updateControls()}
+  onChange:()=>{pendingSend=null;++draftRevision;rememberDraft();updateControls()}
  })||null;
  $('#agentChatForm').addEventListener('submit',send);
- $('#agentChatSend').addEventListener('click',event=>{if(running()){event.preventDefault();cancel()}});
- input.addEventListener('input',()=>{++draftRevision;pendingSend=null;autoGrowInput();rememberDraft();updateControls()});
+ // 回复恰好完成时，松开“停止”不得提交下一份草稿，也不能停止另一轮回复。
+ const sendButton=$('#agentChatSend');
+ authorGuardButtonAction(sendButton,()=>{
+  const target=capture(),stream=partnerStream;
+  // 首条分段回复会在按下后才收到新会话编号。核对同一条流和所属作品、会话，允许这次补号。
+  if(stream)return ()=>partnerStream===stream&&currentScope(target)&&target.sessionEpoch===sessionEpoch&&
+   (target.sessionId===null||target.sessionId===session?.id);
+  if(legacyRunActive()){
+   const id=activeRun.id;
+   return ()=>!partnerStream&&legacyRunActive()&&activeRun.id===id&&current(target);
+  }
+  const draft=captureTarget(),revision=draftRevision;
+  return ()=>!running()&&revision===draftRevision&&readyToSend(draft);
+ });
+ sendButton.addEventListener('click',event=>{if(running()){event.preventDefault();cancel()}});
+
+ input.addEventListener('input',()=>{
+  if(!input.value.trim())pendingAuditContext=null;
+  ++draftRevision;pendingSend=null;autoGrowInput();rememberDraft();updateControls();
+ });
  input.addEventListener('keydown',event=>{
-  if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)&&!event.isComposing&&event.keyCode!==229){event.preventDefault();if(!running())send()}
+  if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)&&!event.isComposing&&event.keyCode!==229){event.preventDefault();if(!event.repeat&&!running())send()}
  });
  $('#agentChatIncludeChapter').addEventListener('change',()=>{pendingSend=null;++draftRevision;rememberDraft();updateControls()});
  $('[data-chat-quote]').onclick=quoteSelection;
@@ -2683,32 +2853,16 @@
  $('[data-chat-ctx-preview]')?.addEventListener('click',()=>{closeMoreMenu();void toggleContextPreview()});
  $('[data-chat-ctx-chip]')?.addEventListener('click',()=>{closeMoreMenu();void toggleContextPreview()});
  $('[data-chat-finalize]')?.addEventListener('click',()=>{closeMoreMenu();void finalizeCurrentFocus()});
- host.querySelectorAll('[data-partner-exec-mode]').forEach(btn=>btn.addEventListener('click',async()=>{
+ host.querySelectorAll('[data-partner-exec-mode]').forEach(btn=>btn.addEventListener('click',()=>{
   const nextMode=btn.dataset.partnerExecMode;
   if(!['consult','propose','agent'].includes(nextMode))return;
-  const prevMode=currentExecMode();
-  partnerPrefs.execution_mode=nextMode;
-  partnerModeExplicit='partner';
-  renderPartnerComposerControls();updateControls();
-  const modeToast={consult:'已切至「问」只读咨询模式（绝不修改稿件）',propose:'已切至「改」提案审阅模式（先出对比卡片确认）',agent:'已切至「执行」自动落盘模式（支持一键撤销）'}[nextMode];
-  toast(modeToast);
-  try{await partnerRequest('/prefs',{method:'POST',body:JSON.stringify({execution_mode:nextMode})})}
-  catch(err){partnerPrefs.execution_mode=prevMode;renderPartnerComposerControls();updateControls();toast(`模式切换未能保存：${publicError(err)}`)}
+  void syncPartnerPrefs({execution_mode:nextMode});
  }));
- $('#agentChatModelSelect')?.addEventListener('change',async e=>{
-  const prevId=partnerPrefs.model_connection_id||'';
-  partnerPrefs.model_connection_id=e.target.value||'';
-  if(partnerPrefs.model_connection_id)partnerModeExplicit='partner';
-  renderPartnerComposerControls();updateControls();
-  try{await partnerRequest('/prefs',{method:'POST',body:JSON.stringify({model_connection_id:partnerPrefs.model_connection_id})})}
-  catch(err){partnerPrefs.model_connection_id=prevId;renderPartnerComposerControls();updateControls();toast(`模型切换未能保存：${publicError(err)}`)}
+ $('#agentChatModelSelect')?.addEventListener('change',e=>{
+  void syncPartnerPrefs({model_connection_id:e.target.value||''});
  });
- $('#agentChatThinkingToggle')?.addEventListener('click',async()=>{
-  const prev=partnerPrefs.thinking_enabled!==false;
-  partnerPrefs.thinking_enabled=!prev;
-  renderPartnerComposerControls();
-  try{await partnerRequest('/prefs',{method:'POST',body:JSON.stringify({thinking_enabled:partnerPrefs.thinking_enabled})})}
-  catch(err){partnerPrefs.thinking_enabled=prev;renderPartnerComposerControls();toast(`思考模式设置未能保存：${publicError(err)}`)}
+ $('#agentChatThinkingToggle')?.addEventListener('click',()=>{
+  void syncPartnerPrefs({thinking_enabled:partnerPrefs.thinking_enabled===false});
  });
  host.querySelectorAll('[data-chat-result]').forEach(element=>element.onclick=()=>authorRevealWorkbenchSection(element.dataset.chatResult));
  document.addEventListener('pointerdown',event=>{
@@ -2733,8 +2887,9 @@
    renderMessages();
   }
  });
- window.addEventListener('moyu:agent-settings-changed',()=>{notify('');loadSessions(false);void loadPartnerPrefs()});
+ window.addEventListener('moyu:agent-settings-changed',()=>{notify('');loadSessions(false);void syncPartnerPrefs()});
  window.addEventListener('moyu:center-focus-changed',()=>{
+  chatTargetVersion();
   const curCid=chapter()?.id||'';
   const curFocus=getCenterFocus();
   if(curCid!==lastFocusChapterId||curFocus.kind!=='chapter'){
@@ -2750,7 +2905,11 @@
   updateFocusPill();renderMessages(true);
  });
  document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(session&&backendOnline)schedule();traceHub.onVisible()}});
- window.addEventListener('pagehide',()=>{rememberDraft();traceHub.closeStream()});
- globalThis.MoyuAgentChat={sync,quoteSelection,selectionChanged:updateControls,focus:()=>input.focus(),refresh:()=>{loadSessions(false);refreshCurrentSession();void loadPartnerPrefs()},fillDraft,openWithAudit,ensureVisible,upsertActivity,updateActivity,removeActivity,clearActivities,isBusy:()=>Boolean(partnerStream||sendOperation||creating||legacyRunActive()),onRevealed:()=>{if(feed&&feed.clientHeight>0){feedHadVisibleHeight=true;const lastA=feed.querySelector('.agent-chat-message[data-role="assistant"].is-last');if(lastA&&lastA.offsetHeight>feed.clientHeight*0.82){const anchor=lastA.previousElementSibling||lastA;feed.scrollTop=Math.max(0,anchor.offsetTop-8)}else{feed.scrollTop=feed.scrollHeight}}}};
+ window.addEventListener('pagehide',()=>{rememberDraft();abortPartnerStream();traceHub.closeStream()});
+ attachWritingAssistant({
+  sync(...args){const result=sync(...args);authorSyncChatChrome();return result},
+  quoteSelection(...args){authorShowChatPane();return quoteSelection(...args)},
+  fillDraft(...args){authorShowChatPane();return fillDraft(...args)},
+  selectionChanged:updateControls,focus:()=>input.focus(),refresh:()=>{loadSessions(false);refreshCurrentSession();return syncPartnerPrefs()},openWithAudit,ensureVisible,upsertActivity,updateActivity,removeActivity,clearActivities,isBusy:()=>Boolean(partnerStream||sendOperation||creating||legacyRunActive()),onRevealed:()=>{if(feed&&feed.clientHeight>0){feedHadVisibleHeight=true;const lastA=feed.querySelector('.agent-chat-message[data-role="assistant"].is-last');if(lastA&&lastA.offsetHeight>feed.clientHeight*0.82){const anchor=lastA.previousElementSibling||lastA;feed.scrollTop=Math.max(0,anchor.offsetTop-8)}else{feed.scrollTop=feed.scrollHeight}}}});
  sync();
-})();
+}

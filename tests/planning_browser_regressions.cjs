@@ -62,6 +62,46 @@ async function waitUntil(check, timeout = 15000, interval = 100) {
   throw new Error(`等待条件超时（${timeout}ms）`);
 }
 
+// 暂存一次真实回执，区分未触发请求、服务无回执和服务报错。失败时也释放拦截。
+async function holdPlanningResponse(page, pattern) {
+  let pending, response, failure, disposed = false;
+  const intercept = async route => {
+    pending = route;
+    try {
+      response = await route.fetch({timeout: 10000});
+    } catch (error) {
+      failure = error;
+    } finally {
+      if (disposed || failure) await route.abort().catch(() => {});
+    }
+  };
+  await page.route(pattern, intercept, {times: 1});
+  return {
+    async ready() {
+      await waitUntil(() => response || failure).catch(async error => {
+        const state = await page.evaluate(() => ({
+          view, busy: Boolean(authorPlanningBusy),
+          status: document.querySelector('[data-planning-status]')?.textContent,
+          button: document.querySelector('[data-planning-apply]')?.disabled === false,
+          error: document.querySelector('[data-planning-error]')?.textContent,
+        })).catch(() => null);
+        throw new Error(`${pattern} ${pending ? '已发出但未收到回执' : '未发出请求'}，${error.message}，页面 ${JSON.stringify(state)}`);
+      });
+      if (failure) throw new Error(`${pattern} 请求失败：${failure.message}`);
+      assert.ok(response.ok(), `${pattern} HTTP ${response.status()}`);
+    },
+    async release() {
+      await pending.fulfill({response});
+      pending = null;
+    },
+    async dispose() {
+      disposed = true;
+      await page.unroute(pattern, intercept);
+      if (pending) await pending.abort().catch(() => {});
+    },
+  };
+}
+
 async function waitSaved(page) {
   await page.waitForFunction(
     () => backendOnline && confirmedState && !isDirty() && !syncInFlight &&
@@ -354,39 +394,61 @@ async function main() {
     }, project.id);
     const workflow = await completeWorkflow(project.id, '模型生成的旧规划');
     await switchProject(workspace.page, project.id);
-    await openView(workspace.page, 'blueprint');
-    await workspace.page.locator('[data-blueprint-field="premise"]').waitFor();
-    await workspace.page.evaluate(async id => {
-      authorPlanningSelected = id;
-      await authorLoadPlanning();
-    }, workflow.id);
-    await workspace.page.locator('[data-planning-apply]').waitFor();
-    let held;
-    let release;
-    const responseReady = new Promise(resolve => { release = resolve; });
-    await workspace.page.route('**/api/planning-workflows/*/apply', async route => {
-      if (held) return route.continue();
-      const response = await route.fetch();
-      held = {route, response};
-      release();
-    });
-    await workspace.page.locator('[data-planning-apply]').click();
-    await responseReady;
-    await openView(workspace.page, 'editor');
-    await openView(workspace.page, 'blueprint');
-    await workspace.page.locator('[data-blueprint-field="premise"]').waitFor();
+    const page = workspace.page;
+    const promptDraft = '本窗未提交的 {{stage_label}} 提示词草稿';
+    await openView(page, 'blueprint');
+    await page.locator('[data-bp-toggle-editor]').click();
+    await page.locator('#bpPromptTextarea').fill(promptDraft);
+    await openView(page, 'editor');
+    const prompts = await holdPlanningResponse(page, '**/api/prompt-templates');
+    const apply = await holdPlanningResponse(page, '**/api/planning-workflows/*/apply');
+    try {
+      await openView(page, 'blueprint');
+      await page.locator('[data-blueprint-field="premise"]').waitFor();
+      const button = page.locator('[data-planning-apply]');
+      await button.waitFor();
+      // 由页面自动读取唯一规划，不额外刷新替换正在按下的按钮。
+      assert.equal(await page.evaluate(() => authorPlanning?.id), workflow.id);
+      await prompts.ready();
+      await page.locator('.studio-bp-prompt-loading').waitFor();
+      await button.scrollIntoViewIfNeeded();
+      const before = await button.boundingBox();
+      assert.ok(before);
+      await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+      await page.mouse.down();
+      try {
+        // 强制提示词恰好在按下和松开之间返回，验证实际落点，不能靠重试补点。
+        await prompts.release();
+        await page.locator('#bpSuiteSelect').waitFor();
+        assert.deepEqual(await button.boundingBox(), before, '提示词载入时采用按钮移动');
+      } finally {
+        await page.mouse.up();
+      }
+      await apply.ready();
+      await page.waitForFunction(() => {
+        const bar = document.querySelector('#studioBlueprintPromptBar');
+        return bar && bar.clientHeight >= bar.scrollHeight;
+      }, null, {timeout: 15000});
+      assert.equal(await page.locator('#bpPromptTextarea').inputValue(), promptDraft);
+      assert.equal(await page.locator('#bpPromptTextarea').isEnabled(), false);
+      await openView(page, 'editor');
+      await openView(page, 'blueprint');
+      await page.locator('[data-blueprint-field="premise"]').waitFor();
+      assert.equal(await page.locator('[data-blueprint-field="premise"]').isEnabled(), false);
+      assert.equal(await page.locator('[data-action="addVolume"]').isEnabled(), false);
+      assert.equal(await page.locator('[data-action="materializePlan"]').isEnabled(), false);
+      assert.equal(await page.locator('[data-action="saveBlueprint"]').isEnabled(), false);
+      const locked = await page.evaluate(() => {
+        const event = new Event('beforeunload', {cancelable: true});
+        window.dispatchEvent(event);
+        return event.defaultPrevented;
+      });
+      assert.equal(locked, true);
+      await apply.release();
+    } finally {
+      await Promise.all([prompts.dispose(), apply.dispose()]);
+    }
     const late = '采用等待重返页面后新写的规划，不得被迟到回应覆盖。';
-    assert.equal(await workspace.page.locator('[data-blueprint-field="premise"]').isEnabled(), false);
-    assert.equal(await workspace.page.locator('[data-action="addVolume"]').isEnabled(), false);
-    assert.equal(await workspace.page.locator('[data-action="materializePlan"]').isEnabled(), false);
-    assert.equal(await workspace.page.locator('[data-action="saveBlueprint"]').isEnabled(), false);
-    const locked = await workspace.page.evaluate(() => {
-      const event = new Event('beforeunload', {cancelable: true});
-      window.dispatchEvent(event);
-      return event.defaultPrevented;
-    });
-    assert.equal(locked, true);
-    await held.route.fulfill({response: held.response});
     await workspace.page.waitForFunction(() => !authorPlanningBusy, null, {timeout: 15000});
     assert.equal(await workspace.page.locator('[data-blueprint-field="premise"]').isEnabled(), true);
     await workspace.page.locator('[data-blueprint-field="premise"]').fill(late);
@@ -394,7 +456,6 @@ async function main() {
     assert.equal(await workspace.page.locator('[data-blueprint-field="premise"]').inputValue(), late);
     assert.equal(await workspace.page.evaluate(() => authorBlueprint.premise), late);
     assert.equal((await api('/api/blueprint', 'GET', undefined, project.id)).blueprint.premise, late);
-    await workspace.page.unroute('**/api/planning-workflows/*/apply');
   });
 
   await test('规划保存失败后刷新仍能恢复本地规划草稿并阻止静默离开', async () => {

@@ -329,8 +329,9 @@ def _analyses(conn, scope, chapters):
                 "SELECT id FROM document_revision WHERE document_node_id=? AND branch_id=? ORDER BY rowid DESC LIMIT 1",
                 (chapter["id"], branch),
             ).fetchone()
-            stale = current is None or current[0] != row["revision_id"]
-            if not stale:
+            if current is None or current[0] != row["revision_id"]:
+                stale = True
+            else:
                 stale = bool(source_evidence_reasons({
                     **dict(row), "id": row["source_span_id"], "current_revision_id": current[0],
                 }, chapter["body"], payload))

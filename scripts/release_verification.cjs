@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {spawn} = require('node:child_process');
+const {captureOutput, structuredBrowserResult, fixtureSummary, nodeTestSummary} = require('./release_output.cjs');
 
 const root = path.resolve(__dirname, '..');
 const tag = process.env.MOYU_VERIFY_TAG;
@@ -20,7 +21,8 @@ const environment = {...process.env, MOYU_TEST_PYTHON: python,
   PATH: [path.dirname(process.execPath), ...(path.isAbsolute(python) ? [path.dirname(python)] : []),
     process.env.PATH || ''].join(path.delimiter),
   MOYU_AI_BASE_URL: '', MOYU_AI_MODEL: '', MOYU_AI_API_KEY: '', MOYU_SECRET_KEY: ''};
-const filesIn = (directory, pattern) => fs.readdirSync(path.join(root, directory))
+const filesIn = (directory, pattern) => fs.readdirSync(path.join(root, directory), {recursive:directory==='frontend'})
+  .map(name => name.split(path.sep).join('/'))
   .filter(name => pattern.test(name)).sort().map(name => path.posix.join(directory, name).replace(/^\.\//, ''));
 const pythonFiles = [...filesIn('.', /\.py$/), ...filesIn('backend', /\.py$/), ...filesIn('scripts', /\.py$/), ...filesIn('tests', /\.py$/),
   ...filesIn('desktop', /\.py$/)];
@@ -52,19 +54,19 @@ fs.mkdirSync(logs, {recursive: true});
 fs.mkdirSync(evidence, {recursive: true});
 const save = () => fs.writeFileSync(output, JSON.stringify(safeValue(report), null, 2) + '\n');
 
-async function run(name, command, arguments_, timeout = 180000, overrides = {}) {
+async function run(name, command, arguments_, timeout = 180000, overrides = {}, verify) {
   console.log(JSON.stringify({check: name, status: 'running'}));
   const started = Date.now();
   const result = await new Promise(resolve => {
-    let text = '', expired = false, spawnError;
+    let expired = false, spawnError;
     const child = spawn(command, arguments_, {cwd: root, env: {...environment, ...overrides}, stdio: ['ignore', 'pipe', 'pipe']});
     const timer = setTimeout(() => {expired = true; child.kill('SIGTERM');}, timeout);
-    child.stdout.on('data', chunk => text += chunk.toString());
-    child.stderr.on('data', chunk => text += chunk.toString());
+    const output = captureOutput(child);
     child.on('error', error => spawnError = error.message);
     child.on('close', (code, signal) => {
       clearTimeout(timer);
-      resolve({code, signal, expired, spawnError, text});
+      const text = [output.stdout, output.stderr].filter(Boolean).join('\n');
+      resolve({code, signal, expired, spawnError, text, stdout: output.stdout, stderr: output.stderr});
     });
   });
   const logPath = path.join(logs, String(report.checks.length + 1).padStart(2, '0') + '.log');
@@ -73,6 +75,8 @@ async function run(name, command, arguments_, timeout = 180000, overrides = {}) 
     duration_seconds: Math.round((Date.now() - started) / 10) / 100,
     output_tail: safeText(result.text).slice(-5000), local_log: path.relative(root, logPath),
     passed: result.code === 0 && !result.expired && !result.spawnError});
+  // Include structured reports and required screenshots in the published verdict.
+  if (verify) verify(result, report.checks.at(-1));
   save();
   console.log(JSON.stringify({check: name, status: report.checks.at(-1).passed ? 'passed' : 'failed'}));
   return result;
@@ -182,34 +186,33 @@ async function runFixture(script) {
   const evidenceType = fixtureReports[script];
   const localReport = evidenceType && path.join(logs, evidenceType.name + '.json');
   const overrides = evidenceType ? {[evidenceType.environment]: localReport} : {};
-  await run('Python fixtures: ' + script, python, [script], 180000, overrides);
-  if (!evidenceType) return;
-  const check = report.checks.at(-1);
-  if (!fs.existsSync(localReport)) {
-    check.passed = false;
-    check.missing_structured_fixture_result = true;
-  } else {
-    const value = JSON.parse(fs.readFileSync(localReport, 'utf8'));
-    saveStructuredEvidence(evidenceType.name, evidenceType.name + '-' + suffix + '.json', value);
-    check.fixture_count = value.checks ?? value.tests ?? value.methods;
-    if (value.passed !== true || value.source_unchanged !== true) {
-      check.passed = false;
-      check.structured_fixture_result_failed = true;
+  await run('Python fixtures: ' + script, python, [script], 180000, overrides, (result, check) => {
+    const summary = fixtureSummary(fs.readFileSync(path.join(root, script), 'utf8'), result.stderr);
+    if (summary) {
+      check.unittest = summary;
+      if (!summary.passed) check.passed = false;
     }
-  }
-  save();
+    if (!evidenceType) return;
+    if (!fs.existsSync(localReport)) {
+      check.passed = false;
+      check.missing_structured_fixture_result = true;
+    } else {
+      const value = JSON.parse(fs.readFileSync(localReport, 'utf8'));
+      saveStructuredEvidence(evidenceType.name, evidenceType.name + '-' + suffix + '.json', value);
+      check.fixture_count = value.checks ?? value.tests ?? value.methods;
+      if (value.passed !== true || value.source_unchanged !== true) {
+        check.passed = false;
+        check.structured_fixture_result_failed = true;
+      }
+    }
+  });
 }
 
-function structuredBrowserResult(text) {
-  const starts = [...text.matchAll(/(?:^|\n)(?=\{)/g)].map(match =>
-    match.index + (match[0] === '\n' ? 1 : 0));
-  for (const start of starts.reverse()) {
-    try {
-      const value = JSON.parse(text.slice(start));
-      if (value && typeof value.passed === 'boolean') return value;
-    } catch {}
-  }
-  return null;
+async function runNodeTests(name, files) {
+  await run(name, process.execPath, ['--test', '--test-reporter=tap', ...files], 180000, {}, (result, check) => {
+    check.node_tests = nodeTestSummary(result.stdout);
+    if (!check.node_tests.passed) check.passed = false;
+  });
 }
 
 async function runBrowser(script) {
@@ -220,44 +223,43 @@ async function runBrowser(script) {
     MOYU_PORTABLE_BROWSER_REPORT: portableReport,
     MOYU_PORTABLE_BROWSER_SCREENSHOT_DIR: portableDirectory,
   } : {};
-  const browser = await run('Browser: ' + name, process.execPath, [script], 300000, overrides);
-  const browserResult = structuredBrowserResult(browser.text);
-  if (portableReport) {
-    const check = report.checks.at(-1);
-    if (!fs.existsSync(portableReport)) {
-      check.passed = false;
-      check.missing_structured_browser_report = true;
-    } else {
-      const savedResult = JSON.parse(fs.readFileSync(portableReport, 'utf8'));
-      if (!browserResult || JSON.stringify(savedResult) !== JSON.stringify(browserResult)) {
+  await run('Browser: ' + name, process.execPath, [script], 300000, overrides, (browser, check) => {
+    const browserResult = structuredBrowserResult(browser.stdout);
+    if (portableReport) {
+      if (!fs.existsSync(portableReport)) {
         check.passed = false;
-        check.structured_browser_output_mismatch = true;
+        check.missing_structured_browser_report = true;
+      } else {
+        const savedResult = JSON.parse(fs.readFileSync(portableReport, 'utf8'));
+        if (!browserResult || JSON.stringify(savedResult) !== JSON.stringify(browserResult)) {
+          check.passed = false;
+          check.structured_browser_output_mismatch = true;
+        }
       }
     }
-  }
-  if (browserResult) {
-    const localArtifacts = portableDirectory || browserResult.artifacts;
-    browserResult.artifacts = 'Private temporary DB and logs retained locally; screenshots are listed in this report.';
-    saveStructuredEvidence(name, name + '-' + suffix + '.json', browserResult);
-    report.checks.at(-1).scenario_count = Array.isArray(browserResult.cases) ? browserResult.cases.length : 0;
-    if (browserResult.passed !== true || browserResult.source_unchanged === false) {
-      report.checks.at(-1).passed = false;
-      report.checks.at(-1).structured_browser_result_failed = true;
-    }
-    for (const filename of [...(requiredScreenshots[name] || []), ...(optionalScreenshots[name] || [])]) {
-      const source = localArtifacts && path.join(localArtifacts, filename);
-      if (source && fs.existsSync(source)) {
-        saveArtifact(name, tag + '-' + filename, fs.readFileSync(source));
-      } else if ((requiredScreenshots[name] || []).includes(filename)) {
-        report.checks.at(-1).passed = false;
-        (report.checks.at(-1).missing_screenshots ||= []).push(filename);
+    if (browserResult) {
+      const localArtifacts = portableDirectory || browserResult.artifacts;
+      browserResult.artifacts = 'Private temporary DB and logs retained locally; screenshots are listed in this report.';
+      saveStructuredEvidence(name, name + '-' + suffix + '.json', browserResult);
+      check.scenario_count = Array.isArray(browserResult.cases) ? browserResult.cases.length : 0;
+      if (browserResult.passed !== true || browserResult.source_unchanged === false) {
+        check.passed = false;
+        check.structured_browser_result_failed = true;
       }
+      for (const filename of [...(requiredScreenshots[name] || []), ...(optionalScreenshots[name] || [])]) {
+        const source = localArtifacts && path.join(localArtifacts, filename);
+        if (source && fs.existsSync(source)) {
+          saveArtifact(name, tag + '-' + filename, fs.readFileSync(source));
+        } else if ((requiredScreenshots[name] || []).includes(filename)) {
+          check.passed = false;
+          (check.missing_screenshots ||= []).push(filename);
+        }
+      }
+    } else {
+      check.passed = false;
+      check.missing_structured_browser_result = true;
     }
-  } else {
-    report.checks.at(-1).passed = false;
-    report.checks.at(-1).missing_structured_browser_result = true;
-  }
-  save();
+  });
 }
 
 async function main() {
@@ -272,7 +274,15 @@ async function main() {
   if (fs.existsSync(fixedOutput)) {
     saveStructuredEvidence('Fixed evaluation', 'fixed-evaluation-' + suffix + '.json', JSON.parse(fs.readFileSync(fixedOutput, 'utf8')));
   }
+  await run('Frontend dependency checks', process.execPath, ['tests/javascript_dependencies_fixtures.cjs']);
+  await run('Browser scope checks', process.execPath, ['tests/javascript_scope_fixtures.cjs']);
   await run('Editor merge regressions', process.execPath, ['tests/editor_sync_fixtures.cjs']);
+  await run('Candidate diff regressions', process.execPath, ['tests/studio_diff_fixtures.cjs']);
+  await run('Release output regressions', process.execPath, ['tests/release_output_fixtures.cjs']);
+  await runNodeTests('Import receipt regressions', ['tests/import_receipt_fixtures.cjs']);
+  await runNodeTests('Shelf profile regressions', ['tests/shelf_profile_form_fixtures.cjs']);
+  await runNodeTests('Desktop close and draft regressions', ['tests/desktop_close_deadline.test.cjs',
+    'tests/desktop_draft_reopen.test.cjs', 'tests/desktop_form_close.test.cjs']);
   for (const script of filesIn('tests', /(?:_browser_regressions|desktop_author_flow_regressions)\.cjs$/)) await runBrowser(script);
   report.source_files_sha256_after = fingerprints();
   report.source_unchanged = JSON.stringify(report.source_files_sha256_before) === JSON.stringify(report.source_files_sha256_after);

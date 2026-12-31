@@ -13,26 +13,81 @@ protocol.registerSchemesAsPrivileged([{scheme: 'moyu', privileges: {
 
 const smoke = process.argv.includes('--smoke-test');
 const root = path.resolve(__dirname, '..');
-const applicationName = '墨屿';
-let backend, backendPort, window, stopping, quitting = false, backendFailed = false;
-let startupComplete = false;
+// Local review builds have their own profile and never replace release builds.
+const localPreview = String(require('../package.json').moyuLocalPreview) === 'true';
+const applicationName = localPreview ? '墨屿 · 三次改进体验版' : '墨屿';
+let backend, backendPort, serviceSession, window;
+let closingWindow = false, quitting = false, fatalFailure = false;
+let startupComplete = false, serviceStopped = false;
 let updater = null;
 let pendingUpdateSwap = null;
+let cancelledClosures = 0;
+let flushPendingDraft = () => {};
 const token = runtime.newToken();
 
 app.setName(applicationName);
 try {
   app.setPath('userData', smoke ?
     runtime.smokeDataDirectory(process.env.MOYU_DESKTOP_TEST_DATA_DIR) :
-    path.join(app.getPath('appData'), 'Moyu'));
+    path.join(app.getPath('appData'), localPreview ? 'Moyu-Preview-R3' : 'Moyu'));
 } catch {
   process.stderr.write('MOYU_DESKTOP_INVALID_TEST_DIRECTORY\n');
   app.exit(1);
 }
 
+// 本地体验版只打开 moyu://app，拒绝跨站请求、跳转和新窗口，也没有在线
+// 更新器。内核的跨站跳转记录库在退出时仍可能等待磁盘。仅新建的独立
+// 空目录可以省去这份记录。若日后开放网页浏览，必须移除此选项。
+// 内核在关闭 DIPS 时可能清理旧记录，已有目录、异常路径一律沿用默认行为。
+function canSkipWebRedirectLog() {
+  if (!localPreview || process.platform !== 'darwin') return false;
+  // 依赖当前内核的记录文件名和分区路径。升级后先按默认设置运行并重新验证。
+  if (process.versions?.electron !== '44.9.0' || process.versions?.chrome !== '152.0.7977.167') return false;
+  if (app.commandLine.getSwitchValue('enable-features').includes('DIPS')) return false;
+  try {
+    const dir = app.getPath('userData');
+    if (dir !== app.getPath('sessionData')) return false;
+    if (!fs.lstatSync(dir).isDirectory()) return false;
+    const marker = path.join(dir, '.moyu-local-only-v1');
+    const signature = 'Moyu-Preview-R3 local editor v1\n';
+    // 进程锁由桌面内核创建。仅获得锁的实例能初始化专属目录。
+    const lockFiles = new Set(['SingletonLock', 'SingletonCookie', 'SingletonSocket']);
+    if (fs.readdirSync(dir).every(name => lockFiles.has(name))) {
+      fs.writeFileSync(marker, signature, {flag:'wx', mode:0o600});
+    }
+    const tag = fs.lstatSync(marker, {throwIfNoEntry:false});
+    if (!tag?.isFile() || tag.size !== signature.length ||
+        fs.readFileSync(marker, 'utf8') !== signature) return false;
+    // 旧版若重新使用此目录，下一次启动不能再清理其产生的记录。
+    const isRecord = name => /^DIPS(?:$|[-.])/i.test(name);
+    if (fs.readdirSync(dir).some(isRecord)) return false;
+    let folder = dir;
+    for (const part of ['Partitions', 'moyu']) {
+      folder = path.join(folder, part);
+      const entry = fs.lstatSync(folder, {throwIfNoEntry:false});
+      if (!entry) return true;
+      if (!entry.isDirectory()) return false;
+    }
+    return !fs.readdirSync(folder).some(isRecord);
+  } catch {
+    return false;
+  }
+}
+
+// 跳过不用的网页性能报告。保留现有命令行设置及编辑器持久存储。
+function configureLocalStorage() {
+  const disabledFeatures = app.commandLine.getSwitchValue('disable-features').split(',').filter(Boolean);
+  const skippedFeatures = ['DeclarativePerformanceObserver'];
+  if (canSkipWebRedirectLog()) skippedFeatures.push('DIPS');
+  const additions = skippedFeatures.filter(name => !disabledFeatures.includes(name));
+  if (additions.length) {
+    app.commandLine.appendSwitch('disable-features', [...disabledFeatures, ...additions].join(','));
+  }
+}
+
 function fail(message) {
-  if (backendFailed || quitting) return;
-  backendFailed = true;
+  if (fatalFailure || quitting) return;
+  fatalFailure = true;
   if (smoke) {
     process.stderr.write('MOYU_DESKTOP_STARTUP_FAILED\n');
     app.exitCode = 1;
@@ -40,6 +95,34 @@ function fail(message) {
     dialog.showErrorBox('墨屿暂时无法继续', message);
   }
   app.quit();
+}
+
+function cancelPreparedInstall(prepared = pendingUpdateSwap) {
+  if (prepared === pendingUpdateSwap) pendingUpdateSwap = null;
+  try {prepared?.rollback?.();} catch {}
+}
+
+function onServiceExit() {
+  if (quitting || fatalFailure || serviceStopped) return;
+  if (!startupComplete || !window || window.isDestroyed()) {
+    fail('本机写作服务在启动时停止，请重新打开墨屿。');
+    return;
+  }
+  // The renderer still has the author's latest text. Keep it alive even if
+  // local storage cannot accept another draft, and never install over it.
+  serviceStopped = true;
+  cancelPreparedInstall();
+  updater?.stopAutoSchedule?.();
+  installMenu();
+  const fallback = () => {
+    if (!smoke && !quitting && window && !window.isDestroyed()) {
+      dialog.showErrorBox('本机写作服务已停止', '请保持窗口打开，先把未保存的内容复制到其他文件，再退出并重新打开墨屿。');
+    }
+  };
+  // A fixed notification only. No manuscript or privileged API crosses the sandbox.
+  window.webContents.executeJavaScript(
+    'typeof desktopServiceStopped === "function" && desktopServiceStopped()'
+  ).then(handled => {if (!handled) fallback();}, fallback);
 }
 
 async function startBackend() {
@@ -60,8 +143,10 @@ async function startBackend() {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      backend.stdout.off('data', read);
-      backend.stdout.on('data', () => {});
+      if (backend.stdout) {
+        backend.stdout.off('data', read);
+        backend.stdout.on('data', () => {});
+      }
       error ? reject(error) : resolve();
     };
     const read = chunk => {
@@ -75,44 +160,101 @@ async function startBackend() {
         if (ready) {backendPort = ready.port; return complete();}
       }
     };
-    backend.stdout.on('data', read);
-    backend.once('error', () => complete(new Error('BACKEND_START_FAILED')));
+    // A failed spawn may not have created the pipes. Catch its error first.
+    const pipeFailed = () => complete(new Error('BACKEND_START_FAILED'));
+    backend.once('error', pipeFailed);
     backend.once('exit', () => complete(new Error('BACKEND_EXITED')));
+    backend.stdout?.on('error', pipeFailed);
+    backend.stderr?.on('error', pipeFailed);
+    // Once stdout ends there is no way to receive the readiness message.
+    if (!backend.stdout || !backend.stderr) {
+      pipeFailed();
+      return;
+    }
+    backend.stdout.once('end', pipeFailed);
+    backend.stdout.once('close', pipeFailed);
+    backend.stdout.on('data', read);
     // Never forward backend output: an exception may contain a user's text.
     backend.stderr.on('data', () => {});
   });
-  backend.on('exit', () => {
-    if (startupComplete && !quitting) {
-      fail('本机写作服务已停止。请重新打开墨屿，作品和本机草稿会继续保留。');
-    }
-  });
-  const response = await net.fetch('http://127.0.0.1:' + backendPort + '/api/desktop/health',
-    {headers: {'X-Moyu-Desktop-Token': token}, redirect: 'error'});
+  if (fatalFailure || quitting) return;
+  backend.once('exit', onServiceExit);
+  const response = await serviceSession.fetch('http://127.0.0.1:' + backendPort + '/api/desktop/health',
+    {headers: {'X-Moyu-Desktop-Token': token}, redirect: 'error', signal: AbortSignal.timeout(15000)});
   if (!response.ok || (await response.json()).ok !== true) throw new Error('BACKEND_NOT_HEALTHY');
   if (smoke) app.__moyuSmokeBackend = {pid: backend.pid, port: backendPort};
 }
 
-function stopBackend() {
-  if (stopping) return stopping;
-  stopping = new Promise(resolve => {
-    if (!backend || backend.exitCode !== null || backend.signalCode !== null) return resolve();
-    let killTimer = null;
-    const finish = () => {clearTimeout(timer); if (killTimer) clearTimeout(killTimer); resolve();};
-    const timer = setTimeout(() => {
-      try {backend.kill();} catch {}
-      killTimer = setTimeout(() => {
-        try {backend.kill('SIGKILL');} catch {}
-        finish();
-      }, 2000);
-    }, 3500);
-    backend.once('exit', finish);
-    try {backend.stdin.end();} catch {}
-  });
-  return stopping;
+function requestShutdown() {
+  if (quitting) return;
+  if (window && !window.isDestroyed()) {
+    if (closingWindow) return;
+    closingWindow = true;
+    // A hidden startup window may never finish navigating. Only an editor
+    // that has already been handed to the author needs an unload decision.
+    if (!startupComplete) window.destroy();
+    else window.close();
+    return;
+  }
+  quitting = true;
+  updater?.stopAutoSchedule?.();
+  const swap = pendingUpdateSwap;
+  pendingUpdateSwap = null;
+  void finishShutdown(swap);
+}
+
+async function finishShutdown(swap) {
+  let failed = fatalFailure;
+  try {
+    const stopped = await runtime.stopLocalService(backend);
+    if (!stopped.clean || fatalFailure || serviceStopped) {
+      try {await swap?.rollback?.();} catch {}
+      // An earlier service failure has already been presented in the editor.
+      if (!stopped.clean && !serviceStopped && !fatalFailure) {
+        failed = true;
+        if (smoke) process.stderr.write('MOYU_DESKTOP_STOP_FAILED '+stopped.phase+'\n');
+        else dialog.showErrorBox('本机服务未正常退出', stopped.confirmed ?
+          '服务已结束，已暂停本次更新。下次打开时请核对最近的改动和备份。' :
+          '尚未确认写作服务已经停止。请稍后再打开墨屿，并核对最近的改动和备份。');
+      }
+    } else if (swap?.launch) {
+      await runtime.launchPreparedUpdate(swap, dialog, app);
+    }
+  } catch {
+    failed = true;
+    cancelPreparedInstall(swap);
+    if (smoke) process.stderr.write('MOYU_DESKTOP_SHUTDOWN_FAILED\n');
+  } finally {
+    app.exit(failed ? 1 : 0);
+  }
+}
+
+// Flush an isolated editor session only after a draft notification. Send
+// the first request immediately, and combine bursts into one trailing flush.
+function draftFlusher(local) {
+  let next = 0, timer = null;
+  function flush() {
+    clearTimeout(timer);
+    timer = null;
+    next = performance.now() + 750;
+    // This reduces the unwritten interval. It is not a save acknowledgement.
+    try {local.flushStorageData();} catch {}
+  }
+  return {
+    request() {
+      if (timer) return;
+      const remaining = next - performance.now();
+      if (remaining <= 0) flush();
+      else timer = setTimeout(flush, remaining);
+    },
+    drain() {if (timer) flush();},
+  };
 }
 
 async function registerLocalProtocol() {
   const local = session.fromPartition('persist:moyu');
+  const drafts = draftFlusher(local);
+  flushPendingDraft = drafts.drain;
   const clipboardWriteAllowed = (contents, permission, origin, details) =>
     contents === window?.webContents && permission === 'clipboard-sanitized-write' &&
     details.isMainFrame === true && runtime.isAppURL(contents.getURL()) &&
@@ -131,6 +273,20 @@ async function registerLocalProtocol() {
     const sourceOrigin = request.headers.get('Origin');
     if (sourceOrigin && sourceOrigin !== runtime.APP_ORIGIN) return new Response(null, {status: 403});
     const reqUrl = new URL(request.url);
+    // Local only, even if the writing service is already unavailable.
+    if (reqUrl.pathname === '/api/desktop/draft-flush') {
+      if (request.method !== 'POST') return new Response(null, {status: 405});
+      if (request.headers.get('X-Moyu-Draft') !== '1' ||
+          reqUrl.search || request.body || !window || window.isDestroyed() ||
+          window.webContents.session !== local || !runtime.isAppURL(window.webContents.getURL())) {
+        return new Response(null, {status: 403});
+      }
+      drafts.request();
+      return new Response(null, {status: 202});
+    }
+    if (serviceStopped || fatalFailure) {
+      return Response.json({error: '本机服务已停止，请先另存草稿，再重新打开墨屿。'}, {status: 503});
+    }
     if (reqUrl.pathname.startsWith('/api/desktop/update/')) {
       return handleDesktopUpdateRequest(reqUrl.pathname, request);
     }
@@ -157,7 +313,7 @@ async function registerLocalProtocol() {
         headers: runtime.proxyHeaders(request.headers, backendPort, token),
         redirect: 'error', cache: 'no-store', signal: upstreamController.signal};
       if (!['GET', 'HEAD'].includes(request.method)) options.body = await request.arrayBuffer();
-      const response = await net.fetch(runtime.proxyURL(request.url, backendPort), options);
+      const response = await serviceSession.fetch(runtime.proxyURL(request.url, backendPort), options);
       const headers = new Headers(response.headers);
       headers.set('Content-Security-Policy', runtime.CSP);
       headers.set('X-Content-Type-Options', 'nosniff');
@@ -208,7 +364,7 @@ async function registerLocalProtocol() {
       if (wasAborted) {
         return new Response(null, {status: 499, statusText: 'Client Closed Request'});
       }
-      return Response.json({error: '本机服务暂时不可用，草稿仍保存在本机。'}, {status: 503});
+      return Response.json({error: '本机服务暂时不可用，请保持窗口打开并另存草稿。'}, {status: 503});
     }
   });
   local.on('will-download', (_event, item, contents) => {
@@ -240,28 +396,77 @@ function createWindow() {
     if (!runtime.isAppURL(url)) event.preventDefault();
   });
   window.webContents.on('will-attach-webview', event => event.preventDefault());
+  window.on('hide', flushPendingDraft);
+  window.on('minimize', flushPendingDraft);
   window.webContents.on('will-prevent-unload', event => {
-    if (backendFailed) {
+    flushPendingDraft();
+    if (fatalFailure) {
       event.preventDefault();
       return;
     }
+    const recovery = serviceStopped ?
+      '本机服务已停止。请点“继续编辑”，从窗口顶部选“离线另存”保留正文。' :
+      '请点“继续编辑”，先保存正文或等待写入完成。';
     const decision = dialog.showMessageBoxSync(window, {type: 'warning',
       title: '还有未保存的修改', message: '当前修改尚未保存，要继续编辑吗？',
-      detail: '未保存的内容可能无法恢复。建议继续编辑，等待显示“已保存到本机”或导出备份后再退出。',
+      detail: recovery + '立项构思、未发消息、候选修改和表单内容请另行保存或复制。仍然退出可能丢失这些内容。',
       buttons: ['继续编辑', '仍然退出'], defaultId: 0, cancelId: 0, noLink: true});
     if (decision === 1) {
       event.preventDefault();
-    } else if (pendingUpdateSwap) {
-      pendingUpdateSwap.rollback?.();
-      pendingUpdateSwap = null;
+    } else {
+      closingWindow = false;
+      ++cancelledClosures;
+      if (pendingUpdateSwap) cancelPreparedInstall();
     }
   });
   window.webContents.on('render-process-gone', () => {
     fail('创作窗口意外关闭。请重新打开墨屿，作品和已缓存草稿会继续保留。');
   });
-  window.once('ready-to-show', () => {if (!smoke) window.show();});
-  window.on('closed', () => {window = null; app.quit();});
+  window.once('closed', () => {
+    flushPendingDraft();
+    window = null;
+    requestShutdown();
+  });
   return window.loadURL(runtime.APP_ORIGIN + '/');
+}
+
+async function loadEditor() {
+  await createWindow();
+  if (fatalFailure || quitting) return false;
+  // A JSON error page can complete navigation without an editor.
+  return window.webContents.executeJavaScript(
+    'typeof desktopServiceStopped === "function" && typeof authorSwitchProject === "function" && ' +
+    '!!document.getElementById("saveState") && typeof workspaceStartup !== "undefined" && workspaceStartup.ready'
+  );
+}
+
+async function startEditor() {
+  // A stalled script prevents DOMContentLoaded and any renderer-side timeout.
+  // Bound navigation and editor initialization together in the main process.
+  const timeout = Symbol('startup timeout');
+  let timer, ready;
+  try {
+    ready = await Promise.race([
+      loadEditor(),
+      new Promise(resolve => { timer = setTimeout(() => resolve(timeout), 45000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (fatalFailure || quitting) return;
+  if (ready === timeout) return fail('创作窗口载入超过 45 秒。请稍后重新打开墨屿，已保存的作品会保留在本机书库。');
+  if (!ready) return fail('创作窗口未能完整加载，请重新打开墨屿。');
+  startupComplete = true;
+  if (smoke) return;
+  window.show();
+  if (updater?.takeUnappliedUpdate()) {
+    void dialog.showMessageBox(window, {
+      type: 'warning', title: '上次更新尚未生效', message: '墨屿仍在使用原版本。',
+      detail: '如果安装程序已经结束，可以在设置中重新检查更新。',
+      buttons: ['知道了'], noLink: true,
+    }).catch(() => {});
+  }
+  updater?.startAutoSchedule({initialDelayMs: 4500});
 }
 
 function updateJsonResponse(body, status = 200) {
@@ -276,7 +481,7 @@ function updateJsonResponse(body, status = 200) {
 }
 
 function initUpdater() {
-  if (smoke || updater) return;
+  if (smoke || localPreview || updater) return;
   updater = createDesktopUpdater({
     currentVersion: app.getVersion(),
     userDataDir: app.getPath('userData'),
@@ -293,20 +498,23 @@ function initUpdater() {
 }
 
 async function beginPreparedInstall() {
-  if (!updater || smoke) {
+  if (!updater || !startupComplete || smoke || serviceStopped || quitting || closingWindow || fatalFailure) {
     return {ok: false, status: {desktop: true, supported: false, state: 'idle', current_version: app.getVersion()}};
   }
+  const generation = cancelledClosures;
   const prepared = await updater.prepareInstall();
+  // Preparing an installer can outlive either a quit or “continue editing”.
+  if (serviceStopped || quitting || closingWindow || fatalFailure || generation !== cancelledClosures) {
+    cancelPreparedInstall(prepared);
+    return {ok: false, status: updater.getStatus()};
+  }
   if (!prepared.launch) {
     return {ok: false, status: prepared.status};
   }
   pendingUpdateSwap = prepared;
   setTimeout(() => {
-    if (window && !window.isDestroyed()) {
-      window.close();
-    } else {
-      app.quit();
-    }
+    if (pendingUpdateSwap !== prepared || serviceStopped) return;
+    requestShutdown();
   }, 80);
   return {ok: true, status: prepared.status};
 }
@@ -316,6 +524,7 @@ async function handleDesktopUpdateRequest(pathname, request) {
     return updateJsonResponse({
       desktop: true,
       supported: false,
+      local_preview: localPreview,
       packaged: app.isPackaged,
       can_self_update: false,
       current_version: app.getVersion(),
@@ -368,7 +577,7 @@ async function handleDesktopUpdateRequest(pathname, request) {
 }
 
 async function checkForUpdates() {
-  if (smoke) return;
+  if (smoke || localPreview || serviceStopped) return;
   initUpdater();
   const current = app.getVersion();
   const parent = window && !window.isDestroyed() ? window : undefined;
@@ -495,9 +704,13 @@ function installMenu() {
       {role: 'unhide', label: '显示全部'}, {type: 'separator'}, {role: 'quit', label: '退出墨屿'},
     ]});
   }
-  const upd = updater ? updater.getStatus() : null;
+  const upd = updater && !serviceStopped ? updater.getStatus() : null;
   const updateItems = [];
-  if (upd?.state === 'downloaded' && upd.latest_tag) {
+  if (serviceStopped) {
+    updateItems.push({label: '本机服务已停止，请先另存草稿', enabled: false});
+  } else if (localPreview) {
+    updateItems.push({label: '本机体验版，独立书库，不自动升级', enabled: false});
+  } else if (upd?.state === 'downloaded' && upd.latest_tag) {
     updateItems.push({
       label: '重启并更新到 ' + upd.latest_tag + '…',
       click: () => { checkForUpdates().catch(() => {}); },
@@ -541,8 +754,9 @@ function installMenu() {
     ...updateItems,
     {type: 'separator'},
     {label: '关于墨屿', click: () => dialog.showMessageBox(window, {type: 'info',
-      title: '墨屿', message: '墨屿 ' + app.getVersion(),
-      detail: '作品保存在本机，自动滚动备份保存在 auto-backups 目录。支持启动自动检查 GitHub 更新并一键升级。'})},
+      title: applicationName, message: applicationName + ' ' + app.getVersion(),
+      detail: localPreview ? '体验版使用独立书库，正式版的作品和配置不受影响。本版本不自动升级。' :
+        '作品保存在本机，自动滚动备份保存在 auto-backups 目录。支持启动自动检查 GitHub 更新并一键升级。'})},
   ]});
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -550,37 +764,29 @@ function installMenu() {
 if (!app.requestSingleInstanceLock()) {
   app.exit(0);
 } else {
+  configureLocalStorage();
   app.on('second-instance', () => {
-    if (!window) return;
+    if (!startupComplete || !window) return;
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();
   });
   app.on('before-quit', event => {
     event.preventDefault();
-    if (quitting) return;
-    if (window && !window.isDestroyed()) {
-      window.close();
-      return;
-    }
-    quitting = true;
-    updater?.stopAutoSchedule?.();
-    const swap = pendingUpdateSwap;
-    pendingUpdateSwap = null;
-    stopBackend().then(async () => {
-      if (swap?.launch && !backendFailed) {
-        try {await swap.launch();} catch {}
-      }
-    }).finally(() => app.exit(backendFailed ? 1 : 0));
+    requestShutdown();
   });
-  app.on('window-all-closed', () => app.quit());
+  app.on('window-all-closed', requestShutdown);
   app.whenReady().then(async () => {
+    // Use an in-memory session for loopback requests. The author's window
+    // keeps its existing persist:moyu partition, including all local drafts.
+    serviceSession = session.fromPartition('moyu-service', {cache:false});
     initUpdater();
     installMenu();
+    if (fatalFailure || quitting) return;
     await startBackend();
+    if (fatalFailure || quitting) return;
     await registerLocalProtocol();
-    await createWindow();
-    startupComplete = true;
-    if (!smoke && updater) updater.startAutoSchedule({initialDelayMs: 4500});
+    if (fatalFailure || quitting) return;
+    await startEditor();
   }).catch(() => fail('墨屿没有成功启动。请确认有足够磁盘空间，并重新打开软件。'));
 }

@@ -6,6 +6,7 @@ import copy
 import json
 import os
 from pathlib import Path
+from typing import ClassVar
 import sys
 import tempfile
 import threading
@@ -35,7 +36,7 @@ class LocalProseProvider(BaseHTTPRequestHandler):
     reasoning = None
     reasoning_field = "reasoning_content"
     incomplete = False
-    calls = []
+    calls: ClassVar[list[dict]] = []
     lock = threading.Lock()
 
     def do_POST(self):

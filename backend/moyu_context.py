@@ -137,6 +137,45 @@ def _strings(value: Any) -> set[str]:
     return {str(item) for item in value if isinstance(item, (str, int))} if isinstance(value, (list, tuple, set)) else set()
 
 
+def chapter_states_at(
+    rows: Iterable[Mapping[str, Any]], order: Mapping[str, int], through: int | None,
+) -> list[dict[str, Any]]:
+    """按目录回放世界账本。手工状态、证据提取和旧书的有效期仍由原有范围规则判定。"""
+    # 每次入账只关闭相同作用域的上一条，关闭时间在该组内严格递增。
+    # 从未关闭的状态往回找，遇到手工过期、其他入口的改写或断链就停止。
+    # 这也让搭档撤销后重新打开的记录自动恢复原先的历史。
+    versions: dict[tuple[str, ...], dict[str, tuple[int, str, str]]] = defaultdict(dict)
+    selected: dict[int, dict[str, Any]] = {}
+    ledger: dict[int, dict[str, Any]] = {}
+    for index, row in enumerate(rows):
+        scope = _object(row.get("knowledge_scope") or row.get("knowledge_scope_json"))
+        if scope.get("studio_ledger") is not True:
+            selected[index] = dict(row)
+            continue
+        key = tuple(str(row.get(k) or "") for k in ("project_id", "branch_id", "entity_id", "attribute"))
+        end = str(row.get("valid_end") or "")
+        previous = str(scope.pop("studio_replaced_at", "") or "")
+        scope.pop("studio_ledger")
+        versions[key][end] = (index, str(scope.get("source_chapter_id") or ""), previous)
+        ledger[index] = {**row, "knowledge_scope": scope}
+
+    for history in versions.values():
+        best, best_order = None, 0
+        link = ""
+        # 同一章后一次修订优先。跳过已移入回收站的章节，恢复后可重新参与。
+        while link in history:
+            index, source, link = history.pop(link)
+            number = order.get(source)
+            if number and number > best_order and (through is None or number <= through):
+                best, best_order = index, number
+            if not link:
+                break
+        if best is not None:
+            # 只修改这次读取的副本。账本关闭时间是录入顺序，并非故事内的过期日期。
+            selected[best] = {**ledger[best], "valid_end": None}
+    return [selected[index] for index in sorted(selected)]
+
+
 def _knowledge_owners(item: Mapping[str, Any], scope: Mapping[str, Any]) -> set[str] | None:
     constraints: list[set[str]] = []
     for declaration, fields in ((item, ("known_by",)), (scope, ("known_by", "characters", "entities"))):
@@ -184,6 +223,9 @@ def scope_decision(
     if branches and policy.branch_id not in branches:
         reasons.append("branch_scope")
     source_id = str(item.get("source_chapter_id") or item.get("chapter_id") or "")
+    # 账本生成的状态把稳定章节编号保存在知识范围内。章节移动、删除后重查当前目录。
+    if not source_id and kind == "character_state":
+        source_id = str(scope.get("source_chapter_id") or "")
     source_chapter = chapters.get(source_id) if chapters and source_id else None
     if source_id and chapters is not None and source_chapter is None:
         reasons.append("missing_source_chapter")
@@ -352,7 +394,9 @@ def chapter_chunks(chapter: Mapping[str, Any], revision_id: str = "") -> list[di
     revision = revision_id or str(chapter.get("revision_id") or chapter.get("source_revision_id") or "")
     digest = text_hash(body)
     chunks: list[dict[str, Any]] = []
-    source_scopes = chapter.get("source_scopes") if isinstance(chapter.get("source_scopes"), list) else []
+    source_scopes = chapter.get("source_scopes")
+    if not isinstance(source_scopes, list):
+        source_scopes = []
     for index, (start, end) in enumerate(paragraph_ranges(body)):
         item = {
             **{key: chapter[key] for key in ("project_id", "branch_id", "chapter_number", "chapter_ordinal", "knowledge_scope", "known_by", "private", "epistemic_mode", "story_time") if key in chapter},
@@ -707,6 +751,7 @@ def assemble_context(
     selection: Mapping[str, Any] | None = None,
     guidance: Mapping[str, Any] | None = None,
     reference_passages: list[dict[str, Any]] | None = None,
+    character_scope: dict[str, list[str]] | None = None,
     min_relevance: float | None = None,
     min_term_coverage: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
@@ -868,6 +913,12 @@ def assemble_context(
                 previous.append(_evidence_item(source, tail_span[0], tail_span[1], tail_span[2], "recency"))
     warnings: list[dict[str, Any]] = []
     plans: list[dict[str, Any]] = []
+    # 先筛设定再筛故事结构。即使账本为空，备用排版也不能通过人物状态或关系重新引入受限卡片。
+    record_choices = material_controls.get("records")
+    restricted_records = {
+        str(key) for key, choice in record_choices.items()
+        if isinstance(choice, Mapping) and choice.get("omit")
+    } if isinstance(record_choices, Mapping) else set()
     active_terms = set(lexical_terms(query))
     def material_score(item: Mapping[str, Any]) -> float:
         text = " ".join(str(item.get(key) or "") for key in ("name", "title", "note", "description", "summary", "attribute", "value", "source_quote", "payload", "text"))
@@ -879,7 +930,17 @@ def assemble_context(
             item = dict(original)
             item.setdefault("project_id", project_id)
             item.setdefault("branch_id", branch_id)
+            if kind == "setting" and str(item.get("id") or "") in restricted_records:
+                continue
+            if kind in {"character_state", "relationship"} and any(
+                str(item.get(key) or "") in restricted_records
+                for key in ("entity_id", "from_entity_id", "to_entity_id")
+            ):
+                excluded.append({"id": item.get("id"), "kind": kind, "reasons": ["record_scope"]})
+                continue
             decision = scope_decision(item, policy, kind=kind, chapters=by_id, revisions=revision_map)
+            if kind == "setting" and not decision["allowed"] and item.get("id"):
+                restricted_records.add(str(item["id"]))
             if decision["is_plan"] and task in {"outline", "scene", "brainstorm", "blueprint"}:
                 planning_policy = ScopePolicy(project_id, branch_id, None, None, (), "omniscient", allow_plans=True)
                 if scope_decision(item, planning_policy, kind=kind, chapters=by_id, revisions=revision_map)["allowed"]:
@@ -915,7 +976,21 @@ def assemble_context(
     story_structure = {}
     for name in ("relationships", "timeline", "foreshadowing", "conflicts", "character_states", "plot_threads"):
         kind = {"relationships": "relationship", "character_states": "character_state"}.get(name, name)
-        story_structure[name] = filtered((structure or {}).get(name) or [], kind, structure_limit)
+        entries = (structure or {}).get(name) or []
+        if kind == "character_state":
+            order = {cid: ch["chapter_number"] for cid, ch in by_id.items()}
+            entries = chapter_states_at(entries, order, current_number)
+        story_structure[name] = filtered(entries, kind, structure_limit)
+        if kind == "character_state" and character_scope is not None:
+            # 仅用于故事结构页。模型预算裁切的是提示词诊断，不能决定完整列表的可见性。
+            removed = {str(row["id"]): row["reasons"] for row in excluded if row.get("kind") == kind}
+            selected_ids = {str(row["id"]) for row in entries}
+            for row in (structure or {}).get(name) or []:
+                state_id = str(row["id"])
+                if state_id in selected_ids:
+                    character_scope[state_id] = removed.get(state_id, [])
+                else:
+                    character_scope[state_id] = ["ledger_history"]
     plot = {}
     for name, items in (state.get("plot") or {}).items():
         plot[name] = filtered([{**item, "epistemic_mode": "author_plan"} for item in items], "plan", structure_limit)
@@ -1235,7 +1310,9 @@ def sent_evidence_ranges(context: Mapping[str, Any]) -> list[dict[str, Any]]:
         raise ValueError("sent context must be an object")
     allowed = []
     def add(item: Mapping[str, Any], *, current: bool = False):
-        evidence = item.get("evidence") if isinstance(item.get("evidence"), Mapping) else {}
+        evidence = item.get("evidence")
+        if not isinstance(evidence, Mapping):
+            evidence = {}
         chapter_id = str(item.get("source_chapter_id") or evidence.get("source_chapter_id") or item.get("id") or "")
         revision = str(item.get("source_revision_id") or evidence.get("source_revision_id") or "")
         source_range = item.get("source_range") or evidence.get("source_range")

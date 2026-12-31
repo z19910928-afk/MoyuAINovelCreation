@@ -123,36 +123,20 @@ async function openWorkbenchSection(page, sectionId) {
   if (await reopen.isVisible()) {
     await reopen.click();
   }
-  const results = page.locator('#workbenchResults');
-  if (await results.isVisible()) {
-    const section = page.locator('#' + sectionId);
-    if (!await section.isVisible()) {
-      const tab = page.locator(`#workbenchResults [data-rail-section="${sectionId}"]`);
-      await tab.waitFor({state: 'visible', timeout: 5000});
-      await tab.click();
-    }
-    await section.waitFor({state: 'visible', timeout: 5000});
-    return;
+  const section = page.locator('#' + sectionId);
+  if (await section.isVisible()) return;
+  // 生成回执可能在准备点击时自动打开档案。点击时再找当前可见的入口，避免等待已隐藏的旧聊天按钮。
+  const tab = `#workbenchResults [data-rail-section="${sectionId}"]`;
+  const visibleEntry = page.locator([
+    `${tab}:visible`,
+    `#agentChat [data-chat-result="${sectionId}"]:visible`,
+    '#agentChat [data-right-pane-tab="results"]:visible',
+  ].join(', ')).first();
+  await visibleEntry.click({timeout: 5000});
+  if (!await section.isVisible()) {
+    await page.locator(tab).click({timeout: 5000});
   }
-  const chatBtn = page.locator(`#agentChat [data-chat-result="${sectionId}"]`);
-  if (await chatBtn.isVisible()) {
-    await chatBtn.click();
-    await page.locator('#' + sectionId).waitFor({state: 'visible', timeout: 5000});
-    return;
-  }
-  const modeTab = page.locator('#agentChat [data-right-pane-tab="results"]');
-  if (await modeTab.isVisible()) {
-    await modeTab.click();
-    await results.waitFor({state: 'visible', timeout: 5000});
-    const section = page.locator('#' + sectionId);
-    if (!await section.isVisible()) {
-      await page.locator(`#workbenchResults [data-rail-section="${sectionId}"]`).click();
-    }
-    await section.waitFor({state: 'visible', timeout: 5000});
-    return;
-  }
-  await chatBtn.click();
-  await page.locator('#' + sectionId).waitFor({state: 'visible', timeout: 5000});
+  await section.waitFor({state: 'visible', timeout: 5000});
 }
 
 async function closeWorkbenchResults(page) {

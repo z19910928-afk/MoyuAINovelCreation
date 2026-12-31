@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from typing import ClassVar
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,7 +19,6 @@ from guidance_scope_change_http_fixtures import (
     EvidenceResult, GuidanceScopeChangeHTTP, Provider,
 )
 from backend import moyu_records
-from backend import server
 
 
 PROJECT = "default-project"
@@ -31,7 +31,7 @@ SOURCES = (
 
 
 class NestedRecordScopeHTTP(unittest.TestCase):
-    observations = []
+    observations: ClassVar[list[dict[str, object]]] = []
     setUp = GuidanceScopeChangeHTTP.setUp
     tearDown = GuidanceScopeChangeHTTP.tearDown
     call = GuidanceScopeChangeHTTP.call
@@ -42,6 +42,12 @@ class NestedRecordScopeHTTP(unittest.TestCase):
     state = GuidanceScopeChangeHTTP.state
     ledger = GuidanceScopeChangeHTTP.ledger
     observe = GuidanceScopeChangeHTTP.observe
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        Provider.total_calls = 0
+        cls.observations = []
 
     def card(self, *, project=PROJECT, **declaration):
         status, item = self.call("POST", "/api/records", {
@@ -212,7 +218,7 @@ def main():
     result = unittest.TextTestRunner(verbosity=2, resultclass=EvidenceResult).run(suite)
     after = fingerprints()
     report = {
-        "passed": result.wasSuccessful(), "checks": result.testsRun, "cases": result.cases,
+        "passed": result.testsRun > 0 and result.wasSuccessful(), "checks": result.testsRun, "cases": result.cases,
         "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
         "observations": NestedRecordScopeHTTP.observations,
         "free_provider_calls": Provider.total_calls, "paid_provider_calls": 0,

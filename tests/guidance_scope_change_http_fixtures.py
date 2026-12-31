@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+from typing import ClassVar
 import unittest
 from unittest.mock import patch
 
@@ -35,12 +36,18 @@ SOURCES = (
 
 
 class GuidanceScopeChangeHTTP(unittest.TestCase):
-    observations = []
+    observations: ClassVar[list[dict[str, object]]] = []
     queue = GuidanceAliasHTTP.queue
     process = GuidanceAliasHTTP.process
     preview = GuidanceAliasHTTP.preview
     body = GuidanceAliasHTTP.body
     ledger = GuidanceAliasHTTP.ledger
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        Provider.total_calls = 0
+        cls.observations = []
 
     def setUp(self):
         self.exchanges = []
@@ -406,7 +413,7 @@ class GuidanceScopeChangeHTTP(unittest.TestCase):
         card = self.card()
         broken_scopes = ("[]", '{"known_by":"scope_other_person"}', '{"private":"yes"}', "broken-json")
         jobs = [self.queue() for _ in broken_scopes]
-        for raw, job in zip(broken_scopes, jobs):
+        for raw, job in zip(broken_scopes, jobs, strict=True):
             with self.subTest(saved_scope=raw):
                 with server.connect() as conn:
                     conn.execute("UPDATE app_entity_scope SET scope_json=? WHERE entity_id=?",
@@ -533,7 +540,7 @@ def main():
     result = unittest.TextTestRunner(verbosity=2, resultclass=EvidenceResult).run(suite)
     after = fingerprints()
     report = {
-        "passed": result.wasSuccessful(), "checks": result.testsRun, "cases": result.cases,
+        "passed": result.testsRun > 0 and result.wasSuccessful(), "checks": result.testsRun, "cases": result.cases,
         "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
         "observations": GuidanceScopeChangeHTTP.observations,
         "free_provider_calls": Provider.total_calls, "paid_provider_calls": 0,

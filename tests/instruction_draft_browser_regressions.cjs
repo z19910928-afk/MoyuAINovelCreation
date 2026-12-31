@@ -1,5 +1,7 @@
 'use strict';
 
+const {seedBranch, openBranch} = require('./_workspace_branch.cjs');
+
 const {openView, clickExportAction, clickProjectProfile, openWorkbenchSection} = require('./_studio_ui_helper.cjs');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -132,13 +134,37 @@ async function main(){
   await page.locator(`[data-chapter="${firstId}"]`).click();
  });
  await test('同作品同章的合成分支身份具有独立草稿',async()=>{
-  await page.evaluate(()=>{globalThis.__draftOriginalBranch=state.branch_id;state.branch_id='instruction_test_branch';render()});
+  // 服务给每章分配全局唯一编号。为了单独验证同一编号，先仅在离线编辑器切换分支身份。
+  await page.waitForFunction(()=>backendOnline&&!syncInFlight&&!isDirty());
+  const localBranch=(branch,online=false)=>page.evaluate(({branch,online})=>{
+   clearTimeout(syncTimer);backendOnline=online;
+   state.branch_id=branch;state.project.branch_id=branch;
+   confirmedState=MoyuSync.copy(state);render();
+  },{branch,online});
+  await localBranch('instruction_test_branch');
   assert.deepEqual(await draft(page),{task:'continue',instruction:''});
   await fillDraft(page,'check','只核对合成分支的事实。');
-  await page.evaluate(()=>{state.branch_id=globalThis.__draftOriginalBranch;render()});assert.deepEqual(await draft(page),firstDraft);
-  await page.evaluate(()=>{state.branch_id='instruction_test_branch';render()});
+  await localBranch('main');assert.deepEqual(await draft(page),firstDraft);
+  await localBranch('instruction_test_branch');
   assert.deepEqual(await draft(page),{task:'check',instruction:'只核对合成分支的事实。'});
-  await page.evaluate(()=>{state.branch_id=globalThis.__draftOriginalBranch;render()});
+  await localBranch('main',true);assert.deepEqual(await draft(page),firstDraft);
+ });
+ await test('真实书库切换分支后独立读回原有创作要求',async()=>{
+  const branch='instruction_sample';
+  const id=seedBranch(path.join(temporary,'test.sqlite3'),'default-project',branch);
+  await openBranch(page,'default-project',branch);
+  assert.equal(await page.evaluate(()=>activeChapter),id);
+  assert.deepEqual(await draft(page),{task:'continue',instruction:''});
+  const expected={task:'check',instruction:'只核对新分支的结局。'};
+  await fillDraft(page,expected.task,expected.instruction);
+  await openBranch(page,'default-project','main');
+  await page.locator(`[data-chapter="${firstId}"]`).click();
+  assert.deepEqual(await draft(page),firstDraft);
+  await openBranch(page,'default-project',branch);
+  assert.deepEqual(await draft(page),expected);
+  await openBranch(page,'default-project','main');
+  await page.locator(`[data-chapter="${firstId}"]`).click();
+  assert.deepEqual(await draft(page),firstDraft);
  });
  await test('旧作品已卸载控件的迟到输入和清空事件不会改写任一作品草稿',async()=>{
   await page.evaluate(()=>{globalThis.__detachedDraftControls={task:document.querySelector('#aiTask'),
@@ -226,7 +252,7 @@ async function main(){
   }
  });
  assert.deepEqual(pageErrors,[]);assert.equal(providerRequests.length,1);
- results.local_mock_model_requests=providerRequests.length;results.branch_identity_test='Synthetic frontend branch identity; no branch-management UI claim.';
+ results.local_mock_model_requests=providerRequests.length;results.branch_identity_test='Same ID in an offline editor and a separate temporary SQLite branch. No branch-management UI claim.';
  results.source_unchanged=results.source_files.every(file=>file.sha256===crypto.createHash('sha256').update(fs.readFileSync(path.join(root,file.path))).digest('hex'));
  assert.equal(results.source_unchanged,true);results.passed=true;await context.close();
 }

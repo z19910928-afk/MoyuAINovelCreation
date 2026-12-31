@@ -4,13 +4,13 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
-import sqlite3
 import sys
 import tempfile
 import threading
 import urllib.error
 import urllib.request
 import zipfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -19,8 +19,8 @@ from backend import moyu_backups
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="moyu-workspace-") as tmp:
-        server.DB_PATH = Path(tmp) / "book.sqlite3"
+    with (tempfile.TemporaryDirectory(prefix="moyu-workspace-") as tmp,
+          patch.object(server, "DB_PATH", Path(tmp) / "book.sqlite3")):
         server.init_db()
         http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         thread = threading.Thread(target=http.serve_forever, daemon=True)

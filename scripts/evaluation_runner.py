@@ -41,7 +41,8 @@ DEFAULT_THRESHOLDS: dict[str, Any] = {
 }
 
 
-def _knowledge_scope_metrics(gold: Mapping[str, Any], pred: Mapping[str, Any]) -> dict[str, Any]:
+def _knowledge_scope_metrics(gold: Mapping[str, Any], pred: Mapping[str, Any],
+                             fixture_branch: str | None = None) -> dict[str, Any]:
     """Score long-form character knowledge without requiring a model.
 
     A long manuscript must not leak a reveal into an earlier chapter.  A fixture
@@ -57,6 +58,7 @@ def _knowledge_scope_metrics(gold: Mapping[str, Any], pred: Mapping[str, Any]) -
     if not isinstance(scope, Mapping):
         return {"measured": False, "leakage_rate": None, "precision": None, "recall": None, "sample_count": 0, "required_count": 0, "returned_count": 0, "violations": [], "na": True}
     current = _number(scope.get("current_chapter", scope.get("current_ordinal")))
+    active_branch = scope.get("active_branch", scope.get("branch_id", fixture_branch))
     claims_raw = scope.get("claims", [])
     claims = _items(claims_raw)
     claim_by_id: dict[str, Mapping[str, Any]] = {}
@@ -68,11 +70,22 @@ def _knowledge_scope_metrics(gold: Mapping[str, Any], pred: Mapping[str, Any]) -
 
     required_raw = scope.get("required", scope.get("required_claims", []))
     required = _dedupe(required_raw)
-    # When a fixture omits a required list, all claims available at the active
-    # chapter form the gold set.  This makes the metric useful for simple gold
-    # files while allowing focused retrieval tests to list a smaller set.
+    # Use the same chapter and branch constraints for the implicit gold set
+    # and the exposed claims. A different branch can never be a required hit.
+    def availability(claim: Mapping[str, Any]) -> float | None:
+        return _number(claim.get("available_from", claim.get("from_chapter", claim.get("chapter"))))
+
+    def allowed_branch(claim: Mapping[str, Any]) -> bool:
+        branches = claim.get("branches", claim.get("branch_ids"))
+        return branches is None or (
+            active_branch is not None and str(active_branch) in {str(branch) for branch in _items(branches)}
+        )
+
     if not required and current is not None:
-        required = [claim_id for claim_id, item in claim_by_id.items() if _number(item.get("available_from", item.get("from_chapter", item.get("chapter")))) is not None and _number(item.get("available_from", item.get("from_chapter", item.get("chapter")))) <= current]
+        for claim_id, item in claim_by_id.items():
+            available = availability(item)
+            if available is not None and available <= current and allowed_branch(item):
+                required.append(claim_id)
 
     predictions = _items(pred.get("knowledge_claims", pred.get("character_knowledge", pred.get("knowledge", []))))
     returned: list[tuple[str, str | None]] = []
@@ -97,17 +110,19 @@ def _knowledge_scope_metrics(gold: Mapping[str, Any], pred: Mapping[str, Any]) -
         if claim is None:
             reasons.append("unknown_claim")
         else:
-            available = _number(claim.get("available_from", claim.get("from_chapter", claim.get("chapter"))))
-            if current is not None and (available is None or available > current):
-                reasons.append("future_reveal" if available is not None else "missing_availability")
+            available = availability(claim)
+            if available is None:
+                reasons.append("missing_availability")
+            elif current is None:
+                reasons.append("missing_current_chapter")
+            elif available > current:
+                reasons.append("future_reveal")
             allowed_entities = claim.get("entities", claim.get("entity_ids", claim.get("knowledge_scope")))
             if allowed_entities is not None:
                 allowed_entity_ids = {str(value) for value in _items(allowed_entities)}
                 if entity_key is None or entity_key not in allowed_entity_ids:
                     reasons.append("entity_scope")
-            branches = claim.get("branches", claim.get("branch_ids"))
-            active_branch = scope.get("active_branch", scope.get("branch_id"))
-            if branches is not None and active_branch is not None and str(active_branch) not in {str(value) for value in _items(branches)}:
+            if not allowed_branch(claim):
                 reasons.append("branch_scope")
         if reasons:
             violations.append({"id": claim_key or None, "entity_id": entity_key, "reasons": reasons})
@@ -144,7 +159,7 @@ def _number(value: Any) -> float | None:
         return None
     try:
         n = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return n if math.isfinite(n) else None
 
@@ -272,9 +287,10 @@ def _branch_ancestors(graph: Any, branch: str) -> set[str]:
         for key, value in graph.items():
             if key in {"nodes", "edges", "root", "direction"}:
                 continue
+            links = value
             if isinstance(value, Mapping):
-                value = value.get("children" if parent_to_children else "parents", value.get("parent", value.get("parent_id")))
-            for other in _items(value):
+                links = value.get("children" if parent_to_children else "parents", value.get("parent", value.get("parent_id")))
+            for other in _items(links):
                 if other is not None:
                     add(other, key) if parent_to_children else add(key, other)
     elif isinstance(graph, list):
@@ -300,6 +316,33 @@ def _extract_predictions(fixture: Mapping[str, Any]) -> Mapping[str, Any]:
     return p if isinstance(p, Mapping) else {}
 
 
+def _release_thresholds(custom: Any, errors: list[str]) -> dict[str, Any]:
+    """A fixture may tighten the release defaults, never accidentally erase them."""
+    thresholds = dict(DEFAULT_THRESHOLDS)
+    if not isinstance(custom, Mapping):
+        errors.append("thresholds must be an object")
+        return thresholds
+    for name, value in custom.items():
+        baseline = DEFAULT_THRESHOLDS.get(name, {})
+        if isinstance(value, Mapping):
+            rule = dict(value)
+        else:
+            direction = next(iter(baseline), "min" if name in {"knowledge_scope_precision", "knowledge_scope_recall"} else "max")
+            rule = {direction: value}
+        if not rule or rule.keys() - {"min", "max"} or any(_number(v) is None for v in rule.values()):
+            errors.append(f"invalid threshold: {name} requires numeric min or max")
+            continue
+        merged = {**baseline, **rule}
+        lower, upper = _number(merged.get("min")), _number(merged.get("max"))
+        if ((lower is not None and lower < baseline.get("min", -math.inf))
+                or (upper is not None and upper > baseline.get("max", math.inf))
+                or (lower is not None and upper is not None and lower > upper)):
+            errors.append(f"invalid threshold: {name} weakens or contradicts release limits")
+            continue
+        thresholds[name] = merged
+    return thresholds
+
+
 def evaluate_fixture(fixture: Mapping[str, Any]) -> dict[str, Any]:
     """Evaluate one fixture and return a JSON-serialisable snapshot."""
     errors: list[str] = []
@@ -309,17 +352,9 @@ def evaluate_fixture(fixture: Mapping[str, Any]) -> dict[str, Any]:
             errors.append(f"missing metadata: {key}")
     pred = _extract_predictions(fixture)
     gold = fixture.get("gold", {}) if isinstance(fixture.get("gold", {}), Mapping) else {}
-    knowledge_scope = _knowledge_scope_metrics(gold, pred)
-    thresholds = dict(DEFAULT_THRESHOLDS)
-    custom = fixture.get("thresholds", {})
-    if isinstance(custom, Mapping):
-        for key, val in custom.items():
-            if isinstance(val, Mapping):
-                thresholds[key] = dict(val)
-            else:
-                # Numeric thresholds are interpreted according to the metric's default direction.
-                direction = "min" if key in {"conflict_recall_hard", "reversible_patch_rate", "recovery_success_rate", "knowledge_scope_precision", "knowledge_scope_recall"} else "max"
-                thresholds[key] = {direction: val}
+    requested = fixture.get("active_branch", fixture.get("branch_id", gold.get("active_branch")))
+    knowledge_scope = _knowledge_scope_metrics(gold, pred, requested)
+    thresholds = _release_thresholds(fixture.get("thresholds", {}), errors)
 
     # Evidence Recall/Precision at every required K. Candidate/ranking aliases are accepted.
     gold_evidence = _dedupe(gold.get("evidence", gold.get("evidence_ids", [])))
@@ -340,23 +375,27 @@ def evaluate_fixture(fixture: Mapping[str, Any]) -> dict[str, Any]:
     # Branch leakage: facts whose branch is not the requested branch or an ancestor.
     facts = _items(pred.get("facts", pred.get("recalled_facts", [])))
     graph = fixture.get("branch_graph", {})
-    graph = graph if isinstance(graph, Mapping) else {}
-    requested = pred.get("requested_branch", fixture.get("active_branch", fixture.get("branch_id")))
-    allowed_source = pred.get("allowed_branches", fixture.get("allowed_branches", gold.get("allowed_branches", [])))
+    # Predictions are being graded. They cannot choose their own branch or
+    # extend the fixed fixture's allowed set, even when importing run metrics.
+    if requested is not None and "requested_branch" in pred and str(pred["requested_branch"]) != str(requested):
+        errors.append("predictions.requested_branch differs from the fixture branch")
+    allowed_source = fixture.get("allowed_branches", gold.get("allowed_branches", []))
     allowed = set(str(x) for x in _items(allowed_source))
-    if requested is not None and not allowed:
-        allowed = _branch_ancestors(graph, str(requested))
+    if requested is not None and (graph or not allowed):
+        ancestors = _branch_ancestors(graph, str(requested))
+        allowed = allowed & ancestors if allowed else ancestors
+    if facts and not allowed:
+        errors.append("facts require a fixed, non-empty branch scope")
     leakage_count = 0
-    branch_context_available = requested is not None or bool(allowed)
     for item in facts:
         if not isinstance(item, Mapping):
             leakage_count += 1
             continue
         branch = item.get("branch", item.get("branch_id"))
         # A fact without provenance cannot be proven ancestor-safe.
-        if branch is None or (allowed and str(branch) not in allowed):
+        if branch is None or str(branch) not in allowed:
             leakage_count += 1
-    leakage = None if facts and not branch_context_available else _ratio(leakage_count, len(facts))
+    leakage = _ratio(leakage_count, len(facts)) if allowed else None
 
     default_results = [x for x in citations if not isinstance(x, Mapping) or bool(x.get("default", True))]
     stale_count = sum(1 for x in default_results if _bool(x, "stale", "invalid", "expired", default=False))
@@ -475,7 +514,6 @@ def evaluate_fixture(fixture: Mapping[str, Any]) -> dict[str, Any]:
 
     threshold_results: dict[str, Any] = {}
     for name, rule in thresholds.items():
-        rule = rule if isinstance(rule, Mapping) else {}
         actual = flat.get(name)
         if actual is None:
             threshold_results[name] = {"actual": None, "rule": dict(rule), "passed": False, "status": "unmeasured"}
@@ -537,10 +575,15 @@ def evaluate_fixture(fixture: Mapping[str, Any]) -> dict[str, Any]:
 def _load(path: Path) -> list[Mapping[str, Any]]:
     with path.open(encoding="utf-8") as fh:
         data = json.load(fh)
-    if isinstance(data, Mapping) and isinstance(data.get("fixtures"), list):
-        return [x for x in data["fixtures"] if isinstance(x, Mapping)]
+    if isinstance(data, Mapping) and "fixtures" in data:
+        data = data["fixtures"]
+        if not isinstance(data, list):
+            raise ValueError("fixtures must be an array")
     if isinstance(data, list):
-        return [x for x in data if isinstance(x, Mapping)]
+        for index, item in enumerate(data):
+            if not isinstance(item, Mapping):
+                raise ValueError(f"fixtures[{index}] must be an object")
+        return data
     if not isinstance(data, Mapping):
         raise ValueError(f"{path}: expected fixture object or fixtures array")
     return [data]
@@ -571,17 +614,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--pretty", action="store_true", help="pretty-print JSON")
     args = parser.parse_args(argv)
     paths: list[Path] = list(args.fixture or [])
-    if args.fixtures_dir:
-        paths.extend(sorted(args.fixtures_dir.glob("*.json")))
-    if not paths:
+    load_errors: list[str] = []
+    if args.fixtures_dir is not None:
+        selected = sorted(args.fixtures_dir.glob("*.json"))
+        if not selected:
+            load_errors.append(f"{args.fixtures_dir}: no JSON fixtures found")
+        paths.extend(selected)
+    elif not paths:
         # A checked-in fixture set makes ``python scripts/evaluation_runner.py`` a
         # useful CI smoke test while explicit paths remain supported.
         default_dir = ROOT / "tests" / "fixtures"
         paths.extend(sorted(default_dir.glob("*.json")))
-    if not paths:
-        parser.error("provide --fixture or --fixtures-dir (and no default fixtures were found)")
+        if not paths:
+            load_errors.append(f"{default_dir}: no default JSON fixtures found")
     snapshots: list[dict[str, Any]] = []
-    load_errors: list[str] = []
     for path in paths:
         try:
             fixtures = _load(path)

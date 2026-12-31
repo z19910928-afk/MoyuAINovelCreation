@@ -90,3 +90,86 @@ test('version comparison and release link validation only trust official GitHub 
     assert.equal(runtime.isTrustedReleaseURL(untrusted), false, untrusted);
   }
 });
+
+test('installation failure rolls back pending state and only relaunches on author request', async () => {
+  for (const choice of [0, 1]) {
+    const calls = [];
+    await runtime.launchPreparedUpdate({
+      async launch() {calls.push('launch'); throw new Error('authorization canceled');},
+      rollback() {calls.push('rollback');},
+    }, {showMessageBoxSync(options) {
+      assert.equal(options.defaultId, 0);
+      assert.equal(options.cancelId, 1);
+      calls.push('ask');
+      return choice;
+    }}, {relaunch() {calls.push('reopen');}});
+    assert.deepEqual(calls, ['launch', 'rollback', 'ask', ...(choice === 0 ? ['reopen'] : [])]);
+  }
+  let successful = false;
+  await runtime.launchPreparedUpdate({async launch() {successful = true;}}, {
+    showMessageBoxSync() {assert.fail('successful launch must not ask to relaunch');},
+  }, {});
+  assert.ok(successful);
+});
+
+function serviceDouble() {
+  const {EventEmitter} = require('node:events');
+  const child = new EventEmitter();
+  child.pid = 42;
+  child.stdin = new EventEmitter();
+  child.calls = [];
+  child.stdin.end = () => child.calls.push('end');
+  child.kill = signal => { child.calls.push(signal); return true; };
+  return child;
+}
+
+test('a normal service stop must be observed before a staged update can be launched', async () => {
+  const child = serviceDouble();
+  const answer = runtime.stopLocalService(child);
+  assert.deepEqual(child.calls, ['end']);
+  child.emit('exit', 0, null);
+  assert.deepEqual(await answer, {phase:'pipe', confirmed:true, clean:true});
+  assert.equal(child.listenerCount('exit'), 0);
+  assert.equal(child.listenerCount('error'), 0);
+  child.exitCode = 1;
+  assert.deepEqual(await runtime.stopLocalService(child), {phase:'already-stopped', confirmed:true, clean:false});
+  child.exitCode = null;
+  child.signalCode = 'SIGTERM';
+  assert.equal((await runtime.stopLocalService(child)).clean, false);
+});
+
+test('a failed spawn or a failed write cannot look like a clean stop', async () => {
+  const child = serviceDouble();
+  child.pid = undefined;
+  child.stdin.end = () => { child.stdin.emit('error', new Error('pipe closed')); };
+  assert.deepEqual(await runtime.stopLocalService(child), {phase:'pipe', confirmed:false, clean:false});
+  const live = serviceDouble();
+  live.stdin.end = () => { throw new Error('pipe closed'); };
+  const answer = runtime.stopLocalService(live);
+  live.emit('error', new Error('signal rejected'));
+  live.emit('exit', 7, null);
+  assert.deepEqual(await answer, {phase:'pipe', confirmed:true, clean:false});
+});
+
+for (const ending of ['terminate', 'kill', 'unconfirmed']) {
+  test('stop keeps waiting for the exit event after a signal or error (' + ending + ')', async () => {
+    const child = serviceDouble();
+    child.kill = signal => {
+      child.calls.push(signal);
+      if (ending === 'unconfirmed') throw new Error('signal rejected');
+      if (ending === 'terminate' || signal === 'SIGKILL') {
+        queueMicrotask(() => child.emit('exit', null, signal));
+      } else {
+        child.emit('error', new Error('not delivered'));
+      }
+      return true;
+    };
+    const answer = await runtime.stopLocalService(child, {graceMs:1, terminateMs:1, confirmMs:5});
+    assert.equal(answer.clean, false);
+    assert.equal(answer.confirmed, ending !== 'unconfirmed');
+    assert.equal(answer.phase, ending === 'terminate' ? 'terminate' : 'kill');
+    assert.deepEqual(child.calls, ending === 'terminate' ? ['end','SIGTERM'] : ['end','SIGTERM','SIGKILL']);
+    assert.equal(child.listenerCount('exit'), 0);
+    assert.equal(child.listenerCount('error'), 0);
+  });
+}

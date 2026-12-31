@@ -65,7 +65,9 @@ class StaticCacheTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="moyu-static-cache-") as temporary:
             site = Path(temporary)
             for asset in service.Handler.STATIC_FILES - {"/"}:
-                shutil.copy2(ROOT / "frontend" / asset.lstrip("/"), site / asset.lstrip("/"))
+                destination = site / asset.lstrip("/")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / "frontend" / asset.lstrip("/"), destination)
 
             class StaticHandler(service.Handler):
                 def __init__(self, *args, **kwargs):
@@ -101,6 +103,7 @@ class StaticCacheTests(unittest.TestCase):
                 for reference in parser.references:
                     url = urlsplit(reference)
                     path = "/" + url.path.lstrip("/")
+                    self.assertNotIn(path, paths)
                     paths.add(path)
                     with self.subTest(asset=reference):
                         self.assertFalse(url.scheme or url.netloc)

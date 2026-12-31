@@ -17,11 +17,11 @@ import random
 import re
 import sys
 import tempfile
-import time
 import uuid
 from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
@@ -116,22 +116,23 @@ def _is_within(path: Path, parent: Path) -> bool:
         return False
 
 
-def _historical_entries(root: Path, out: Path) -> list[tuple[str, Path, Any]]:
-    entries: list[tuple[str, Path, Any]] = []
-    paths = list(root.rglob("request-ledger.json"))
-    for path in sorted(set(paths)):
+def _historical_entries(root: Path, out: Path) -> Iterator[tuple[Path, str, dict[str, Any]]]:
+    # Parse and fingerprint the same immutable bytes once per ledger. Loading
+    # the file again inside the row loop could certify a different snapshot.
+    for path in sorted(set(root.rglob("request-ledger.json"))):
         resolved = path.resolve()
         if _is_within(resolved, out):
             continue
         try:
-            value = read_json(path)
+            raw = path.read_bytes()
+            value = json.loads(raw.decode("utf-8"))
         except (OSError, json.JSONDecodeError, UnicodeDecodeError) as error:
-            raise ValueError("历史预算证据无法读取；已停止，不会发送请求。") from error
-        if path.name == "request-ledger.json":
-            if not isinstance(value, list) or any(not isinstance(row, dict) for row in value):
-                raise ValueError("历史请求账本格式无效；已停止，不会发送请求。")
-            entries.extend(("ledger", path, row) for row in value)
-    return entries
+            raise ValueError("历史预算证据无法读取，已停止，不会发送请求。") from error
+        if not isinstance(value, list) or any(not isinstance(row, dict) for row in value):
+            raise ValueError("历史请求账本格式无效，已停止，不会发送请求。")
+        digest = hashlib.sha256(raw).hexdigest()
+        for row in value:
+            yield resolved, digest, row
 
 
 def _merge_historical_accounting(previous: dict[str, Any],
@@ -178,17 +179,13 @@ def capture_historical_budget(out: Path, history_dirs: Sequence[Path] | None = N
     summaries_by_identity: dict[tuple[str, ...], dict[str, Any]] = {}
     for source_id, root in roots:
         file_rows: dict[str, str] = {}
-        for entry_index, (kind, path, row) in enumerate(_historical_entries(root, out.resolve())):
-            relative = path.resolve().relative_to(root).as_posix()
-            file_rows[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
-            if kind == "ledger":
-                audit = row.get("request_audit")
-                audit = audit if isinstance(audit, dict) else {}
-                usage = row.get("usage")
-                saved_accounting = row.get("usage_accounting")
-                request_id = audit.get("request_id")
-                request_hash = audit.get("request_sha256")
-            accounting = usage_accounting(usage, saved_accounting)
+        for entry_index, (path, digest, row) in enumerate(_historical_entries(root, out.resolve())):
+            relative = path.relative_to(root).as_posix()
+            file_rows[relative] = digest
+            audit = row.get("request_audit")
+            request_id = audit.get("request_id") if isinstance(audit, dict) else None
+            request_hash = audit.get("request_sha256") if isinstance(audit, dict) else None
+            accounting = usage_accounting(row.get("usage"), row.get("usage_accounting"))
             if (isinstance(request_id, str) and request_id
                     and isinstance(request_hash, str)
                     and re.fullmatch(r"[0-9a-f]{64}", request_hash)):
@@ -232,12 +229,16 @@ def verify_historical_budget(plan: dict[str, Any], out: Path,
                             history_dirs: Sequence[Path] | None = None,
                             frozen_budget: dict[str, Any] | None = None) -> dict[str, Any]:
     frozen = frozen_budget if frozen_budget is not None else plan.get("historical_budget")
-    if not isinstance(frozen, dict) or frozen.get("protocol") != HISTORICAL_BUDGET_VERSION:
+    if frozen is None:
         # Existing frozen runs predate this metadata. Reconstruct conservatively without
         # changing their artifacts, excluding only the current run directory.
         return capture_historical_budget(out, history_dirs)
-    frozen_sources = [item for item in frozen.get("sources", [])
-                      if isinstance(item, dict) and isinstance(item.get("id"), str)]
+    if (not isinstance(frozen, dict) or frozen.get("protocol") != HISTORICAL_BUDGET_VERSION
+            or not isinstance(frozen.get("sources"), list)
+            or any(not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                   for item in frozen["sources"])):
+        raise ValueError("历史预算快照格式无效，已停止，不会发送请求。")
+    frozen_sources = frozen["sources"]
     source_ids = {item["id"] for item in frozen_sources}
     if history_dirs is None:
         history_dirs = [
@@ -254,6 +255,15 @@ def verify_historical_budget(plan: dict[str, Any], out: Path,
     )
     if current.get("snapshot_sha256") != frozen.get("snapshot_sha256"):
         raise ValueError("冻结后的历史账本发生变化；已停止，不会发送请求。")
+    # The snapshot fingerprint covers ledger inputs, not the copied summary.
+    # Re-check the actual counts, while preserving deliberately stricter caps.
+    for name in ("requests_reserved", "reported_tokens_lower_bound"):
+        if type(frozen.get(name)) is not int or frozen[name] != current[name]:
+            raise ValueError("冻结的历史用量与原始账本不符，已停止，不会发送请求。")
+    for name in ("request_cap", "reported_tokens_stop_threshold"):
+        limit = frozen.get(name, current[name])
+        if type(limit) is not int or not 1 <= limit <= current[name]:
+            raise ValueError("历史预算上限无效，已停止，不会发送请求。")
     return frozen
 
 
@@ -263,7 +273,9 @@ def _global_budget_lock() -> Iterator[None]:
     path = ROOT / ".audit-cache" / "literary-budget.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as handle:
-        if fcntl is not None:
+        if sys.platform != "win32":
+            if fcntl is None:
+                raise ValueError("此平台无法锁定评测预算，已停止，不会发送请求。")
             try:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -272,7 +284,7 @@ def _global_budget_lock() -> Iterator[None]:
                 yield
             finally:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        else:  # pragma: no cover - Windows fallback
+        else:
             import msvcrt
             try:
                 handle.seek(0)
@@ -724,7 +736,10 @@ def validate_plan(plan: dict[str, Any]) -> None:
             not isinstance(historical_budget, dict)
             or historical_budget.get("protocol") != HISTORICAL_BUDGET_VERSION):
         raise ValueError("历史预算快照格式无效；请重新创建独立评测方案。")
-    arm_ids = [arm.get("id") for arm in plan.get("arms", [])]
+    arms = plan.get("arms")
+    if not isinstance(arms, list) or any(not isinstance(arm, dict) for arm in arms):
+        raise ValueError("评测方法清单格式无效。")
+    arm_ids = [arm.get("id") for arm in arms]
     safe_id = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,100}$")
     if any(not isinstance(item, str) or not safe_id.fullmatch(item) for item in arm_ids):
         raise ValueError("评测方法身份格式无效。")
@@ -750,7 +765,9 @@ def validate_plan(plan: dict[str, Any]) -> None:
         raise ValueError("候选分段回复设置必须为开关。")
     if not isinstance(plan.get("stop_after_first_ineligible_pair", True), bool):
         raise ValueError("首对候选失败停止设置必须为开关。")
-    budget = plan.get("budget", {})
+    budget = plan.get("budget")
+    if not isinstance(budget, dict):
+        raise ValueError("评测预算格式无效。")
     if isinstance(budget.get("max_requests"), bool) or not isinstance(budget.get("max_requests"), int) or budget["max_requests"] < 1:
         raise ValueError("评测必须设定请求总次数上限。")
     if len(plan["cases"]) * len(arm_ids) * plan["repetitions"] > budget["max_requests"]:
@@ -836,10 +853,15 @@ class Ledger:
         self.out = out
         self.path = out / "request-ledger.json"
         self.plan = plan
+        planned = plan.get("historical_budget")
+        if planned is not None:
+            if historical_budget is not None and historical_budget != planned:
+                raise ValueError("此次评测与冻结方案的预算不一致，已停止，不会发送请求。")
+            historical_budget = planned
         self.historical_budget = historical_budget
-        self.history_dirs = tuple(history_dirs or ())
+        self.history_dirs = None if history_dirs is None else tuple(history_dirs)
         self.include_workspace = include_workspace
-        self.enforce_global = isinstance(historical_budget, dict)
+        self.enforce_global = historical_budget is not None
         self.rows = read_json(self.path) if self.path.exists() else []
         if self.historical_budget is not None:
             self.verify_historical_budget()
@@ -931,9 +953,11 @@ class Ledger:
             raise ValueError("同一评测请求已经预留，禁止自动重复可能已收费的请求。")
         lock = _global_budget_lock() if self.enforce_global else contextlib.nullcontext()
         with lock:
-            self.verify_historical_budget()
+            historical = self.verify_historical_budget()
+            if self.enforce_global and historical is None:
+                raise ValueError("本轮缺少已核对的历史预算，已停止，不会发送请求。")
             self.check_unknown_failures()
-            if not self.enforce_global:
+            if historical is None:
                 request_cap = self.plan["budget"]["max_requests"]
                 token_threshold = self.plan["budget"].get("reported_tokens_stop_threshold")
                 if len(self.rows) >= request_cap:
@@ -957,17 +981,12 @@ class Ledger:
                     raise ValueError("本轮评测已达到方案设定的请求次数上限。")
                 if current_token_threshold and current_tokens >= current_token_threshold:
                     raise ValueError("本轮评测已达到方案设定的已报告用量停止阈值。")
-                historical_requests = self.historical_budget.get("requests_reserved", 0)
-                historical_tokens = self.historical_budget.get(
-                    "reported_tokens_lower_bound", 0)
-                global_request_cap = GLOBAL_REQUEST_CAP
-                global_token_threshold = GLOBAL_REPORTED_TOKEN_THRESHOLD
-                global_request_cap = self.historical_budget.get(
-                    "request_cap", global_request_cap)
-                global_token_threshold = self.historical_budget.get(
-                    "reported_tokens_stop_threshold", global_token_threshold)
-                other_requests, other_tokens = _global_reservation_totals(
-                    self.out, self.historical_budget)
+                historical_requests = historical["requests_reserved"]
+                historical_tokens = historical["reported_tokens_lower_bound"]
+                global_request_cap = historical.get("request_cap", GLOBAL_REQUEST_CAP)
+                global_token_threshold = historical.get(
+                    "reported_tokens_stop_threshold", GLOBAL_REPORTED_TOKEN_THRESHOLD)
+                other_requests, other_tokens = _global_reservation_totals(self.out, historical)
                 if historical_requests + other_requests + current_requests >= global_request_cap:
                     raise ValueError("达到跨目录预先设定的请求次数上限。")
                 known_tokens = historical_tokens + other_tokens + current_tokens
@@ -1024,8 +1043,10 @@ def freeze_run(out: Path, plan: dict[str, Any], writer_model: str, *,
                include_workspace: bool = False) -> dict[str, Any]:
     path = out / "run.json"
     requests_path = out / "frozen-writer-requests.json"
-    descriptor = {"protocol": PLAN_VERSION, "plan_sha256": sha(plan),
-                  "writer_model": writer_model, "created_at": now()}
+    descriptor: dict[str, str | dict[str, Any]] = {
+        "protocol": PLAN_VERSION, "plan_sha256": sha(plan),
+        "writer_model": writer_model, "created_at": now(),
+    }
     if path.exists():
         existing = read_json(path)
         for key in ("plan_sha256", "writer_model"):
@@ -1083,7 +1104,7 @@ def freeze_run(out: Path, plan: dict[str, Any], writer_model: str, *,
                 "body_utf8": prepared["body"].decode("utf-8"),
                 "request_sha256": prepared["request_audit"]["request_sha256"],
             }
-    files = {}
+    files: dict[str, str] = {}
     for name in ("backend/server.py", "backend/moyu_provider.py", "backend/moyu_context.py", "backend/moyu_output.py",
                  "scripts/literary_evaluation.py"):
         files[name] = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
@@ -1223,8 +1244,7 @@ def generate(plan: dict[str, Any], plan_path: Path, out: Path, model: str, *,
                                                   parameters=plan["writer_parameters"],
                                                   max_tokens=plan["max_output_tokens"],
                                                   stream=plan.get("writer_stream", False),
-                                                  on_dispatch=lambda audit: _dispatch_record(
-                                                      ledger, index, path, record, audit),
+                                                  on_dispatch=partial(_dispatch_record, ledger, index, path, record),
                                                   request_id=request_id)
                     record.update({"status": "complete" if result["safe_to_apply"] else "incomplete",
                                    "result": {key: value for key, value in result.items() if key != "_chunks"},
@@ -1699,8 +1719,7 @@ def judge(plan: dict[str, Any], out: Path, models: list[str], *,
                                                   response_format="json", schema=schema,
                                                   parameters={"temperature": 0},
                                                   max_tokens=plan["max_judge_output_tokens"],
-                                                  on_dispatch=lambda audit: _dispatch_record(
-                                                      ledger, index, path, record, audit),
+                                                  on_dispatch=partial(_dispatch_record, ledger, index, path, record),
                                                   request_id=request_id)
                     grade = result.get("structured")
                     if not result["safe_to_apply"] or grade is None:
@@ -1723,6 +1742,20 @@ def judge(plan: dict[str, Any], out: Path, models: list[str], *,
                     write_json(path, record)
                     ledger.finish(index, exc.partial_result, exc.status)
                 except ValueError as exc:
+                    if result is None:
+                        # No grade exists. Preserve the reservation even when the
+                        # transport did not reach its dispatch callback.
+                        audit = ledger.rows[index].get("request_audit") or record["request_audit"]
+                        if audit.get("dispatched") is not True:
+                            audit = {**audit, "dispatched": None, "dispatch_state": "unknown_after_error"}
+                        missing = {"safe_to_apply": False, "completion_state": "unknown",
+                                   "billing_state": "unknown", "usage": None, "request_audit": audit}
+                        message = "未收到完整评审结果，执行及费用未知，已停止且不会自动重发。"
+                        record.update({"status": "unknown", "error": message, "result": missing,
+                                       "request_audit": audit})
+                        write_json(path, record)
+                        ledger.finish(index, missing, "unknown")
+                        raise ValueError(message) from exc
                     record.update({"status": "invalid_evidence", "error": str(exc),
                                    "result": {key: value for key, value in result.items() if key != "_chunks"},
                                    "request_audit": result.get("request_audit") or record.get("request_audit")})
@@ -2160,7 +2193,7 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except (ValueError, OSError, json.JSONDecodeError) as error:
         print(str(error), file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from error
     except KeyboardInterrupt:
         print("评测已中断，未知执行记录已保留，未自动重试。", file=sys.stderr)
-        raise SystemExit(130)
+        raise SystemExit(130) from None

@@ -593,10 +593,13 @@ test('downloadAndHashFile enforces idle timeout and downloadUpdate retries once 
   }
 });
 
-test('real Electron createElectronFetch(net) follows trusted 302 redirects and blocks untrusted redirect', async () => {
+test('real Electron createElectronFetch(net) follows trusted 302 redirects and blocks untrusted redirect', async t => {
   const electronBin = path.join(__dirname, '..', 'node_modules', '.bin',
     process.platform === 'win32' ? 'electron.cmd' : 'electron');
-  if (!fs.existsSync(electronBin)) return;
+  if (!fs.existsSync(electronBin)) {
+    if (process.env.MOYU_REQUIRE_ELECTRON === '1') assert.fail('缺少桌面运行环境，不能通过发布检查');
+    return t.skip('缺少 Electron，未执行桌面跳转检查');
+  }
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'moyu-upd-electron-e2e-'));
   const zipBytes = Buffer.from('PK\x03\x04fake-zip-bytes-for-electron-redirect-test');
@@ -718,4 +721,149 @@ app.whenReady().then(async () => {
     await mock.close();
     fs.rmSync(tmp, {recursive: true, force: true});
   }
+});
+
+function releaseForReview(version = '0.1.17', bytes = Buffer.from('sample-installer')) {
+  const name = 'Moyu-' + version + '-win-x64.exe';
+  const url = 'https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v' + version + '/';
+  const sums = 'SHA256SUMS-windows-x64.txt';
+  return {
+    tag_name: 'v' + version,
+    html_url: 'https://github.com/z19910928-afk/MoyuAINovelCreation/releases/tag/v' + version,
+    assets: [
+      {name, size: bytes.length, digest: 'sha256:' + sha256Buffer(bytes), browser_download_url: url + name},
+      {name: sums, size: 128, browser_download_url: url + sums},
+    ],
+  };
+}
+
+function syntheticUpdater(t) {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moyu-recheck-'));
+  t.after(() => fs.rmSync(userDataDir, {recursive: true, force: true}));
+  return {currentVersion: '0.1.16', platform: 'win32', arch: 'x64', packaged: true,
+    checksumTimeoutMs: 40, retryDelayMs: 10, userDataDir};
+}
+
+test('缓存命中后强制检查联网，并能继续检查下一个版本', async t => {
+  const options = syntheticUpdater(t);
+  let checks = 0;
+  const start = version => updaterMod.createDesktopUpdater({...options, fetchImpl: async () => {
+    checks++;
+    return Response.json(releaseForReview(version));
+  }});
+  const first = start('0.1.16');
+  first.updatePreferences({auto_download_enabled: false});
+  await first.checkForUpdates({force: true});
+  const next = start('0.1.17');
+  assert.equal((await next.checkForUpdates({silent: true})).state, 'up-to-date');
+  assert.equal(checks, 1);
+  assert.equal((await next.checkForUpdates({force: true})).latest_version, '0.1.17');
+  assert.equal(checks, 2);
+  await Promise.all([next.checkForUpdates({force: true}), next.checkForUpdates({force: true})]);
+  assert.equal(checks, 3);
+});
+
+test('主动取消不报错，校验清单超时则重试并提示', async t => {
+  const options = syntheticUpdater(t);
+  const {EventEmitter} = require('node:events');
+  let requests = 0;
+  const timers = new Set();
+  t.after(() => {for (const timer of timers) clearTimeout(timer);});
+  const stalled = updaterMod.createElectronFetch({request() {
+    const req = new EventEmitter();
+    req.setHeader = () => {};
+    let timer;
+    req.end = () => {
+      requests++;
+      timer = setTimeout(() => req.emit('error', new Error('超时保护未生效')), 1500);
+      timers.add(timer);
+    };
+    req.abort = () => {clearTimeout(timer); req.emit('abort');};
+    return req;
+  }});
+  const updater = updaterMod.createDesktopUpdater({...options, fetchImpl: (url, opts) =>
+    url.startsWith('https://api.github.com/') ? Response.json(releaseForReview()) : stalled(url, opts)});
+  updater.updatePreferences({auto_download_enabled: false});
+  await updater.checkForUpdates({force: true});
+  const pending = updater.downloadUpdate();
+  updater.cancelDownload();
+  const canceled = await pending;
+  assert.equal(canceled.state, 'available');
+  assert.equal(canceled.error, '');
+  assert.equal(requests, 1);
+  const failed = await updater.downloadUpdate();
+  assert.equal(requests, 3);
+  assert.equal(failed.state, 'error');
+  assert.match(failed.error, /超时/);
+});
+
+test('暂缓安装重启后复核并复用同版文件，安装前发现内容变化则拒绝', async t => {
+  const options = syntheticUpdater(t);
+  const zip = Buffer.from('local-fixture-only');
+  const release = releaseForReview('0.1.17', zip);
+  const installer = release.assets[0];
+  let hits = 0, checksums = 0;
+  const fetchImpl = async url => {
+    if (url.startsWith('https://api.github.com/')) return Response.json(release);
+    if (url.endsWith('.txt')) {
+      checksums++;
+      return new Response(sha256Buffer(zip) + '  ' + installer.name);
+    }
+    hits++;
+    return new Response(zip, {headers: {'Content-Length': String(zip.length)}});
+  };
+  let updater;
+  for (let n = 0; n < 3; n++) {
+    updater = updaterMod.createDesktopUpdater({...options, fetchImpl});
+    updater.updatePreferences({auto_download_enabled: false});
+    await updater.checkForUpdates({force: true});
+    assert.equal((await updater.downloadUpdate()).state, 'downloaded');
+  }
+  assert.equal(hits, 1);
+  assert.equal(checksums, 3);
+  const dir = path.join(options.userDataDir, 'updates');
+  const staged = fs.readdirSync(dir);
+  assert.equal(staged.length, 1);
+  fs.writeFileSync(path.join(dir, staged[0], installer.name), 'damaged');
+  const result = await updater.prepareInstall();
+  assert.equal(result.launch, null);
+  assert.match(result.status.error, /SHA-256/);
+});
+
+test('multi-chunk download handles backpressure, failed writes and cancellation without listener leaks', async t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'moyu-writer-'));
+  t.after(() => fs.rmSync(temp, {recursive:true, force:true}));
+  const target = path.join(temp, 'file');
+  const url = 'https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.16/fixture.bin';
+  const chunk = Buffer.alloc(128 * 1024, 7);
+  const fetchImpl = async () => new Response(new ReadableStream({
+    start(c) { for (let i = 0; i < 25; ++i) c.enqueue(chunk); c.close(); },
+  }));
+  const warnings = [];
+  const observe = warning => { if (warning.name === 'MaxListenersExceededWarning') warnings.push(warning); };
+  process.on('warning',observe);
+  t.after(() => process.off('warning',observe));
+  const saved = await updaterMod.downloadAndHashFile(url, target, {fetchImpl});
+  assert.equal(saved.bytes,chunk.length*25);
+  assert.equal(saved.sha256,sha256Buffer(fs.readFileSync(target)));
+  assert.deepEqual(warnings,[]);
+  const controller = new AbortController();
+  await assert.rejects(updaterMod.downloadAndHashFile(url,target+'-cancel',{
+    fetchImpl, signal:controller.signal, onProgress:()=>controller.abort(),
+  }), {name:'AbortError'});
+  assert.equal(fs.existsSync(target+'-cancel.part'),false);
+  assert.equal(fs.existsSync(target+'-cancel'),false);
+  const originalOpen = fs.promises.open;
+  const open = t.mock.method(fs.promises,'open', async (...args)=>{
+    const writer=await originalOpen(...args);
+    if (args[0]===target+'-io.part') {
+      writer.write=async()=>{throw Object.assign(new Error('ENOSPC'),{code:'ENOSPC'});};
+    }
+    return writer;
+  });
+  await assert.rejects(updaterMod.downloadAndHashFile(url,target+'-io',{fetchImpl}),{code:'ENOSPC'});
+  open.mock.restore();
+  assert.equal(fs.existsSync(target+'-io.part'),false);
+  const retried = await updaterMod.downloadAndHashFile(url,target+'-io',{fetchImpl});
+  assert.equal(retried.sha256,saved.sha256);
 });

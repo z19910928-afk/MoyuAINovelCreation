@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from typing import ClassVar
 import unittest
 from unittest.mock import patch
 
@@ -147,7 +148,7 @@ class ActualContextIntersectionTests(unittest.TestCase):
     MEMORY_SECRET = "MEMORY_SCOPE_SECRET_46B"
     STATE_SECRET = "STATE_SCOPE_SECRET_55C"
     BELIEF_SECRET = "BELIEF_SCOPE_SECRET_64D"
-    PROFILE = {"chapter_top_k": 0, "recent_window": 0, "memory_top_k": 60, "record_top_k": 40}
+    PROFILE: ClassVar[dict[str, int]] = {"chapter_top_k": 0, "recent_window": 0, "memory_top_k": 60, "record_top_k": 40}
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="moyu-scope-intersection-")

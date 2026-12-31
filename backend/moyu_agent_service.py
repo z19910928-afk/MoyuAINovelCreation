@@ -4,12 +4,14 @@ from __future__ import annotations
 import json
 from contextlib import closing
 
-from langgraph.types import Command
+from langgraph.types import Command, StateSnapshot
 
 from . import moyu_analysis
 from . import moyu_agent_planning as planning_agent
 from .moyu_agent_checkpoint import ScopedCheckpointSaver
-from .moyu_writing_agent import PROSE_MODES, WritingAgentCallbacks, build_graph, initial_state
+from .moyu_writing_agent import (
+    PROSE_MODES, WritingAgentCallbacks, build_graph, call_limit, graph_config, initial_state,
+)
 
 
 LABELS = {"continue": "生成正文候选", "polish": "整章修订候选",
@@ -160,7 +162,7 @@ def public_session(api, conn, row):
     return {"id": row["id"], "chapter_id": row["chapter_id"], "query": row["query"],
             "mode": plan.get("mode", "inspect"), "status": row["status"],
             "stage": summary.get("stage", "preflight"), "calls_used": summary.get("calls_used", 0),
-            "max_calls": 3 if mode in PROSE_MODES else 2,
+            "max_calls": call_limit(mode),
             "checkpoint_id": plan.get("checkpoint_id", "") if not restored else "",
             "steps": steps, "current_job": current_job,
             "context_evidence": evidence, "result_refs": result_refs, "source_stale": source_stale,
@@ -226,6 +228,34 @@ def _planning_request(api, data, session_id=None, *, expected_source=None):
     for job_id in pending:
         api.start_ai_worker(job_id)
     return result
+
+
+def _checkpoint_id(snapshot: StateSnapshot, saver: ScopedCheckpointSaver, row, plan) -> str:
+    """Match the graph's saved progress to the same book, chapter and queue."""
+    settings = snapshot.config.get("configurable")
+    if (not isinstance(settings, dict) or settings.get("thread_id") != saver.thread_id
+            or settings.get("checkpoint_ns", "") != ""):
+        raise ValueError("写作进度与当前任务不一致，未继续执行。")
+    key = settings.get("checkpoint_id")
+    if not isinstance(key, str) or not key:
+        raise ValueError("写作任务进度缺失，未继续执行。")
+    state = snapshot.values
+    steps = plan.get("steps")
+    if (not isinstance(state, dict) or state.get("workflow_id") != row["id"]
+            or state.get("project_id") != row["project_id"] or state.get("branch_id") != row["branch_id"]
+            or state.get("chapter_id") != row["chapter_id"] or state.get("mode") != plan["mode"]
+            or state.get("max_calls") != call_limit(plan["mode"])
+            or not isinstance(steps, dict) or state.get("calls_used") != len(steps)
+            or state.get("step_no") != len(steps)):
+        raise ValueError("写作进度与当前作品、章节或任务步骤不一致，未继续执行。")
+    if steps:
+        task = state.get("current_task")
+        saved = steps.get(task) if isinstance(task, str) else None
+        if (not isinstance(saved, dict) or state.get("current_step_id") != saved.get("step_id")
+                or state.get("current_job_id") != saved.get("job_id")
+                or state.get("current_ai_run_id") != saved.get("ai_run_id")):
+            raise ValueError("写作进度与已保存的任务记录不一致，未继续执行。")
+    return key
 
 
 def request(api, data, session_id=None, *, expected_source=None):
@@ -458,17 +488,23 @@ def request(api, data, session_id=None, *, expected_source=None):
         callbacks = WritingAgentCallbacks(
             prepare, enqueue, get_job, verify_adoption, verify_memory=verify_memory)
         graph = build_graph(callbacks, saver)
-        config = {"configurable": {"thread_id": saver.thread_id}}
+        config = graph_config(session_id, thread_id=saver.thread_id)
+        if not starting:
+            # LangGraph otherwise resumes whichever checkpoint is newest, even
+            # if the session record points to a different step.
+            saved = graph.get_state(config)
+            if _checkpoint_id(saved, saver, row, plan) != plan["checkpoint_id"]:
+                raise ValueError("写作任务进度已变化，未继续执行。")
         value = (initial_state(session_id, scope["project_id"], scope["branch_id"], row["chapter_id"],
-                               plan["mode"], max_calls=3 if plan["mode"] in PROSE_MODES else 2)
+                               plan["mode"], max_calls=call_limit(plan["mode"]))
                  if starting else Command(resume={"action": data["action"]}))
         graph.invoke(value, config, durability="sync")
         snapshot = graph.get_state(config)
+        plan["checkpoint_id"] = _checkpoint_id(snapshot, saver, row, plan)
         summary = dict(snapshot.values)
         if snapshot.next == ("adopt_continue",):
             summary["status"] = "awaiting_adoption"
         plan["summary"] = summary
-        plan["checkpoint_id"] = snapshot.config["configurable"]["checkpoint_id"]
         conn.execute("UPDATE app_agent_session SET status=?,plan_json=?,updated_at=? WHERE id=?",
                      (summary["status"], api.json_text(plan), api.now(), session_id))
         api.append_event(conn, session_id, "writing_agent.progress", {"status": summary["status"], "stage": summary["stage"]})

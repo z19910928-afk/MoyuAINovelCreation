@@ -151,6 +151,15 @@ button:disabled{cursor:not-allowed;opacity:.5}
 .text-request-dialog label{line-height:1.7;overflow-wrap:anywhere}
 .text-request-dialog textarea{display:block;line-height:1.7;max-height:50dvh}
 .text-request-dialog textarea:focus-visible,.text-request-dialog button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.memory-matches{min-width:0;overflow-wrap:anywhere}
+.memory-matches>p{margin:.65rem 0;font-size:.875rem}
+.memory-matches label{display:flex;align-items:flex-start;gap:8px;padding:7px;cursor:pointer;border-radius:6px;white-space:pre-wrap}
+.memory-matches label:has(:checked){background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.memory-matches label:hover{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.memory-matches label input[type=radio]{width:auto;min-height:0;flex:none;margin:.38em 0 0;accent-color:var(--accent)}
+.memory-matches label span{min-width:0;font-size:.875rem}
+.memory-matches mark{color:inherit;background:#ebbf5757}
+.memory-matches button{margin:5px 10px 0 0}
 .prompt-preview{background:#f4f6f7;border-radius:6px}
 .form-error{color:#a43640;font-size:13px;line-height:1.6}
 .conflict-modal,.candidate-modal{width:min(920px,100%)}
@@ -255,6 +264,16 @@ button:disabled{cursor:not-allowed;opacity:.5}
 .settings-connection-form input:focus,.settings-connection-form select:focus,.settings-form input:focus,.settings-form textarea:focus,.settings-form select:focus{outline:2px solid var(--accent);outline-offset:1px}
 .settings-form select{max-width:100%;text-overflow:ellipsis}
 #settingsHost{container-type:inline-size}
+/* 加载期间按折叠的连接列表、文风和参数表单预留空间，避免下方的助手设置移动到点击位置。 */
+.settings-form-loading{min-height:656px;padding:18px 0;color:var(--muted)}
+.settings-form-loading h3{margin:0 0 18px;color:var(--ink);font-size:18px}
+.settings-form-loading p{margin:0 0 36px;font-size:13px}
+.settings-form-loading>div{display:grid;gap:20px;padding-top:26px;border-top:1px solid var(--line)}
+.settings-form-loading i{display:block;min-height:38px;border-radius:8px;background:var(--line);opacity:.55}
+.settings-form-loading i:first-child{width:30%;min-height:16px}
+.settings-form-loading i:nth-child(3){min-height:108px}
+.settings-form-loading i:last-child{width:65%}
+@container (max-width:650px){.settings-form-loading{min-height:735px}}
 @container (max-width:650px){
  .settings-model-picker{grid-template-columns:minmax(0,1fr)}
  .settings-model-picker button{justify-self:start}
@@ -548,3 +567,43 @@ button:disabled{cursor:not-allowed;opacity:.5}
 }
 
 .ai-status[data-ai-warning="true"]{color:#9a3412;font-weight:600}
+
+/* 候选稿逐条核对。长文在对比区内滚动，操作区始终可见。 */
+.modal.candidate-review{display:flex;flex-direction:column;gap:12px;max-height:calc(100dvh - 40px);overflow:auto;overscroll-behavior:contain}
+.candidate-review>*{flex-shrink:0;min-width:0}
+.candidate-review h3,.candidate-review p.modal-help,.candidate-review .studio-diff-panel{margin:0;overflow-wrap:anywhere}
+.candidate-review .candidate-columns{grid-template-columns:repeat(2,minmax(0,1fr))}
+.candidate-review .studio-diff-list{max-height:min(26vh,250px);grid-template-columns:minmax(0,1fr);overscroll-behavior:contain}
+.candidate-review .candidate-columns pre{font-family:inherit;line-height:1.8;max-height:32vh;overscroll-behavior:contain}
+.candidate-review .studio-diff-panel+.candidate-columns pre{max-height:20vh}
+.candidate-review .studio-diff-hunk-bar{flex-wrap:wrap}
+.candidate-review .modal-actions{position:sticky;bottom:0;background:var(--studio-surface,#fff);margin:0;padding-top:8px;display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.candidate-review [data-result-note]{font-size:12px;line-height:1.6;flex:1 1 160px;color:var(--muted);overflow-wrap:anywhere}
+.candidate-review [data-result-note][data-issue="true"]{color:var(--studio-del-ink,#923129)}
+.candidate-review button:focus-visible{outline:2px solid var(--studio-accent,#236b62);outline-offset:2px}
+@media(max-width:650px){
+ .modal.candidate-review{width:100%;padding:14px;max-height:calc(100dvh - 24px);gap:9px}
+ .candidate-review .candidate-columns{grid-template-columns:minmax(0,1fr);gap:8px}
+ .candidate-review .candidate-columns pre{max-height:18vh;min-height:0}
+ .candidate-review .studio-diff-panel+.candidate-columns pre{max-height:13vh}
+ .candidate-review [data-result-note]{flex-basis:100%}
+ .candidate-review .studio-diff-hunk-bar .studio-diff-btn,.candidate-review .studio-diff-bulk .ghost-btn{min-height:32px}
+}
+
+/* 载入期间不让半成品界面接收键盘或鼠标输入。加载失败后保留重新打开入口。 */
+#studioStartup {
+ position: fixed;
+ inset: 0;
+ z-index: 100000;
+ display: grid;
+ place-content: center;
+ justify-items: center;
+ gap: 12px;
+ padding: 28px;
+ background: #f5f7f9;
+ color: #2a3947;
+ text-align: center;
+}
+#studioStartup strong {font-size: 20px}
+#studioStartup span {color: #526578; line-height: 1.6}
+#studioStartup a {color: #225f84; padding: 8px 14px}

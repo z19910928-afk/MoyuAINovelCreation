@@ -14,7 +14,9 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 
 from backend import (  # noqa: E402
     moyu_agent_chat, moyu_output, moyu_planning, moyu_prompt_templates,
-    moyu_revision, moyu_settings, server,
+    moyu_revision, moyu_settings, moyu_studio_ext, server,
 )
 
 PROJECT = "synthetic-prompt-book"
@@ -68,6 +70,7 @@ class PromptWorkshopHTTP(unittest.TestCase):
             server, "call_ai_provider", side_effect=AssertionError("provider forbidden")))
         self.worker = self.stack.enter_context(patch.object(
             server, "start_ai_worker", side_effect=AssertionError("worker forbidden")))
+        moyu_studio_ext.install(server)
         server.init_db()
         self.http = server.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
         self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
@@ -84,9 +87,12 @@ class PromptWorkshopHTTP(unittest.TestCase):
         self.stack.close()
 
     # -- helpers ---------------------------------------------------------- #
-    def request(self, method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
+    def request(self, method: str, path: str, payload: dict | None = None,
+                revision: str | None = None) -> tuple[int, dict]:
         body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(self.base + path, data=body, method=method)
+        if revision is not None:
+            request.add_header("X-Moyu-Prompt-Revision", revision)
         if body is not None:
             request.add_header("Content-Type", "application/json")
         try:
@@ -118,6 +124,89 @@ class PromptWorkshopHTTP(unittest.TestCase):
             if item["id"] == identifier:
                 return item
         self.fail(f"缺少内置模板：{action}")
+
+    def test_same_millisecond_update_wins_and_survives_pack_round_trip(self):
+        path = "/api/prompt-templates"
+        action = "ai.task.polish"
+        with patch.object(moyu_prompt_templates, "datetime") as clock:
+            stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            clock.now.return_value = stamp.replace(microsecond=101)
+            first = self.post(path, {"name": "甲", "action": action, "body": "第一稿"})[1]
+            clock.now.return_value = stamp.replace(microsecond=102)
+            self.assertEqual(self.post(path, {"name": "乙", "action": action, "body": "另一稿"})[0], 201)
+            clock.now.return_value = stamp.replace(microsecond=103)
+            self.assertEqual(self.put(path + "/" + first["id"], {"body": "已确认的新稿"})[0], 200)
+        self.assertEqual(moyu_prompt_templates.render(action), "已确认的新稿")
+        prefix = "/api/studio/prompt-workshop/"
+        pack = self.get(prefix + "export")[1]
+        self.assertEqual(self.post(prefix + "import", {
+            "replace_existing": True, "templates": pack["templates"],
+        })[0], 200)
+        self.assertEqual(moyu_prompt_templates.render(action), "已确认的新稿")
+
+    def test_two_prompt_writes_from_the_same_snapshot_have_one_winner(self):
+        path = "/api/prompt-templates"
+        for method, endpoint, action in [
+            ("POST", path, "ai.task.outline"),
+            ("PUT", path, "ai.task.outline"),
+            ("POST", "/api/studio/conception/save-prompt", "planning.stage"),
+        ]:
+            status, before = self.get(path)
+            self.assertEqual(status, 200)
+            revision = before["prompt_revision"]
+            url = endpoint
+            if method == "PUT":
+                url += "/" + next(row["id"] for row in before["templates"]
+                                  if row["action"] == action and not row["is_builtin"])
+            barrier = threading.Barrier(2)
+
+            def write(label, method=method, url=url, barrier=barrier, action=action, revision=revision):
+                text = label + " {{stage_label}}"
+                body = {"body": text}
+                if action == "planning.stage":
+                    body = {"planning_stage_prompt": text}
+                elif method == "POST":
+                    body.update(name="双窗", action=action)
+                barrier.wait(timeout=10)
+                return text, self.request(method, url, body, revision)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(write, ["甲", "乙"]))
+            winner = 201 if url == path else 200
+            self.assertEqual(sorted(status for _, (status, _) in results), [winner, 409])
+            accepted = next(text for text, (status, _) in results if status == winner)
+            refused = next(body for _, (status, body) in results if status == 409)
+            self.assertIn("提示词已", refused["error"])
+            after = self.get(path)[1]
+            self.assertNotEqual(after["prompt_revision"], revision)
+            self.assertEqual([row["body"] for row in after["templates"]
+                              if row["action"] == action and not row["is_builtin"]], [accepted])
+
+    def test_stale_delete_reset_import_suite_and_restore_leave_newer_edits_intact(self):
+        path = "/api/prompt-templates"
+        rev = self.get("/api/studio/conception/catalog")[1]["prompt_revision"]
+        self.assertEqual(rev, self.get(path)[1]["prompt_revision"])
+        created = self.post(path, {"action": "ai.task.outline", "name": "新稿", "body": "另一窗口"})
+        self.assertEqual(created[0], 201)
+        before = self.get(path)[1]
+        item = path + "/" + created[1]["id"]
+        for method, url, body in [
+            ("DELETE", item, {}),
+            ("POST", item + "/reset", {}),
+            ("POST", "/api/studio/conception/save-prompt", {"reset": True}),
+            ("POST", "/api/studio/prompt-workshop/restore-all", {}),
+            ("POST", "/api/studio/prompt-workshop/apply-suite", {"suite_id": "stale"}),
+            ("POST", "/api/studio/prompt-workshop/import", {"templates": [], "replace_existing": True}),
+        ]:
+            status, reply = self.request(method, url, body, rev)
+            self.assertEqual(status, 409, url)
+            self.assertIn("提示词已", reply["error"])
+            self.assertEqual(self.get(path)[1], before, url)
+        # 没有发送标识的旧客户端仍可写入。新客户端使用事务内生成的版本接续。
+        status, reply = self.request("POST", "/api/studio/conception/save-prompt",
+                                     {"system_prompt": "开书新稿"}, before["prompt_revision"])
+        self.assertEqual(status, 200)
+        self.assertEqual(reply["prompt_revision"], self.get(path)[1]["prompt_revision"])
 
     # -- 列表 / 详情 ------------------------------------------------------- #
     def test_list_returns_all_builtin_templates(self):

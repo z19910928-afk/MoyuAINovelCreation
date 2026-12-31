@@ -9,6 +9,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -21,7 +22,7 @@ from backend import server
 
 
 class Provider(BaseHTTPRequestHandler):
-    calls: list[dict] = []
+    calls: ClassVar[list[dict]] = []
     started = threading.Event()
     release = threading.Event()
 
@@ -98,6 +99,8 @@ class ModelSettingsTests(unittest.TestCase):
         cls.thread.join(timeout=3)
 
     def setUp(self) -> None:
+        Provider.calls = []
+        self.addCleanup(setattr, server, "DB_PATH", server.DB_PATH)
         self.temporary = tempfile.TemporaryDirectory(prefix="moyu-settings-fixture-")
         self.root = Path(self.temporary.name)
         server.DB_PATH = self.root / "book.sqlite3"
@@ -118,6 +121,90 @@ class ModelSettingsTests(unittest.TestCase):
             os.environ.pop("MOYU_CREDENTIALS_DIR", None)
         else:
             os.environ["MOYU_CREDENTIALS_DIR"] = self.previous_credentials
+
+    def test_read_legacy_form_fields_without_changing_saved_values(self) -> None:
+        with server.connect() as conn:
+            for overrides in ({}, {"styles": {"tone": "旧稿文风"}},
+                              {"styles": {"instructions": "保留伏笔"}, "parameters": {"temperature": 0.4}}):
+                with self.subTest(overrides=overrides):
+                    saved = {"base_url": self.base, "model": "legacy", **overrides}
+                    moyu_settings._write_settings(conn, self.project, saved)
+                    public = moyu_settings.public_settings(conn, self.project)
+                    self.assertEqual(public["styles"], {"tone": "", "instructions": "", **saved.get("styles", {})})
+                    self.assertEqual(public["parameters"], {"max_tokens": 3000, **saved.get("parameters", {})})
+                    self.assertEqual(moyu_settings._saved(conn, self.project), saved)
+                    self.assertEqual(public["writing_revision"], moyu_settings._writing_revision(self.project, saved))
+
+    def test_check_selected_connection_revisions_before_writing(self) -> None:
+        from backend import moyu_model_connections as library
+
+        def register(model: str, **extra) -> dict:
+            with server.connect() as conn:
+                tested = library.probe_connection(conn, self.project, {
+                    "model": model, "base_url": self.base + "/normal", "api_key": "", **extra,
+                })
+                return library.save_connection(conn, self.project, {
+                    "verification_token": tested["verification_token"],
+                })["connection"]
+
+        first = register("original-model")
+        other = register("other-model")
+        with server.connect() as conn:
+            old = moyu_settings.public_settings(conn, self.project)
+        self.assertTrue(old["supports_writing_connection_revisions"])
+        choice = first["id"]
+        body = {"default_connection_id": choice, "task_connections": {"summary": choice},
+                "expected_writing_revision": old["writing_revision"],
+                "expected_connection_revisions": {choice: first["revision"]},
+                "styles": {"tone": "尚未保存的风格"}}
+        newer = register("changed-model", id=choice)
+        self.assertEqual(newer["id"], choice)
+        self.assertGreater(newer["revision"], first["revision"])
+        with server.connect() as conn:
+            before = moyu_settings._saved(conn, self.project)
+            for default, tasks in ((choice, {}), ("", {"continue": choice}), (choice, {"summary": choice})):
+                with self.subTest(default=default, tasks=tasks), self.assertRaisesRegex(RuntimeError, "连接已变化"):
+                    moyu_settings.save_settings(conn, self.project, {
+                        **body, "default_connection_id": default, "task_connections": tasks,
+                    })
+                self.assertEqual(moyu_settings._saved(conn, self.project), before)
+            for malformed in ({}, {choice: True}, {choice: -1}, {choice: "2"}, {choice: 2, other["id"]: 1}):
+                with self.subTest(revisions=malformed), self.assertRaises(ValueError):
+                    moyu_settings.save_settings(conn, self.project, {**body, "expected_connection_revisions": malformed})
+                self.assertEqual(moyu_settings._saved(conn, self.project), before)
+        register("unrelated-change", id=other["id"])
+        with server.connect() as conn:
+            fresh = moyu_settings.save_settings(conn, self.project, {
+                **body, "expected_connection_revisions": {choice: newer["revision"]},
+            })
+            self.assertEqual(fresh["styles"]["tone"], "尚未保存的风格")
+            self.assertEqual(fresh["task_connections"], {"summary": choice})
+            cleared = moyu_settings.save_settings(conn, self.project, {
+                "default_connection_id": "", "task_connections": {}, "expected_connection_revisions": {},
+                "expected_writing_revision": fresh["writing_revision"],
+            })
+            self.assertFalse(cleared["default_connection_id"])
+            legacy = moyu_settings.save_settings(conn, self.project, {"default_connection_id": choice})
+            self.assertEqual(legacy["default_connection_id"], choice)
+        with server.connect() as conn:
+            library.remove_connection(conn, self.project, other["id"])
+        recreated = register("unrelated-change")
+        self.assertNotEqual(recreated["id"], other["id"])
+        with server.connect() as conn:
+            with self.assertRaisesRegex(RuntimeError, "连接已变化"):
+                moyu_settings.save_settings(conn, self.project, {
+                    "default_connection_id": other["id"],
+                    "expected_connection_revisions": {other["id"]: other["revision"]},
+                })
+            # 非版本化的旧连接在公开表单中以 0 表示，仍可使用。
+            old_record = moyu_settings._saved(conn, self.project)
+            old_record["connections"][0].pop("revision")
+            moyu_settings._write_settings(conn, self.project, old_record)
+            self.assertEqual(moyu_settings.public_settings(conn, self.project)["connections"][0]["revision"], 0)
+            updated = moyu_settings.save_settings(conn, self.project, {
+                "default_connection_id": choice, "expected_connection_revisions": {choice: 0},
+            })
+            self.assertEqual(updated["default_connection_id"], choice)
 
     def settings(self, case: str = "normal") -> None:
         with server.connect() as conn:
@@ -148,6 +235,7 @@ class ModelSettingsTests(unittest.TestCase):
         self.assertEqual(probe["identity_status"], "exact")
         self.assertEqual(result["run_status"], "success")
         self.assertEqual(result["settings"]["last_probe"], probe)
+        self.assertEqual(len(Provider.calls), 1)
         self.assertEqual(Provider.calls[-1]["payload"]["max_tokens"], moyu_settings.PROBE_MAX_TOKENS)
         self.assertEqual(Provider.calls[-1]["payload"]["temperature"], 0)
 
@@ -219,6 +307,7 @@ class ModelSettingsTests(unittest.TestCase):
         self.assertEqual(frozen["output_token_parameter"], "max_completion_tokens")
         self.assertTrue(frozen["include_usage"])
         self.assertTrue(result["probe"]["success"])
+        self.assertEqual(len(Provider.calls), 1)
         payload = Provider.calls[-1]["payload"]
         self.assertEqual(payload["max_completion_tokens"], moyu_settings.PROBE_MAX_TOKENS)
         self.assertNotIn("max_tokens", payload)
@@ -248,6 +337,7 @@ class ModelSettingsTests(unittest.TestCase):
             self.assertEqual(config["api_protocol"], "responses")
             self.assertEqual(public["api_protocol"], "responses")
             self.assertEqual(result["settings"]["api_protocol"], "responses")
+            self.assertEqual(len(Provider.calls), 1)
             payload = Provider.calls[-1]["payload"]
             self.assertIn("input", payload)
             self.assertNotIn("messages", payload)

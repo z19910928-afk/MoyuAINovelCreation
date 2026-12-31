@@ -1,6 +1,7 @@
 'use strict';
 
 const {openView, clickExportAction, clickProjectProfile, openWorkbenchSection} = require('./_studio_ui_helper.cjs');
+const {seedBranch, openBranch} = require('./_workspace_branch.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -21,7 +22,7 @@ const screenshotDirectory = process.env.MOYU_REFERENCE_BROWSER_SCREENSHOT_DIR ||
 if (fs.existsSync(reportPath)) throw new Error('Evidence exists; choose a new report path');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const sourceFiles = [
-  'frontend/app.js', 'frontend/author-workspace.js', 'frontend/styles.css', 'backend/server.py', 'backend/moyu_import.py',
+  'frontend/app.js', ...require('./_frontend_sources.cjs').workspaceFiles, 'frontend/styles.css', 'backend/server.py', 'backend/moyu_import.py',
   'backend/moyu_context.py', 'backend/moyu_materials.py', 'tests/reference_passages_browser_regressions.cjs',
 ];
 const fingerprints = () => Object.fromEntries(sourceFiles.map(file =>
@@ -378,9 +379,23 @@ async function main() {
     await page.locator(`[data-chapter="${secondChapter}"]`).click();await assertNoSelection();
     await page.locator(`[data-chapter="${firstChapter}"]`).click();await assertNoSelection();
     await pick('檐雨原句', quoteA);
-    await page.evaluate(() => {globalThis.__referenceOriginalBranch = state.branch_id;state.branch_id = 'synthetic-reference-branch';render();});
+    // 直接替换页面的分支编号会让后台保存写向不存在的分支，继而触发切书保护。
+    const original = await api('/api/state');
+    const branch = 'synthetic-reference-branch';
+    const chapter = seedBranch(database, original.project.id, branch);
+    // 同一章节编号也不能沿用其他分支的选文。只比较标识，不改动当前草稿。
+    assert.equal(await page.evaluate(branchId => {
+      const current = syncReferenceScope();
+      const scope = {...current.scope, branch_id: branchId};
+      return referenceScopeCurrent({...current, scope, key: referenceScopeKey(scope)});
+    }, branch), false);
+    assert.equal(await selectedQuote(), quoteA);
+    await openBranch(page, original.project.id, branch);
+    assert.equal(await page.evaluate(() => activeChapter), chapter);
     await assertNoSelection();
-    await page.evaluate(() => {state.branch_id = globalThis.__referenceOriginalBranch;render();});
+    await openBranch(page, original.project.id, original.branch_id);
+    await assertNoSelection();
+    assert.deepEqual((await api('/api/state')).chapters, original.chapters);
     await pick('檐雨原句', quoteA);
     await openProject(otherProject);await assertNoSelection();
     await page.locator('[data-reference-pick]').click();

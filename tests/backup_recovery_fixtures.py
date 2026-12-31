@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from recovery_drill import run_recovery_drill  # noqa: E402
-from sqlite_backup import CorruptDatabaseError, backup_database, restore_database, verify_backup, verify_database  # noqa: E402
+from sqlite_backup import CorruptDatabaseError, backup_database, restore_database, verify_backup  # noqa: E402
 
 
 def main() -> int:
@@ -51,14 +51,33 @@ def main() -> int:
             rows = [r[0] for r in conn.execute("SELECT body FROM notes ORDER BY id")]
         assert rows == ["before backup"], rows
 
-        # A sidecar digest makes even a corruption that SQLite does not read (a
-        # trailing payload byte) fail closed during restore.
+        # A structurally valid edit must fail against the original manifest.
+        edited = root / "edited.sqlite"
+        shutil.copyfile(backup, edited)
+        conn = sqlite3.connect(edited)
+        try:
+            conn.execute("UPDATE notes SET body='edited backup'")
+            conn.commit()
+        finally:
+            conn.close()
+        edited_check = verify_backup(edited)
+        assert edited_check["ok"] and edited_check["sha256"] != backup_result["sha256"]
+        rejected = root / "must-not-restore-edited.sqlite"
+        try:
+            restore_database(edited, rejected, manifest=backup_result["manifest"])
+        except CorruptDatabaseError as exc:
+            assert "digest mismatch" in str(exc), exc
+        else:
+            raise AssertionError("edited backup accepted with original manifest")
+        assert not rejected.exists()
+
+        # A partial page must also fail when there is no sidecar.
         corrupt = root / "corrupt.sqlite"
         shutil.copyfile(backup, corrupt)
         with corrupt.open("ab") as fh:
             fh.write(b"tampered")
         try:
-            restore_database(corrupt, root / "should-not-exist.sqlite", manifest=backup.with_name("corrupt.sqlite.manifest.json"))
+            restore_database(corrupt, root / "should-not-exist.sqlite")
         except CorruptDatabaseError:
             pass
         else:

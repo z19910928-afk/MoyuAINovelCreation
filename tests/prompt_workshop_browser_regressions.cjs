@@ -56,6 +56,11 @@ async function waitRows(count){
  await page.waitForFunction(n=>document.querySelectorAll('[data-prompt-root] .prompt-row').length===n,count);
 }
 
+async function waitSaved(){
+ await page.waitForFunction(()=>document.querySelector('[data-prompt-root]')?.dataset.promptState==='ready'&&
+  document.querySelector('[data-prompt-dirty]')?.textContent==='');
+}
+
 async function main(){
  const port=await freePort();
  base=`http://127.0.0.1:${port}`;
@@ -128,12 +133,30 @@ async function main(){
  });
 
  await test('保存后正文与名称落库，脏标记清空',async()=>{
-  await page.locator('[data-prompt-save]').click();
-  await page.waitForFunction(()=>document.querySelector('[data-prompt-dirty]')?.textContent==='');
+  // 暂缓这次真实写入，检查点下保存与书库确认之间的状态。
+  const id=await page.locator('.prompt-list .prompt-row.is-active').getAttribute('data-prompt-id');
+  const url=base+'/api/prompt-templates/'+encodeURIComponent(id);
+  let resume;
+  const hold=new Promise(resolve=>{resume=resolve});
+  await page.route(url,async route=>{await hold;await route.continue()},{times:1});
+  try{
+   const [write]=await Promise.all([page.waitForRequest(url),page.locator('[data-prompt-save]').click()]);
+   assert.equal(write.method(),'PUT');
+   assert.equal(await page.locator('[data-prompt-root]').getAttribute('data-prompt-state'),'busy');
+   assert.equal(await page.locator('[data-prompt-save]').isDisabled(),true);
+   assert.equal(await page.locator('[data-prompt-dirty]').textContent(),'有未保存的修改');
+   assert.ok(await page.evaluate(()=>workspaceCloseReasons().includes('prompt-workshop')));
+   const before=(await api('/api/prompt-templates')).data.templates;
+   assert.equal(before.find(item=>item.id===id).body,
+    before.find(item=>item.is_builtin&&item.action==='ai.task.continue').body);
+  }finally{resume()}
+  await waitSaved();
   await page.waitForFunction(()=>document.querySelector('[data-prompt-name]')?.value==='续写任务指令（定制）');
   assert.equal(await page.locator('[data-prompt-body]').inputValue(),'请续写 {{chapter_text}}，保持克制，不要展开新情节。');
   const list=await api('/api/prompt-templates');
   const custom=list.data.templates.find(item=>!item.is_builtin);
+  assert.equal(custom.id,id);
+  assert.equal(custom.name,'续写任务指令（定制）');
   assert.equal(custom.body,'请续写 {{chapter_text}}，保持克制，不要展开新情节。');
  });
 
@@ -200,8 +223,6 @@ async function main(){
    {action:'ai.task.polish',name:'润色·甲版',body:'甲版正文：润色 {{chapter_text}}。'});
   assert.equal(first.status,201);
   polishFirst=first.data;
-  // updated_at 精度是秒：隔开一秒，保证两条的时间戳有确定先后。
-  await pause(1100);
   const second=await api('/api/prompt-templates','POST',
    {action:'ai.task.polish',name:'润色·乙版',body:'乙版正文：润色 {{chapter_text}}。'});
   assert.equal(second.status,201);
@@ -231,9 +252,8 @@ async function main(){
   await page.locator(`[data-prompt-id="${polishFirst.id}"]`).click();
   assert.equal(await page.locator('.prompt-editor-head h3').textContent(),'润色·甲版');
   await page.locator('[data-prompt-body]').fill('甲版正文：第二版润色 {{chapter_text}}。');
-  await pause(1100);
   await page.locator('[data-prompt-save]').click();
-  await page.waitForFunction(()=>document.querySelector('[data-prompt-dirty]')?.textContent==='');
+  await waitSaved();
   await page.waitForFunction(id=>Boolean(document.querySelector(`[data-prompt-id="${id}"] .prompt-badge--effective`)),
    polishFirst.id);
   assert.equal(await page.locator('.prompt-list .prompt-badge--effective').count(),1);

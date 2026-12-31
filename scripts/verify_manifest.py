@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_MANIFEST = ROOT / "docs" / "current-bytes-manifest-2026-10-30.json"
+DEFAULT_MANIFEST = ROOT / "docs" / "current-bytes-manifest-local-review.json"
 
 
 def check_manifest(manifest_path: Path | str = DEFAULT_MANIFEST) -> list[str]:

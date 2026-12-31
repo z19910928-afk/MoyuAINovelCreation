@@ -9,8 +9,26 @@
   const response=await fetch('/api/agent-chat/settings'+path,{...options,headers:{
    'Content-Type':'application/json','X-Moyu-Project':captured.project,'X-Moyu-Branch':captured.branch}});
   const data=await response.json().catch(()=>({}));
-  if(!response.ok)throw new Error(data.error||`设置暂时没有保存（${response.status}）`);
+  if(!response.ok){
+   const error=new Error(data?.error||`设置暂时没有保存（${response.status}）`);
+   error.rejected=response.status>=400&&response.status<500;
+   throw error;
+  }
   return data;
+ }
+ function readSettings(data,sent=null){
+  const value=data?.settings??data;
+  const custom=value?.independent_settings;
+  if(data?.error||value?.error||!['inherit','library','independent'].includes(value?.mode)||
+   (value.mode==='library'&&!(typeof value.connection_id==='string'&&value.connection_id.trim()))||
+   (value.available_connections!=null&&(!Array.isArray(value.available_connections)||value.available_connections.some(c=>!c||typeof c.id!=='string'))))
+   throw new Error('未能读取助手的连接方式。');
+  if(sent&&(sent.mode!==value.mode||
+   (sent.mode==='library'&&sent.connection_id!==value.connection_id)||
+   (sent.mode==='independent'&&(!custom||custom.model!==sent.model||custom.base_url!==sent.base_url.replace(/\/+$/,'')||
+    custom.provider!==sent.provider||custom.api_protocol!==sent.api_protocol))))
+   throw new Error('助手保存结果待核对。');
+  return value;
  }
  function probeText(settings,override=null){
   const probe=override||settings.last_probe;
@@ -25,7 +43,7 @@
    settings.mode==='library'?'所选模型已失效，请重新选择。':'独立连接尚未验证，请测试后保存。';
   return '当前模型已配置。';
  }
- function draw(host,settings,captured,token,{suppressDiscovery=false}={}){
+ function draw(host,settings,captured,token,{suppressDiscovery=false,guarded=false,confirming=false}={}){
   disposeCurrent?.();disposeCurrent=null;
   const current=()=>token===sequence&&host.isConnected&&sameScope(captured,scope());
   const independent=settings.independent_settings||{},parameters=independent.parameters||{};
@@ -74,6 +92,13 @@
   const form=host.querySelector('form'),field=id=>form.querySelector('#'+id);
   field('agentThinking').value=parameters.thinking?.type||parameters.reasoning_effort||'default';
   let busy=false,receipt=null,refreshSequence=0,savedKeyReusable=true;
+  let edited=false,refreshNeeded=false,uncertain=false;
+  const storedId=value=>value.mode==='library'?value.connection_id||'':'';
+  const stamp=value=>{
+   if(value.mode==='independent')return JSON.stringify([value.mode,value.independent_settings]);
+   const id=storedId(value);
+   return JSON.stringify([value.mode,id,value.available_connections?.find(item=>item.id===id)?.revision]);
+  };
   const mode=()=>form.querySelector('[name="agentConnectionMode"]:checked').value;
   function options(){
    return {provider:field('agentProvider').value,api_protocol:field('agentApiProtocol').value,
@@ -141,7 +166,8 @@
    field('agentEndpointPreview').textContent=endpoints?`请求地址：${endpoints.request}\n模型列表：${endpoints.models}`:'';
   }
   function updateSave(){
-   field('agentConnectionSave').disabled=busy||(mode()==='independent'&&(!receipt||receipt.tuple!==JSON.stringify(payload())))||
+   field('agentConnectionProbe').disabled=busy||uncertain;
+   field('agentConnectionSave').disabled=busy||confirming||(mode()==='independent'&&(!receipt||receipt.tuple!==JSON.stringify(payload())))||
     (mode()==='library'&&!library.some(item=>item.id===field('agentLibraryConnection').value&&item.verified===true));
   }
   function setMode(){
@@ -157,9 +183,14 @@
    modelPicker.setDisabled(selected!=='independent'||busy,{clear:selected!=='independent'});
    updateProtocol();updateSave();if(selected==='independent'&&!busy)modelPicker.changed();
   }
-  function lock(value){busy=value;form.querySelectorAll('input,select,button').forEach(element=>element.disabled=value);setMode()}
+  function lock(value){
+   busy=value;
+   form.querySelectorAll('input,select,button').forEach(element=>element.disabled=value);
+   setMode();
+   if(!busy&&refreshNeeded){refreshNeeded=false;void refreshCurrent(host)}
+  }
   function invalidate(){
-   receipt=null;updateProtocol();updateSave();
+   edited=true;receipt=null;updateProtocol();updateSave();
    field('agentProbeStatus').textContent='当前修改尚未保存。'+(mode()==='independent'?'请先测试连接。':'');
   }
   form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);
@@ -200,33 +231,109 @@
    finally{if(current()&&form.isConnected)lock(false)}
   });
   form.addEventListener('submit',async event=>{
-   event.preventDefault();if(busy||!current()||!form.reportValidity())return;
+   event.preventDefault();if(busy||confirming||!current()||!form.reportValidity())return;
    const sent=payload();
    if(sent.mode==='independent'&&(!receipt||receipt.tuple!==JSON.stringify(sent))){invalidate();return}
    const body=sent.mode==='independent'?{mode:'independent',verification_token:receipt.token}:sent;
+   if(guarded&&sent.mode!=='independent'){
+    body.expected_mode=settings.mode;
+    body.expected_connection_id=storedId(settings);
+    if(sent.mode==='library'){
+     const connection=library.find(item=>item.id===sent.connection_id&&item.verified===true);
+     if(!Number.isInteger(connection?.revision)){
+      form.querySelector('.form-error').textContent='所选连接暂时无法核实，请重新选择。';
+      void refreshCurrent(host);return;
+     }
+     body.expected_connection_revision=connection.revision;
+    }
+   }
    lock(true);form.querySelector('.form-error').textContent='';
    try{
     const data=await request('',{method:'POST',body:JSON.stringify(body)},captured);
+    const saved=readSettings(data,sent);
     field('agentApiKey').value='';if(!current())return;
-    draw(host,data.settings||data,captured,token,{suppressDiscovery:true});
-    host.querySelector('#agentProbeStatus').textContent='灵感助手设置已生效（总管设置已保存）。'+probeText(data.settings||data);
+    // 确认时允许继续操作，回读只更新尚未编辑的选择。
+    draw(host,saved,captured,token,{suppressDiscovery:true,guarded,confirming:true});
+    host.querySelector('#agentProbeStatus').textContent='已提交，正在核对灵感助手设置…';
+    void refreshCurrent(host);
     window.dispatchEvent(new CustomEvent('moyu:agent-settings-changed'));
-   }catch(error){if(current()){receipt=null;form.querySelector('.form-error').textContent=error.message||'灵感助手设置未保存，请重新测试。'}}
+   }catch(error){
+    if(current()&&form.isConnected){
+     receipt=null;
+     if(!error.rejected){
+      // 写入可能已完成。只回读一次，保留手填内容，撤销测试凭证并清空临时密钥。
+      edited=confirming=uncertain=refreshNeeded=true;
+      savedKeyReusable=false;field('agentApiKey').value='';
+      modelPicker.changed({reset:true,suppress:true});
+      field('agentProbeStatus').textContent='助手保存结果待核对。已保留填写内容，临时密钥已清空。';
+      return;
+     }
+     form.querySelector('.form-error').textContent=error.message||'灵感助手设置未保存，请重新测试。';
+     if(sent.mode!=='independent')refreshNeeded=true;
+    }
+   }
    finally{if(current()&&form.isConnected)lock(false)}
   });
   refreshCurrent=async target=>{
-   if((target&&target!==host)||busy||!current()||!form.isConnected)return;
-   const revision=++refreshSequence,selectedId=field('agentLibraryConnection').value;
+   if((target&&target!==host)||!current()||!form.isConnected)return;
+   if(busy){refreshNeeded=true;return}
+   const revision=++refreshSequence;
+   const active=()=>revision===refreshSequence&&current()&&form.isConnected;
    try{
     const data=await request('',{method:'GET'},captured);
-    if(revision!==refreshSequence||busy||!current()||!form.isConnected)return;
-    settings=data.settings||data;library=settings.available_connections||[];
-    libraryOptions(selectedId);form.querySelector('[data-agent-connection-state]').textContent=settings.configured?'可用':'待配置';
+    if(!active())return;
+    if(busy){refreshNeeded=true;return}
+    const latest=readSettings(data);
+    const changed=stamp(latest)!==stamp(settings);
+    const saving=confirming;
+    confirming=false;
+    guarded=data.supports_agent_preconditions===true;
+    const selectedId=field('agentLibraryConnection').value;
+    const previous=library.find(c=>c.id===selectedId);
+    settings=latest;library=settings.available_connections||[];
+    const selected=library.find(c=>c.id===selectedId&&c.verified===true);
+    const stale=edited&&mode()==='library'&&selectedId&&(!selected||selected.revision!==previous?.revision);
+    const notice=saving?(changed?'书库中的助手设置已有变化，已显示最新设置。':'灵感助手设置已生效（总管设置已保存）。'):'';
+    if(!edited&&changed&&settings.mode==='independent'){
+     draw(host,settings,captured,token,{suppressDiscovery:true,guarded});
+     host.querySelector('#agentProbeStatus').textContent=notice+probeText(settings);
+     return;
+    }
+    if(form.querySelector('[data-agent-read-retry]'))form.querySelector('.form-error').textContent='';
+    // 使用读取完成时的选择。等候期间改选的模型不能被旧选项覆盖。
+    libraryOptions(edited?selectedId:settings.connection_id||'');
+    form.querySelector('[data-agent-connection-state]').textContent=settings.configured?'可用':'待配置';
+    if(!edited&&mode()!==settings.mode){
+     form.querySelector('[name="agentConnectionMode"][value="'+settings.mode+'"]').checked=true;
+     setMode();
+    }
     if(mode()==='inherit')form.querySelector('[data-agent-inherit-summary]').textContent=
      settings.mode==='inherit'&&settings.model?`当前模型：${settings.model}`:'沿用主写作设置中的默认模型。';
-    if(mode()===settings.mode&&mode()!=='independent')field('agentProbeStatus').textContent=probeText(settings);
+    if(stale){
+     field('agentLibraryConnection').value='';
+     field('agentProbeStatus').textContent='所选模型连接已变更或不再可用，请重新选择后再保存。';
+    }else if(uncertain){
+     const using=settings.mode==='independent'?'独立连接':settings.mode==='library'?'模型库连接':'默认写作模型';
+     field('agentProbeStatus').textContent='保存回复不完整，书库当前使用'+using+(settings.model?'（'+settings.model+'）':'')+
+      '。请核对后再决定是否保存。临时密钥已清空。';
+    }else if(!edited)field('agentProbeStatus').textContent=notice+probeText(settings);
+    else if(changed||saving){
+     receipt=null;
+     const using=settings.mode==='independent'?'独立连接':settings.mode==='library'?'模型库连接':'默认写作模型';
+     field('agentProbeStatus').textContent='书库已采用'+using+'。本页修改尚未保存，请核对后'+(mode()==='independent'?'重新测试并保存。':'再保存。');
+    }
+    if(uncertain){uncertain=false;window.dispatchEvent(new CustomEvent('moyu:agent-settings-changed'))}
     updateSave();
-   }catch(error){if(current())form.querySelector('.form-error').textContent=error.message}
+   }catch(error){
+    if(!active())return;
+    const message=form.querySelector('.form-error');
+    message.textContent=(confirming?'助手保存结果待核对。':'')+error.message;
+    const retry=document.createElement('button');
+    retry.type='button';retry.className='ghost-btn';retry.dataset.agentReadRetry='';
+    retry.textContent='重新读取助手设置';
+    retry.addEventListener('click',()=>{retry.disabled=true;void refreshCurrent(host)});
+    message.append(retry);
+   }
   };
   libraryOptions();setMode();modelPicker.changed({suppress:suppressDiscovery});
  }
@@ -235,7 +342,7 @@
   const token=++sequence,captured=scope();disposeCurrent?.();disposeCurrent=null;refreshCurrent=null;
   const current=()=>token===sequence&&host.isConnected&&sameScope(captured,scope());
   host.innerHTML='<p class="agent-settings-loading" role="status">正在读取灵感助手模型…</p>';
-  try{const data=await request('',{method:'GET'},captured);if(current())draw(host,data.settings||data,captured,token)}
+  try{const data=await request('',{method:'GET'},captured);if(current())draw(host,readSettings(data),captured,token,{guarded:data.supports_agent_preconditions===true})}
   catch(error){
    if(!current())return;
    const message=location.protocol==='file:'?'请从墨屿桌面软件打开模型设置。':error.message||'灵感助手设置暂时无法读取，请重新连接。';

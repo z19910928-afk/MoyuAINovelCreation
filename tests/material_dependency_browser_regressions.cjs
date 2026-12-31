@@ -1,6 +1,6 @@
 'use strict';
 
-const {openView, clickExportAction, clickProjectProfile, openWorkbenchSection, openChapterAnalysis} = require('./_studio_ui_helper.cjs');
+const {openView, clickExportAction, clickProjectProfile, openWorkbenchSection, closeWorkbenchResults, openChapterAnalysis} = require('./_studio_ui_helper.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -28,8 +28,8 @@ const results = {
   artifacts: temporary,
   paid_provider_calls: 0,
   source_files: [
-    'frontend/app.js', 'frontend/author-workspace.js', 'backend/server.py', 'backend/moyu_analysis.py', 'backend/moyu_context.py',
-    'backend/moyu_workspace.py', 'backend/moyu_materials.py', 'backend/moyu_records.py', 'frontend/styles.css',
+    'frontend/app.js', ...require('./_frontend_sources.cjs').workspaceFiles, 'backend/server.py', 'backend/moyu_analysis.py', 'backend/moyu_context.py',
+    'backend/moyu_workspace.py', 'backend/moyu_materials.py', 'backend/moyu_records.py', 'frontend/styles.css', 'frontend/editor-preferences.css',
     'tests/material_dependency_browser_regressions.cjs',
   ].map(file => ({path: file, sha256: hash(fs.readFileSync(path.join(root, file)))})),
 };
@@ -144,6 +144,54 @@ async function assertReadableStaleCandidate(page) {
   assert.match(await page.locator('#aiRevise').getAttribute('title'), /资料/);
   await page.locator('#aiCopy').click();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), prose);
+}
+
+// 档案按钮和评分共用点击区。后台回读任务时，按下与松开必须仍落在同一控件。
+async function checkArchivePress(page) {
+  await closeWorkbenchResults(page);
+  const archive = page.locator('#agentChat [data-right-pane-tab="results"]');
+  const score = archive.locator('.studio-right-badge');
+  await score.waitFor({state: 'visible', timeout: 5000});
+  const box = await score.boundingBox();
+  assert.ok(box);
+  const point = {x: box.x + box.width / 2, y: box.y + box.height / 2};
+  await page.waitForFunction(() => !queueLoading);
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.down();
+  let hitKept;
+  try {
+    hitKept = await page.evaluate(async ({x, y}) => {
+      const hit = document.elementFromPoint(x, y);
+      await refreshQueue();
+      return hit?.isConnected && hit === document.elementFromPoint(x, y);
+    }, point);
+  } finally {
+    await page.mouse.up();
+  }
+  assert.ok(hitKept, '按住档案按钮上的分数时，任务刷新替换了点击目标');
+  await page.locator('#workbenchCandidateSection').waitFor({state: 'visible', timeout: 5000});
+  assert.equal(await page.locator('#aiAdopt').isEnabled(), false);
+}
+
+// 单章目标上的进度条和字数都会随正文统计更新，按下时不应替换实际点击目标。
+async function checkGoalPress(page) {
+  const goal = page.locator('[data-studio-chapter-goal]');
+  await goal.scrollIntoViewIfNeeded();
+  const field = page.locator('#studioChGoalInput');
+  for (const part of ['span', '.studio-goal-mini']) {
+    const box = await goal.locator(part).boundingBox();
+    assert.ok(box);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    try {
+      await page.evaluate(() => refreshEditorCounts(chapter()));
+    } finally {
+      await page.mouse.up();
+    }
+    await field.waitFor({state: 'visible', timeout: 3000});
+    await page.locator('form:has(#studioChGoalInput) [data-close]').click();
+    await field.waitFor({state: 'hidden', timeout: 3000});
+  }
 }
 
 async function screenshot(page, filename) {
@@ -287,6 +335,8 @@ async function main() {
     await openSavedCandidate(compact.page, staleRun);
     await assertReadableStaleCandidate(compact.page);
     await screenshot(compact.page, 'material-stale-candidate-1280x900.png');
+    await checkArchivePress(compact.page);
+    await checkGoalPress(compact.page);
     assert.equal(await currentBody(), body);
     assert.equal(providerRequests.length, 1);
     assert.deepEqual(compact.errors, []);
@@ -325,11 +375,19 @@ async function main() {
     await page.screenshot({path: path.join(temporary, 'material-stale-analysis-desktop.png'), fullPage: false});
     results.screenshots.push('material-stale-analysis-desktop.png');
     await page.locator('.analysis-modal [data-close]').click();
+    await page.locator('.analysis-modal').waitFor({state: 'hidden', timeout: 5000});
     assert.equal(providerRequests.length, 2);
   });
 
   await test('真实材料窗口排除设定后该设定变化不阻断新候选，仍可比较并单次采纳', async () => {
     providerMode = 'prose';
+    // 章后分析可从记忆中枢打开。关闭弹窗后先确认回到创作台，再打开候选。
+    if (!await page.locator('#chapterBody').isVisible()) {
+      await openView(page, 'editor');
+      await page.locator('#chapterBody').waitFor({state: 'visible', timeout: 5000});
+    }
+    assert.equal(await page.evaluate(() => chapter()?.id), chapterId);
+    assert.equal(await page.locator('#chapterBody').inputValue(), body);
     await openCandidate(page);
     await page.locator('[data-context-preview]').click();
     await page.locator(`[data-material-omit][data-kind="records"][data-id="${card.id}"]`).check();

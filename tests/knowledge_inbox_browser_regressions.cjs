@@ -19,7 +19,7 @@ const report = {passed: false, cases: [], artifacts: temporary, screenshots: [],
   paid_provider_calls: 0, model_request_posts: 0, browser_mutations: [], seed_agent_plans: 0,
   scope: '真实桌面 Chrome、隔离 SQLite；知识出入链、原句与全书待办；不授权模型任务',
   source_files: ['backend/server.py', 'backend/moyu_knowledge.py', 'backend/moyu_inbox.py',
-    'frontend/app.js', 'frontend/author-workspace.js', 'frontend/knowledge-workspace.js', 'frontend/writing-inbox.js',
+    'frontend/app.js', ...require('./_frontend_sources.cjs').workspaceFiles, 'frontend/knowledge-workspace.js', 'frontend/writing-inbox.js',
     'frontend/knowledge-workspace.css',
     'tests/knowledge_inbox_browser_regressions.cjs'].map(file => ({
     path: file, sha256: hash(fs.readFileSync(path.join(root, file))),
@@ -273,12 +273,15 @@ async function main() {
       if (pathname.startsWith('/api/ai/') || pathname.startsWith('/api/writing-agent')) report.model_request_posts += 1;
     }
   });
+  // Make the old failed job arrive while the author is reading, on every run.
+  // Keep the real response and the normal queue handler, only control timing.
+  const oldQueue = await holdNext(page, /\/api\/ai\/queue(?:\?|$)/);
   await page.goto(base); await page.waitForFunction(() => backendOnline);
   await page.evaluate(() => authorSwitchProject('default-project'));
   await page.waitForFunction(() => !document.body.classList.contains('is-project-hub'), null, {timeout: 15000});
   await openView(page, 'editor'); await selectChapter(page, first.id); await saved(page);
 
-  await test('打开知识关联保留正文 DOM、选区方向与两层滚动', async () => {
+  await test('打开知识关联时旧失败片段迟到，保留正文、选区方向与两层滚动', async () => {
     await page.locator('#chapterBody').evaluate(input => {
       globalThis.__knowledgeEditor = input; input.focus({preventScroll: true});
       input.setSelectionRange(510, 530, 'backward'); input.scrollTop = 420;
@@ -287,8 +290,11 @@ async function main() {
     const before = await position(page);
     await page.evaluate(() => { void showRecordKnowledge('browser_lan'); });
     await page.locator('[data-knowledge-tab="outgoing"]').waitFor();
+    await oldQueue.finish();
+    await page.waitForFunction(() => candidateStore.has('browser_unknown_run') && !queueLoading);
     assert.equal(await page.evaluate(() => globalThis.__knowledgeEditor === document.querySelector('#chapterBody')), true);
     assert.deepEqual(await position(page), before);
+    assert.equal(await page.locator('#studioCenterDraftStage').isVisible(), false);
     assert.match(await page.locator('[data-knowledge-tab="outgoing"]').textContent(), /28/);
     assert.match(await page.locator('[data-knowledge-tab="incoming"]').textContent(), /1/);
     assert.equal(await page.locator('[data-knowledge-row]').count(), 25);
@@ -402,6 +408,7 @@ async function main() {
         await page.evaluate(() => {activeChapter = 'browser_knowledge_second'; render();});
       } else {
         await page.evaluate(() => {view = 'library'; render();});
+        assert.equal(await page.locator('#studioSelectionMenu').isVisible(),false);
         await openProject(page, otherId);
       }
       await delayed.finish();
@@ -575,6 +582,16 @@ async function main() {
       assert.equal(await page.locator('[data-author-chapter-report],[data-inbox-job-dialog],[data-memory-evidence-dialog]').count(), 0, target.row);
       assert.equal(await page.locator('[data-inbox-memory-focus]').count(), 0, target.row);
     }
+  });
+  await test('主动从任务列表打开旧失败片段，可以只读回看且不自动采纳', async () => {
+    await openView(page, 'tasks');
+    await page.locator('[data-task-open="browser_unknown_run"]').click();
+    const output = page.locator('#aiOutput');
+    await output.waitFor({state: 'visible'});
+    assert.equal(await output.inputValue(), '合成的未完整片段。');
+    assert.equal(await output.evaluate(input => input.readOnly), true);
+    assert.equal(await page.locator('#aiAdopt').isEnabled(), false);
+    assert.equal(await page.evaluate(() => activeCandidate()?.ai_run_id), 'browser_unknown_run');
   });
   await test('浏览只读操作不修改正文版本，也不派发模型请求或报浏览器错误', async () => {
     await saved(page);

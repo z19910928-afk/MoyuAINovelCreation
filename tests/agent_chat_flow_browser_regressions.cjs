@@ -142,7 +142,8 @@ async function screenshot(page, name) {
   report.screenshots.push(file);
 }
 async function saved(page) {
-  await page.waitForFunction(() => backendOnline && !isDirty() && !syncInFlight && !saveError && !mergePending);
+  await page.waitForFunction(() => backendOnline && !isDirty() && !syncInFlight &&
+    !adopting && !independentWrite && !saveError && !mergePending);
 }
 async function switchProject(page, projectId) {
   if (!await page.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
@@ -211,7 +212,12 @@ async function main() {
   await openView(page, 'editor');
 
   await test('持续对话通过真实聊天服务保存，普通讨论不创建写作任务', async () => {
+    // 按下发送到松开之间刷新控件，仍应恰好提交一次。
+    await page.locator('#agentChatSend').evaluate(button => {
+      button.addEventListener('mousedown', () => globalThis.MoyuAgentChat.selectionChanged(), {once: true});
+    });
     await send(page, '林岚现在在哪里，守卫知道什么？');
+    assert.equal(providerRequests.filter(row => row.chat).length, 1);
     assert.match(await page.locator('.agent-chat-message[data-role="assistant"]').last().textContent(), /门外/);
     assert.equal((await api('/api/agent-chat/sessions')).sessions.length, 1);
     assert.equal((await api('/api/writing-agent')).sessions.length, 0);
@@ -459,7 +465,27 @@ async function main() {
     await page.locator('[data-rail-section="workbenchCandidateSection"]').click();
     await page.locator('#aiAdopt:not([disabled])').click();
     assert.equal(await page.locator('.candidate-columns pre').first().textContent(), selectedQuote);
-    await page.locator('[data-apply]').click(); await saved(page);
+    // A candidate commit is an independent write. The editor can be clean
+    // while the apply request is still in flight.
+    const endpoint = '**/api/ai/runs/*/apply';
+    let release, intercepted = false;
+    const gate = new Promise(resolve => {release = resolve;});
+    await page.route(endpoint, async route => {
+      intercepted = true;
+      await gate;
+      await route.continue();
+    }, {times: 1});
+    try {
+      await page.locator('[data-apply]').click();
+      await until(() => intercepted, 'candidate write request');
+      assert.equal(await page.evaluate(() =>
+        !window.dispatchEvent(new Event('beforeunload', {cancelable: true}))), true);
+      assert.equal((await api('/api/state')).chapters[0].body, current);
+    } finally {
+      release();
+    }
+    await page.locator('[data-candidate-review]').waitFor({state:'detached'});
+    await saved(page);
     await page.evaluate(async () => {await refreshQueue();});
     assert.notEqual(await page.evaluate(() => aiDraft?.task), 'assistant_chat');
     assert.doesNotMatch(await page.locator('#aiOutput').inputValue(), /"reply"|"actions"/);

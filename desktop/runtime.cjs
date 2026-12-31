@@ -244,7 +244,64 @@ function resolveMacAppBundle(execPath) {
   };
 }
 
-module.exports = {APP_ORIGIN, CSP, GITHUB_REPO, RELEASES_PAGE_URL, LATEST_RELEASE_API,
+async function launchPreparedUpdate(swap, dialog, app) {
+  try {
+    await swap.launch();
+  } catch {
+    // Even if the settings volume has become unavailable, let the author reopen.
+    try { await swap.rollback?.(); } catch {}
+    const choice = dialog.showMessageBoxSync({
+      type: 'warning', title: '更新未完成', message: '安装已取消或未能启动。',
+      detail: '你可以重新打开当前版本，稍后再从设置中重试更新。',
+      buttons: ['重新打开当前版本', '退出'], defaultId: 0, cancelId: 1, noLink: true,
+    });
+    if (choice === 0) app.relaunch();
+  }
+}
+
+// A successful signal request does not prove exit. Only a normal, observed
+// stop may hand the library to an installer. No backend text reaches the log.
+function stopLocalService(child, {graceMs=3500, terminateMs=2000, confirmMs=1500}={}) {
+  if (!child) return Promise.resolve({phase:'absent', confirmed:true, clean:true});
+  if (child.exitCode != null || child.signalCode != null) {
+    return Promise.resolve({phase:'already-stopped', confirmed:true,
+      clean:child.exitCode===0 && !child.signalCode});
+  }
+  return new Promise(resolve => {
+    let timer, settled=false, phase='pipe';
+    const finish=(confirmed,code,signal)=>{
+      if (settled) return;
+      settled=true;
+      clearTimeout(timer);
+      child.off('exit',onExit);
+      child.off('error',onError);
+      resolve({phase, confirmed, clean:confirmed && phase==='pipe' && code===0 && !signal});
+    };
+    const onExit=(code,signal)=>finish(true,code,signal);
+    // A failed spawn has no PID. For a live child a failed signal does not
+    // settle shutdown, since it may still exit on its own.
+    const onError=()=>{if(!child.pid)finish(false);};
+    const advance=()=>{
+      if (settled) return;
+      if (child.exitCode != null || child.signalCode != null) {
+        finish(true,child.exitCode,child.signalCode);
+        return;
+      }
+      if (phase==='kill') {finish(false);return;}
+      phase=phase==='pipe'?'terminate':'kill';
+      timer=setTimeout(advance,phase==='terminate'?terminateMs:confirmMs);
+      try {child.kill(phase==='terminate'?'SIGTERM':'SIGKILL');} catch {}
+    };
+    child.once('exit',onExit);
+    child.on('error',onError);
+    timer=setTimeout(advance,graceMs);
+    // stdin can close first if the service exited during application startup.
+    child.stdin?.once('error',onError);
+    try {child.stdin?.end();} catch {}
+  });
+}
+
+module.exports = {stopLocalService, launchPreparedUpdate, APP_ORIGIN, CSP, GITHUB_REPO, RELEASES_PAGE_URL, LATEST_RELEASE_API,
   isAppURL, isDownloadURL, proxyURL, proxyHeaders, backendEnvironment,
   smokeDataDirectory, backendCommand, readyMessage, newToken,
   parseSemver, compareVersions, isTrustedReleaseURL, isTrustedAssetURL,

@@ -59,7 +59,8 @@ def _find(payload: dict[str, Any], identifier: str) -> dict[str, Any] | None:
 
 def _local(base_url: str) -> bool:
     try:
-        return urlsplit(base_url).hostname.lower() in {"localhost", "127.0.0.1", "::1"}
+        hostname = urlsplit(base_url).hostname
+        return hostname is not None and hostname.lower() in {"localhost", "127.0.0.1", "::1"}
     except (AttributeError, ValueError):
         return False
 
@@ -443,7 +444,7 @@ def save_connection(conn: sqlite3.Connection, project: str, data: dict[str, Any]
         )
         current_params = dict(payload.get("parameters") or {})
         if (caps.get("known") and caps.get("max_output_tokens")
-                and current_params.get("max_tokens", 3000) == 3000):
+                and settings._uses_default_max_tokens(payload)):
             auto_max = max(16 if entry.get("api_protocol") == "responses" else 1,
                            min(128_000, int(caps["max_output_tokens"])))
             payload["parameters"] = {**current_params, "max_tokens": auto_max}

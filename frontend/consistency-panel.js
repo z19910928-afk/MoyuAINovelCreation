@@ -509,8 +509,7 @@
         toast('该章节已不存在或已切换到其他作品');
         return;
       }
-      activeChapter = id;
-      view = 'editor';
+      openWorkspaceChapter(id);
       render();
     } catch (error) {
       toast('暂时无法打开该章节');
@@ -581,10 +580,10 @@
   }
 
   /* 视图骨架：render() 每次都会重建 #main，所以这里只做同步占位。 */
-  views.consistency = () => '<div class="view-head"><div><h2>一致性检查</h2>' +
+  registerWorkspaceView("consistency",() => '<div class="view-head"><div><h2>一致性检查</h2>' +
     '<p>用确定性规则核对事实、时间线、知识边界、属性、关系、伏笔与来源；只读，不改动任何稿件。</p></div>' +
     '<div class="view-head-actions"><button type="button" class="ghost-btn" data-consistency-refresh>↻ 重新检查</button></div></div>' +
-    '<div class="consistency-panel" data-consistency-root aria-live="polite"></div>';
+    '<div class="consistency-panel" data-consistency-root aria-live="polite"></div>');
 
   document.addEventListener('click', event => {
     const target = event.target;

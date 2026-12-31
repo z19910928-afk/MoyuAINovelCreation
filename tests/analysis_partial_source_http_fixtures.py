@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+from typing import ClassVar
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,7 +39,7 @@ SOURCES = (
 
 
 class AnalysisPartialSourceHTTP(unittest.TestCase):
-    observations = []
+    observations: ClassVar[list[dict]] = []
     preview = legacy_fixture.MaterialLegacyHTTP.preview
     body = legacy_fixture.MaterialLegacyHTTP.body
     state = legacy_fixture.MaterialLegacyHTTP.state
@@ -53,6 +54,12 @@ class AnalysisPartialSourceHTTP(unittest.TestCase):
     guidance = ReviewGuidanceHTTP.guidance
     repair_request = ReviewGuidanceHTTP.repair_request
     direct_repair = ReviewGuidanceHTTP.direct_repair
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        Provider.total_calls = 0
+        cls.observations = []
 
     def setUp(self):
         self.exchanges = []
@@ -375,7 +382,7 @@ def main():
     after = fingerprints()
     after_capture = freeze_sources("after", after)
     report = {
-        "passed": result.wasSuccessful(), "checks": result.testsRun, "cases": result.cases,
+        "passed": result.testsRun > 0 and result.wasSuccessful(), "checks": result.testsRun, "cases": result.cases,
         "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
         "observations": copy.deepcopy(AnalysisPartialSourceHTTP.observations),
         "free_provider_calls": Provider.total_calls, "paid_provider_calls": 0,

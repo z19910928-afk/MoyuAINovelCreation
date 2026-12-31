@@ -1,4 +1,22 @@
-const KEY='mo-yu-novel-v1';
+// 应用层不导入具体的界面、队列和比较窗。入口按职责提供操作，不能在运行中替换。
+let bookNavigation,editorSurface,taskQueue,candidateReview;
+function connectApplication({books,editor,queue,review}){
+ if(bookNavigation)throw new Error('应用已经连接');
+ const check=(api,methods)=>{
+  for(const name of methods)if(typeof api?.[name]!=='function')throw new Error('缺少工作台操作 '+name);
+  return Object.freeze(api);
+ };
+ const connections=[
+  check(books,['switchTo','loadPage','showShelf','emptyShelf','preserveDraft','activate','refreshProfile','refreshModels','savePlan']),
+  check(editor,['refreshLibrary','showAgent','reviewCandidate','showManuscript','rememberUndo','render','presentCandidate','selectionChanged','form','hasDialog',
+   'modelCapabilities','refreshKnowledge','chooseReference','exportMarkdown','editRecord','generate']),
+  check(queue,['reset','persist','restore','schedule','scheduled','source','rememberSource','decisionIssue','finishDecision',
+   'jobs','stopStream','reveal','markPending']),
+  check(review,['busy','compare'])
+ ];
+ [bookNavigation,editorSurface,taskQueue,candidateReview]=connections;
+}
+
 // When the app is served by server.py, SQLite is the durable source of truth.
 // localStorage remains a small offline cache so the prototype still opens
 // cleanly when index.html is double-clicked or hosted by a static server.
@@ -8,20 +26,21 @@ const ACTIVE_KEY=KEY+':active';
 const MATERIAL_KEY=KEY+':materials';
 const PROFILE_KEY=KEY+':retrieval-profile';
 const CURRENT_PROJECT_KEY=KEY+':current-project';
+const AUTHOR_HUB_SESSION_KEY='moyu.studio.enteredProject';
 const CHAPTER_PLAN_FIELDS={chapterGoal:'chapter_goal',chapterPov:'pov',chapterScenePlan:'scene_plan',
  chapterForeshadowing:'foreshadowing_op',chapterRecap:'recap',chapterNextBrief:'next_brief',chapterHook:'hook'};
-const storage={
- get(key){try{return localStorage.getItem(key)}catch{return null}},
- set(key,value){try{localStorage.setItem(key,value);return true}catch{return false}},
- remove(key){try{localStorage.removeItem(key)}catch{}}
-};
-let requestedProject=storage.get(CURRENT_PROJECT_KEY)||'';
+const CHAPTER_DRAFT_LABELS={title:'章节标题',body:'正文',status:'章节状态',chapter_goal:'本章目标',pov:'视角',
+ scene_plan:'场景计划',foreshadowing_op:'伏笔动作',recap:'章节回顾',next_brief:'下一章任务',hook:'章节出口'};
+let requestedProject=(location.protocol!=='file:'&&readWindowValue(AUTHOR_HUB_SESSION_KEY))||
+ storage.get(CURRENT_PROJECT_KEY)||'';
 let draftHasContent=false;
 const nativeFetch=globalThis.fetch?.bind(globalThis);
 const fetch=(input,options={})=>{
  if(!nativeFetch)return Promise.reject(new Error('当前浏览器无法连接本地服务'));
  const headers=new Headers(options.headers||{});
  if(String(input).startsWith('/api/')){
+  // 单独打开网页时不存在同源写作服务，不能把 /api 路径解析为电脑上的文件。
+  if(location.protocol==='file:')return Promise.reject(new Error('本地网页未连接书库，请在墨屿软件中打开'));
   if(requestedProject&&!headers.has('X-Moyu-Project'))headers.set('X-Moyu-Project',requestedProject);
   if(!headers.has('X-Moyu-Branch'))headers.set('X-Moyu-Branch',state?.branch_id||state?.project?.branch_id||'main');
  }
@@ -29,27 +48,34 @@ const fetch=(input,options={})=>{
 };
 function cacheKey(suffix=''){return `${KEY}:${requestedProject||'default-project'}${suffix}`}
 const starter={project:{title:'未命名长篇',genre:'',summary:'',goal:50000,book_status:'writing'},chapters:[{id:crypto.randomUUID(),title:'第一章 还没有开始的故事',body:'把故事写在这里。\n\n提示：先写一个你最想看到的场景，不必一次写好。',status:'草稿',updated:Date.now(),chapter_goal:'',scene_plan:'',pov:'',foreshadowing_op:'',hook:'',recap:'',next_brief:'',review_status:'unreviewed',review:{}}],records:[{id:crypto.randomUUID(),type:'人物',name:'新人物',description:'记录人物的欲望、秘密和变化。'},{id:crypto.randomUUID(),type:'地点',name:'新地点',description:'记录这里的气味、规则与冲突。'}],plot:{setup:[],develop:[],payoff:[]},memory:[]};
-function normalizeAliases(value){
- if(value===undefined||value===null)return [];
- if(!Array.isArray(value)||value.length>20)return null;
- const seen=new Set(),result=[];
- for(const raw of value){
-  if(typeof raw!=='string'||raw.length>100)return null;
-  const alias=raw.trim();if(!alias)continue;
-  const key=alias.toLocaleLowerCase();if(seen.has(key))continue;
-  seen.add(key);result.push(alias);
+function normalizeAliases(value){return MoyuSync.normalizeAliases(value)}
+function normalizeState(x){return normalizeManuscript(x,false)}
+function chapterLengthError(chapters){
+ // 和书库按完整字符计数。常见短文只比较长度，长文也不必展开成字符数组。
+ const over=(value,limit)=>{
+  if(typeof value!=='string'||value.length<=limit)return false;
+  if(value.length>limit*2)return true;
+  let count=0;
+  for(const _ of value)if(++count>limit)return true;
+  return false;
+ };
+ for(let index=0;index<chapters.length;index++){
+  const c=chapters[index];
+  if(over(c.title,500))return `第 ${index+1} 章标题超过 500 字，请缩短后保存`;
+  if(over(c.body,2000000))return `第 ${index+1} 章正文超过 200 万字，请缩短后保存`;
  }
- return result;
+ return '';
 }
-function normalizeState(x){
+function normalizeManuscript(x,recoverLocal){
  const goal=Number(x?.project?.goal);
  if(!x||!x.project||typeof x.project.title!=='string'||Array.from(x.project.title).length>200||
   !Number.isFinite(goal)||goal<0||goal>1e9||!Array.isArray(x.chapters)||
   !Array.isArray(x.records)||!Array.isArray(x.memory)||!x.plot||typeof x.plot!=='object')return null;
  const text=(value,limit)=>typeof value==='string'&&(value.length<=limit||Array.from(value).length<=limit);
  if(!text(x.project.summary??'',50000)||!text(x.project.genre??'',100))return null;
- if(x.chapters.some(c=>!c||!safeId(c.id)||!text(c.title,500)||!text(c.body,2000000)||
+ if(x.chapters.some(c=>!c||!safeId(c.id)||typeof c.title!=='string'||typeof c.body!=='string'||
   !['草稿','进行中','完成'].includes(c.status)))return null;
+ if(!recoverLocal&&chapterLengthError(x.chapters))return null;
  if(x.records.some(r=>!r||!safeId(r.id)||!text(r.type,100)||!text(r.name,500)||!text(r.description,20000)||normalizeAliases(r.aliases)===null||
   (r.knowledge_scope!==undefined&&(!r.knowledge_scope||typeof r.knowledge_scope!=='object'||Array.isArray(r.knowledge_scope)))||
   (r.known_by!==undefined&&(!Array.isArray(r.known_by)||r.known_by.some(value=>typeof value!=='string')))))return null;
@@ -70,24 +96,363 @@ function normalizeState(x){
  return {...x,project:{...x.project,summary:String(x.project.summary??''),genre:String(x.project.genre??''),goal,
   book_status:x.project.book_status==='complete'?'complete':'writing'},chapters,records,memory:x.memory,plot};
 }
-let state=load();let view='dashboard';let activeChapter=storage.get(cacheKey(':active'))||storage.get(ACTIVE_KEY)||state.chapters[0]?.id;
-let backendOnline=false;let syncTimer=null;let syncInFlight=false;let syncQueued=false;let mutationSeq=0;
-let confirmedState=loadConfirmed();let saveError='';let mergePending=null;let syncPromise=null;let independentWrite=false;
-let operationChain=Promise.resolve();let hydrateSeq=0;let aiStatusSeq=0;
+const draftWriter=windowDrafts.writer;
+let draftCache=null,draftTimer=null;
+let state=MoyuSync.copy(starter);
+let view='dashboard';let activeChapter=null;
+let backendOnline=false;let syncTimer=null;let syncInFlight=false;let mutationSeq=0;
+let desktopOffline=false;
+let confirmedState=null;let saveError='';let mergePending=null;let syncPromise=null;let independentWrite=false;
+let operationChain=Promise.resolve(),activeOperation=null;
+const earlierWorkspaceWrites=new Set();
+let hydrateSeq=0;let aiStatusSeq=0;
 let memoryEvidenceSequence=0;const memoryEvidenceScopes=new WeakMap();
 let textRequestCancel=null;
 let aiBusy=false;let aiDraft=null;let aiRunId=null;let aiStatus={mode:'offline',model:'离线创作助手',configured:false};
-let storyMap={relationships:[],timeline:[],foreshadowing:[],conflicts:[],character_states:[],knowledge_scope:{}};
+function emptyStoryMap(){return {relationships:[],timeline:[],foreshadowing:[],conflicts:[],character_states:[],knowledge_scope:{}}}
+let storyMap=emptyStoryMap(),storyScopeKey='',storyRefreshSequence=0;
 let storyLoaded=false;let storyLoadedChapter=null;
-let candidateStore=loadCandidates();let queueJobs=[];let queueTimer=null;let queueLoading=false;
-const streamReaders=new Map();const jobSources=new Map();let savedSelection=null;let adopting=false;let searchRequestSeq=0;
+let candidateStore=loadCandidates({cleanLegacyChat:true});
+let savedSelection=null;let searchRequestSeq=0;
 const revisionInFlight=new Set();const revisionOpening=new Set();let revisionControlSeq=0;
 const editorInputBindings=new WeakMap();
 const instructionDraftFallback=new Map();
+const workspaceExitChecks=new Map();
+function registerWorkspaceExitCheck(name,check){
+ if(!name||typeof check!=='function'||workspaceExitChecks.has(name))throw new Error('退出检查重复或无效');
+ workspaceExitChecks.set(name,check);
+}
+function pendingWorkspaceEdits(){
+ const reasons=[];
+ for(const [reason,check] of workspaceExitChecks){
+  try{if(check())reasons.push(reason)}catch{reasons.push(reason)}
+ }
+ return reasons;
+}
+registerWorkspaceExitCheck('instruction',()=>instructionDraftFallback.size>0);
+registerWorkspaceExitCheck('chat',windowDrafts.hasPending);
 const instructionDraftTasks=new Set(['continue','polish','scene','outline','brainstorm','summary','check']);
 let instructionDraftBinding=null;
 let referenceChoice=null;let referenceScopeEpoch=0;let referenceChoiceSeq=0;
 let referenceObservedScope=null;let aiPreviewSeq=0;
+// 作品、版本和页面切换均有自己的有效期。离开再回来也不能复用上次的回调。
+let workspaceGeneration=0,navigationGeneration=0;
+function currentWorkspace(){
+ return {owner:requestedProject,branch:state.branch_id||state.project?.branch_id||'main',generation:workspaceGeneration};
+}
+function isCurrentWorkspace(scope){
+ return scope.generation===workspaceGeneration&&scope.owner===requestedProject&&
+  scope.branch===(state.branch_id||state.project?.branch_id||'main');
+}
+function currentNavigation(){
+ const scope=currentWorkspace(),sequence=navigationGeneration,source=activeChapter,screen=view;
+ return ()=>isCurrentWorkspace(scope)&&sequence===navigationGeneration&&source===activeChapter&&screen===view;
+}
+function workspaceChapterKey(){
+ const branch=state.branch_id||state.project?.branch_id||'main';
+ return cacheKey(branch==='main'?':active':':active:'+branch);
+}
+function rememberWindowChapter(id){
+ try{
+  sessionStorage.setItem(cacheKey(':active-branch'),state.branch_id||state.project?.branch_id||'main');
+  sessionStorage.setItem(workspaceChapterKey(),id);
+ }catch{}
+}
+function restoredChapter(){
+ const key=workspaceChapterKey();
+ const saved=readWindowValue(key)||storage.get(key)||
+  (!requestedProject||requestedProject==='default-project'?storage.get(ACTIVE_KEY):null);
+ const id=(saved&&state.chapters.some(item=>item.id===saved)?saved:state.chapters[0]?.id)??null;
+ // 书库数据尚未返回时的示例章不能替换窗口记忆。首个真实章即使没点过也要记住。
+ if(id&&draftHasContent)rememberWindowChapter(id);
+ return id;
+}
+function leaveCandidateView(){
+ ++navigationGeneration;
+ document.querySelectorAll('[data-candidate-review]').forEach(dialog=>dialog.remove());
+ document.querySelector('#studioABCompareModal [data-close]')?.click();
+}
+const deskNoteCompositions=new WeakMap();
+function setDeskNoteComposition(input,range){
+ if(range)deskNoteCompositions.set(input,range);
+ else deskNoteCompositions.delete(input);
+ saveIndicator();
+}
+function activeTextComposition(){
+ return composingEditorBinding()||composingCandidateBinding()||deskNoteCompositions.get(document.activeElement);
+}
+function editorCompositionBlocksNavigation(){
+ if(!activeTextComposition())return false;
+ toast('请先确认或取消正在输入的字，再切换。');
+ return true;
+}
+// 导航按钮会在点击前夺走焦点，浏览器可能随即把还没选定的拼音当作确认文字。
+// 按下时保留输入焦点，只在实际点击时提示，移出按钮取消时不做处理。触屏可能补发鼠标事件。
+function protectComposingEditor(event){
+ if(event.button!==0||(view!=='editor'&&!deskNoteCompositions.has(document.activeElement))||!event.target.closest?.(
+  '[data-ma-chapter],.studio-ma-desk button,.studio-ma-modal button,'+
+  '[data-chapter],[data-project-open],[data-workbench-view],.nav-item[data-view],'+
+  '.topbar button,.workbench-library button,.workbench-library [role="button"],[data-subpage-view],'+
+  '[data-rail-section],[data-workbench-results-close],#aiAdopt,#aiClear,#aiRevise,'+
+  '[data-center-draft-adopt],[data-center-draft-clear],[data-editorial-adopt],'+
+  '[data-autopilot-primary="adopt"],[data-autopilot-action="adopt"],'+
+  '[data-autopilot-primary="jumpNextUnfinished"],[data-autopilot-action="jumpNextUnfinished"],'+
+  '[data-studio-activity="studio-prose-live"] [data-activity-act].primary-btn'
+ ))return;
+ if(event.type==='click'){
+  if(!editorCompositionBlocksNavigation())return;
+  event.stopImmediatePropagation();
+ }else if(!activeTextComposition())return;
+ event.preventDefault();
+}
+for(const type of ['pointerdown','mousedown','click'])window.addEventListener(type,protectComposingEditor,true);
+function setWorkspaceView(next){
+ if(!Object.hasOwn(views,next)||(next!==view&&editorCompositionBlocksNavigation()))return false;
+ if(next!==view){leaveCandidateView();view=next}
+ return true;
+}
+function selectWorkspaceChapter(id){
+ if(!id||!chapter(id))return false;
+ if(id!==activeChapter){
+  if(editorCompositionBlocksNavigation())return false;
+  leaveCandidateView();
+  activeChapter=id;
+  savedSelection=null;
+  setCurrentCandidate(null);
+  syncReferenceScope();
+ }
+ rememberWindowChapter(id);
+ storage.set(workspaceChapterKey(),id);
+ return true;
+}
+function openWorkspaceChapter(id){
+ if(!selectWorkspaceChapter(id))return false;
+ setWorkspaceView('editor');
+ // 待办、助手、审查面板等跳转也必须离开原来的分卷、章纲或人物卡详情。
+ editorSurface.showManuscript();
+ return true;
+}
+function setCurrentCandidate(candidate){
+ if(candidate?.source&&(!candidateScopeCurrent(candidate)||candidate.source.chapter_id!==activeChapter))return false;
+ aiDraft=candidate;
+ aiRunId=candidate?.ai_run_id||null;
+ return true;
+}
+function invalidateStory(){
+ storyLoaded=false;storyLoadedChapter=null;
+ ++storyRefreshSequence;
+}
+function invalidateModelStatus(){
+ ++aiStatusSeq;
+ // 设置页接管后，其自身若未读完，不可让原审校页面永远停在“读取中”。
+ if(aiStatus.readState==='loading')setModelStatus({...aiStatus,readState:'error'});
+}
+
+// 旧书的请求仍需走完并受关窗保护。新书的读取和保存不能等它，旧请求结束也不能清掉新任务。
+function detachWorkspaceWrites(){
+ for(const pending of [syncPromise,activeOperation]){
+  if(!pending)continue;
+  earlierWorkspaceWrites.add(pending);
+  const finish=()=>{earlierWorkspaceWrites.delete(pending)};
+  pending.then(finish,finish);
+ }
+ syncPromise=null;syncInFlight=false;independentWrite=false;
+ activeOperation=null;operationChain=Promise.resolve();
+ clearTimeout(syncTimer);
+}
+
+// 切书时统一重设正文、确认版本、选区和候选缓存，页面组件不再分别写这些状态。
+function replaceWorkspaceData(id,branch,emptyState){
+ detachWorkspaceWrites();
+ ++workspaceGeneration;leaveCandidateView();++hydrateSeq;
+ invalidateModelStatus();
+ // 作品切换时不得借用上一本书的连接、模型名、实测记录或额度。
+ setModelStatus({mode:'offline',model:'',configured:false,readState:'unread'});
+ clearTimeout(draftTimer);draftTimer=null;
+ taskQueue.reset();
+ backendOnline=!!emptyState&&!desktopOffline;
+ requestedProject=id;
+ if(id)storage.set(CURRENT_PROJECT_KEY,id);else storage.remove(CURRENT_PROJECT_KEY);
+ if(emptyState){
+  state=emptyState;draftHasContent=false;draftCache=null;
+  confirmedState=MoyuSync.copy(state);candidateStore=new Map();
+ }else{
+  state=load(branch);
+  // 待同步的稿件只属于原来的版本，不能用书架的默认版本重新标记。
+  if(!draftHasContent||(!draftCache.dirty&&!draftCache.pending))state.branch_id=branch||state.branch_id;
+  confirmedState=loadConfirmed();candidateStore=loadCandidates({cleanLegacyChat:true});
+  releaseDecidedCandidateCopies(candidateStore.values());
+ }
+ activeChapter=restoredChapter();
+ setCurrentCandidate(null);mergePending=null;saveError='';savedSelection=null;
+ invalidateStory();storyMap=emptyStoryMap();
+}
+
+// 所有页面共用正文和设定列表。变更与保存应在同一轮事件内完成，
+// 表单和异步任务还需在写入前确认作品版本没有切换。
+function requireWorkspace(scope){
+ if(!isCurrentWorkspace(scope))throw new Error('作品或版本已切换，已停止后续操作。请回到原作品核对');
+}
+function applyProjectFields({title,summary,genre,goal,book_status}){
+ if(!Number.isSafeInteger(goal)||goal<0||goal>1e9)throw new Error('请填写有效的目标字数');
+ Object.assign(state.project,{title,summary,genre,goal,book_status});
+}
+function appendDraftChapter(row){
+ if(!safeId(row?.id)||chapter(row.id))throw new Error('章节已存在，请先核对章节目录');
+ state.chapters.push(row);save();
+}
+function updateLinkedChapterPlan(id,plan,previous){
+ const current=chapter(id);
+ if(!current)return;
+ const values={chapter_goal:plan.goal,pov:plan.pov,hook:plan.hook};
+ let changed=false;
+ for(const [field,value] of Object.entries(values)){
+  if(current[field]===previous[field]&&current[field]!==value){current[field]=value;changed=true}
+ }
+ if(changed)save();
+}
+function updateDraftVolumeTitle(volumeId,title){
+ let changed=false;
+ for(const c of state.chapters)if(c.volume_id===volumeId&&c.volume_title!==title){
+  c.volume_title=title;
+  changed=true;
+ }
+ if(changed)save();
+}
+function updateOfflineRecord(id,fields){
+ const rec=state.records.find(item=>item.id===id);
+ if(!rec)throw new Error('设定卡已变化，请重新打开');
+ Object.assign(rec,fields);save();
+ const stored=cacheDraft();
+ saveIndicator();
+ if(!stored)throw new Error('未能暂存本机，请暂时不要关闭窗口');
+}
+function appendDraftRecords(rows){
+ const ids=new Set(state.records.map(r=>r.id));
+ for(const row of rows){
+  if(!safeId(row?.id)||ids.has(row.id))throw new Error('设定卡已存在，请先核对设定库');
+  ids.add(row.id);
+ }
+ if(rows.length){state.records.push(...rows);save()}
+}
+function reorderDraftChapters(ids){
+ const map=new Map(state.chapters.map(c=>[c.id,c]));
+ if(ids.length!==state.chapters.length||new Set(ids).size!==ids.length||ids.some(id=>!map.has(id)))
+  throw new Error('章节目录变化，请重新排序');
+ state.chapters=ids.map(id=>map.get(id));save();
+}
+function appendDraftPlotThreads(threads){
+ if(threads.length){state.plot.setup.push(...threads);save()}
+}
+function samePlotDraft(item,stage,index){
+ if(!item)return true;
+ const stored=state.plot[stage]?.[index];
+ return typeof stored==='string'?!item.id&&stored===item.text:
+  !!stored&&stored.id===item.id&&stored.text===item.text;
+}
+async function savePlotDraft(item,stage,index,nextStage,text){
+ const scope=currentWorkspace();
+ if(!['setup','develop','payoff'].includes(nextStage)||!samePlotDraft(item,stage,index))
+  throw new Error('伏笔已变化，请重新打开核对');
+ if(item?.id&&backendOnline){
+  await durableOperation(`/api/plot/${encodeURIComponent(item.id)}`,'PATCH',{text,stage:nextStage,
+   expected_plot:{id:item.id,stage,text:item.text}},
+   ()=>samePlotDraft(item,stage,index));
+ }else{
+  const next={...item,id:item?.id||crypto.randomUUID(),stage:nextStage,text};
+  if(item&&stage===nextStage)state.plot[stage][index]=next;
+  else{
+   if(item)state.plot[stage].splice(index,1);
+   state.plot[nextStage].push(next);
+  }
+  save();
+  // 未联网也是一次有效的本地修改。关闭已提交的表单，避免再次提交生成两条。
+  const cached=cacheDraft();
+  const synced=backendOnline&&await syncBackend();
+  requireWorkspace(scope);
+  invalidateStory();
+  if(!synced)return cached?'已留在本机草稿，连接恢复后请核对保存状态':'只保留在当前页面，请保持页面打开并另存稿件';
+ }
+ requireWorkspace(scope);invalidateStory();return '';
+}
+
+function prepareRestoredBranch(project){
+ if(backendOnline||requestedProject!==project.id||!project.branch_id||state.branch_id===project.branch_id)return;
+ if(draftHasContent&&(isDirty()||mergePending||draftCache?.pending||draftCache?.dirty))
+  throw new Error('本机草稿尚未保存，不能切换到恢复的副本');
+ detachWorkspaceWrites();++hydrateSeq;
+ state.branch_id=project.branch_id;
+}
+
+// 离线删除可能涉及尚未到过书库的新内容。先写入并读回完整副本，
+// 独立于可裁剪的回收站索引。作品和版本都相同时才允许恢复。
+function offlineRecyclePrefix(){
+ const {owner,branch}=currentWorkspace();
+ return 'moyu.studio.recycle.offline.'+JSON.stringify([owner,branch])+':';
+}
+function offlineRecycleEntries(){
+ const prefix=offlineRecyclePrefix(),items={chapters:new Map(),records:new Map()};
+ try{
+  for(let i=0;i<localStorage.length;i++){
+   const key=localStorage.key(i);
+   if(!key?.startsWith(prefix))continue;
+   try{
+    const raw=storage.get(key),entry=JSON.parse(raw);
+    const kind=entry?.kind,id=safeId(entry?.item?.id);
+    if(!Object.hasOwn(items,kind)||!id||key!==prefix+kind+':'+id)continue;
+    items[kind].set(id,{...entry,key,raw});
+   }catch{ /* 单条缓存有误时仍须列出其他完整副本。 */ }
+  }
+ }catch{ /* 隐私模式下书库里的回收记录仍然可用。 */ }
+ return items;
+}
+function recycleOffline(kind,item){
+ const rows=state[kind],index=rows.indexOf(item);
+ if(index<0||mergePending||draftCache?.pending||syncInFlight||independentWrite)
+  throw new Error('请先完成当前稿件的保存或合并');
+ const key=offlineRecyclePrefix()+kind+':'+item.id;
+ const entry=JSON.stringify({kind,index,item,deleted_at:new Date().toISOString()});
+ if(storage.get(key)!==null)throw new Error('存在同一条目的离线副本，请先核对或导出当前稿件');
+ if(!storage.set(key,entry)||storage.get(key)!==entry)
+  throw new Error('无法保留离线副本，原文未移除。请先导出稿件或恢复本机连接');
+ rows.splice(index,1);save();
+ if(!cacheDraft()){
+  rows.splice(index,0,item);save();
+  // 原文已放回页面。只在草稿也能可靠写回时移除刚创建的临时副本。
+  if(cacheDraft()&&storage.get(key)===entry)storage.remove(key);
+  throw new Error('离线草稿未能保存，已把原文放回页面。请先导出稿件');
+ }
+}
+function restoreOfflineItem(entry,{asCopy=false}={}){
+ const {kind,key,raw,index,item}=entry;
+ if(!key.startsWith(offlineRecyclePrefix())||storage.get(key)!==raw||
+   (!asCopy&&state[kind].some(row=>row.id===item.id)))
+  throw new Error('离线副本或作品已变化，请重新查看回收站');
+ if(mergePending||draftCache?.pending||syncInFlight||independentWrite)
+  throw new Error('请先完成当前稿件的保存或合并');
+ const previous=state[kind],rows=previous.slice();
+ let restored=item;
+ if(asCopy){
+  // 同号原件仍存在时，离线稿只允许另存。新章不能复用原章的修订、审阅或章纲绑定。
+  const id=crypto.randomUUID(),suffix='（离线副本）';
+  const name=kind==='chapters'?item.title:item.name;
+  const label=typeof name==='string'&&Array.from(name+suffix).length<=500?name+suffix:name;
+  restored=kind==='chapters'?{id,title:label,body:item.body,status:'草稿',updated:Date.now(),
+   ...Object.fromEntries(Object.values(CHAPTER_PLAN_FIELDS).map(k=>[k,item[k]??'']))}:
+   {...item,id,name:label};
+ }
+ rows.splice(asCopy?rows.length:Math.min(rows.length,Math.max(0,index)),0,restored);
+ if(!Number.isInteger(index)||!normalizeState({...state,[kind]:rows}))
+  throw new Error('离线副本内容不完整，已保留现有稿件和副本');
+ state[kind]=rows;save();
+ if(!cacheDraft()){
+  state[kind]=previous;save();cacheDraft();
+  throw new Error('本机草稿未能写入，已保留原稿和离线副本。请先另存稿件');
+ }
+ if(storage.get(key)===raw)storage.remove(key);
+ return restored.id;
+}
+
 function referenceScope(c=chapter()){
  return {project_id:requestedProject||state.project?.id||'',branch_id:state.branch_id||state.project?.branch_id||'main',
   chapter_id:c?.id||null};
@@ -162,7 +527,7 @@ function renderReferenceTools(){
   '<span>本次参考：未选择</span>'}${choice&&!['continue','polish'].includes(task)?'<small class="check-bad">当前任务不支持参考片段</small>':''}</div>
   <div class="reference-tools"><button type="button" class="ghost-btn" data-reference-pick>选择参考片段</button>
   ${choice?'<button type="button" class="ghost-btn" data-reference-inspect>查看原句</button><button type="button" class="ghost-btn" data-reference-remove>撤回</button>':''}</div>`;
- host.querySelector('[data-reference-pick]').onclick=()=>authorChooseReference();
+ host.querySelector('[data-reference-pick]').onclick=()=>editorSurface.chooseReference();
  host.querySelector('[data-reference-remove]')?.addEventListener('click',clearReferencePassage);
  host.querySelector('[data-reference-inspect]')?.addEventListener('click',()=>{
   const captured=syncReferenceScope(),selected=referenceChoice;if(!selected)return;
@@ -192,6 +557,18 @@ async function sealAIPreviewSnapshot(snapshot){
   source_revision_id:chapter(snapshot.payload.chapter_id)?.revision_id,source_body_hash:await sha256(body)};
  if(!aiRequestCurrent(snapshot))throw new Error('原稿或本次参考已变化，请重新预览');
 }
+function pinMemoryNotice(report,estimated=false){
+ if(!report)return '';
+ const parts=[];
+ const names=(items=[],total)=>items.slice(0,4).join('、')+(total>4?'等':'');
+ if(report.omitted_count)parts.push((estimated?'超出优先带入上限':'本次常驻区未带入')+report.omitted_count+'条（'+names(report.omitted,report.omitted_count)+'）');
+ if(report.shortened_count)parts.push(report.shortened_count+'条仅取前'+report.chars+'字（'+names(report.shortened,report.shortened_count)+'）');
+ return parts.join('。');
+}
+function pinMemoryPreview(report){
+ const notice=pinMemoryNotice(report);
+ return notice?'<p class="modal-help" role="status">📌 '+esc(notice)+'。可精简笔记或取消部分常驻后重新预览。</p>':'';
+}
 async function readAIPromptPreview(snapshot){
  await sealAIPreviewSnapshot(snapshot);
  const response=await fetch(`${API_BASE}/ai/prompt-preview`,{method:'POST',headers:{'Content-Type':'application/json',
@@ -202,16 +579,21 @@ async function readAIPromptPreview(snapshot){
  if(!aiRequestCurrent(snapshot))throw new Error('原稿或本次参考已变化，请重新预览');
  return result;
 }
-function instructionDraftKey(c=chapter()){
+function instructionDraftScope(c=chapter()){
  if(!c?.id)return null;
- return `${KEY}:instruction-draft:${JSON.stringify([requestedProject||state.project?.id||'default-project',
-  state.branch_id||state.project?.branch_id||'main',c.id])}`;
+ const project=requestedProject||state.project?.id||'default-project';
+ const suffix=':instruction-draft:'+JSON.stringify([project,state.branch_id||state.project?.branch_id||'main',c.id]);
+ return {key:KEY+':'+project+suffix,formerKey:KEY+suffix};
 }
-function loadInstructionDraft(key){
+function instructionDraftKey(){
+ const scope=instructionDraftScope();
+ return scope?windowDrafts.member(scope.key):null;
+}
+function loadInstructionDraft({key,formerKey}){
  const fallback=instructionDraftFallback.get(key);
  if(fallback)return fallback;
  try{
-  const draft=JSON.parse(storage.get(key)||'null');
+  const draft=JSON.parse(windowDrafts.read(key,formerKey)||'null');
   if(draft&&instructionDraftTasks.has(draft.task)&&typeof draft.instruction==='string'&&draft.instruction.length<=2000)
    return {task:draft.task,instruction:draft.instruction};
  }catch{}
@@ -223,16 +605,34 @@ function cacheInstructionDraft(binding=instructionDraftBinding){
   instruction:binding.instruction.value};
  if(draft.task===binding.saved.task&&draft.instruction===binding.saved.instruction&&!instructionDraftFallback.has(binding.key))return true;
  instructionDraftFallback.set(binding.key,draft);
- const persisted=storage.set(binding.key,JSON.stringify(draft));
+ const persisted=windowDrafts.write(binding.key,JSON.stringify(draft));
  if(persisted)instructionDraftFallback.delete(binding.key);
  else if(!binding.warned){binding.warned=true;toast('浏览器无法保存创作要求，刷新前请保持此页打开')}
  binding.saved=draft;return persisted;
 }
+function forgetInstructionDrafts(pid){
+ const formerPrefix=KEY+':instruction-draft:['+JSON.stringify(pid)+',';
+ const currentPrefix=KEY+':'+pid+':instruction-draft:';
+ if(instructionDraftBinding?.key.startsWith(currentPrefix))instructionDraftBinding=null;
+ for(const key of instructionDraftFallback.keys())if(key.startsWith(currentPrefix))instructionDraftFallback.delete(key);
+ try{
+  for(let i=localStorage.length-1;i>=0;i--){
+   const key=localStorage.key(i);
+   if(key?.startsWith(formerPrefix))storage.remove(key);
+  }
+ }catch{}
+}
+function retryInstructionDrafts(){
+ cacheInstructionDraft();
+ for(const [key,draft] of instructionDraftFallback){
+  if(windowDrafts.write(key,JSON.stringify(draft)))instructionDraftFallback.delete(key);
+ }
+}
 function bindInstructionDraft(){
- const task=document.querySelector('#aiTask'),instruction=document.querySelector('#aiInstruction'),key=instructionDraftKey();
+ const task=document.querySelector('#aiTask'),instruction=document.querySelector('#aiInstruction'),scope=instructionDraftScope(),key=scope?.key;
  if(!task||!instruction||!key){instructionDraftBinding=null;return}
  if(instructionDraftBinding?.task===task&&instructionDraftBinding.instruction===instruction)return;
- const saved=loadInstructionDraft(key);task.value=saved.task;instruction.value=saved.instruction;
+ const saved=loadInstructionDraft(scope);task.value=saved.task;instruction.value=saved.instruction;
  const binding={key,task,instruction,saved,warned:false};instructionDraftBinding=binding;
  // A detached editor must not overwrite a newer draft after a page or book switch.
  const capture=()=>{if(instructionDraftBinding===binding)cacheInstructionDraft(binding)};
@@ -246,21 +646,61 @@ function bindInstructionDraft(){
  });
  document.querySelector('.ai-controls')?.append(clear);
 }
-function isWritingCandidate(candidate){return !!candidate&&candidate.task!=='assistant_chat'}
-function loadCandidates(){try{const rows=JSON.parse(storage.get(cacheKey(':candidates'))||'[]');return new Map(Array.isArray(rows)?rows.filter(isWritingCandidate).map(row=>[row.ai_run_id,row]):[])}catch{return new Map()}}
-function persistCandidates(){return storage.set(cacheKey(':candidates'),JSON.stringify([...candidateStore.values()].filter(isWritingCandidate)))}
+function isWritingCandidate(candidate){
+ return !!candidate&&candidate.task!=='assistant_chat'&&
+  !authorIsWizardInternalBrainstorm(candidate);
+}
+function loadCandidates({cleanLegacyChat=false}={}){
+ const key=cacheKey(':candidates'),raw=storage.get(key);
+ let rows;
+ try{rows=JSON.parse(raw||'[]')}catch{return new Map()}
+ if(!Array.isArray(rows))return new Map();
+ // 仅在打开作品时迁移旧版混放的讨论副本。队列轮询、关窗和核对候选只能读。
+ // 直接从原列表过滤，不能用已经裁剪的界面列表覆盖另一页的手改和未知字段。
+ if(cleanLegacyChat&&rows.some(row=>row?.task==='assistant_chat')){
+  const kept=rows.filter(row=>row?.task!=='assistant_chat');
+  const next=JSON.stringify(kept);
+  if(storage.get(key)!==raw)return loadCandidates();
+  if(storage.set(key,next)){
+   const openKey=cacheKey(':candidate-open'),selected=storage.get(openKey);
+   if(selected){
+    let run;
+    try{run=JSON.parse(selected)?.run_id}catch{} // 损坏的选择无法判断归属，原样保留。
+    if(run&&rows.some(row=>row?.task==='assistant_chat'&&row.ai_run_id===run)&&
+       !kept.some(row=>row?.ai_run_id===run)&&storage.get(openKey)===selected)storage.remove(openKey);
+   }
+  }
+  rows=kept;
+ }
+ return new Map(rows.filter(isWritingCandidate).map(row=>[row.ai_run_id,row]));
+}
+// 候选内容及冲突信息跨窗口共享，当前查看哪份结果仅在这个窗口记忆。
+const selectedCandidateFallback=new Map();
+let candidateViewEpoch=0;
+function candidateViewKey(chapterId=activeChapter){
+ const {owner,branch}=currentWorkspace();
+ return KEY+':candidate-open:'+JSON.stringify([owner,branch,chapterId]);
+}
 function rememberCandidateView(candidate){
- if(candidate)storage.set(cacheKey(':candidate-open'),JSON.stringify({run_id:candidate.ai_run_id,...candidate.source}));
- else storage.remove(cacheKey(':candidate-open'));
+ if(candidate&&(!candidateScopeCurrent(candidate)||!candidate.source.chapter_id))return;
+ ++candidateViewEpoch;
+ const key=candidateViewKey(candidate?.source.chapter_id||activeChapter);
+ const value=JSON.stringify(candidate?{run_id:candidate.ai_run_id,chapter_id:candidate.source.chapter_id}:null);
+ try{sessionStorage.setItem(key,value);selectedCandidateFallback.delete(key)}
+ catch{selectedCandidateFallback.set(key,value)}
 }
 function activeCandidate(){
  try{
-  const selection=JSON.parse(storage.get(cacheKey(':candidate-open'))||'null'),candidate=candidateStore.get(selection?.run_id);
+  const key=candidateViewKey();
+  let raw=selectedCandidateFallback.get(key);
+  if(raw===undefined)try{raw=sessionStorage.getItem(key)}catch{}
+  const selection=JSON.parse(raw??storage.get(cacheKey(':candidate-open'))??'null'),candidate=candidateStore.get(selection?.run_id);
   if(selection?.chapter_id===activeChapter&&isWritingCandidate(candidate)&&candidateScopeCurrent(candidate)&&candidate.source?.chapter_id===activeChapter)return candidate;
  }catch{}
- return [...candidateStore.values()].reverse().find(item=>isWritingCandidate(item)&&item.source?.chapter_id===activeChapter&&
-  item.source?.project_id===requestedProject&&item.source?.branch_id===(state.branch_id||state.project?.branch_id||'main')&&
-  !['accepted','rejected'].includes(item.decision))||null;
+ const latest=[...candidateStore.values()].reverse().find(item=>isWritingCandidate(item)&&candidateScopeCurrent(item)&&
+  item.source.chapter_id===activeChapter&&!['accepted','rejected'].includes(item.decision))||null;
+ // 后台找回的旧失败片段留在任务列表，避免自动撑开正文。主动打开和当前任务仍显示。
+ return terminalCandidateFailure(latest)&&latest.ai_run_id!==aiDraft?.ai_run_id?null:latest;
 }
 const WRITING_META_BOUNDARY='(?=[\\s，,。！？:：；;]|$)';
 const WRITING_META_PATTERN=new RegExp('^\\s*(?:'+[
@@ -404,9 +844,199 @@ function candidateReadOnly(candidate){
  return !isWritingCandidate(candidate)||!candidate.complete||terminalCandidateFailure(candidate)||candidate.truncated||isAnalysisCandidate(candidate)||
   ['accepted','rejected'].includes(candidate?.decision)||!!candidate?.restored_read_only||!!candidate?.materials_read_only;
 }
+const candidateCacheFailures=new WeakSet();
+// Only an explicit edit may overwrite a stored edit. A background queue refresh
+// must never present an old in-memory copy as a newly typed draft.
+const candidateEdits=new WeakMap();
+const candidateEditConflicts=new WeakSet();
+// 每个窗口另存自己最后一次手改。共享候选只记已包含的编辑编号，
+// 使顺序接写可以同步，同时从同一稿起笔的两页则各自保留。
+function candidateEditKey(item){
+ const s=item.source||{};
+ return cacheKey(':candidate-edit:'+JSON.stringify([item.ai_run_id,item.job_id,item.task,s.project_id,s.branch_id,
+  s.chapter_id,s.source_revision_id,s.source_body_hash]));
+}
+function backUpCandidateEdit(item,editing){
+ if(editing.recorded)return true;
+ editing.id=crypto.randomUUID();
+ editing.recorded=windowDrafts.write(candidateEditKey(item),JSON.stringify({id:editing.id,text:item.text}));
+ return editing.recorded;
+}
+function windowCandidateCopy(key){
+ try{
+  const copy=JSON.parse(windowDrafts.read(key));
+  if(typeof copy?.id==='string'&&typeof copy.text==='string')return copy;
+ }catch{}
+}
+// 只回收本页已经查验过的副本。旧页的回执不能清除本页刚打下的新一句。
+function releaseDecidedCandidateCopies(rows){
+ const slot=windowDrafts.member('');
+ for(const saved of rows){
+  if(!['accepted','rejected'].includes(saved.decision)||!saved.author_edit_receipts?.[slot])continue;
+  const key=candidateEditKey(saved),copy=windowCandidateCopy(key);
+  if(copy?.id===saved.author_edit_receipts[slot])windowDrafts.discard(key);
+ }
+}
+// 有的输入法先通知取消，再清除框内的组字。等最后一条输入到达再判断选区。
+function compositionCancelPending(input,visible,range,event){
+ return event.data===''&&range&&!range.deleted&&input.value!==visible&&
+  input.value!==visible.slice(0,range.start)+visible.slice(range.end);
+}
+const candidateCompositions=new WeakMap();
+function composingCandidate(item){
+ return !!item&&candidateCompositions.get(document.querySelector('#aiOutput'))?.item===item;
+}
+function composingCandidateBinding(){
+ return composingCandidate(aiDraft)?candidateCompositions.get(document.querySelector('#aiOutput')):null;
+}
+function bindCandidateOutput(output){
+ if(!output)return;
+ const current=item=>output.isConnected&&document.querySelector('#aiOutput')===output&&view==='editor'&&
+  item===aiDraft&&candidateScopeCurrent(item)&&item.source.chapter_id===activeChapter;
+ const keepEditing=()=>{if(current(aiDraft)&&aiBusy&&!candidateReadOnly(aiDraft))rememberCandidateView(aiDraft)};
+ output.addEventListener('focus',keepEditing);
+ output.addEventListener('compositionstart',()=>{
+  if(!current(aiDraft)||candidateReadOnly(aiDraft))return;
+  candidateCompositions.set(output,{item:aiDraft,visible:output.value,start:output.selectionStart,
+   end:output.selectionEnd,direction:output.selectionDirection,refreshAfterComposition:false});
+  keepEditing();
+ });
+ output.addEventListener('input',event=>{
+  if(!current(aiDraft))return;
+  // 预览字只在输入框里显示，不写入共享候选或当前窗口的恢复副本。
+  const binding=candidateCompositions.get(output);
+  if(binding||event.isComposing){
+   if(binding&&event.inputType?.startsWith('delete')&&!event.inputType.includes('Composition'))binding.deleted=true;
+   return;
+  }
+  editCandidateText(event);
+  keepEditing();
+ });
+ output.addEventListener('compositionend',event=>{
+  const binding=candidateCompositions.get(output);
+  if(!binding)return;
+  const {item,visible,start,end,direction}=binding;
+  const left=visible.slice(0,start),right=visible.slice(end);
+  const finish=()=>{
+   if(candidateCompositions.get(output)!==binding)return;
+   candidateCompositions.delete(output);
+   if(!current(item))return;
+   // 取消替换时，有些内核连最初的选区一起移除。明确的删除及真实选字不回填。
+   if(event.data===''&&!binding.deleted&&start<end&&output.value===left+right){
+    output.value=visible;
+    output.setSelectionRange(start,end,direction);
+   }
+   if(output.value!==visible)editCandidateText({target:output});
+   if(binding.refreshAfterComposition)setTimeout(()=>{
+    if(!current(item))return;
+    const focused=document.activeElement===output;
+    const {value,selectionStart,selectionEnd,selectionDirection,scrollTop,scrollLeft}=output;
+    render({keepLibraryFilter:true});
+    const next=document.querySelector('#aiOutput');
+    if(focused&&item===aiDraft&&next&&next!==output&&next.value===value&&
+       (document.activeElement===document.body||document.activeElement===next)){
+     next.focus({preventScroll:true});
+     next.setSelectionRange(selectionStart,selectionEnd,selectionDirection);
+     next.scrollTop=scrollTop;next.scrollLeft=scrollLeft;
+    }
+   },0);
+  };
+  // 结束事件有时早于最终的 input。等组件收到选字结果后再核对一次。
+  if(event.data?output.value!==left+event.data+right:compositionCancelPending(output,visible,binding,event))setTimeout(finish,0);
+  else finish();
+ });
+}
+function recoverCandidateEdit(item,saved){
+ if(!item?.complete||composingCandidate(item)||candidateEdits.has(item)||!candidateScopeCurrent(item))return false;
+ const key=candidateEditKey(item),copy=windowCandidateCopy(key);
+ if(!copy)return false;
+ saved??=loadCandidates().get(item.ai_run_id);
+ if(!saved?.complete||key!==candidateEditKey(saved)||item.originalText!==saved.originalText)return false;
+ const receipt=saved.author_edit_receipts?.[windowDrafts.member('')];
+ if(copy.text===saved.text||receipt===copy.id){
+  if(receipt!==copy.id||copy.text!==saved.text||['accepted','rejected'].includes(saved.decision))
+   windowDrafts.discard(key);
+  return false;
+ }
+ item.text=copy.text;
+ candidateEdits.set(item,{id:copy.id,recorded:true});
+ flagCandidateConflict(item);
+ return true;
+}
+function reviewWindowCandidate(item){
+ if(item!==aiDraft||!candidateEditConflicts.has(item))return;
+ const saved=loadCandidates().get(item.ai_run_id);
+ const sameSource=row=>row?.complete&&candidateEditKey(row)===candidateEditKey(item)&&row.originalText===item.originalText;
+ if(!sameSource(saved))return toast('暂时找不到同一来源的候选，请先复制本页修改。');
+ const scope=currentWorkspace(),local=item.text;
+ const box=document.createElement('dialog');
+ box.className='modal';box.dataset.candidateConflictDialog='';
+ box.setAttribute('aria-labelledby','candidateConflictHeading');
+ box.setAttribute('aria-describedby','candidateConflictHelp');
+ box.innerHTML=`<h3 id="candidateConflictHeading">核对两页的候选</h3>
+  <div class="candidate-edit-columns">
+   <label>本页修改<textarea readonly rows="6"></textarea></label>
+   <label>另一页已保存的候选<textarea readonly rows="6"></textarea></label>
+  </div>
+  <p id="candidateConflictHelp" class="modal-help">改用另一页会清除本页修改，章节正文不变。需要保留两份文字时，请先另存并确认文件已保存。</p>
+  <p class="form-error" role="alert"></p>
+  <div class="modal-actions">
+   <button type="button" class="ghost-btn" data-export-both>另存两份文字</button>
+   <button type="button" class="ghost-btn danger-btn" data-use-shared>放弃本页，改用另一页</button>
+   <button type="button" class="primary-btn" data-cancel autofocus>保留本页，返回</button>
+  </div>`;
+ const [first,second]=box.querySelectorAll('textarea');
+ first.value=local;second.value=saved.text;
+ box.querySelector('[data-cancel]').onclick=()=>box.close();
+ // 另存当前对照窗里实际显示的两个版本，不改正文、冲突记录或候选状态。
+ box.querySelector('[data-export-both]').onclick=()=>{
+  try{
+   downloadText('候选对照.txt',`【本页修改】\n${local}\n\n【另一页已保存的候选】\n${saved.text}`,'text/plain;charset=utf-8');
+  }catch{
+   box.querySelector('[role="alert"]').textContent='暂时无法另存，请分别复制两份文字。';
+  }
+ };
+ box.querySelector('[data-use-shared]').onclick=()=>{
+  const current=loadCandidates().get(item.ai_run_id);
+  const error=box.querySelector('[role="alert"]');
+  if(!isCurrentWorkspace(scope)||item!==aiDraft||item!==activeCandidate()||item.text!==local||!candidateEditConflicts.has(item)||
+     !sameSource(current)||current.text!==saved.text||current.decision!==saved.decision){
+   error.textContent='候选或作品已变化。请取消后重新核对。';return;
+  }
+  const key=candidateEditKey(item);
+  windowDrafts.discard(key);
+  if(windowDrafts.read(key)!==null){error.textContent='本页副本暂时无法清除，请先复制留存。';return}
+  candidateEdits.delete(item);candidateEditConflicts.delete(item);candidateCacheFailures.delete(item);
+  candidateStore.set(item.ai_run_id,current);
+  box.close();editorSurface.presentCandidate(current);
+ };
+ box.addEventListener('close',()=>{
+  box.remove();
+  // 部分浏览器点击按钮时不会把焦点交给它。取消后让键盘能回到原入口。
+  if(isCurrentWorkspace(scope)&&aiDraft===item&&candidateEditConflicts.has(item)&&!document.querySelector('dialog[open]'))
+   document.querySelector('[data-candidate-conflict]:not([hidden])')?.focus({preventScroll:true});
+ },{once:true});
+ document.body.append(box);box.showModal();
+}
+
+function hasUnstoredCandidateEdits(){
+ for(const draft of candidateStore.values()){
+  if(candidateEdits.has(draft))return true;
+ }
+ return false;
+}
 function editCandidateText(event){
- if(candidateReadOnly(aiDraft)){displayCandidate(aiDraft);return}
- aiDraft.text=event.target.value;persistCandidates();displayCandidate(aiDraft);
+ if(candidateReadOnly(aiDraft)){editorSurface.presentCandidate(aiDraft);return}
+ if(!candidateEdits.has(aiDraft))candidateEdits.set(aiDraft,{before:aiDraft.text});
+ else candidateEdits.get(aiDraft).recorded=false;
+ aiDraft.text=event.target.value;
+ if(taskQueue.persist({immediate:true})&&!candidateEdits.has(aiDraft))candidateCacheFailures.delete(aiDraft);
+ else{
+  if(!candidateCacheFailures.has(aiDraft))toast(candidateEditConflicts.has(aiDraft)?
+   '另一页也改了这份候选，本页内容未覆盖它。请先复制本页修改。':'候选修改暂时无法保存，请先复制留存');
+  candidateCacheFailures.add(aiDraft);
+ }
+ editorSurface.presentCandidate(aiDraft);
 }
 function analysisCandidatePreview(candidate){
  const label=AI_TASK_NAMES[candidate.task];
@@ -434,16 +1064,23 @@ function analysisCandidatePreview(candidate){
   ...findings.map((item,index)=>`${index+1}. ${[item.title||item.category||item.kind,item.description||item.message].filter(Boolean).join('：')||'待复核问题'}`),
   ...uncertainties.map(note=>`待核实：${note}`)].join('\n\n');
 }
-function displayCandidate(candidate){
+function renderCandidateDetails(candidate){
  if(!isWritingCandidate(candidate))candidate=null;
- aiDraft=candidate;aiRunId=candidate?.ai_run_id||null;
+ if(!setCurrentCandidate(candidate))return;
+ recoverCandidateEdit(candidate,candidate);
+ const conflict=document.querySelector('[data-candidate-conflict]');
+ if(conflict){
+  conflict.hidden=!candidateEditConflicts.has(candidate);
+  conflict.onclick=()=>reviewWindowCandidate(candidate);
+ }
  const decided=['accepted','rejected'].includes(candidate?.decision),analysis=isAnalysisCandidate(candidate);
  const taskName=candidate?.candidate_revision?`整理后的${AI_TASK_NAMES[candidate.task]||'正文'}`:AI_TASK_NAMES[candidate?.task]||'AI';
  const incomplete=terminalCandidateFailure(candidate);
  const preview=analysis&&!incomplete?analysisCandidatePreview(candidate):candidate?.text||'';
  const heading=document.querySelector('.ai-copilot h3');if(heading)heading.textContent=candidate?`${taskName}${analysis?'':'候选'}`:'AI 候选';
  const output=document.querySelector('#aiOutput');if(output){
-  if(output.value!==preview)output.value=preview;output.readOnly=candidateReadOnly(candidate);
+  if(output.value!==preview&&!composingCandidate(candidate))output.value=preview;
+  output.readOnly=candidateReadOnly(candidate);
   output.setAttribute('aria-label',analysis?`${taskName}摘要`:'AI 候选结果');
  }
  const status=document.querySelector('#aiStatus');
@@ -458,11 +1095,24 @@ function displayCandidate(candidate){
   incomplete?`${taskName}${taskStatus(candidate.completion_state==='unknown'?'unknown':candidate.job_status)} · ${candidate.error||'任务未完整结束'} · ${candidate.text?'已保留片段，仅供阅读和复制':'没有已保存的片段'}`:
    candidate.error?`${taskName}未完成：${candidate.error}`:continuation?`${candidate.job_status==='queued'?'排队中':'正在生成'} · ${continuation}`:`${analysis?`${taskName}正在生成`:'正在生成'} · 已收到 ${Array.from(candidate.text||'').length} 字`):'';
  if(status){if(continuation)status.setAttribute('data-ai-progress',continuation);else status.removeAttribute('data-ai-progress');if(budgetWarning)status.setAttribute('data-ai-warning','true');else status.removeAttribute('data-ai-warning')}
+ if(status&&decided&&candidate.retained_edit){
+  status.textContent='操作已经完成。以下是另行保留的手改候选，仅供复制，请与正文核对。';
+ }
+ if(status&&candidateCacheFailures.has(candidate)&&(!decided||candidateEdits.has(candidate))){
+  status.textContent=candidateEditConflicts.has(candidate)?
+   '另一页也改了这份候选。请在候选文字上方核对两页，保留需要的修改。':
+   '候选修改尚未保存，请先复制留存，关闭后可能丢失。';
+ }
  const adopt=document.querySelector('#aiAdopt');if(adopt){
   adopt.textContent=analysis?`查看${taskName}`:'比较并采纳';
-  adopt.disabled=!candidate?.complete||incomplete||candidate.truncated||outputIssues.length>0||decided||adopting||!!candidate.restored_read_only||!!candidate.materials_read_only&&!analysis;
+  adopt.disabled=!candidate?.complete||incomplete||candidate.truncated||outputIssues.length>0||decided||candidateReview.busy()||candidateEditConflicts.has(candidate)||!!candidate.restored_read_only||!!candidate.materials_read_only&&!analysis;
  }
- const clear=document.querySelector('#aiClear');if(clear)clear.disabled=!candidate||incomplete||decided||!!candidate.restored_read_only;
+ const clear=document.querySelector('#aiClear');
+ if(clear){
+  const label=candidate&&!candidate.complete&&!incomplete?'停止生成':'拒绝候选';
+  if(clear.textContent!==label)clear.textContent=label;
+  clear.disabled=!candidate||incomplete||decided||candidateEditConflicts.has(candidate)||!!candidate.restored_read_only;
+ }
  const copy=document.querySelector('#aiCopy');if(copy)copy.disabled=!preview||analysis&&!candidate.complete&&!incomplete;
  renderAIProvenance(candidate);
  updateCandidateRevisionControls();
@@ -492,6 +1142,7 @@ function candidateRevisionChild(candidate){
   item.candidate_revision?.parent_run_id===candidate?.ai_run_id&&candidateScopeCurrent(item));
 }
 function candidateRevisionReason(candidate){
+ if(candidateEditConflicts.has(candidate))return '另一页也改了这份候选，请先核对两页的内容';
  if(!candidate||!['continue','polish'].includes(candidate.task))return '只支持整理续写或润色正文';
  if(candidate.restored_read_only)return '恢复的候选仅供阅读，请生成新候选';
  if(candidate.materials_read_only)return candidate.material_issue||'使用的资料已变化，请生成新候选';
@@ -523,6 +1174,9 @@ async function ensureCandidateRevisionCurrent(candidate){
   throw new Error('原稿已修改，这份候选保留供参考；请按新稿生成候选');
  }
 }
+// 相同按钮、候选和原稿已核对时，后台重绘不应在按下和松开之间将按钮禁用。
+// 这里只保留界面状态。点击整理和确认提交仍会重新核对原稿。
+const verifiedRevisionButtons=new WeakMap();
 async function updateCandidateRevisionControls(){
  const sequence=++revisionControlSeq,candidate=aiDraft,button=document.querySelector('#aiRevise');
  const original=document.querySelector('#aiOriginal');if(original){original.hidden=!candidate?.candidate_revision;original.disabled=!candidate?.candidate_revision?.parent_run_id}
@@ -536,21 +1190,60 @@ async function updateCandidateRevisionControls(){
  const child=candidateRevisionChild(candidate),request=candidate?.revision_request;
  const recovering=request&&request.status!=='prepared';
  const busy=candidate&&(revisionInFlight.has(candidateRevisionKey(candidate))||revisionOpening.has(candidateRevisionKey(candidate)));
- button.textContent=child?'查看整理候选':recovering?'恢复整理任务':'整理候选';button.disabled=true;
- if(busy){button.title='正在核对整理任务，请稍候';return}
+ button.textContent=child?'查看整理候选':recovering?'恢复整理任务':'整理候选';
+ if(busy){button.disabled=true;button.title='正在核对整理任务，请稍候';return}
  if(child||recovering){button.disabled=!candidateScopeCurrent(candidate)||!!candidate.restored_read_only||terminalCandidateFailure(candidate);button.title='读取已有整理任务，不会自动再次调用模型';return}
  const reason=candidateRevisionReason(candidate);button.title=reason||'另行生成一份整理候选，单独计入模型用量';
- if(reason||!backendOnline)return;
+ if(reason||!backendOnline){button.disabled=true;return}
+ const previous=verifiedRevisionButtons.get(button),body=chapter(candidate.source.chapter_id).body,hash=candidate.source.source_body_hash;
+ if(previous?.candidate===candidate&&previous.body===body&&previous.hash===hash){button.disabled=false;return}
+ button.disabled=true;
  try{
   await ensureCandidateRevisionCurrent(candidate);
-  if(sequence===revisionControlSeq&&candidate===aiDraft&&button.isConnected)button.disabled=false;
+  if(sequence===revisionControlSeq&&candidate===aiDraft&&button.isConnected){
+   verifiedRevisionButtons.set(button,{candidate,body,hash});
+   button.disabled=false;
+  }
  }catch(error){if(sequence===revisionControlSeq&&candidate===aiDraft)button.title=error.message}
 }
+// 队列、改写与对话面板共用一份候选表。任务号相同也要检查作品、版本、原章，
+// 防止旧回调把作者编辑过的候选重新绑定到别的原稿。
+function candidateIdentityMatches(previous,next){
+ if(!previous)return true;
+ if(previous.job_id&&next.job_id&&previous.job_id!==next.job_id)return false;
+ if(previous.task&&next.task&&previous.task!==next.task)return false;
+ return ['project_id','branch_id','chapter_id','source_revision_id','source_body_hash'].every(key=>{
+  const a=previous.source?.[key],b=next.source?.[key];
+  return !a||!b||a===b;
+ });
+}
+function storeWritingCandidate(draft){
+ if(!draft?.ai_run_id||!candidateScopeCurrent(draft)||!draft.source.chapter_id||
+    !candidateIdentityMatches(candidateStore.get(draft.ai_run_id),draft))
+  throw new Error('候选来源与当前稿件不一致，请在原作品的任务列表中重新核对');
+ candidateStore.set(draft.ai_run_id,draft);taskQueue.persist();
+}
+function forgetWritingCandidate(key,row){
+ if(candidateStore.get(key)!==row||row.retained_edit||candidateEdits.has(row))return false;
+ return candidateStore.delete(key);
+}
+function flagCandidateConflict(item){candidateEditConflicts.add(item);candidateCacheFailures.add(item)}
+function acknowledgeCandidateEdit(item,receipts){
+ item.author_edit_receipts=receipts;
+ item.author_edited=true;
+ candidateEdits.delete(item);candidateCacheFailures.delete(item);candidateEditConflicts.delete(item);
+}
+
+
 function receiveCandidateJob(job){
- if(!isWritingCandidate(job))return null;
+ if(!isWritingCandidate(job)||!job.ai_run_id)return null;
  let draft=candidateStore.get(job.ai_run_id);
- const result=job.result||{},source=job.source||result.source||jobSources.get(job.id)||draft?.source;
- if(!source)return draft;
+ const result=job.result||{},source=job.source||result.source||taskQueue.source(job.id)||draft?.source;
+ const identity={source,job_id:job.id,task:job.task};
+ if(!candidateScopeCurrent(identity)||!source?.chapter_id||!candidateIdentityMatches(draft,identity))return null;
+ if(job.chapter_id&&source.chapter_id!==job.chapter_id)return null;
+ if(job.source&&result.source&&!candidateIdentityMatches({source:job.source},{source:result.source}))return null;
+ if(draft?.complete&&draft.job_status==='success'&&['running','queued'].includes(job.status))return draft;
  const savedDecision=job.author_decision||result.author_decision;
  const decision=['accepted','partial','edited'].includes(savedDecision)?'accepted':savedDecision==='rejected'?'rejected':draft?.decision||'pending';
  const metadata={candidate_revision:job.candidate_revision||result.candidate_revision||draft?.candidate_revision,
@@ -575,6 +1268,8 @@ function receiveCandidateJob(job){
  }
  Object.assign(draft,{...metadata,task:job.task,ai_run_id:job.ai_run_id,job_id:job.id,source,decision});
  if(incomplete){draft.complete=false;draft.safe_to_apply=false;draft.error=job.error||taskStatus(job.status)}
+ // 从助手或任务详情收到的新候选可能尚未经过队列的定时保存。
+ if(candidateStore.get(job.ai_run_id)!==draft)taskQueue.markPending();
  candidateStore.set(job.ai_run_id,draft);
  const parent=candidateStore.get(metadata.candidate_revision?.parent_run_id);
  if(parent){
@@ -585,45 +1280,56 @@ function receiveCandidateJob(job){
 }
 async function recoverCandidateRevision(candidate){
  if(!candidateScopeCurrent(candidate))throw new Error('作品已切换，请回到候选的来源作品恢复任务');
- const owner=requestedProject,branch=state.branch_id||state.project?.branch_id||'main';
+ const scope=currentWorkspace(),{owner,branch}=scope;
  const response=await fetch(`${API_BASE}/ai/queue?limit=200`,{headers:{'X-Moyu-Project':owner,'X-Moyu-Branch':branch}});
  const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||'整理任务暂未读到，请稍后恢复');
- if(owner!==requestedProject||branch!==(state.branch_id||state.project?.branch_id||'main'))throw new Error('作品已切换，回到原作品后可恢复整理任务');
+ if(!isCurrentWorkspace(scope))throw new Error('作品已切换，回到原作品后可恢复整理任务');
  const rows=(data.jobs||[]).filter(isWritingCandidate);for(const job of [...rows].reverse())receiveCandidateJob(job);
  let child=candidateRevisionChild(candidate);
  const run=await readCandidateRun(candidate.ai_run_id,owner,branch),job=run.candidate_revision_child;
+ if(!isCurrentWorkspace(scope))throw new Error('作品已切换，回到原作品后可恢复整理任务');
  if(job&&job.candidate_revision?.parent_run_id===candidate.ai_run_id){child=receiveCandidateJob(job);if(!rows.some(row=>row.id===job.id))rows.unshift(job)}
- persistCandidates();queueJobs=rows;updateTaskCount();
+ taskQueue.persist();taskQueue.restore(rows);
  return child;
 }
 async function readCandidateRun(runId,owner=requestedProject,branch=state.branch_id||state.project?.branch_id||'main'){
+ const generation=workspaceGeneration;
  const response=await fetch(`${API_BASE}/ai/runs/${encodeURIComponent(runId)}`,{headers:{'X-Moyu-Project':owner,'X-Moyu-Branch':branch}});
  const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||'原候选记录暂未读到，请稍后恢复');
- if(owner!==requestedProject||branch!==(state.branch_id||state.project?.branch_id||'main'))throw new Error('作品已切换，请回到来源作品查看');
+ if(generation!==workspaceGeneration||owner!==requestedProject||branch!==(state.branch_id||state.project?.branch_id||'main'))throw new Error('作品已切换，请回到来源作品查看');
  if(data.job&&data.job.ai_run_id===runId)receiveCandidateJob(data.job);
  return data;
 }
+function currentRevisionView(candidate){
+ const samePage=currentNavigation(),selection=candidateViewEpoch;
+ return ()=>samePage()&&selection===candidateViewEpoch&&aiDraft===candidate;
+}
 async function reviseAI(){
+ if(composingCandidate(aiDraft))return toast('请先完成候选选字，再继续操作');
  const candidate=aiDraft;if(!candidate)return;
  if(terminalCandidateFailure(candidate))return toast('未完成的片段仅供阅读和复制，不能整理');
  const key=candidateRevisionKey(candidate);if(revisionInFlight.has(key)||revisionOpening.has(key))return;
+ const current=currentRevisionView(candidate);
  revisionOpening.add(key);updateCandidateRevisionControls();
  try{
   let child=candidateRevisionChild(candidate);
   if(candidate.revision_request&&candidate.revision_request.status!=='prepared'||child){
    child=await recoverCandidateRevision(candidate);
-   if(child){rememberCandidateView(child);displayCandidate(child);scheduleQueue(0);return}
+   if(!current())return;
+   if(child){rememberCandidateView(child);editorSurface.presentCandidate(child);taskQueue.schedule(0);return}
   }
   await ensureCandidateRevisionCurrent(candidate);
+  if(!current())return;
   if(!candidate.revision_request){
    const candidateHash=await sha256(candidate.originalText);
    await ensureCandidateRevisionCurrent(candidate);
+   if(!current())return;
    candidate.revision_request={project_id:candidate.source.project_id,branch_id:candidate.source.branch_id,
     parent_run_id:candidate.ai_run_id,request_id:crypto.randomUUID(),notes:'',candidate_hash:candidateHash,status:'prepared'};
   }
-  if(!persistCandidates())throw new Error('浏览器无法保存整理请求，请保持候选并检查浏览器存储后重试');
+  if(!taskQueue.persist())throw new Error('浏览器无法保存整理请求，请保持候选并检查浏览器存储后重试');
   showCandidateRevisionConfirmation(candidate);
- }catch(error){toast(error.message)}
+ }catch(error){if(current())toast(error.message)}
  finally{revisionOpening.delete(key);updateCandidateRevisionControls()}
 }
 function showCandidateRevisionConfirmation(candidate){
@@ -637,56 +1343,76 @@ function showCandidateRevisionConfirmation(candidate){
  <p class="modal-help">这次整理会单独计入模型用量。原候选继续保留，整理结果需要您再次比较并采纳。</p>
  ${retry?'<p class="modal-help">暂未查到已保存的整理任务。确认后仅重发同一请求；已收到的请求不会重复生成。</p>':''}
  <label for="candidateRevisionNotes">整理要求（可选）</label><textarea id="candidateRevisionNotes" maxlength="2000" ${retry?'readonly':''}
- placeholder="例如：按原范围压缩，纠正人物持有物品，去掉写作思考">${esc(request.notes||'')}</textarea>
+ placeholder="例如：按原范围压缩，纠正人物持有物品，去掉写作思考">${escTextarea(request.notes||'')}</textarea>
  <p class="form-error" role="alert"></p><div class="modal-actions"><button class="ghost-btn" type="button" data-close>取消</button>
  <button class="primary-btn" type="submit" data-revise-submit>${retry?'确认重发同一请求':'确认整理一次'}</button></div></form>`;
- document.body.append(wrap);wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
- wrap.querySelector('#candidateRevisionNotes').oninput=event=>{if(request.status==='prepared'){request.notes=event.target.value;persistCandidates()}};
- let submitting=false;
- wrap.querySelector('form').onsubmit=async event=>{
-  event.preventDefault();if(submitting)return;submitting=true;
-  const button=wrap.querySelector('[data-revise-submit]');button.disabled=true;
+ const current=currentRevisionView(candidate),visible=()=>wrap.isConnected&&current();
+ const close=wrap.querySelector('[data-close]'),notes=wrap.querySelector('#candidateRevisionNotes');
+ const form=wrap.querySelector('form'),button=wrap.querySelector('[data-revise-submit]'),message=wrap.querySelector('.form-error');
+ document.body.append(wrap);close.onclick=()=>wrap.remove();
+ notes.oninput=()=>{if(request.status==='prepared'){request.notes=notes.value;taskQueue.persist()}};
+ let submitting=false,verifyOnly=false;
+ form.onsubmit=async event=>{
+  event.preventDefault();if(submitting)return;
+  if(!visible()){wrap.remove();return}
+  submitting=true;button.disabled=true;notes.readOnly=true;
   const key=candidateRevisionKey(candidate);revisionInFlight.add(key);updateCandidateRevisionControls();
   let sent=false;
   try{
    const recovered=await recoverCandidateRevision(candidate);
-   if(recovered){wrap.remove();rememberCandidateView(recovered);displayCandidate(recovered);scheduleQueue(0);return}
+   if(!visible()){wrap.remove();return}
+   if(recovered){wrap.remove();rememberCandidateView(recovered);editorSurface.presentCandidate(recovered);taskQueue.schedule(0);return}
+   if(verifyOnly){wrap.remove();showCandidateRevisionConfirmation(candidate);return}
    await ensureCandidateRevisionCurrent(candidate);
+   if(!visible()){wrap.remove();return}
    if(!backendOnline)throw new Error('连接恢复后才能整理，原候选继续保留');
-   if(request.status==='prepared')request.notes=wrap.querySelector('#candidateRevisionNotes').value;
+   if(request.status==='prepared')request.notes=notes.value;
    if(Array.from(request.notes).length>2000)throw new Error('整理要求最多2000字');
-   request.status='submitting';
-   if(!persistCandidates()){request.status=retry?'awaiting_result':'prepared';throw new Error('整理请求未能保存在浏览器，本次尚未发送')}
-   sent=true;
+   const body=chapter(source.chapter_id).body;
+   // 本机保存可能排队。直到真正发送前都允许取消，发送后只能关闭并核对结果。
+   const onSending=()=>{
+    const reason=candidateRevisionReason(candidate);
+    if(reason||body!==chapter(source.chapter_id)?.body)throw new Error(reason||'原稿已修改，请按新稿生成候选');
+    if(candidateRevisionChild(candidate))throw new Error('这份候选已有整理结果，请重新核对');
+    request.status='submitting';
+    if(!taskQueue.persist()){request.status=retry?'awaiting_result':'prepared';throw new Error('整理请求未能保存在浏览器，本次尚未发送')}
+    sent=true;close.textContent='关闭';message.textContent='整理请求已发送，关闭本窗口不会停止任务。';
+   };
    const data=await durableOperation(`${API_BASE}/ai/runs/${encodeURIComponent(candidate.ai_run_id)}/revise`,'POST',{
-    candidate_hash:request.candidate_hash,request_id:request.request_id,notes:request.notes||''});
-   if(!candidateScopeCurrent(candidate))throw new Error('作品已切换，整理任务已经保留；回到原作品后查看');
-   const job=data.job;if(!job?.id||!job.ai_run_id)throw new Error('整理任务身份尚未确认，请恢复任务后再操作');
-   const child=receiveCandidateJob(job);persistCandidates();wrap.remove();
-   if(activeChapter===source.chapter_id){rememberCandidateView(child);displayCandidate(child)}
-   scheduleQueue(0);toast(data.idempotent?'已恢复原整理任务':'整理任务已保存，原候选继续保留');
-  }catch(error){
-   if(sent){request.status='awaiting_result';request.error=error.message;if(candidateScopeCurrent(candidate))persistCandidates();
-    wrap.querySelector('#candidateRevisionNotes').readOnly=true;button.textContent='核对并恢复整理任务';
-    wrap.querySelector('form').onsubmit=async next=>{
-     next.preventDefault();if(submitting)return;submitting=true;button.disabled=true;
-     try{const child=await recoverCandidateRevision(candidate);wrap.remove();if(child){rememberCandidateView(child);displayCandidate(child)}else showCandidateRevisionConfirmation(candidate)}
-     catch(recoveryError){wrap.querySelector('.form-error').textContent=recoveryError.message;button.disabled=false}
-     finally{submitting=false}
-    };
+    candidate_hash:request.candidate_hash,request_id:request.request_id,notes:request.notes||''},visible,null,onSending);
+   if(!candidateScopeCurrent(candidate))throw new Error('作品已切换，整理任务已经保留，回到原作品后查看');
+   const job=data.job;
+   if(!job?.id||!job.ai_run_id||job.candidate_revision?.parent_run_id!==candidate.ai_run_id)
+    throw new Error('整理任务身份尚未确认，请恢复任务后再操作');
+   const child=receiveCandidateJob(job);
+   if(!child)throw new Error('整理结果与原候选不一致，请先核对已有任务');
+   taskQueue.persist();
+   if(visible()){
+    rememberCandidateView(child);editorSurface.presentCandidate(child);
+    toast(data.idempotent?'已恢复原整理任务':'整理任务已保存，原候选继续保留');
    }
-   wrap.querySelector('.form-error').textContent=sent?`提交结果尚未确认：${error.message}。请先核对已有任务。`:error.message;
-   button.disabled=false;
+   wrap.remove();taskQueue.schedule(0);
+  }catch(error){
+   if(sent){
+    request.status='awaiting_result';request.error=error.message;
+    if(candidateScopeCurrent(candidate))taskQueue.persist();
+    verifyOnly=true;button.textContent='核对并恢复整理任务';
+   }
+   if(!visible()){wrap.remove();return}
+   message.textContent=sent?`提交结果尚未确认：${error.message}。请先核对已有任务。`:error.message;
+   notes.readOnly=retry||verifyOnly;button.disabled=false;
   }finally{submitting=false;revisionInFlight.delete(key);updateCandidateRevisionControls()}
  };
 }
 async function showOriginalCandidate(){
  const child=aiDraft,parentId=child?.candidate_revision?.parent_run_id;if(!parentId)return;
+ const here=currentNavigation();
+ const current=()=>here()&&aiDraft===child&&child.candidate_revision?.parent_run_id===parentId;
  const owner=requestedProject,branch=state.branch_id||state.project?.branch_id||'main';
  try{
   let parent=candidateStore.get(parentId);
-  if(!parent){await readCandidateRun(parentId,owner,branch);parent=candidateStore.get(parentId);persistCandidates()}
-  if(owner!==requestedProject||branch!==(state.branch_id||state.project?.branch_id||'main'))return;
+  if(!parent){await readCandidateRun(parentId,owner,branch);parent=candidateStore.get(parentId);taskQueue.persist()}
+  if(!current())return;
   if(!parent?.originalText)throw new Error('当前任务列表没有原候选，请从来源作品的历史任务继续查看');
   const wrap=document.createElement('div');wrap.className='modal-backdrop';
   wrap.innerHTML=`<div class="modal candidate-modal" data-original-candidate><h3>原候选</h3>
@@ -694,14 +1420,17 @@ async function showOriginalCandidate(){
    <pre class="prompt-preview" data-original-text>${esc(parent.originalText)}</pre>
    <div class="modal-actions"><button class="ghost-btn" data-close>返回整理候选</button></div></div>`;
   document.body.append(wrap);wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
- }catch(error){toast(error.message)}
+ }catch(error){if(current())toast(error.message)}
 }
 function captureSelection(){
  const body=document.querySelector('#chapterBody');if(!body)return;
- savedSelection={chapter_id:activeChapter,start:body.selectionStart,end:body.selectionEnd,body:body.value};
+ const raw=chapter()?.body;
+ const source=raw&&MoyuSync.editorText(raw)===body.value?raw:body.value;
+ savedSelection={chapter_id:activeChapter,start:MoyuSync.sourceOffset(source,body.selectionStart),
+  end:MoyuSync.sourceOffset(source,body.selectionEnd),body:source};
  const line=document.querySelector('#selectionState');
  if(line)line.textContent=body.selectionEnd>body.selectionStart?`已选 ${Array.from(body.value.slice(body.selectionStart,body.selectionEnd)).length} 字`:'未选文字';
- globalThis.MoyuAgentChat?.selectionChanged();
+ editorSurface?.selectionChanged();
 }
 function candidateSource(task,c){
  const chars=Array.from(c.body);let start=0,end=chars.length,mode='structure';
@@ -715,44 +1444,284 @@ function candidateSource(task,c){
  return {project_id:requestedProject,branch_id:state.branch_id||state.project?.branch_id||'main',
   chapter_id:c.id,source_revision_id:c.revision_id,range:{start,end,quote:chars.slice(start,end).join('')},mode};
 }
-function load(){
+// Keep the traditional project key for the first writer. A second writer must
+// never clear that draft when it saves, closes, or reconnects in a different tab.
+function restoreInitialManuscript(){
+ releaseDecidedCandidateCopies(candidateStore.values());
+ state=load(readWindowValue(cacheKey(':active-branch'))||'');
+ activeChapter=restoredChapter();
+ confirmedState=loadConfirmed();
+}
+function openDraftCache(branch=''){
+ const root=cacheKey();
+ let key=root,baseline=null;
+ try{
+  const preferred=readWindowValue(root+':draft-slot');
+  const matchesBranch=slot=>{
+   if(!branch)return true;
+   try{
+    const saved=JSON.parse(storage.get(slot));
+    return (saved?.branch_id||saved?.project?.branch_id||'main')===branch;
+   }catch{return false}
+  };
+  const matches=slot=>!windowDrafts.liveWriter(storage.get(slot+':writer'))&&matchesBranch(slot);
+  if(preferred?.startsWith(root+':draft:')&&storage.get(preferred+':dirty')==='1'&&matches(preferred))key=preferred;
+  else if(!storage.get(root+':dirty')||!matches(root)){
+   // Closing the browser disposes sessionStorage. Pending secondary drafts
+   // are still discoverable after the primary one has been resolved.
+   for(let i=0;i<localStorage.length;i++){
+    const k=localStorage.key(i);
+    if(k?.startsWith(root+':draft:')&&k.endsWith(':dirty')&&storage.get(k)==='1'&&matches(k.slice(0,-6))){key=k.slice(0,-6);break}
+   }
+   // 当前仍在编辑的窗口独占离线稿。新窗口至多看到已确认的基线，不能自动提交他人修改。
+   if(key===root&&storage.get(root+':dirty')==='1'&&!matches(root)){
+    if(matchesBranch(root)&&storage.get(root+':conflict')!=='1')baseline=root;
+    key=root+':draft:'+crypto.randomUUID();
+   }
+  }
+ }catch{}
+ return {root,key,baseline,owner:storage.get(key+':writer'),pending:storage.get(key+':conflict')==='1',
+  dirty:storage.get(key+':dirty')==='1'||key===KEY+':default-project'&&storage.get(DIRTY_KEY)==='1'};
+}
+function load(branch=''){
  draftHasContent=false;
- const cachedValues=[storage.get(cacheKey())||(!requestedProject||requestedProject==='default-project'?storage.get(KEY):null),
-  storage.get(cacheKey(':base'))];
- for(const [index,raw] of cachedValues.entries())try{
-  const cached=normalizeState(JSON.parse(raw));
-  if(cached&&(index===0||!requestedProject||cached.project.id===requestedProject)){
+ draftCache=openDraftCache(branch);
+ if(draftCache.baseline){
+  try{
+   const local=normalizeState(JSON.parse(storage.get(draftCache.baseline)));
+   const saved=local&&readDraftBase(draftCache.baseline,local);
+   if(saved&&saved.project.id===(requestedProject||'default-project')&&
+      (!branch||(saved.branch_id||saved.project.branch_id||'main')===branch)){
+    draftHasContent=true;
+    return saved;
+   }
+   if(!branch&&local)branch=local.branch_id||local.project.branch_id||'main';
+  }catch{}
+ }
+ const cachedValues=[storage.get(draftCache.key)||(draftCache.key===KEY+':default-project'?storage.get(KEY):null),
+  storage.get(draftCache.key+':base')];
+ for(const raw of cachedValues)try{
+  const cached=readCachedDraft(raw);
+  if(branch&&cached&&(cached.branch_id||cached.project?.branch_id||'main')!==branch)continue;
+  if(cached&&!cached._draftSharedBodies&&(!cached.project.id||cached.project.id===(requestedProject||'default-project'))){
+   // 重新打开的离线稿也要立即认领，避免尚未联网时被第三个窗口当作待接管的旧稿。
+   if(draftCache.dirty&&windowDrafts.markWriter()&&storage.set(draftCache.key+':writer',draftWriter))
+    draftCache.owner=draftWriter;
    draftHasContent=true;return cached;
   }
  }catch{}
- return MoyuSync.copy(starter);
+ const placeholder=MoyuSync.copy(starter);
+ if(branch)placeholder.branch_id=branch;
+ return placeholder;
 }
-function loadConfirmed(){try{return normalizeState(JSON.parse(storage.get(cacheKey(':base'))))}catch{return null}}
-function isDirty(){return !confirmedState||!MoyuSync.equal(state,confirmedState)}
+function loadConfirmed(){
+ if(!draftHasContent)return null;
+ if(!draftCache.dirty&&!draftCache.pending)return MoyuSync.copy(state);
+ return readDraftBase(draftCache.key,state);
+}
+function readDraftBase(key,local){
+ try{
+  const base=JSON.parse(storage.get(key+':base'));
+  if(base?._draftSharedBodies){
+   const bodies=new Map(local.chapters.map(c=>[c.id,c.body]));
+   for(const c of base.chapters)if(c.body===undefined)c.body=bodies.get(c.id);
+   delete base._draftSharedBodies;
+  }
+  if(base?.project?.id!==local.project.id||base?.branch_id!==local.branch_id)return null;
+  const bodies=base._draftSentBodies,fields=base._draftSentFields;
+  delete base._draftSentBodies;
+  delete base._draftSentFields;
+  const normalized=normalizeState(base);
+  if(normalized&&key===draftCache.key&&(Array.isArray(bodies)||Array.isArray(fields))){
+   const localById=new Map(local.chapters.map(c=>[c.id,c])),sent=new Map();
+   const restore=(id,name,changed)=>{
+    if(typeof id!=='string'||typeof name!=='string'||!Object.hasOwn(CHAPTER_DRAFT_LABELS,name)||typeof changed!=='boolean')return;
+    if(!sent.has(id))sent.set(id,new Map());
+    sent.get(id).set(name,changed?null:localById.get(id)?.[name]);
+   };
+   if(Array.isArray(bodies))for(const item of bodies)if(Array.isArray(item))restore(item[0],'body',item[1]);
+   if(Array.isArray(fields))for(const item of fields)if(Array.isArray(item))restore(item[0],item[1],item[2]);
+   draftCache.sentFields=sent;
+  }
+  return normalized;
+ }catch{return null}
+}
+function encodeDraftBase(base){
+ // The snapshot is for a three-way merge. Omit only identical chapter bodies,
+ // restoring them from the local draft on load. Never omit a changed passage.
+ const localById=new Map(state.chapters.map(c=>[c.id,c]));
+ // 只记哪些栏目发出后又改过。正文沿用原有的章号与标记，不多存一份文字。
+ const bodies=[],fields=[];
+ for(const [id,values] of draftCache.sentFields||[]){
+  for(const [name,value] of values){
+   const changed=localById.get(id)?.[name]!==value;
+   if(name==='body')bodies.push([id,changed]);
+   else fields.push([id,name,changed]);
+  }
+ }
+ return JSON.stringify({...base,_draftSentBodies:bodies.length?bodies:undefined,
+  _draftSentFields:fields.length?fields:undefined,_draftSharedBodies:true,chapters:base.chapters.map(c=>
+   c.body===localById.get(c.id)?.body?{...c,body:undefined}:c)});
+}
+function queueDraftCache(){
+ // Coalesce bursts of typing. Switching books, hiding or closing the window
+ // flushes immediately, including when the backend is unavailable.
+ if(!draftTimer)draftTimer=setTimeout(()=>{if(!cacheDraft())saveIndicator()},100);
+}
+function isDirty(){return !confirmedState||!!draftCache?.sentFields?.size||!MoyuSync.sameDraft(state,confirmedState)}
+function draftScopeMatches(){
+ return draftCache?.root===cacheKey()&&(!state.project.id||state.project.id===(requestedProject||'default-project'));
+}
 function cacheDraft(){
+ clearTimeout(draftTimer);draftTimer=null;
  // A failed first read leaves a placeholder, not an offline draft for this book.
  if(!draftHasContent)return true;
- const ok=storage.set(cacheKey(),JSON.stringify(state));
- if(confirmedState)storage.set(cacheKey(':base'),JSON.stringify(confirmedState));
- if(isDirty())storage.set(cacheKey(':dirty'),'1');else storage.remove(cacheKey(':dirty'));
+ if(!draftScopeMatches()){
+  saveError='草稿与当前作品不一致，请先另存稿件';return false;
+ }
+ const dirty=!!mergePending||draftCache.pending||isDirty();
+ if(storage.get(draftCache.key+':dirty')==='1'&&storage.get(draftCache.key+':writer')!==draftCache.owner){
+  if(!dirty)return true;
+  draftCache.key=draftCache.root+':draft:'+crypto.randomUUID();
+ }
+ const {key,root}=draftCache;
+ const cleanRoot=!dirty&&storage.get(root+':dirty')!=='1';
+ draftCache.dirty=dirty;
+ // A reload may be offline. Retain the unresolved flag even before the remote
+ // state becomes available to rebuild the conflict dialog.
+ if(mergePending)draftCache.pending=true;
+ if(!dirty){
+  for(const suffix of [':dirty',':base',':writer',':conflict'])storage.remove(key+suffix);
+  if(key===KEY+':default-project')storage.remove(DIRTY_KEY);
+  draftCache.owner=null;
+  if(key!==root){
+   storage.remove(key);
+   try{if(sessionStorage.getItem(root+':draft-slot')===key)sessionStorage.removeItem(root+':draft-slot')}catch{}
+   if(storage.get(root+':dirty')==='1')return true;
+   draftCache.key=root;
+  }
+ }
+ // 旧窗口切书或旧读取迟到时，不能让同书同分支已确认的离线副本倒退。
+ // 仅比较原本就已同步的主缓存，不阻拦待保存稿，也不改变分支选择。
+ if(cleanRoot&&state.project.id&&Number.isSafeInteger(state.version))try{
+  const saved=JSON.parse(storage.get(root));
+  if(saved?.project?.id===state.project.id&&
+     (saved.branch_id||saved.project.branch_id||'main')===(state.branch_id||state.project.branch_id||'main')&&
+     Number.isSafeInteger(saved.version)&&saved.version>state.version&&
+     !saved._draftSharedBodies&&normalizeState(saved))return true;
+ }catch{}
+ let ok=true;
+ if(dirty){
+  if(key!==root)try{sessionStorage.setItem(root+':draft-slot',key)}catch{}
+  draftCache.owner=draftWriter;
+  ok=windowDrafts.markWriter()&&storage.set(key+':writer',draftWriter)&&storage.set(key+':dirty','1');
+  if(draftCache.pending)ok=storage.set(key+':conflict','1')&&ok;
+  else storage.remove(key+':conflict');
+ }
+ // Only unresolved fields keep their common ancestor. Other fields already
+ // reflect the remote changes and must not replay those changes after reload.
+ const base=mergePending?mergePending.base:confirmedState;
+ if(ok&&dirty)storage.remove(key+':base');
+ if(ok)ok=storage.set(draftCache.key,JSON.stringify(state));
+ if(ok&&dirty&&base)ok=storage.set(key+':base',encodeDraftBase(base));
  if(!ok)saveError='浏览器无法保留离线草稿，请保持页面打开并导出稿件';
+ else if(dirty&&(!backendOnline||saveError||mergePending)&&globalThis.location?.protocol==='moyu:'&&nativeFetch){
+  // 离线草稿写进网页缓存后，通知本窗口尽快写盘。无正文、路径或书库标识。
+  void nativeFetch('/api/desktop/draft-flush',{method:'POST',headers:{'X-Moyu-Draft':'1'},keepalive:true}).catch(()=>{});
+ }
  return ok;
+}
+function showDesktopRecovery(){
+ // A native dialog's close event is asynchronous. A second save in the same
+ // turn must not be swallowed by a closed dialog awaiting removal.
+ const previous=document.querySelector('#desktopRecovery');
+ if(previous?.open)return;
+ previous?.remove();
+ const box=document.createElement('dialog');
+ box.id='desktopRecovery';box.className='modal';
+ box.setAttribute('role','dialog');box.setAttribute('aria-labelledby','desktopRecoveryTitle');
+ box.innerHTML=`<h3 id="desktopRecoveryTitle">本机写作服务已停止</h3>
+  <p class="modal-help">现在无法保存到书库。先别关闭窗口，请另存新稿，打开文件确认内容后再重启墨屿。</p>
+  <p class="modal-help">正文文件保留各章标题和原文。稿件副本还包含当前作品的设定等资料。未提交的表单内容请单独复制保存。</p>
+  <p class="form-error" role="alert"></p>
+  <div class="modal-actions">
+   <button type="button" class="ghost-btn" data-stay>留在窗口</button>
+   <button type="button" class="ghost-btn" data-save="json">另存稿件副本</button>
+   <button type="button" class="primary-btn" data-save="txt">另存全书正文</button>
+  </div>`;
+ if(location.protocol==='file:'){
+  box.querySelector('h3').textContent='另存网页草稿';
+  box.querySelector('.modal-help').textContent='这里没有连接书库。清理浏览器数据可能丢失草稿，请把重要内容另存到电脑。';
+ }
+ const warning=box.querySelector('[role="alert"]');
+ if(!draftHasContent)warning.textContent='当前没有已加载的稿件。';
+ else if(!cacheDraft())warning.textContent='离线草稿也未能写入，请务必先另存。';
+ else warning.textContent=chapterLengthError(state.chapters);
+ box.querySelector('[data-stay]').onclick=()=>box.close();
+ box.addEventListener('close',()=>box.remove(),{once:true});
+ for(const button of box.querySelectorAll('[data-save]')){
+  button.disabled=!draftHasContent;
+  button.onclick=()=>{
+   try{
+    if(button.dataset.save==='json'){
+     downloadText(exportFilename('draft.json'),JSON.stringify(state,null,2),'application/json;charset=utf-8');
+    }else{
+     // Preserve whitespace and author markup. A recovery copy is not a typeset export.
+     const raw=[state.project.title,...state.chapters.map(c=>c.title+'\n\n'+c.body)].join('\n\n');
+     downloadText(exportFilename('草稿.txt'),raw,'text/plain;charset=utf-8');
+    }
+   }catch{warning.textContent='未能创建文件，请保留窗口并手动复制需要的文字。'}
+  };
+ }
+ document.body.append(box);box.showModal();
+}
+function desktopServiceStopped(){
+ if(location.protocol!=='moyu:')return false;
+ desktopOffline=true;backendOnline=false;hydrateSeq++;clearTimeout(syncTimer);
+ saveIndicator();showDesktopRecovery();
+ return true;
+}
+function retryBufferedDrafts(){
+ windowDrafts.flush();
+ document.querySelectorAll('[data-ma-note-status]').forEach(hint=>hint.dispatchEvent(new Event('moyu:check-draft')));
+ saveIndicator();
 }
 function saveIndicator(){
  const el=document.querySelector('#saveState');if(!el)return;
+ if(location.protocol==='file:'&&!mergePending){
+  el.dataset.status=saveError?'error':'pending';
+  el.textContent=saveError?'暂存失败 · 请另存':'网页草稿 · 另存';
+  el.title=saveError||'未连接书库。点此另存正文或稿件副本';
+  el.onclick=showDesktopRecovery;
+  return;
+ }
+ if(desktopOffline){
+  el.dataset.status='error';el.textContent='离线另存';el.title='写作服务已停止，点此另存当前稿件';
+  el.onclick=showDesktopRecovery;
+  return;
+ }
+ if(!mergePending&&!saveError&&activeTextComposition()){
+  el.dataset.status='pending';el.textContent='正在选字…';el.title='选字完成后再保存';return;
+ }
+ if(!mergePending&&!saveError&&!syncInFlight&&!isDirty()&&windowDrafts.hasPending()){
+  el.dataset.status='error';el.textContent='草稿暂存失败';el.title='本机仍有草稿未暂存，点此重试';
+  el.onclick=retryBufferedDrafts;return;
+ }
  el.dataset.status=mergePending?'conflict':saveError?'error':syncInFlight?'saving':isDirty()?'pending':'saved';
  el.textContent=mergePending?'有冲突，草稿已保留':saveError?saveError:syncInFlight?'正在保存…':
   isDirty()?(backendOnline?'有新文字待保存':'离线草稿待同步'):'已保存到本机';
  el.title=el.textContent;el.onclick=()=>mergePending?showMergeConflict():reconnect();
 }
-async function readServerState(projectId=requestedProject,branchId=state.branch_id||state.project?.branch_id||'main'){
- const response=await fetch(`${API_BASE}/state`,{headers:{Accept:'application/json',
+async function readServerState(projectId=requestedProject,branchId=state.branch_id||state.project?.branch_id||'main',signal){
+ const response=await fetch(`${API_BASE}/state`,{signal,headers:{Accept:'application/json',
   'X-Moyu-Project':projectId,'X-Moyu-Branch':branchId}});
  const data=await response.json().catch(()=>({}));
+ if(signal?.aborted)throw signal.reason||new Error('读取作品超时');
  if(!response.ok)throw new Error(data.error||`读取作品失败（${response.status}）`);
  const normalized=normalizeState(data);if(!normalized)throw new Error('作品数据格式异常，当前草稿已保留');
  if(projectId&&normalized.project.id!==projectId)throw new Error('读取的作品与当前选择不一致，当前草稿已保留');
- if((normalized.branch_id||normalized.project.branch_id||'main')!==branchId)throw new Error('读取的作品版本不一致，当前草稿已保留');
+ // 无作品编号时，服务可将已被删除的默认作品重定向到另一书及其主版本。
+ if((projectId||normalized.project.id==='default-project')&&(normalized.branch_id||normalized.project.branch_id||'main')!==branchId)throw new Error('读取的作品版本不一致，当前草稿已保留');
  return normalized;
 }
 function currentEditorInput(input,binding){
@@ -762,9 +1731,12 @@ function currentEditorInput(input,binding){
 }
 function setEditorInputValue(input,value,binding=editorInputBindings.get(input)){
  if(binding&&!currentEditorInput(input,binding))return;
+ // 文本框统一按单换行显示。回执先转成显示文本再比较，避免选区跳走或误报组字冲突。
+ if(input.tagName==='TEXTAREA')value=MoyuSync.editorText(value);
  const before=input.value;
+ // 选字期间保留开始前的文字作为合并基线，即使另一窗口恰好写了相同的拼音。
+ if(binding?.composing){binding.deferred=value!==binding.visible;return}
  if(before===value){if(binding){binding.visible=value;binding.deferred=false}return}
- if(binding?.composing){binding.deferred=true;return}
  const change=MoyuSync.changedRange(before,value),delta=change.replacement.length-(change.end-change.start);
  const position=offset=>{
   const point=MoyuSync.codepointOffset(before,offset);
@@ -778,6 +1750,10 @@ function setEditorInputValue(input,value,binding=editorInputBindings.get(input))
  if(binding){binding.visible=value;binding.deferred=false}
  if(input.id==='chapterBody')captureSelection();
 }
+function composingEditorBinding(){
+ const input=document.activeElement,binding=editorInputBindings.get(input);
+ return binding?.composing&&currentEditorInput(input,binding)?binding:null;
+}
 function bindEditorInputSync(input,field){
  if(!input)return;
  const binding={project_id:requestedProject,branch_id:state.branch_id||state.project?.branch_id||'main',
@@ -786,21 +1762,60 @@ function bindEditorInputSync(input,field){
  input.addEventListener('compositionstart',()=>{
   if(!binding.deferred&&currentEditorInput(input,binding))binding.visible=input.value;
   binding.composing=true;
+  binding.range={start:input.selectionStart,end:input.selectionEnd,direction:input.selectionDirection};
+  saveIndicator();
  });
- input.addEventListener('compositionend',()=>{
+ input.addEventListener('compositionend',event=>{
+  const range=binding.range;
+  if(compositionCancelPending(input,binding.visible,range,event)){
+   setTimeout(()=>{
+    if(binding.range===range&&currentEditorInput(input,binding))finishComposition(event);
+   },0);
+  }else finishComposition(event);
+ });
+ function finishComposition(event){
   binding.composing=false;
-  setTimeout(()=>{
-   if(!currentEditorInput(input,binding))return;
+  // 有的内核取消组字时会连同原选区一起移除。只恢复未确认的替换，明确删除照常处理。
+  const range=binding.range;binding.range=null;
+  if(event.data===''&&range&&range.end>range.start&&!range.deleted&&currentEditorInput(input,binding)&&
+     input.value===binding.visible.slice(0,range.start)+binding.visible.slice(range.end)){
+   input.setRangeText(binding.visible.slice(range.start,range.end),range.start,range.start,'select');
+   input.setSelectionRange(range.start,range.end,range.direction);
+  }
+  // 有的内核把确认的汉字也标为组字输入，结束后不再发普通 input。
+  // 已经落在光标前的确认文字立即处理。其他次序则等浏览器完成最后一次输入。
+  const commit=()=>{
    if(input.value!==binding.visible)input.dispatchEvent(new Event('input',{bubbles:true}));
-   const c=chapter(binding.chapter_id);if(c)setEditorInputValue(input,c[field]||'',binding);
+  };
+  if(currentEditorInput(input,binding)&&event.data&&input.value.slice(input.selectionStart-event.data.length,input.selectionStart)===event.data)commit();
+  setTimeout(()=>{
+   if(!currentEditorInput(input,binding)||binding.composing)return;
+   commit();
+   const c=chapter(binding.chapter_id);
+   if(c){setEditorInputValue(input,c[field]||'',binding);refreshEditorCounts(c)}
+   saveIndicator();
+   if(binding.readAfterComposition){
+    binding.readAfterComposition=false;
+    void hydrate();
+   }
+   if(binding.refreshAfterComposition){
+    binding.refreshAfterComposition=false;
+    render({keepLibraryFilter:true});
+   }
    if(mergePending)showMergeConflict();
   },0);
- });
+ }
  input.addEventListener('input',event=>{
   if(!currentEditorInput(input,binding)){event.stopImmediatePropagation();return}
+  // 选词过程仅留在原控件。正文、撤销记录、草稿缓存和书库都只接收确认后的文字。
+  if(binding.composing||event.isComposing){
+   if(binding.range&&event.inputType?.startsWith('deleteContent'))binding.range.deleted=true;
+   event.stopImmediatePropagation();return;
+  }
   const c=chapter(binding.chapter_id);if(!c)return;
   const visible=input.value,previous=binding.visible,remote=c[field]||'';
-  const merged=binding.deferred?MoyuSync.mergeText(previous,visible,remote):{value:visible};
+  const merged=binding.deferred?MoyuSync.mergeText(previous,visible,
+   input.tagName==='TEXTAREA'?MoyuSync.editorText(remote):remote):{value:visible};
   if(merged.conflict&&!mergePending){
    const snapshot=MoyuSync.copy(state),base=MoyuSync.copy(snapshot);
    base.chapters.find(row=>row.id===c.id)[field]=previous;
@@ -808,16 +1823,14 @@ function bindEditorInputSync(input,field){
   }
   binding.visible=visible;
   const value=merged.conflict?visible:merged.value;
-  // Composition text stays untouched until the input method commits its word.
-  if(binding.composing||event.isComposing||merged.conflict){
+  if(merged.conflict){
    event.stopImmediatePropagation();
-   if(field==='body'&&typeof authorRememberUndo==='function')authorRememberUndo(c,value);
+   if(field==='body')editorSurface.rememberUndo(c,value);
    c[field]=value;c.updated=Date.now();
-   if(field==='body'){c.review_status='stale';c.review={...c.review,status:'stale'};c.reviewed_at=null}
+   invalidateChapterReview(c);
    save();
-   const count=document.querySelector('#liveCount');if(count)count.textContent=`${Array.from(c.body.replace(/\s/g,'')).length} 字`;
-   document.querySelector('#projectMeta').textContent=`${state.chapters.length} 章 · ${words()} 字`;
-   if(merged.conflict&&!binding.composing&&!event.isComposing)showMergeConflict();
+   refreshEditorCounts(c);
+   showMergeConflict();
    return;
   }
   setEditorInputValue(input,value,binding);binding.visible=input.value;
@@ -825,160 +1838,772 @@ function bindEditorInputSync(input,field){
 }
 function receiveState(remote,base=confirmedState){
  const before=MoyuSync.copy(state);
- const result=base?MoyuSync.merge(base,state,remote):{value:remote,conflicts:[]};
+ const result=base?MoyuSync.merge(base,state,remote,{},draftCache?.sentFields):{value:remote,conflicts:[]};
+ if(draftCache&&!result.conflicts.length)draftCache.sentFields=null;
  confirmedState=MoyuSync.copy(remote);
  state=result.value;draftHasContent=true;
  syncReferenceScope();
  const current=chapter();
+ if(current)refreshChapterReviewPill(current);
+ const status=document.querySelector('#chapterStatus');
+ if(current&&status&&status.value!==current.status)status.value=current.status;
  if(current)for(const [id,key] of Object.entries({chapterBody:'body',chapterTitle:'title',...CHAPTER_PLAN_FIELDS})){
   const input=document.querySelector('#'+id);const value=current[key]||'';
   if(input)setEditorInputValue(input,value);
  }
- if(result.conflicts.length)mergePending={base:MoyuSync.copy(base),remote:MoyuSync.copy(remote),conflicts:result.conflicts};
+ const editor=document.querySelector('#chapterBody');
+ if(current&&editor&&!editorInputBindings.get(editor)?.deferred){
+  const libraryChanged=before.chapters.length!==state.chapters.length||before.chapters.some((prev,i)=>{
+   const next=state.chapters[i];
+   return prev.id!==next.id||prev.volume_id!==next.volume_id||
+    (prev.id!==current.id&&(prev.body!==next.body||prev.title!==next.title||prev.status!==next.status));
+  });
+  const prev=before.chapters.find(c=>c.id===current.id);
+  if(libraryChanged||prev?.body!==current.body||prev?.title!==current.title||prev?.status!==current.status||
+     before.project.goal!==state.project.goal){
+   refreshEditorCounts(current,libraryChanged||before.project.goal!==state.project.goal);
+  }
+ }
+ if(result.conflicts.length){
+  const next={base:result.conflictBase,remote:MoyuSync.copy(remote),conflicts:result.conflicts};
+  // 重连可能读回完全相同的稿件。仅在基线、书库稿（含版本）和所有冲突逐项相同时，
+  // 沿用原冲突对象，保住本页暂缓的手动稿。任何一项变化仍须重新核对。
+  if(!MoyuSync.sameDraft(mergePending,next)){
+   if(mergePending&&base===mergePending.base)carryMergeDrafts(next);
+   mergePending=next;
+  }
+ }
  cacheDraft();saveIndicator();updateCandidateRevisionControls();
  return {changed:!MoyuSync.equal(before,state),conflicts:result.conflicts};
 }
+// 定时重连、恢复联网和点击保存状态可以同时发生。只复用同一作品及分支的读取，
+// 明确要求刷新（例如保存后读回）仍要发新请求，旧响应不能覆盖它。
+let pendingHydration=null;
+let renderedFormScope=null;
+function refreshProjectHeader(){
+ const {key}=syncReferenceScope();
+ if(key!==storyScopeKey){
+  storyScopeKey=key;storyLoaded=false;storyLoadedChapter=null;storyMap=emptyStoryMap();++storyRefreshSequence;
+ }
+ const added=captureMemories();setCurrentCandidate(activeCandidate());
+ document.querySelector('#projectTitle').textContent=state.project.title;document.querySelector('#projectTitle').title=state.project.title;document.querySelector('#projectMeta').textContent=`${state.chapters.length} 章 · ${words()} 字`;
+ return added;
+}
+function renderAfterStateRead(){
+ // 主模型和助手设置会分别到达。任一表单已挂载就保留它，切换作品或分支时重建页面。
+ const form={settings:'#settingsHost #modelSettings, #agentSettingsHost #agentConnectionSettings',prompts:'[data-prompt-root] [data-prompt-filter]',search:'#searchInput'}[view];
+ if(form&&renderedFormScope&&isCurrentWorkspace(renderedFormScope)&&document.querySelector(form)){
+  if(refreshProjectHeader())save();
+  updateTaskCount();
+  // 主模型首次读取失败时，只重读这一部分。助手表单可能已有输入，不能重建整页。
+  if(view==='settings')document.querySelector('#settingsHost [data-author-reload]')?.click();
+  if(view==='search')refreshSubmittedSearch();
+ }else render({keepLibraryFilter:true});
+ saveIndicator();
+}
 async function hydrate(){
- const sequence=++hydrateSeq;let owner=requestedProject;
+ if(location.protocol==='file:')return false;
+ const sequence=++hydrateSeq;
+ const active={sequence,scope:currentWorkspace(),promise:hydrateWorkspace(sequence)};
+ pendingHydration=active;
+ try{return await active.promise}
+ finally{if(pendingHydration===active)pendingHydration=null}
+}
+async function hydrateWorkspace(sequence){
+ const wasOnline=backendOnline,readBase=confirmedState;let owner=requestedProject;
+ const readSent=draftCache?.sentFields,readingDuringWrite=!!syncPromise;
  const branch=state.branch_id||state.project?.branch_id||'main';
  const current=()=>sequence===hydrateSeq&&owner===requestedProject&&
   branch===(state.branch_id||state.project?.branch_id||'main');
  try{
-  const remote=await readServerState(owner,branch);if(!current())return false;
+  // 重连会等这次读取。回复头已到但正文被截断时，也必须结束等待并允许再次连接。
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),30000);
+  let remote;
+  try{
+   remote=await readServerState(owner,branch,controller.signal);
+   // 服务可能先写完本窗草稿，另一窗口接着修改，最后本窗才收到保存回执。
+   // 等已发出的写入确认后，再以确认稿为基准处理本次读回。等待也受上面的读取时限约束。
+   const writing=syncPromise||activeOperation;
+   if(writing&&current()){
+    const timeout=new Promise((_,reject)=>{
+     controller.signal.addEventListener('abort',()=>reject(controller.signal.reason),{once:true});
+    });
+    await Promise.race([writing,timeout]);
+   }
+   // 写入回执中断后，写入前或写入时发起的旧读取不足以确认保存结果。
+   if(current()&&draftCache?.sentFields?.size&&(readingDuringWrite||readSent!==draftCache.sentFields)){
+    remote=await readServerState(owner,branch,controller.signal);
+   }
+  }
+  catch(error){
+   if(controller.signal.aborted)throw new Error('读取作品超时，保留当前草稿，稍后将自动重试');
+   throw error;
+  }finally{clearTimeout(timer)}
+  if(!current())return false;
+  // 读取期间本页可能已经成功保存。旧回复不能让正文和保存基线一起倒退。
+  if(confirmedState!==readBase&&confirmedState?.project?.id===owner&&
+     Number.isSafeInteger(confirmedState?.version)&&Number.isSafeInteger(remote.version)&&
+     remote.version<confirmedState.version)return true;
+  if(remote.empty_workspace&&!owner){
+   if(!state.empty_workspace)return bookNavigation.emptyShelf();
+   backendOnline=true;saveError='';saveIndicator();return true;
+  }
+  if(!owner){
+   // 默认作品已删除时，无编号的读取也会返回另一部作品。先取回那部作品的离线稿。
+   owner=remote.project.id;
+   if(draftCache?.root!==KEY+':'+owner){
+    if(!bookNavigation.preserveDraft())return false;
+    bookNavigation.activate(owner,remote.branch_id||remote.project.branch_id||'main');
+    void bookNavigation.refreshModels();
+    if(!current()||branch!==(remote.branch_id||remote.project.branch_id||'main'))return hydrate();
+   }else{
+    requestedProject=owner;storage.set(CURRENT_PROJECT_KEY,owner);
+    void bookNavigation.refreshModels();
+   }
+  }
+  if(!draftScopeMatches())throw new Error('当前作品与离线稿不一致，请先另存稿件');
   backendOnline=true;saveError='';
-  if(!requestedProject){owner=requestedProject=remote.project.id;storage.set(CURRENT_PROJECT_KEY,requestedProject)}
-  const dirty=draftHasContent&&(storage.get(cacheKey(':dirty'))==='1'||requestedProject==='default-project'&&storage.get(DIRTY_KEY)==='1');
-  if(dirty&&confirmedState)receiveState(remote);
+  // 另一窗口删除本章时，等本页选字完成再读回，以确认后的文字处理删改冲突。
+  const composing=composingEditorBinding();
+  if(composing&&!remote.chapters.some(c=>c.id===composing.chapter_id)){
+   composing.readAfterComposition=true;return true;
+  }
+  // Dirty status belongs to this document. Another tab can change the shared
+  // cache flag while we still have unsaved text in memory.
+  const pending=draftHasContent&&(mergePending||draftCache.pending);
+  const dirty=draftHasContent&&(pending||draftCache.dirty||isDirty());
+  const base=mergePending?mergePending.base:confirmedState;
+  if(pending&&(!base||!MoyuSync.merge(base,state,remote,{},draftCache.sentFields).conflicts.length)){
+   const next={base:null,remote:MoyuSync.copy(remote),conflicts:[{path:'作品草稿',local:MoyuSync.copy(state),remote:MoyuSync.copy(remote)}]};
+   carryMergeDrafts(next);
+   mergePending=next;
+   cacheDraft();
+  }else if(base&&(dirty||composing))receiveState(remote,base);
   else if(dirty&&!confirmedState&&state.version===remote.version){
    confirmedState=MoyuSync.copy(remote);state.version=remote.version;state.head_revision=remote.head_revision;cacheDraft();
   }else if(dirty&&!confirmedState){
    mergePending={base:null,remote:MoyuSync.copy(remote),conflicts:[{path:'作品草稿',local:MoyuSync.copy(state),remote:MoyuSync.copy(remote)}]};
   }else{state=remote;draftHasContent=true;confirmedState=MoyuSync.copy(remote);cacheDraft()}
-  if(!state.chapters.some(c=>c.id===activeChapter))activeChapter=state.chapters[0]?.id;
-  render();saveIndicator();if(mergePending)showMergeConflict();else if(isDirty())await syncBackend();
+  if(!chapter())selectWorkspaceChapter(restoredChapter());
+  renderAfterStateRead();if(mergePending)showMergeConflict();else if(isDirty())await syncBackend();
+  // The shelf can supersede the first state request when it selects a book.
+  // Start polling with the winning response, including after a reconnect.
+  if(current()&&backendOnline&&requestedProject&&(!wasOnline||!taskQueue.scheduled()))taskQueue.schedule(0);
   return current();
- }catch(error){if(current()){backendOnline=false;saveError=error.message;saveIndicator()}return false}
+ }catch(error){
+  if(current()){
+   backendOnline=false;saveError=error.message;saveIndicator();
+   const missingBranch=/branch not found/i.test(error.message);
+   if(owner&&(missingBranch||view!=='library'&&/project not found|作品不存在/i.test(error.message))){
+    await bookNavigation.refreshProfile(owner,{recover:true,missingBranch});
+   }
+  }
+  return false;
+ }
 }
-async function reconnect(){if(syncInFlight)return syncPromise;saveError='';await hydrate();loadAIStatus()}
+async function reconnect(){
+ if(desktopOffline)return;
+ if(syncInFlight)return syncPromise;
+ if(pendingHydration?.sequence===hydrateSeq&&isCurrentWorkspace(pendingHydration.scope))return pendingHydration.promise;
+ saveError='';await hydrate();bookNavigation.refreshModels();
+}
+// 服务可能已写入，但回复头或正文迟迟没有送达。停止等待，重连时先读取再核对。
+async function writeDraft(payload,headers,scope){
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),30000);
+ try{
+  const response=await fetch(`${API_BASE}/state`,{method:'PUT',headers,body:JSON.stringify(payload),signal:controller.signal});
+  const data=await response.json().catch(()=>({}));
+  if(controller.signal.aborted)throw controller.signal.reason;
+  if(response.status===409&&isCurrentWorkspace(scope)){
+   const latest=await readServerState(scope.owner,scope.branch,controller.signal);
+   return {response,data,latest};
+  }
+  return {response,data};
+ }catch(error){
+  if(isCurrentWorkspace(scope)){
+   backendOnline=false;
+   saveError=controller.signal.aborted?'保存确认超时，已保留草稿，重连后核对':'连接中断，草稿已保留，恢复连接后继续保存';
+  }
+  return null;
+ }finally{clearTimeout(timer)}
+}
+// 比对发出时的完整稿件。长篇请求可能省略未改的正文，等待期间编辑器也可能已继续输入。
+function matchesDraftReceipt(sent,remote,base,previous,names){
+ if(!Number.isSafeInteger(remote.version)||remote.version<(base?.version??0)||
+    !sent.chapters.length||remote.chapters.length!==sent.chapters.length)return false;
+ const wanted=sent.project,saved=remote.project;
+ if(saved.title!==(wanted.title||'未命名长篇')||saved.summary!==(wanted.summary||'')||saved.genre!==(wanted.genre||'')||
+    saved.goal!==Math.trunc(wanted.goal??50000)||saved.book_status!==(wanted.book_status||'writing'))return false;
+ if(!MoyuSync.matchesDraftReferences(sent,remote))return false;
+ return sent.chapters.every((chapter,index)=>{
+  const received=remote.chapters[index],old=previous.get(chapter.id);
+  if(received.id!==chapter.id||!received.revision_id||typeof received.revision_id!=='string')return false;
+  // 只有标题、正文变动才会新建修订。状态、场景计划等单独变更可以保留原修订。
+  if(old?.revision_id===received.revision_id&&(old.title!==chapter.title||old.body!==chapter.body))return false;
+  return names.every(key=>received[key]===(chapter[key]??old?.[key]??'')||
+   (!old&&key!=='body'&&key!=='title'&&!Object.hasOwn(chapter,key))||
+   (key==='title'&&!old&&!chapter.title&&received.title==='未命名章节'));
+ });
+}
 async function syncBackend(){
  clearTimeout(syncTimer);
- if(syncPromise){syncQueued=true;await syncPromise;return !isDirty()&&!mergePending}
+ const taskScope=currentWorkspace();
+ if(syncPromise){await syncPromise;return isCurrentWorkspace(taskScope)&&!isDirty()&&!mergePending}
  if(!backendOnline||mergePending||independentWrite){saveIndicator();return false}
  syncInFlight=true;saveIndicator();
- syncPromise=(async()=>{
+ const writing=(async()=>{
   let attempts=0;
   while(isDirty()&&!mergePending&&backendOnline&&attempts++<12){
-   const sent=MoyuSync.copy(state);const projectAtSend=requestedProject;
+   if(!draftScopeMatches()||confirmedState?.project?.id&&confirmedState.project.id!==requestedProject){
+    saveError='当前草稿与作品不一致，已暂停保存';break;
+   }
+   const lengthError=chapterLengthError(state.chapters);
+   if(lengthError){saveError=lengthError;break}
+   const sent=MoyuSync.copy(state),scope=currentWorkspace();
    const base=MoyuSync.copy(confirmedState);
    const headers={'Content-Type':'application/json'};
    if(base?.version!==undefined)headers['X-Moyu-Expected-Head']=String(base.version);
    if(base?.head_revision)headers['X-Moyu-Branch-Expected-Head']=base.head_revision;
-   const payload={...sent,version:base?.version,full_state:true,expected_head:base?.head_revision??null};
-   let response;
-   try{response=await fetch(`${API_BASE}/state`,{method:'PUT',headers,body:JSON.stringify(payload)})}
-   catch(error){backendOnline=false;saveError='连接中断，草稿已保留，恢复连接后继续保存';break}
-   const data=await response.json().catch(()=>({}));
-   if(projectAtSend!==requestedProject)break;
+   const payload={...MoyuSync.compactState(sent,base),version:base?.version,full_state:true,expected_head:base?.head_revision??null};
+   // 回执丢失后，要区分“从未改过”和“发送后又撤销”。逐栏登记，互不牵连。
+   const previous=new Map(base?.chapters.map(c=>[c.id,c]));
+   const names=Object.keys(CHAPTER_DRAFT_LABELS);
+   draftCache.sentFields=new Map();
+   for(const c of sent.chapters){
+    const old=previous.get(c.id);
+    if(!old)continue;
+    for(const name of names)if(old[name]!==c[name]){
+     if(!draftCache.sentFields.has(c.id))draftCache.sentFields.set(c.id,new Map());
+     draftCache.sentFields.get(c.id).set(name,c[name]);
+    }
+   }
+   const receipt=await writeDraft(payload,headers,scope);
+   if(!receipt||!isCurrentWorkspace(scope))break;
+   const {response,data}=receipt;
    if(response.status===409){
-    try{receiveState(await readServerState(),base)}catch(error){saveError=error.message;break}
+    receiveState(receipt.latest,base);
     if(mergePending)showMergeConflict();
     continue;
    }
-   if(!response.ok){saveError=data.error||`保存失败（${response.status}），草稿已保留`;break}
+   if(!response.ok){
+    if(response.status>=500&&draftCache.sentFields.size)backendOnline=false;
+    else draftCache.sentFields=null;
+    saveError=data?.error||`保存失败（${response.status}），草稿已保留`;break
+   }
    const remote=normalizeState(data);
-   if(!remote){saveError='保存回应格式异常，正在保留当前草稿';break}
-   receiveState(remote,sent);saveError='';
+   if(!remote||remote.project.id!==scope.owner||(remote.branch_id||remote.project.branch_id||'main')!==scope.branch||
+      !matchesDraftReceipt(sent,remote,base,previous,names)){
+    backendOnline=false;
+    saveError='保存回应的作品、版本或格式异常，正在保留当前草稿';break;
+   }
+   draftCache.sentFields=null;receiveState(remote,sent);saveError='';
   }
  })();
- try{await syncPromise}finally{syncPromise=null;syncInFlight=false;syncQueued=false;cacheDraft();saveIndicator()}
+ syncPromise=writing;
+ try{await writing}finally{
+  if(syncPromise===writing){syncPromise=null;syncInFlight=false;cacheDraft();saveIndicator()}
+ }
+ if(!isCurrentWorkspace(taskScope))return false;
  if(isDirty()&&backendOnline&&!saveError&&!mergePending&&!independentWrite)syncTimer=setTimeout(syncBackend,180);
  return !isDirty()&&!mergePending&&!saveError;
 }
+// 手写内容独立于书稿，只在当前页面的这次未解决冲突中保留。
+const mergeManualDrafts=new WeakMap();
+function keepPreviousMerge(drafts,item){
+ const {path,label,text}=item;
+ if(!drafts.previous.some(old=>old.path===path&&old.text===text))drafts.previous.push({path,label,text});
+}
+// 仅沿未决冲突的重读路径传递。换版本或改为整书核对时，旧手写只供查看。
+function carryMergeDrafts(next){
+ const held=mergeManualDrafts.get(mergePending);
+ if(!held||!isCurrentWorkspace(held.scope))return;
+ // 旧窗口的放弃操作不得清除新一轮待核对稿件。
+ const drafts={scope:held.scope,active:new Map(),previous:held.previous.slice()};
+ for(const item of held.active.values())keepPreviousMerge(drafts,item);
+ mergeManualDrafts.delete(mergePending);
+ mergeManualDrafts.set(next,drafts);
+}
 function showMergeConflict(){
- if(!mergePending||document.querySelector('[data-merge-dialog]'))return;
- const pending=mergePending;const wrap=document.createElement('div');wrap.className='modal-backdrop';
- for(const item of pending.conflicts){
+ if(!mergePending||composingEditorBinding()||document.querySelector('[data-merge-dialog]'))return;
+ const pending=mergePending,scope=currentWorkspace();
+ const origin=document.activeElement,stillHere=currentNavigation();
+ const selection=typeof origin?.selectionStart==='number'?{
+  value:origin.value,start:origin.selectionStart,end:origin.selectionEnd,direction:origin.selectionDirection,
+  top:origin.scrollTop,left:origin.scrollLeft
+ }:null;
+ const wrap=document.createElement('dialog');wrap.className='modal conflict-modal';
+ wrap.setAttribute('aria-labelledby','mergeHeading');
+ wrap.setAttribute('aria-describedby','mergeHelp');
+ const localValue=item=>{
+  if(item.kind==='chapter-order')return state.chapters.map(c=>c.id);
+  if(!pending.base)return state;
   let value=state;
-  if(!pending.base)value=state;
-  else for(const part of item.path.split('/'))value=Array.isArray(value)?value.find(row=>row?.id===part):value?.[part];
-  item.local=MoyuSync.copy(value);
+  for(const part of item.path.split('/'))value=Array.isArray(value)?value.find(row=>row?.id===part):value?.[part];
+  return value;
+ };
+ const held=mergeManualDrafts.get(pending);
+ const drafts=held&&isCurrentWorkspace(held.scope)?held:{scope,active:new Map(),previous:[]};
+ mergeManualDrafts.set(pending,drafts);
+ for(const item of pending.conflicts){
+  item.local=MoyuSync.copy(localValue(item));
+  const old=drafts.active.get(item.path);
+  if(old&&(old.local!==item.local||old.remote!==item.remote)){
+   keepPreviousMerge(drafts,old);
+   drafts.active.delete(item.path);
+  }
  }
  wrap.dataset.mergeDialog='1';
- const display=value=>typeof value==='string'?value:JSON.stringify(value,null,2)??'（已删除）';
- wrap.innerHTML=`<div class="modal conflict-modal"><h3>两份修改需要合并</h3>
- <p class="modal-help">两处同时改到了同一内容。两份文字都已保留，选择后再保存。</p>
- <div class="conflict-list">${pending.conflicts.map((item,i)=>`<section class="conflict-item" data-conflict-index="${i}">
- <strong>${esc(item.path)}</strong><div class="conflict-columns"><label>本页草稿<textarea readonly>${esc(display(item.local))}</textarea></label>
- <label>本机已保存稿<textarea readonly>${esc(display(item.remote))}</textarea></label></div>
- <label>合并方式<select data-merge-choice><option value="local">保留本页修改</option><option value="remote">采用已保存修改</option>${typeof item.local==='string'&&typeof item.remote==='string'?'<option value="manual">手动整理文字</option>':''}</select></label>
- <textarea data-merge-text class="ai-hidden">${esc(typeof item.local==='string'?item.local:'')}</textarea></section>`).join('')}</div>
- <div class="modal-actions"><button class="ghost-btn" data-backup>导出本页草稿</button><button class="ghost-btn" data-close>稍后处理</button><button class="primary-btn" data-merge>合并并保存</button></div></div>`;
- document.body.append(wrap);
- wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
- wrap.querySelector('[data-backup]').onclick=()=>downloadText(exportFilename('draft.json'),JSON.stringify(state,null,2),'application/json');
- wrap.querySelectorAll('[data-merge-choice]').forEach(input=>input.onchange=()=>input.closest('section').querySelector('[data-merge-text]').classList.toggle('ai-hidden',input.value!=='manual'));
- wrap.querySelector('[data-merge]').onclick=async()=>{
-  const choices={};
-  for(const row of wrap.querySelectorAll('[data-conflict-index]')){
-   const item=pending.conflicts[Number(row.dataset.conflictIndex)];const choice=row.querySelector('select').value;
-   choices[item.path]=choice==='remote'?item.remote:choice==='manual'?row.querySelector('[data-merge-text]').value:item.local;
+ // 章节状态只能选已有值，避免填入书库无法接受的自定义状态。
+ const manual=item=>typeof item.local==='string'&&typeof item.remote==='string'&&
+  !/^chapters\/[^/]+\/status$/.test(item.path);
+ const label=item=>{
+  if(item.kind==='chapter-order')return '章节顺序（仅选择章序，两边的文字分别合并）';
+  const [type,id,name]=item.path.split('/');
+  if(type!=='chapters'||!Object.hasOwn(CHAPTER_DRAFT_LABELS,name))return item.path;
+  const index=state.chapters.findIndex(c=>c.id===id);
+  return index<0?item.path:`第 ${index+1} 章 · ${state.chapters[index].title||'未命名章节'} · ${CHAPTER_DRAFT_LABELS[name]}`;
+ };
+ const display=(item,value)=>{
+  if(item.kind!=='chapter-order')return typeof value==='string'?value:JSON.stringify(value,null,2)??'（已删除）';
+  const titles=new Map([...pending.remote.chapters,...state.chapters].map(row=>[row.id,row.title]));
+  return value.map((id,index)=>`${index+1}. ${titles.get(id)||'未命名章节'}`).join('\n');
+ };
+ const previous=drafts.previous.length?`<section data-merge-previous aria-label="旧整理稿">
+  <strong>旧整理稿（只读）</strong>
+  <p class="modal-help">原稿已变化。以下旧稿只供选中复制、另存，不会自动合并或导出。放弃本次整理稿不影响本区。完成合并、切换作品或分支、离开本页或刷新后不再保留。</p>
+  ${drafts.previous.map(old=>`<label><span data-merge-previous-label>${esc(old.label)}${old.text===''?'（整理时已清空）':''}</span>
+   <textarea data-merge-previous-text readonly rows="4">${escTextarea(old.text)}</textarea></label>`).join('')}
+  <button type="button" data-merge-previous-discard class="ghost-btn danger-btn">放弃全部旧整理稿</button>
+  <div data-merge-previous-confirm role="group" aria-label="确认放弃全部旧整理稿" hidden>
+   <p class="modal-help">确认放弃以上全部旧整理稿？此操作无法恢复，不会改动正文或当前整理稿。</p>
+   <div class="modal-actions"><button type="button" data-merge-previous-cancel class="ghost-btn">取消</button><button type="button" data-merge-previous-confirm-yes class="ghost-btn danger-btn">确认放弃旧整理稿</button></div>
+  </div>
+ </section>`:'';
+ wrap.innerHTML=`<h3 id="mergeHeading" tabindex="-1" autofocus>两份修改需要合并</h3>
+ <p class="modal-help" id="mergeHelp">两处同时改到了同一内容。两份文字都已保留，选择后再保存。手动整理的文字仅在本页同一次冲突未变化时暂存，刷新前请先复制。</p>
+ <p class="form-error" role="alert" tabindex="-1" data-merge-notice></p>
+ <button type="button" class="ghost-btn danger-btn ai-hidden" data-merge-discard hidden disabled>放弃整理稿并暂缓</button>
+ <div class="conflict-list">${previous}${pending.conflicts.map((item,i)=>`<section class="conflict-item" data-conflict-index="${i}">
+ <strong>${esc(label(item))}</strong><div class="conflict-columns"><label>本页草稿<textarea readonly>${escTextarea(display(item,item.local))}</textarea></label>
+ <label>本机已保存稿<textarea readonly>${escTextarea(display(item,item.remote))}</textarea></label></div>
+ <label>合并方式<select data-merge-choice><option value="local">保留本页修改</option><option value="remote">采用已保存修改</option>${manual(item)?'<option value="manual">手动整理文字</option>':''}</select></label>
+ <textarea data-merge-text class="ai-hidden" aria-label="手动整理第 ${i+1} 项">${escTextarea(typeof item.local==='string'?item.local:'')}</textarea></section>`).join('')}</div>
+ <div class="modal-actions"><button class="ghost-btn" data-backup>导出本页草稿</button><button class="ghost-btn" data-close>稍后处理</button><button class="primary-btn" data-merge>合并并保存</button></div>`;
+ const heading=wrap.querySelector('#mergeHeading');
+ const rows=Array.from(wrap.querySelectorAll('[data-conflict-index]'),(row,i)=>{
+  const item=pending.conflicts[i],select=row.querySelector('select'),input=row.querySelector('[data-merge-text]');
+  const draft=drafts.active.get(item.path);
+  if(draft){
+   drafts.active.delete(item.path);
+   input.value=draft.text;
+   if(draft.show)select.value='manual';
   }
-  if(!pending.base){state=MoyuSync.copy(choices['作品草稿']);state.version=pending.remote.version;state.head_revision=pending.remote.head_revision}
-  else{const result=MoyuSync.merge(pending.base,state,pending.remote,choices);state=result.value;if(result.conflicts.length){mergePending={...pending,conflicts:result.conflicts};wrap.remove();showMergeConflict();return}}
-  confirmedState=MoyuSync.copy(pending.remote);mergePending=null;saveError='';wrap.remove();cacheDraft();render();
+  select.onchange=()=>input.classList.toggle('ai-hidden',select.value!=='manual');
+  select.onchange();
+  return {item,select,input};
+ });
+ let composing=false;
+ wrap.addEventListener('compositionstart',()=>{composing=true});
+ wrap.addEventListener('compositionend',()=>{composing=false});
+ const previousBox=previous&&wrap.querySelector('[data-merge-previous]');
+ const previousDiscard=previous&&wrap.querySelector('[data-merge-previous-discard]');
+ const previousConfirm=previous&&wrap.querySelector('[data-merge-previous-confirm]');
+ const previousCancel=previous&&wrap.querySelector('[data-merge-previous-cancel]');
+ const previousConfirmYes=previous&&wrap.querySelector('[data-merge-previous-confirm-yes]');
+ const confirmingPrevious=()=>!!previousConfirm&&!previousConfirm.hidden;
+ const cancelPreviousDiscard=()=>{
+  if(!previousConfirm||!confirmingPrevious())return;
+  previousConfirm.hidden=true;
+  if(previousDiscard)previousDiscard.hidden=false;
+  if(wrap.open&&isCurrentWorkspace(scope)&&previousDiscard)previousDiscard.focus({preventScroll:true});
+ };
+ const confirmPreviousDiscard=()=>{
+  if(!wrap.open||composing||!confirmingPrevious())return;
+  const workspaceCurrent=isCurrentWorkspace(scope);
+  if(!workspaceCurrent||pending!==mergePending){
+   cancelPreviousDiscard();
+   if(wrap.open&&workspaceCurrent&&pending!==mergePending)warnChanged();
+   return;
+  }
+  if(!drafts.previous.length)return cancelPreviousDiscard();
+  drafts.previous.length=0;
+  previousConfirm.hidden=true;
+  previousDiscard.hidden=true;
+  previousBox?.remove();
+  if(wrap.open)heading.focus({preventScroll:true});
+ };
+ if(previousDiscard)previousDiscard.onclick=()=>{
+  if(!wrap.open||composing||!isCurrentWorkspace(scope)||!drafts.previous.length)return;
+  if(pending!==mergePending)return warnChanged();
+  previousConfirm.hidden=false;
+  previousDiscard.hidden=true;
+  previousCancel.focus({preventScroll:true});
+ };
+ if(previousCancel)previousCancel.onclick=()=>cancelPreviousDiscard();
+ if(previousConfirmYes)previousConfirmYes.onclick=()=>confirmPreviousDiscard();
+ const later=wrap.querySelector('[data-close]'),discard=wrap.querySelector('[data-merge-discard]');
+ const changed=()=>pending!==mergePending||pending.conflicts.some(item=>!MoyuSync.sameDraft(item.local,localValue(item)));
+ const edited=({item,input})=>manual(item)&&input.value!==input.defaultValue;
+ const warnChanged=()=>{
+  if(confirmingPrevious())cancelPreviousDiscard();
+  const notice=wrap.querySelector('[data-merge-notice]'),first=rows.find(edited);
+  notice.textContent=first?
+   '稿件已有新变化，本次未保存。手动整理稿无法带入新版本，请先复制。放弃整理稿不会改动正文。':
+   '稿件已有新变化，本次未保存。请按 Esc 或点暂缓按钮关闭此窗口，再点顶部的冲突提示重新核对。';
+  if(first){
+   // 原按钮只返回输入区，避免连点时误丢文字。放弃需要单独操作，Esc 不会替作者确认。
+   later.removeAttribute('data-close');later.textContent='继续整理';
+   later.onclick=()=>{
+    const {select,input}=rows.find(edited)||first;
+    select.value='manual';select.onchange();input.focus();
+   };
+   if(drafts.previous.length)discard.textContent='放弃本次整理稿并暂缓';
+   discard.hidden=false;discard.disabled=false;discard.classList.remove('ai-hidden');
+   discard.setAttribute('data-close','');
+  }
+  notice.focus();
+ };
+ const postpone=(abandon=false)=>{
+  if(!wrap.open||composing)return;
+  if(!abandon&&rows.some(edited)&&changed())return warnChanged();
+  drafts.active.clear();
+  if(!abandon)for(const row of rows){
+   const {item,select,input}=row;
+   if(edited(row))drafts.active.set(item.path,{path:item.path,label:label(item),
+    local:item.local,remote:item.remote,text:input.value,show:select.value==='manual'});
+  }
+  wrap.close();wrap.remove();
+  if(!stillHere()||!origin?.isConnected)return;
+  origin.focus({preventScroll:true});
+  if(selection&&document.activeElement===origin&&origin.value===selection.value){
+   origin.setSelectionRange(selection.start,selection.end,selection.direction);
+   origin.scrollTop=selection.top;origin.scrollLeft=selection.left;
+  }
+ };
+ later.onclick=()=>postpone();
+ discard.onclick=()=>{if(!discard.hidden&&!discard.disabled)postpone(true)};
+ wrap.addEventListener('cancel',event=>{
+  event.preventDefault();
+  if(confirmingPrevious())cancelPreviousDiscard();else postpone();
+ });
+ wrap.addEventListener('keydown',event=>{
+  if(!['Tab','Escape','Enter'].includes(event.key))return;
+  event.stopPropagation();
+  if(event.defaultPrevented||composing||event.isComposing||event.keyCode===229)return;
+  if(event.key==='Escape'){
+   event.preventDefault();
+   if(!event.repeat){
+    if(confirmingPrevious())cancelPreviousDiscard();else postpone();
+   }
+   return;
+  }
+  if(event.key==='Enter'){
+   if(event.repeat&&event.target.closest('button'))event.preventDefault();
+   return;
+  }
+  if(event.metaKey||event.ctrlKey||event.altKey)return;
+  // 只遍历当前可用控件。手动整理框会随合并方式显示或隐藏。
+  const items=[...wrap.querySelectorAll('textarea,select,button')].filter(el=>
+   el.tabIndex>=0&&!el.matches(':disabled')&&!el.closest('[hidden],[inert]')&&
+   el.getClientRects().length&&getComputedStyle(el).visibility==='visible');
+  const index=items.indexOf(document.activeElement);
+  const next=event.shiftKey?(index<=0?items.length-1:index-1):index+1;
+  event.preventDefault();(items[next]||items[0]||heading).focus();
+ });
+ wrap.querySelector('[data-backup]').onclick=()=>downloadText(exportFilename('draft.json'),JSON.stringify(state,null,2),'application/json');
+ wrap.querySelector('[data-merge]').onclick=async()=>{
+  if(!wrap.open||composing||!isCurrentWorkspace(scope))return;
+  // 确认时重新核对所展示的冲突。等待期间可能继续输入或读回新稿，不能用旧选项覆盖。
+  if(changed())return warnChanged();
+  const choices={};
+  for(const {item,select,input}of rows){
+   choices[item.path]=select.value==='remote'?item.remote:select.value==='manual'&&manual(item)?input.value:item.local;
+  }
+  let next,result;
+  if(!pending.base){
+   next=MoyuSync.copy(choices['作品草稿']);
+   next.version=pending.remote.version;next.head_revision=pending.remote.head_revision;
+  }else{
+   result=MoyuSync.merge(pending.base,state,pending.remote,choices,draftCache.sentFields);
+   next=result.value;
+  }
+  // 两份合规的文字也可能合成超限内容。先按完整字符逐项核对，再确认本机能读回整书。
+  const chapterLimits={chapter_goal:5000,scene_plan:20000,pov:500,foreshadowing_op:10000,
+   hook:5000,recap:20000,next_brief:20000};
+  const over=(value,limit)=>{
+   if(typeof value!=='string'||value.length<=limit)return false;
+   if(value.length>limit*2)return true;
+   let count=0;
+   for(const _ of value)if(++count>limit)return true;
+   return false;
+  };
+  let lengthError='';
+  if(Array.isArray(next?.chapters))for(let index=0;index<next.chapters.length&&!lengthError;index++){
+   const chapter=next.chapters[index];
+   if(!chapter||typeof chapter!=='object')continue;
+   if(over(chapter.title,500))lengthError=`第 ${index+1} 章标题超过 500 字，请缩短后保存。`;
+   else if(over(chapter.body,2000000))lengthError=`第 ${index+1} 章正文超过 200 万字，请缩短后保存。`;
+   else for(const [field,limit] of Object.entries(chapterLimits))if(over(chapter[field],limit)){
+    const itemLabel=label({path:`chapters/${chapter.id}/${field}`});
+    const prefix=itemLabel.startsWith('第 ')?'':`第 ${index+1} 章 · `;
+    lengthError=`${prefix}${itemLabel}（${field}）超过 ${limit} 字，请缩短后保存。`;
+    break;
+   }
+  }
+  if(lengthError){
+   const notice=wrap.querySelector('[data-merge-notice]');
+   notice.textContent=lengthError+'输入仍在窗口内，修改后可重试。';
+   notice.focus();return;
+  }
+  if(!normalizeManuscript(next,true)){
+   const notice=wrap.querySelector('[data-merge-notice]');
+   notice.textContent='合并后的稿件无法完整暂存。请检查作品名（最多 200 字）、题材（100 字）、简介、设定及其他整理内容。输入仍在窗口内，修改后可重试。';
+   notice.focus();return;
+  }
+  state=next;
+  if(result?.conflicts.length){
+   mergePending={...pending,base:result.conflictBase,conflicts:result.conflicts};
+   cacheDraft();wrap.close();wrap.remove();showMergeConflict();return;
+  }
+  draftCache.sentFields=null;
+  mergeManualDrafts.delete(pending);
+  confirmedState=MoyuSync.copy(pending.remote);mergePending=null;draftCache.pending=false;saveError='';wrap.close();wrap.remove();cacheDraft();renderAfterStateRead();
   const saved=await syncBackend();if(saved)toast('合并后的文字已经保存');
  };
+ document.body.append(wrap);
+ wrap.showModal();heading.focus({preventScroll:true});
 }
-function durableOperation(path,method='POST',body={},guard=null,onCommitted=null){
- const scope={owner:requestedProject,branch:state.branch_id||state.project?.branch_id||'main'};
+// 账本回执返回的是服务已接受的值。等待期间作者继续输入的值仍应留在编辑区，并进入下一次保存。
+function commitChapterLedger(payload,expected,guard){
+ return durableOperation('/api/studio/world-ledger/commit','POST',{...payload,expected_digest:expected},guard);
+}
+function reconcileDigestReceipt(before,remote,payload,receipt){
+ const id=payload.chapter_id;
+ const base=before.chapters.find(c=>c.id===id),local=chapter(id),saved=remote.chapters.find(c=>c.id===id);
+ if(!base||!local||!saved)return;
+ for(const key of ['recap','hook','next_brief']){
+  const accepted=receipt.saved_digest?.[key];
+  if(accepted&&saved[key]===accepted&&local[key]!==base[key])base[key]=accepted;
+ }
+}
+function durableOperation(path,method='POST',body={},guard=null,onCommitted=null,onSending=null){
+ const scope=currentWorkspace();
  const operation=operationChain.catch(()=>{}).then(()=>{
-  if(scope.owner!==requestedProject||scope.branch!==(state.branch_id||state.project?.branch_id||'main'))
+  if(!isCurrentWorkspace(scope))
    throw new Error('作品或版本已切换，请回到原作品重新操作');
   if(guard&&!guard())throw new Error('操作已过期，请重新操作');
-  return performDurableOperation(path,method,body,guard,onCommitted,scope);
+  return performDurableOperation(path,method,body,guard,onCommitted,scope,onSending,operation);
  });
  operationChain=operation.catch(()=>{});return operation;
 }
-async function performDurableOperation(path,method='POST',body={},guard=null,onCommitted=null,scope){
- const current=()=>scope.owner===requestedProject&&scope.branch===(state.branch_id||state.project?.branch_id||'main');
+async function performDurableOperation(path,method='POST',body={},guard=null,onCommitted=null,scope,onSending,operation){
+ const current=()=>isCurrentWorkspace(scope);
+ const commitProjectionView=(value,chapterId,completed)=>{
+  const copy=MoyuSync.copy(value||{});
+  delete copy.version;delete copy.state_hash;
+  for(const row of Array.isArray(copy.chapters)?copy.chapters:[]){
+   delete row.review;delete row.review_status;delete row.reviewed_at;
+   if(completed&&row.id===chapterId)row.status='完成';
+  }
+  return copy;
+ };
+ const legacyCommitReadback=(beforeValue,remoteValue,requestBody,chapterId)=>{
+  const sent=requestBody?.expected_source?.version;
+  if(!Number.isSafeInteger(sent)||!Number.isSafeInteger(remoteValue?.version)||remoteValue.version<sent)return false;
+  const completed=requestBody?.stage==='precommit'&&Object.hasOwn(requestBody,'complete_on_pass');
+  return MoyuSync.sameDraft(commitProjectionView(beforeValue,chapterId,completed),
+   commitProjectionView(remoteValue,chapterId,completed));
+ };
+ const convergeCommittedChapter=(beforeValue,requestBody,receipt)=>{
+  if(!current()||!beforeValue||!receipt||!Number.isSafeInteger(receipt.state_version)||receipt.state_version<0||
+     typeof receipt.state_hash!=='string'||!/^[0-9a-f]{64}$/.test(receipt.state_hash)||
+     typeof receipt.id!=='string'||!/^commit_[0-9a-f]{32}$/.test(receipt.id)||receipt.stage!==requestBody?.stage||
+     !MoyuSync.sameDraft(beforeValue,state)||isDirty()||mergePending||saveError||activeTextComposition())return;
+  const index=state.chapters.findIndex(row=>row.id===receipt.chapter_id);
+  if(index<0||state.chapters[index].revision_id!==receipt.revision_id)return;
+  if(requestBody?.stage==='precommit'&&requestBody.complete_on_pass&&['passed','overridden'].includes(receipt.status))
+   state.chapters[index].status='完成';
+  state.version=receipt.state_version;state.state_hash=receipt.state_hash;
+  confirmedState=MoyuSync.copy(state);
+ };
  if(!backendOnline)throw new Error('需要恢复连接后完成此操作，当前草稿已保留');
  if(!await syncBackend())throw new Error('请先保存或合并当前草稿');
  if(!current())throw new Error('作品或版本已切换，请回到原作品重新操作');
  if(guard&&!guard())throw new Error('操作已过期，请重新操作');
- const before=MoyuSync.copy(state);independentWrite=true;
+ const before=MoyuSync.copy(state);
+ const commitMatch=method==='POST'&&path.match(/^\/api\/chapters\/([^/]+)\/commit$/);
+ const chapterCommit=!!commitMatch&&['prewrite','precommit','postcommit'].includes(body?.stage);
+ const commitChapterId=chapterCommit?decodeURIComponent(commitMatch[1]):'';
+ // 仅读取当前正在执行的操作，不等待其后的排队任务。操作错误由原调用者处理。
+ const writing=operation.catch(()=>{});
+ activeOperation=writing;independentWrite=true;
  try{
-  const response=await fetch(path,{method,headers:{'Content-Type':'application/json',
-   'X-Moyu-Project':scope.owner,'X-Moyu-Branch':scope.branch},body:JSON.stringify(body)});
-  const data=await response.json().catch(()=>({}));
-  if(!response.ok)throw new Error(data.error||`操作失败（${response.status}）`);
+  const request={method,headers:{'Content-Type':'application/json',
+   'X-Moyu-Project':scope.owner,'X-Moyu-Branch':scope.branch},body:JSON.stringify(body)};
+  if(method==='DELETE'&&/^\/api\/(?:chapters|records)\//.test(path)){
+   if(Number.isSafeInteger(before.version))request.headers['X-Moyu-Expected-Head']=String(before.version);
+   if(before.head_revision)request.headers['X-Moyu-Branch-Expected-Head']=before.head_revision;
+  }
+  if(path==='/api/studio/world-ledger/commit'&&body.chapter_id){
+   const source=chapter(body.chapter_id);
+   if(!source)throw new Error('章节已移除，请刷新后再核对。');
+   request.body=JSON.stringify({...body,expected_revision_id:source.revision_id||''});
+  }
+  // 设置、逐条精修和候选确认与随后的全书回读分别限时。确认前不能推定失败并重发，确认后不能当成未保存。
+  const writingSettings=method==='PUT'&&path==='/api/ai/settings';
+  const timedWrite=writingSettings||(method==='POST'&&(/^\/api\/chapters\/[^/]+\/commit$/.test(path)||
+   path==='/api/studio/partner/chapters/apply-patches'||
+   path==='/api/ai/decision'||/^\/api\/ai\/runs\/[^/]+\/apply$/.test(path)));
+  if(timedWrite)request.signal=AbortSignal.timeout(30000);
+  let response,data;
+  if(onSending)onSending();
+  try{
+   response=await fetch(path,request);
+   data=await response.json().catch(()=>({}));
+   if(timedWrite&&request.signal.aborted)throw request.signal.reason;
+  }catch(error){
+   const pending=new Error(writingSettings?'未收到设置保存确认，请重读并核对。':error.message||'未收到保存回执',{cause:error});
+   pending.receiptUnknown=true;
+   throw pending;
+  }
+  if(!response.ok){
+   const failure=new Error(typeof data?.error==='string'&&data.error||`操作失败（${response.status}）`);
+   // 归档被故事审稿拦下时，只传递此次检查的编号和版本，不依赖错误提示文字。
+   if(response.status===409&&method==='POST'&&/^\/api\/chapters\/[^/]+\/commit$/.test(path)&&
+      data?.status==='blocked'&&Array.isArray(data.review?.semantic_review_gate)&&data.review.semantic_review_gate.length){
+    failure.chapterBlock={chapter:data.chapter_id,revision:data.revision_id,stage:data.stage,issues:data.review.semantic_review_gate};
+   }
+   // 设定卡、伏笔卡冲突时更新列表，详情仍保留本窗口的输入。
+   const staleRecord=response.status===409&&method==='PATCH'&&path.startsWith('/api/records/')&&body.expected_record;
+   const stalePlot=[404,409].includes(response.status)&&body.expected_plot;
+   const staleMemory=[404,409].includes(response.status)&&body.expected_memory;
+   if((staleRecord||stalePlot||staleMemory)&&current()){
+    try{
+     const remote=await readServerState(scope.owner,scope.branch);
+     if(current()&&!mergePending&&remote.version>=before.version&&confirmedState?.version===before.version){
+      receiveState(remote,before);
+      if(staleMemory)failure.memoryChanged=true;
+      if(stalePlot){invalidateStory();if(view==='plot')render()}
+     }
+    }catch{failure.message+='。暂时无法取回新稿，请恢复连接后刷新'}
+   }
+   if(response.status>=500)failure.receiptUnknown=true;
+   throw failure;
+  }
   if(onCommitted)onCommitted(data);
+  const committed=response.ok;
+  // 空书架没有原作品可读回。无作品标识的请求会指向刚恢复的新书，交给恢复窗口按回执切换。
+  if(path==='/api/backups/import/apply'&&before.empty_workspace&&!scope.owner&&data.project?.id)return data;
   if(current()){
-   const returned=normalizeState(data.state);
-   const remote=returned?.project?.id===scope.owner&&
-    (returned.branch_id||returned.project.branch_id||'main')===scope.branch?returned:
-    await readServerState(scope.owner,scope.branch);
-   if(current())receiveState(remote,before);
+   const memoryNotice=pinMemoryNotice(data.context?.memory_report);
+   if(memoryNotice)toast('📌 '+memoryNotice);
+   let remote;
+   try{
+    const returned=normalizeState(data.state);
+    remote=returned?.project?.id===scope.owner&&
+     (returned.branch_id||returned.project.branch_id||'main')===scope.branch?returned:
+     await readServerState(scope.owner,scope.branch,timedWrite?AbortSignal.timeout(30000):undefined);
+   }catch(error){
+    if(chapterCommit&&committed)convergeCommittedChapter(before,body,data);
+    throw error;
+   }
+   if(current()){
+    // 回执绑定提交后的投影摘要；后台事件只推进版本时不误判，其他修改或回读失败则保留回执并暂停。
+    if(chapterCommit){
+     const receiptHash=typeof data?.state_hash==='string'&&/^[0-9a-f]{64}$/.test(data.state_hash)?data.state_hash:'';
+     const verified=receiptHash?
+      Number.isSafeInteger(data.state_version)&&data.state_version>=0&&
+       typeof remote?.state_hash==='string'&&remote.state_hash===receiptHash:
+      legacyCommitReadback(before,remote,body,commitChapterId);
+     if(!verified||(guard&&!guard())||!backendOnline||mergePending||saveError||activeTextComposition()||
+        isDirty()||!MoyuSync.sameDraft(before,state)){
+      if(committed)convergeCommittedChapter(before,body,data);
+      throw new Error(body.stage==='prewrite'?'写前检查后稿件或当前选择已变化，请刷新后重新核对本章。':'归档写入后稿件或当前选择已变化，请刷新后重新核对本章。');
+     }
+    }
+    if(path==='/api/studio/world-ledger/commit')reconcileDigestReceipt(before,remote,body,data);
+    receiveState(remote,before);
+   }
   }
   return data;
- }finally{independentWrite=false;saveIndicator();if(isDirty()&&!mergePending)syncTimer=setTimeout(syncBackend,180)}
+ }finally{
+  if(activeOperation===writing){
+   activeOperation=null;independentWrite=false;saveIndicator();
+   if(isDirty()&&!mergePending)syncTimer=setTimeout(syncBackend,180);
+  }
+ }
 }
-async function loadAIStatus(){
+function modelStatusLabels(){
+ const hint={unread:'未读取',loading:'读取中',error:'读取失败'}[aiStatus.readState];
+ return {
+  badge:hint||(aiStatus.last_probe?.success?'最近实测成功':aiStatus.configured?'已配置':'未配置模型'),
+  model:hint||aiStatus.model||'未配置模型',
+  retry:aiStatus.readState==='error'
+ };
+}
+function setModelStatus(status){
+ aiStatus=status;
+ const labels=modelStatusLabels();
+ const badge=document.querySelector('#aiBadge');
+ const pill=document.querySelector('#workbenchCandidateSection .studio-ed-model-pill');
+ const retry=document.querySelector('#aiModelRetry');
+ if(badge)badge.textContent=labels.badge;
+ if(pill)pill.textContent=labels.model;
+ if(retry)retry.hidden=!labels.retry;
+}
+async function readModelStatus(){
  const sequence=++aiStatusSeq,owner=requestedProject;
+ if(location.protocol==='file:'){
+  setModelStatus({mode:'offline',model:'离线创作助手',configured:false});
+  return false;
+ }
+ if(aiStatus.readState)setModelStatus({...aiStatus,readState:'loading'});
+ // 超时覆盖回复正文。失败时允许单独重试，不阻挡切书或编辑。
+ const controller=new AbortController();
+ const timer=setTimeout(()=>controller.abort(),10000);
  let status;
- try{const r=await fetch(`${API_BASE}/ai/status`,{headers:{Accept:'application/json'}});if(r.ok)status=await r.json()}
- catch{status={mode:'offline',model:'离线创作助手',configured:false}}
+ try{
+  const response=await fetch(`${API_BASE}/ai/status`,{headers:{Accept:'application/json'},signal:controller.signal});
+  if(response.ok){
+   const data=await response.json();
+   if(typeof data?.configured==='boolean'&&typeof data.model==='string'&&
+      data.mode===(data.configured?'provider':'offline'))status=data;
+  }
+ }catch{
+  // 连接中断、超时或无效的回复统一显示为读取失败。
+ }finally{clearTimeout(timer)}
  if(sequence!==aiStatusSeq||owner!==requestedProject)return;
- if(status)aiStatus=status;
- const badge=document.querySelector('#aiBadge');if(badge)badge.textContent=aiStatus.last_probe?.success?'最近实测成功':aiStatus.configured?'已配置':'未配置模型';
+ setModelStatus(status||{mode:'offline',model:'',configured:false,readState:'error'});
+ return !!status;
 }
 function localAI(task){const c=chapter()||{};const title=c.title||'当前章节';const memory=state.memory.filter(m=>m.status==='已确认').length;const note=document.querySelector('#aiInstruction')?.value.trim();const extra=note?`\n作者要求：${note}`:'';const drafts={continue:`【离线候选·${title}】\n让角色先面对一个必须立刻回应的具体阻力，再用一个可观察的动作改变局面。继续沿用当前视角，不新增未经确认的背景事实。${extra}`,polish:`【离线润色建议·${title}】\n当前未配置模型，暂不替换正文。请先检查重复表达、抽象形容词、解释性台词，以及每段是否产生了新的动作或信息。${extra}`,outline:`【离线大纲草案】\n1. 明确主角此刻最想得到什么。\n2. 安排一个会消耗资源或暴露秘密的障碍。\n3. 让一次选择带来不可撤回的代价。\n4. 写作前回看已确认记忆 ${memory} 条。${extra}`,scene:`【离线场景卡·${title}】\n入口：从一个正在发生的动作开始。\n目标：角色在本场景结束前得到或保护一项东西。\n阻力：让对手或环境迫使角色改变计划。\n出口：留下一个下一场景必须回答的具体问题。${extra}`,summary:`【离线总结·${title}】\n请人工记录：发生了什么、谁的状态改变、时间地点是否明确、哪些线索尚未回收。${extra}`,check:`【离线连续性检查·${title}】\n已加载 ${memory} 条已确认记忆。逐项核对人物状态、时间顺序、地点移动和伏笔来源；不要把猜测写成矛盾。${extra}`,brainstorm:`【离线走向卡】\nA 直接升级冲突：代价高、节奏快。\nB 暂时退让：保留资源，但暴露新弱点。\nC 误会扩大：让角色依据不完整信息作出选择。${extra}`};return drafts[task]||drafts.scene}
 function aiAuditKey(runId){return `${KEY}:ai-decision:${runId}`}
 function materialControls(){try{const value=JSON.parse(storage.get(cacheKey(':materials'))||'{}');return value&&typeof value==='object'?value:{}}catch{return {}}}
 function saveMaterialControls(value){storage.set(cacheKey(':materials'),JSON.stringify(value))}
 const CONTEXT_PROFILE_DEFAULTS={max_tokens:24000,chapter_top_k:20,recent_window:3,memory_top_k:60,record_top_k:40,min_term_coverage:0};
-const CONTEXT_PROFILE_LIMITS={max_tokens:[4000,64000],chapter_top_k:[0,50],recent_window:[0,10],memory_top_k:[0,120],record_top_k:[0,80],min_term_coverage:[0,1]};
+// 与 backend/moyu_context.py 的 PROFILE_LIMITS 一致，避免工作台加载时再次改写。
+const CONTEXT_PROFILE_LIMITS=Object.freeze({max_tokens:[4000,4000000],chapter_top_k:[0,500],recent_window:[0,200],
+ memory_top_k:[0,2000],record_top_k:[0,1000],min_term_coverage:[0,1]});
 function normalizeProfileValue(key,number){const [min,max]=CONTEXT_PROFILE_LIMITS[key]||[];if(!Number.isFinite(number)||min===undefined)return null;const bounded=Math.max(min,Math.min(max,number));return key==='min_term_coverage'?Number(bounded.toFixed(3)):Math.round(bounded)}
-function retrievalProfile(){try{const raw=JSON.parse(storage.get(cacheKey(':retrieval-profile'))||'{}');const value={...CONTEXT_PROFILE_DEFAULTS};for(const key of Object.keys(CONTEXT_PROFILE_LIMITS)){const normalized=normalizeProfileValue(key,Number(raw?.[key]));if(normalized!==null)value[key]=normalized}return value}catch{return {...CONTEXT_PROFILE_DEFAULTS}}}
+function retrievalProfile(){
+  const caps=editorSurface.modelCapabilities();
+  const base=caps.known&&caps.retrievalProfile?{...CONTEXT_PROFILE_DEFAULTS,...caps.retrievalProfile}:{...CONTEXT_PROFILE_DEFAULTS};
+  try{
+   const rawText=storage.get(cacheKey(':retrieval-profile'));
+   if(!rawText)return base;
+   const raw=JSON.parse(rawText||'{}');
+   if(!raw||typeof raw!=='object'||!Object.keys(raw).length)return base;
+   const value={...base};
+   for(const key of Object.keys(CONTEXT_PROFILE_LIMITS)){
+    if(!Object.prototype.hasOwnProperty.call(raw,key))continue;
+    const normalized=normalizeProfileValue(key,Number(raw[key]));
+    if(normalized!==null)value[key]=normalized;
+   }
+   return value;
+  }catch{return base}
+}
 function saveRetrievalProfile(value){const next={...CONTEXT_PROFILE_DEFAULTS};for(const key of Object.keys(CONTEXT_PROFILE_LIMITS)){const normalized=normalizeProfileValue(key,Number(value?.[key]));if(normalized!==null)next[key]=normalized}storage.set(cacheKey(':retrieval-profile'),JSON.stringify(next));return next}
 function profileQuery(){return encodeURIComponent(JSON.stringify(retrievalProfile()))}
 function materialQuery(){const value=JSON.stringify(materialControls());return encodeURIComponent(value)}
@@ -1001,14 +2626,6 @@ function memorySourceText(memory){return String(memory.source||memory.source_cha
 function memorySpanText(memory){const start=memory.source_start??memory.source_start_codepoint;const end=memory.source_end??memory.source_end_codepoint;return start!==undefined&&end!==undefined?`字符 ${start}–${end}`:'未提供字符范围'}
 function memoryQuoteText(memory){const quote=String(memory.source_quote||'').trim();return quote?`“${quote.slice(0,180)}${quote.length>180?'…':''}”`:'未提供原文摘录'}
 function renderAIProvenance(result){const host=document.querySelector('.ai-result-meta');if(!host)return;host.querySelector('[data-ai-provenance]')?.remove();const context=result?.context;if(!context)return;const line=document.createElement('span');line.dataset.aiProvenance='1';line.className='ai-provenance-line';const budget=context.budget?.estimated_tokens?` · 约 ${context.budget.estimated_tokens} tokens`:'';line.textContent=`来源：${context.memory_count||0} 条已确认记忆 · ${context.previous_chapter_count||0} 个近章 · ${context.retrieved_count||0} 个召回章节${budget} · 运行 ${String(aiRunId||'').slice(-8)}`;host.prepend(line)}
-async function decideMemory(id,status,reason=''){
- const memory=state.memory.find(m=>m.id===id);if(!memory)return;
- if(status==='accepted'&&(!String(memory.source_quote||'').trim()||!String(memory.source_chapter_id||'').trim()||!state.records.some(r=>r.type===memory.type&&r.name===memory.name)))throw new Error('确认记忆前必须有原文摘录、章节来源和对应设定卡');
- const payload={status:status==='accepted'?'accepted':status==='rejected'?'rejected':'candidate',reason:String(reason||'').slice(0,1000)};
- if(!backendOnline)throw new Error('请先恢复连接再确认事实，草稿仍可继续编辑');
- await durableOperation(`${API_BASE}/memory/${encodeURIComponent(id)}`,'PATCH',payload);
- render();toast(`记忆已${status==='rejected'?'拒绝':status==='accepted'?'确认':'标记为待确认'}`)
-}
 function dismissMemoryEvidence(){
  ++memoryEvidenceSequence;
  document.querySelectorAll('[data-memory-evidence-dialog]').forEach(wrap=>wrap.remove());
@@ -1066,30 +2683,7 @@ async function reviewAssertion(id,current,memoryId,scope=memoryEvidenceScope(),w
   toast(`事实已更新为 ${data.state||next.trim()}`);showMemoryEvidence(memoryId);
  }catch(error){if(stillCurrent())toast(`事实审查失败：${error.message}`)}
 }
-async function reanchorMemory(id){
- const memory=state.memory.find(item=>item.id===id);if(!backendOnline||!memory)return toast('启动 SQLite 服务后才能重新定位证据');
- const scope=memoryEvidenceScope(),original=MoyuSync.copy(memory),source=chapter(memory.source_chapter_id);
- const sourceRevision=source?.revision_id,sourceBody=source?.body;
- const stillCurrent=()=>memoryEvidenceCurrent(scope)&&MoyuSync.equal(state.memory.find(item=>item.id===id),original)&&
-  chapter(original.source_chapter_id)?.revision_id===sourceRevision&&chapter(original.source_chapter_id)?.body===sourceBody;
- const quote=await requestText('粘贴当前版本中的原文摘录（重复引文必须提供范围）',
-  String(memory.source_quote||''),{title:'重新定位原文',current:stillCurrent});
- if(quote===null||!quote.trim()||!stillCurrent())return;
- const startText=await requestText('可选：原文摘录起点（Unicode 字符位置）',
-  memory.source_start==null?'':String(memory.source_start),{title:'原文范围起点',current:stillCurrent});
- if(startText===null||!stillCurrent())return;
- const endText=await requestText('可选：原文摘录终点',
-  memory.source_end==null?'':String(memory.source_end),{title:'原文范围终点',current:stillCurrent});
- if(endText===null||!stillCurrent())return;
- const payload={source_chapter_id:original.source_chapter_id,source_quote:quote.trim()};
- if(startText.trim()!=='')payload.source_start=Number(startText);if(endText.trim()!=='')payload.source_end=Number(endText);
- try{
-  await durableOperation(`${API_BASE}/memory/${encodeURIComponent(id)}/reanchor`,'POST',payload,stillCurrent);
-  if(!memoryEvidenceCurrent(scope))return;
-  render();toast('证据已重新定位，请确认记忆');
- }catch(error){if(memoryEvidenceCurrent(scope))toast(`重新定位失败：${error.message}`)}
-}
-async function generateAI(options={}){
+async function submitWritingJob(options={}){
  if(aiBusy)return;
  // Click handlers pass an Event; repair flows pass a fixed review source.
  if(!options||typeof options!=='object'||typeof options.preventDefault==='function')options={};
@@ -1100,6 +2694,7 @@ async function generateAI(options={}){
  const task=document.querySelector('#aiTask')?.value||'continue';
  const instruction=document.querySelector('#aiInstruction')?.value||'';const requestBody=c.body;
  const status=document.querySelector('#aiStatus');const owner=requestedProject;
+ const samePage=currentNavigation(),selectionEpoch=candidateViewEpoch;
  let source,snapshot;
  if(fixedSource){
   const branch=state.branch_id||state.project?.branch_id||'main';
@@ -1146,13 +2741,17 @@ async function generateAI(options={}){
   const job=data.job||data;const runId=job.ai_run_id;
   if(!runId||!job.id)throw new Error('任务未返回保存身份，候选仍未应用');
   if(owner!==requestedProject||!referenceScopeCurrent(snapshot.references))return;
-  jobSources.set(job.id,source);
-  const draft={task,text:'',originalText:'',model:aiStatus.model,ai_run_id:runId,job_id:job.id,source:job.source||source,
+  taskQueue.rememberSource(job.id,source);
+  const pendingDraft={task,text:'',originalText:'',model:aiStatus.model,ai_run_id:runId,job_id:job.id,source:job.source||source,
    complete:false,decision:'pending',last_seq:0,
    budgeted_continuation:job.budgeted_continuation||request.budgeted_continuation||null,progress:null};
-  candidateStore.set(runId,draft);persistCandidates();
-  if(owner===requestedProject&&activeChapter===source.chapter_id){rememberCandidateView(draft);displayCandidate(draft)}
-  scheduleQueue(0);
+  // 任务列表可能先于提交回执读到首段。保留同一任务的对象，让已连接的流继续写入。
+  const existing=candidateStore.get(runId);
+  const draft=existing?.job_id===job.id&&candidateIdentityMatches(existing,pendingDraft)?existing:pendingDraft;
+  storeWritingCandidate(draft);
+  // 异步回执可以保存结果，不应抢走作者后来打开的候选。普通刷新不改变选择。
+  if(samePage()&&selectionEpoch===candidateViewEpoch){rememberCandidateView(draft);editorSurface.presentCandidate(draft)}
+  taskQueue.schedule(0);
  }catch(error){if(status&&owner===requestedProject)status.textContent=error.message;toast(error.message)}
  finally{aiBusy=false}
 }
@@ -1167,151 +2766,133 @@ async function aiPromptContract(){
   const wrap=document.createElement('div');wrap.className='modal-backdrop';wrap.dataset.referencePreview='1';
   wrap.innerHTML=`<div class="modal candidate-modal"><h3>AI 任务契约预览</h3><p class="modal-help">任务：${esc(p.task)}
    · 输出：${esc(p.contract?.output||'')} · 格式：${esc(p.contract?.response_format||'text')} · 估算 ${p.estimated_tokens||0} tokens</p>
-   ${referencePassageMarkup(p.reference_passages)}<pre class="ai-contract-preview">${esc(p.system||'')}\n\n${esc(p.user||'')}</pre>
+   ${pinMemoryPreview(p.memory_report)}${referencePassageMarkup(p.reference_passages)}<pre class="ai-contract-preview">${esc(p.system||'')}\n\n${esc(p.user||'')}</pre>
    <div class="modal-actions"><button type="button" class="ghost-btn" data-close>关闭</button></div></div>`;
   document.body.append(wrap);wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
  }catch(error){if(sequence===aiPreviewSeq)toast(error.message)}
 }
 async function adoptAI(){
+ if(composingCandidate(aiDraft))return toast('请先完成候选选字，再继续操作');
  const draft=aiDraft;if(draft&&!isWritingCandidate(draft))return toast('聊天讨论不能作为正文采纳，请在写作总管中查看');
  if(terminalCandidateFailure(draft))return toast('未完成的片段仅供阅读和复制，不能采纳');
  if(!draft?.complete||!draft.text.trim())return toast('请等待候选完整生成');
  if(draft.restored_read_only)return toast('恢复的候选仅供阅读，请按当前稿件生成新候选');
  if(draft.materials_read_only&&!isAnalysisCandidate(draft))return toast(draft.material_issue||'使用的资料已变化，请生成新候选');
- if(draft.task==='chapter_analysis')return actions.chapterAnalysis();
- if(draft.task==='semantic_review')return actions.reviewChapter();
- if(adopting||['accepted','rejected'].includes(draft.decision))return;
+ if(draft.task==='chapter_analysis')return actions.chapterAnalysis({taskResult:draft});
+ if(draft.task==='semantic_review')return actions.reviewChapter({taskResult:draft});
+ if(candidateReview.busy()||['accepted','rejected'].includes(draft.decision))return;
  if(draft.truncated)return toast('候选输出不完整，不能采纳；请从任务中心重试');
  const outputIssues=candidateOutputIssues(draft);if(outputIssues.length)return toast(outputIssues.join('；'));
  const source=draft.source;const c=chapter();
  if(!source||source.project_id!==requestedProject||source.branch_id!==(state.branch_id||'main')||source.chapter_id!==c?.id)return toast('这份候选属于其他章节或版本，请回到来源章节');
  if(c.revision_id!==source.source_revision_id||await sha256(c.body)!==source.source_body_hash)return toast('原稿已修改，这份候选保留供参考；请按新稿重新生成');
- showCandidateDifference(draft);
+ if(draft!==aiDraft||composingCandidate(draft))return;
+ candidateReview.compare(draft);
 }
-function showCandidateDifference(draft){
- const source=draft.source;const wrap=document.createElement('div');wrap.className='modal-backdrop';
- const before=source.mode==='append'?'（在原稿末尾添加）':source.range?.quote||'';
- const target={outline:'故事总纲',scene:'本章场景计划',summary:'章节回顾与下一章任务',check:'本章审稿记录',brainstorm:'创意方向'}[draft.task]||'选中正文';
- wrap.innerHTML=`<div class="modal candidate-modal"><h3>确认${source.mode==='structure'?target:'改稿'}</h3>
- <p class="modal-help">《${esc(chapter(source.chapter_id)?.title||'来源章节')}》 · ${source.mode==='structure'?target:`字符 ${source.range.start}—${source.range.end}`}</p>
- <div class="candidate-columns"><section><h4>修改前</h4><pre>${esc(before)}</pre></section><section><h4>候选内容</h4><pre>${esc(draft.text)}</pre></section></div>
- <div class="modal-actions"><button class="ghost-btn" data-close>继续比较</button><button class="primary-btn" data-apply>确认采纳</button></div></div>`;
- document.body.append(wrap);wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
- wrap.querySelector('[data-apply]').onclick=async()=>{
-  if(adopting||draft.decision==='accepted')return;
-  adopting=true;wrap.querySelector('[data-apply]').disabled=true;displayCandidate(draft);
-  try{
-   const current=chapter(source.chapter_id);
-   if(source.project_id!==requestedProject||source.branch_id!==(state.branch_id||'main')||!current||
-    current.revision_id!==source.source_revision_id||await sha256(current.body)!==source.source_body_hash)throw new Error('原稿在比较期间有变化，请重新生成');
-   const replacement=source.mode==='append'?`${current.body?'\n\n':''}${draft.text}`:draft.text;
-   let structured=draft.structured;
-   if(source.mode==='structure'&&draft.text!==draft.originalText){
-    try{structured=JSON.parse(draft.text)}catch{throw new Error('结构候选格式有误，请保持字段完整或重新生成')}
-   }
-   const result=await durableOperation(`${API_BASE}/ai/runs/${encodeURIComponent(draft.ai_run_id)}/apply`,'POST',{
-    ...source,source_body_hash:source.source_body_hash,start:source.range.start,end:source.range.end,range:source.range,
-    replacement,structured,candidate_hash:await sha256(draft.text),decision:draft.text===draft.originalText?'accepted':'edited',
-    expected_head:confirmedState?.head_revision,reason:'作者查看差异后确认采纳'});
-   if(result.applied===false&&!result.idempotent)throw new Error('候选未应用，当前稿件保持原样');
-   draft.decision='accepted';persistCandidates();rememberCandidateView(null);wrap.remove();render();toast(result.idempotent?'这份候选已采纳过':'候选已经保存');
-  }catch(error){toast(`采纳未完成：${error.message}`);wrap.querySelector('[data-apply]').disabled=false}
-  finally{adopting=false;displayCandidate(activeCandidate())}
- };
+// 一个按钮可能先用于停止，随后又用于提交。只接受按下时同一任务的同一操作。
+// 鼠标或触屏和空格可同时按住，两种操作各自核对，不能互相消耗检查记录。
+function authorGuardButtonAction(button,capture){
+ if(!button)return;
+ let pointer=null,keyboard=null;
+ button.addEventListener('pointerdown',event=>{
+  if(event.isPrimary&&event.button===0)pointer=capture();
+ },true);
+ button.addEventListener('pointercancel',event=>{if(event.isPrimary)pointer=null},true);
+ button.addEventListener('keydown',event=>{
+  if(event.key!==' '&&event.key!=='Enter')return;
+  if(event.repeat||keyboard?.key===' '&&event.key==='Enter'){
+   if(event.key==='Enter')event.preventDefault();
+   return;
+  }
+  keyboard={key:event.key,valid:capture()};
+ },true);
+ button.addEventListener('blur',()=>{keyboard=null});
+ button.addEventListener('click',event=>{
+  // 转发按钮调用 click() 时已自行核对操作，不消耗尚未松开的物理按键。
+  if(!event.isTrusted)return;
+  const byPointer=event.detail>0||!!event.pointerType;
+  const valid=byPointer?pointer:keyboard?.valid;
+  if(byPointer)pointer=null;else keyboard=null;
+  if(valid&&!valid()){
+   event.preventDefault();
+   event.stopImmediatePropagation();
+  }
+ },true);
 }
+
+function authorCaptureCandidateAction(){
+ const id=aiDraft?.ai_run_id,job=aiDraft?.job_id,complete=!!aiDraft?.complete;
+ const text=complete?aiDraft.text:null;
+ return ()=>!!aiDraft&&id===aiDraft.ai_run_id&&job===aiDraft.job_id&&
+  complete===!!aiDraft.complete&&(!complete||text===aiDraft.text);
+}
+
+
 async function clearAI(){
+ if(composingCandidate(aiDraft))return toast('请先完成候选选字，再继续操作');
  const draft=aiDraft;if(!draft||['accepted','rejected'].includes(draft.decision))return;
  if(terminalCandidateFailure(draft))return toast('任务已结束，保留的片段仅供阅读和复制');
  if(draft.restored_read_only)return toast('恢复的候选仅供阅读，请按当前稿件生成新候选');
  if(!draft.complete)return cancelJob(draft.job_id);
+ const issue=taskQueue.decisionIssue(draft);
+ if(issue)return toast(issue);
+ const text=draft.text,runId=draft.ai_run_id;
+ const current=()=>aiDraft===draft&&draft.text===text&&draft.ai_run_id===runId&&candidateScopeCurrent(draft)&&
+  !['accepted','rejected'].includes(draft.decision)&&!taskQueue.decisionIssue(draft);
+ if(!current())return toast('这份候选已变化，请重新核对');
  try{
-  if(backendOnline)await durableOperation(`${API_BASE}/ai/decision`,'POST',{ai_run_id:draft.ai_run_id,decision:'rejected',reason:'作者拒绝候选'});
-  draft.decision='rejected';persistCandidates();rememberCandidateView(null);displayCandidate(activeCandidate());toast('候选已拒绝，原稿保持原样');
- }catch(error){toast(`拒绝未保存：${error.message}`)}
-}
-function scheduleQueue(delay=700){clearTimeout(queueTimer);queueTimer=setTimeout(refreshQueue,delay)}
-async function refreshQueue(){
- if(queueLoading)return;
- if(!backendOnline){scheduleQueue(4000);return}
- const owner=requestedProject,branch=state.branch_id||state.project?.branch_id||'main';queueLoading=true;
- try{
-  const response=await fetch(`${API_BASE}/ai/queue?limit=100`);const data=await response.json();
-  if(!response.ok)throw new Error(data.error||'任务列表读取失败');
-  if(owner!==requestedProject||branch!==(state.branch_id||state.project?.branch_id||'main'))return;
-  queueJobs=(data.jobs||[]).filter(isWritingCandidate);
-  for(const job of [...queueJobs].reverse()){
-   const draft=receiveCandidateJob(job);
-   if(draft&&(['queued','running'].includes(job.status)||
-    terminalCandidateFailure(draft)&&!draft.terminal_snapshot&&!draft.terminal_replay_complete))startRunStream(job,draft,owner);
-  }
-  displayCandidate(activeCandidate());
-  persistCandidates();
-  if(view==='tasks')renderTaskList();
-  updateTaskCount();
- }catch(error){if(view==='tasks'){const host=document.querySelector('#taskList');if(host)host.innerHTML=`<div class="empty">${esc(error.message)}</div>`}}
- finally{queueLoading=false;scheduleQueue(queueJobs.some(job=>['queued','running'].includes(job.status))?650:4000)}
-}
-function parseSSE(block){
- const lines=block.split(/\r?\n/);const event=lines.find(line=>line.startsWith('event:'))?.slice(6).trim()||'message';
- const raw=lines.filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n');
- try{return {event,data:JSON.parse(raw)}}catch{return null}
-}
-async function startRunStream(job,draft,owner){
- if(streamReaders.has(job.id)||draft.complete||draft.terminal_snapshot||draft.terminal_replay_complete)return;
- const branch=state.branch_id||state.project?.branch_id||'main';
- const controller=new AbortController();streamReaders.set(job.id,controller);
- let lastReplaySequence=null,finished=false;
- const current=()=>owner===requestedProject&&branch===(state.branch_id||state.project?.branch_id||'main')&&
-  candidateStore.get(job.ai_run_id)===draft&&draft.job_id===job.id&&draft.ai_run_id===job.ai_run_id&&candidateScopeCurrent(draft);
- const accept=block=>{
-  const event=parseSSE(block);if(!event||!current()||event.data?.ai_run_id!==job.ai_run_id)return;
-  if(event.event==='run'&&event.data.streaming==='ledger_replay'&&
-   Number.isInteger(event.data.last_seq)&&event.data.last_seq>=0){
-   lastReplaySequence=event.data.last_seq;
-   if(terminalCandidateFailure(draft)&&event.data.status==='unknown'){
-    draft.completion_state='unknown';persistCandidates();
-    if(aiDraft===draft)displayCandidate(draft);
+  const localOnly=!backendOnline;
+  if(!localOnly){
+   let confirmed=false;
+   try{
+    await durableOperation(`${API_BASE}/ai/decision`,'POST',{ai_run_id:runId,decision:'rejected',reason:'作者拒绝候选'},current,data=>{
+     if(typeof data?.id!=='string'||!data.id||data.ai_run_id!==runId||
+        data.decision!=='rejected'||data.author_decision!=='rejected')throw new Error('拒绝记录与当前候选不符');
+     confirmed=true;
+    });
+   }catch(error){
+    // 拒绝记录已经落库时，随后读取正文失败也不能把它当作未提交。
+    if(!confirmed)throw error;
    }
   }
-  if(event.event==='delta'&&!draft.complete&&!draft.terminal_snapshot&&
-   (['queued','running'].includes(draft.job_status)||terminalCandidateFailure(draft))&&
-   Number.isInteger(event.data.seq)&&event.data.seq>Number(draft.last_seq||0)&&typeof event.data.text==='string'){
-   draft.last_seq=event.data.seq;draft.text+=event.data.text;persistCandidates();
-   if(activeChapter===draft.source?.chapter_id&&candidateScopeCurrent(draft)&&(!aiDraft||aiDraft.ai_run_id===draft.ai_run_id))displayCandidate(draft);
-  }
-  if(event.event==='done'){
-   if(Number.isInteger(event.data.last_seq)&&event.data.last_seq>=0)lastReplaySequence=event.data.last_seq;
-   scheduleQueue(0);
-  }
- };
- try{
-  const response=await fetch(`${API_BASE}/ai/runs/${encodeURIComponent(job.ai_run_id)}/stream?after_seq=${draft.last_seq||0}`,
-   {headers:{Accept:'text/event-stream','X-Moyu-Project':owner,'X-Moyu-Branch':branch},signal:controller.signal});
-  if(!response.ok||!response.body)return;
-  const reader=response.body.getReader();const decoder=new TextDecoder();let buffer='';
-  while(true){
-   const {value,done}=await reader.read();if(done){finished=true;break}
-   buffer+=decoder.decode(value,{stream:true});const blocks=buffer.split(/\r?\n\r?\n/);buffer=blocks.pop();
-   for(const block of blocks)accept(block);
-  }
-  if(buffer.trim())accept(buffer);
-  if(finished&&current()&&terminalCandidateFailure(draft)&&lastReplaySequence!==null&&
-   Number(draft.last_seq||0)>=lastReplaySequence){draft.terminal_replay_complete=true;persistCandidates()}
-  else if(finished&&current()&&terminalCandidateFailure(draft))scheduleQueue(0);
- }catch(error){if(error.name!=='AbortError')draft.streamError=terminalCandidateFailure(draft)?
-  '已保存的片段暂未读全，稍后可继续查看':'连接暂时中断，任务仍在本机继续'}
- finally{if(streamReaders.get(job.id)===controller)streamReaders.delete(job.id)}
+  if(!candidateScopeCurrent(draft))return;
+  const retained=taskQueue.finishDecision(draft,'rejected',text);
+  editorSurface.presentCandidate(activeCandidate());
+  if(localOnly&&loadCandidates().get(runId)?.decision!=='rejected')
+   return toast('拒绝仅在本页生效，重新打开时可能再次显示这份候选。');
+  toast(retained?'已拒绝。另一页的手改候选已单独保留，请复制核对。':'候选已拒绝，原稿保持原样');
+ }catch(error){toast(`拒绝未确认，已保留候选。${error.message}`)}
 }
 function taskStatus(status){return ({queued:'排队中',running:'生成中',success:'候选已完成',failed:'失败',canceled:'已停止',unknown:'执行结果未知',interrupted:'已中断'})[status]||status}
-function updateTaskCount(){const el=document.querySelector('#taskCount');if(el){const n=queueJobs.filter(j=>['queued','running'].includes(j.status)).length;el.textContent=n?String(n):''}}
+function updateTaskCount(){const el=document.querySelector('#taskCount');if(el){const n=taskQueue.jobs().filter(j=>['queued','running'].includes(j.status)).length;el.textContent=n?String(n):''}}
 async function cancelJob(id){
  if(!id)return;
- try{await durableOperation(`${API_BASE}/ai/jobs/${encodeURIComponent(id)}/cancel`);streamReaders.get(id)?.abort();scheduleQueue(0);toast('停止请求已保存，迟到结果不会进入正文')}
+ try{await durableOperation(`${API_BASE}/ai/jobs/${encodeURIComponent(id)}/cancel`);taskQueue.stopStream(id);taskQueue.schedule(0);toast('停止请求已保存，迟到结果不会进入正文')}
  catch(error){toast(`停止失败：${error.message}`)}
 }
-async function retryJob(id){
- try{await durableOperation(`${API_BASE}/ai/jobs/${encodeURIComponent(id)}/retry`,'POST',{mode:'original'});scheduleQueue(0);toast('重试已进入任务列表')}
- catch(error){toast(`重试未开始：${error.message}`)}
+const retriesInFlight=new Set();
+function retryKey(id){return JSON.stringify([requestedProject,state.branch_id||state.project?.branch_id||'main',id])}
+async function retryJob(id,button){
+ const key=retryKey(id);
+ if(!id||retriesInFlight.has(key))return;
+ retriesInFlight.add(key);
+ if(button)button.disabled=true;
+ let receipt=null;
+ try{
+  const job=await durableOperation(`${API_BASE}/ai/jobs/${encodeURIComponent(id)}/retry`,'POST',{mode:'original'},
+   null,result=>{receipt=result});
+  if(key!==retryKey(id))return;
+  taskQueue.schedule(0);
+  toast(job.idempotent?`已有重试记录（${taskStatus(job.status)}），未重复发送`:'重试已进入任务列表');
+ }catch(error){
+  if(key!==retryKey(id))return;
+  taskQueue.schedule(0);
+  toast(receipt?'已有重试记录，页面暂未刷新，请到任务列表核对':`请核对重试状态：${error.message}`);
+ }finally{
+  retriesInFlight.delete(key);
+  if(button)button.disabled=false;
+  if(key===retryKey(id)&&view==='tasks')renderTaskList();
+ }
 }
 function taskProgressLine(job){
  if(!['queued','running'].includes(job?.status))return '';
@@ -1322,9 +2903,13 @@ function taskProgressLine(job){
  if(Number.isFinite(target))return `${name} · ${taskStatus(job.status)} · 目标 ${formatBudgetCount(target)} 字 · 计划 ${Number(progress?.max_rounds)||6} 轮`;
  return '';
 }
+// 队列会在后台重读。内容相同时保留原按钮，避免按住时被替换而丢掉点击。
+const taskListContent=new WeakMap();
 function renderTaskList(){
  const host=document.querySelector('#taskList');if(!host)return;
- host.innerHTML=queueJobs.filter(isWritingCandidate).map(job=>{
+ const retried=new Set(taskQueue.jobs().map(job=>job.retry_of).filter(Boolean));
+ const targets=new Set();
+ const html=taskQueue.jobs().filter(isWritingCandidate).map(job=>{
   const c=chapter(job.chapter_id);const draft=candidateStore.get(job.ai_run_id);
   const planning=job.planning_workflow;
   const revision=job.candidate_revision||draft?.candidate_revision;
@@ -1332,10 +2917,15 @@ function renderTaskList(){
   const incomplete=['failed','canceled','unknown','interrupted'].includes(job.status);
   const billing=job.result?.billing_state||draft?.billing_state;
   const progressLine=taskProgressLine(job);
-  const retryable=!planning&&!job.restored_read_only&&!job.materials_read_only&&['failed','canceled'].includes(job.status)&&
+  const retryable=!retried.has(job.ai_run_id)&&!planning&&!job.restored_read_only&&!job.materials_read_only&&['failed','canceled'].includes(job.status)&&
    ['usage_reported','not_dispatched'].includes(billing)&&job.result?.completion_state!=='unknown'&&
    draft?.completion_state!=='unknown';
-  return `<article class="task-row"><div><strong>${esc(revision?'整理候选':({continue:'续写',polish:'润色',outline:'规划',scene:'场景计划',summary:'章节回顾',check:'连续性检查',chapter_analysis:'章后记忆',semantic_review:'故事审稿'})[job.task]||job.task)}</strong>
+  // 进度和预览会变。只在按下的任务、生成记录和可用操作仍相同时保留按钮。
+  const target=JSON.stringify([job.id,job.ai_run_id,job.chapter_id,job.task,planning?.id,
+   running?'active':job.status,job.author_decision,incomplete&&!!draft?.text,
+   retryable&&!retriesInFlight.has(retryKey(job.id))?billing:null]);
+  targets.add(target);
+  return `<article class="task-row" data-task-target="${esc(target)}"><div><strong>${esc(revision?'整理候选':({continue:'续写',polish:'润色',outline:'规划',scene:'场景计划',summary:'章节回顾',check:'连续性检查',chapter_analysis:'章后记忆',semantic_review:'故事审稿'})[job.task]||job.task)}</strong>
   <span class="record-tag">${esc(taskStatus(draft?.completion_state==='unknown'?'unknown':job.status))}</span><p>${esc(planning?'创作规划':c?.title||'来源章节')} · ${esc(job.created_at||'')}</p>
   ${progressLine?`<p class="task-progress" data-task-progress>${esc(progressLine)}</p>`:''}
   ${revision?`<p>整理原候选 ${revision.parent_characters??'未知'} 字 · ${esc(AI_TASK_NAMES[job.task]||job.task)}</p>`:''}
@@ -1343,29 +2933,94 @@ function renderTaskList(){
   <div class="task-actions">${running?`<button class="ghost-btn" data-task-cancel="${safeId(job.id)}">停止</button>`:''}
   ${planning?`<button class="primary-btn" data-task-planning="${safeId(planning.id)}">查看创作规划</button>`:
    job.status==='success'||incomplete?`<button class="primary-btn" data-task-open="${safeId(job.ai_run_id)}">${incomplete?(draft?.text?'查看片段':'查看记录'):['accepted','partial','edited','rejected'].includes(job.author_decision)?'查看记录':'查看候选'}</button>`:''}
-  ${retryable?`<button class="ghost-btn" data-task-retry="${safeId(job.id)}">按原任务重试</button>`:''}</div></article>`;
+  ${retryable?`<button class="ghost-btn" data-task-retry="${safeId(job.id)}" ${retriesInFlight.has(retryKey(job.id))?'disabled':''}>按原任务重试</button>`:''}</div></article>`;
  }).join('')||'<div class="empty">还没有生成任务。</div>';
+ const previous=taskListContent.get(host);
+ const current=previous&&isCurrentWorkspace(previous.scope);
+ // 读取失败的提示在列表前面。只有队列成功返回才能清除它，重连读到的新章节名仍需更新。
+ const alert=current?host.querySelector(':scope > [data-queue-error]'):null;
+ if(current&&previous.first&&previous.first===(alert?alert.nextSibling:host.firstChild)){
+  if(previous.html===html)return;
+  if(authorDeferControlRefresh(host,renderTaskList,button=>
+   targets.has(button.closest('[data-task-target]')?.dataset.taskTarget)))return;
+ }
+ if(alert){
+  while(alert.nextSibling)alert.nextSibling.remove();
+  if(targets.size)alert.insertAdjacentHTML('afterend',html);
+ }else host.innerHTML=html;
+ taskListContent.set(host,{scope:currentWorkspace(),html,first:alert?alert.nextSibling:host.firstChild});
  host.querySelectorAll('[data-task-cancel]').forEach(button=>button.onclick=()=>cancelJob(button.dataset.taskCancel));
- host.querySelectorAll('[data-task-retry]').forEach(button=>button.onclick=()=>retryJob(button.dataset.taskRetry));
+ host.querySelectorAll('[data-task-retry]').forEach(button=>button.onclick=()=>retryJob(button.dataset.taskRetry,button));
  host.querySelectorAll('[data-task-planning]').forEach(button=>button.onclick=()=>actions.openPlanning(button.dataset.taskPlanning));
  host.querySelectorAll('[data-task-open]').forEach(button=>button.onclick=()=>{
   const draft=candidateStore.get(button.dataset.taskOpen);if(!draft?.source)return toast('该旧任务没有原稿身份，请重新生成');
   if(!candidateScopeCurrent(draft))return toast('作品或版本已切换，请回到候选的来源作品');
   if(!chapter(draft.source.chapter_id))return toast('来源章节已不存在，无法打开候选');
-  activeChapter=draft.source.chapter_id;rememberCandidateView(draft);view='editor';render();
-  if(draft.complete&&draft.task==='chapter_analysis')actions.chapterAnalysis();
-  else if(draft.complete&&draft.task==='semantic_review')actions.reviewChapter();else displayCandidate(draft);
+  if(!openWorkspaceChapter(draft.source.chapter_id))return;
+  rememberCandidateView(draft);taskQueue.reveal(draft);render();
+  if(draft.complete&&draft.task==='chapter_analysis')actions.chapterAnalysis({taskResult:draft});
+  else if(draft.complete&&draft.task==='semantic_review')actions.reviewChapter({taskResult:draft});else editorSurface.presentCandidate(draft);
  });
 }
-function captureMemories(){let added=false;const seen=new Set(state.memory.map(m=>m.key)); state.chapters.forEach(c=>{const tags=[...c.body.matchAll(/(?:【|\[)(人物|物品|地点|伏笔|剧情)(?:】|\])\s*([^\n，。]+)/g)]; tags.forEach(t=>{const key=t[1]+':'+t[2].trim(); if(!seen.has(key)){const start=Array.from(c.body.slice(0,t.index??0)).length;const end=start+Array.from(t[0]).length;state.memory.push({id:crypto.randomUUID(),key,type:t[1],name:t[2].trim(),source:c.title,source_chapter_id:c.id,source_quote:t[0],source_start:start,source_end:end,status:'待确认',confidence:'候选',note:'由章节标记自动捕获，确认后才进入正式记忆。'}); seen.add(key);added=true}})});return added}
+function captureMemories(report=false){
+ const seen=new Set(state.memory.map(m=>m.key));
+ let added=false,skipped=0;
+ for(const c of state.chapters){
+  // 只认同一行的标记。超限不能截取半个名字或半句引文，更不能因此阻塞正文保存。
+  const tags=c.body.matchAll(/(?:【|\[)(人物|物品|地点|伏笔|剧情)(?:】|\])([^\n\r\u2028\u2029，。]*)/g);
+  let cursor=0,offset=0;
+  for(const tag of tags){
+   const [quote,type,raw]=tag,name=raw.trim(),key=type+':'+name;
+   if(!name||!chapterTagFits(key,quote)){skipped++;continue}
+   if(seen.has(key))continue;
+   // 书库以字符计数。每次只数上个位置以后的文字，避免在长篇里重复扫描前文。
+   offset+=Array.from(c.body.slice(cursor,tag.index)).length;
+   cursor=tag.index;
+   state.memory.push({id:crypto.randomUUID(),key,type,name,source:c.title,source_chapter_id:c.id,
+    source_quote:quote,source_start:offset,source_end:offset+Array.from(quote).length,status:'待确认',
+    confidence:'候选',note:'由章节标记自动捕获，确认后才进入正式记忆。'});
+   seen.add(key);added=true;
+  }
+ }
+ if(report)toast(skipped?`已跳过 ${skipped} 个空白或过长的记忆标记，正文保留原样。`:'已刷新记忆候选');
+ return added;
+}
+function chapterTagFits(key,quote){
+ const fits=(value,max)=>value.length<=max||(value.length<=max*2&&Array.from(value).length<=max);
+ return fits(key,500)&&fits(quote,2000);
+}
+// 旧版会把无法写入书库的标记放进本机待保存稿。只在读本机草稿时排除该自动候选。
+// 不改作者的正文、已确认记忆、手动笔记或来自书库的回复。
+function readCachedDraft(raw){
+ const draft=JSON.parse(raw);
+ if(draftCache.dirty&&Array.isArray(draft?.memory)){
+  draft.memory=draft.memory.filter(item=>{
+   if(item?.status!=='待确认'||item.confidence!=='候选'||item.entity_id||
+      item.note!=='由章节标记自动捕获，确认后才进入正式记忆。'||
+      typeof item.key!=='string'||typeof item.source_quote!=='string'||
+      chapterTagFits(item.key,item.source_quote))return true;
+   const tag=/^(?:【|\[)(人物|物品|地点|伏笔|剧情)(?:】|\])([\s\S]+)$/.exec(item.source_quote);
+   return !tag||tag[1]!==item.type||tag[2].trim()!==item.name||item.key!==item.type+':'+item.name;
+  });
+ }
+ // 仅恢复本页尚未同步的超长输入，避免一处超限导致整本草稿在读回时被覆盖。
+ // 书库回执、导入和确认基线仍校验长度。缩短之前，syncBackend 会拦截整书写入。
+ return normalizeManuscript(draft,draftCache.dirty);
+}
 function save(){
+ if(state.empty_workspace)return;
  if(!draftHasContent&&MoyuSync.equal({...state,branch_id:null},{...starter,branch_id:null})){
   saveIndicator();return;
  }
- draftHasContent=true;mutationSeq++;saveError='';cacheDraft();clearTimeout(syncTimer);
+ draftHasContent=true;mutationSeq++;saveError=chapterLengthError(state.chapters);queueDraftCache();clearTimeout(syncTimer);
  if(backendOnline&&!mergePending&&!independentWrite)syncTimer=setTimeout(syncBackend,180);saveIndicator();
 }
 function esc(s=''){return String(s??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]))}
+// 浏览器解析 textarea 时会忽略紧跟起始标签的第一个换行。仅供 HTML 模板使用。
+function escTextarea(value){
+ const text=esc(value);
+ return /^[\r\n]/.test(text)?'\n'+text:text;
+}
 function safeId(v){const s=String(v??'');return /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(s)?s:''}
 function localSearchResults(query){
  const needle=String(query||'').trim().toLowerCase();
@@ -1392,31 +3047,70 @@ function searchResultMarkup(item){
  const canJump=item?.type==='chapter'&&safeId(chapterId)&&quote&&start!==null&&end!==null&&
   !!evidence.source_revision_id&&!!evidence.source_body_hash;
  const evidenceLine=quote?`<div class="search-evidence"><span>原文证据：</span><q>${esc(quote)}</q>${start!==null&&end!==null?`<small>字符 ${start}–${end}</small>`:''}${canJump?`<button class="ghost-btn search-jump" type="button" data-search-jump="${safeId(chapterId)}" data-search-start="${start}" data-search-end="${end}" data-search-quote="${esc(quote)}" data-search-revision="${esc(evidence.source_revision_id)}" data-search-body-hash="${esc(evidence.source_body_hash)}">查看原文</button>`:''}</div>`:'';
+ const plot=item.type==='foreshadow',linkId=plot?safeId(item.link_id):'';
+ const stages={setup:'埋下',plant:'埋下',develop:'推进',payoff:'回收'};
+ const title=plot?`伏笔 · ${stages[item.link_kind]||stages[item.stage]||'卡片'}`:item.title;
+ const text=plot&&stages[item.link_kind]?String(item.text||'').replace(/ · (plant|develop|payoff)$/,''):item.text;
+ const sourceButton=linkId&&safeId(item.id)&&safeId(chapterId)&&chapter(chapterId)?
+  `<button class="ghost-btn search-jump" type="button" data-search-jump="${chapterId}" data-search-plot="${safeId(item.id)}" data-search-link="${linkId}">查看来源</button>`:'';
  const sourceLine=item.source_chapter_title?`<small>来源章节：${esc(item.source_chapter_title)}</small>`:'';
  const statusLine=item.status?`<small> · ${esc(item.status)}</small>`:'';
  const evidenceState=evidence.status&&evidence.status!=='valid'?`<small class="search-evidence-state"> · 证据${esc(evidence.status)}</small>`:'';
- return `<article class="result" data-search-result-id="${safeId(item.id)}" data-search-result-type="${esc(item.type||'')}"><strong>${esc(item.title)}</strong><span class="record-tag">${esc(item.type||'结果')}</span><p>${esc(item.text||'')}</p>${sourceLine}${statusLine}${evidenceState}${evidenceLine}</article>`;
+ return `<article class="result" data-search-result-id="${safeId(item.id)}" data-search-result-type="${esc(item.type||'')}"><strong>${esc(title)}</strong><span class="record-tag">${esc(plot?'伏笔':item.type||'结果')}</span><p>${esc(text||'')}</p>${sourceLine}${sourceButton}${statusLine}${evidenceState}${evidenceLine}</article>`;
 }
 function searchResultsMarkup(results,query){
  return results.length?results.map(searchResultMarkup).join(''):`<div class="empty">没有找到“${esc(query)}”</div>`;
 }
 async function openSearchEvidence(button){
- const chapterId=button?.dataset.searchJump,c=chapter(chapterId);
- const owner=requestedProject,branch=state.branch_id||state.project?.branch_id||'main',body=c?.body;
- const start=Number(button?.dataset.searchStart),end=Number(button?.dataset.searchEnd),quote=button?.dataset.searchQuote||'';
- if(!c||!Number.isInteger(start)||!Number.isInteger(end)||start<0||end<=start||end>Array.from(body).length||
-  Array.from(body).slice(start,end).join('')!==quote||c.revision_id!==button.dataset.searchRevision||
-  await sha256(body)!==button.dataset.searchBodyHash||owner!==requestedProject||
-  branch!==(state.branch_id||state.project?.branch_id||'main')||chapter(chapterId)!==c||c.body!==body)
+ const {searchJump:chapterId,searchPlot:plotId,searchLink:linkId}=button.dataset;
+ const c=chapter(chapterId),body=c?.body,scope=currentWorkspace(),current=currentNavigation();
+ const active=()=>current()&&button.isConnected&&chapter(chapterId)===c&&c?.body===body;
+ if(!c)return toast('来源章节已变化，请重新搜索后再定位');
+ let start=Number(button.dataset.searchStart),end=Number(button.dataset.searchEnd),quote=button.dataset.searchQuote||'';
+ let revision=button.dataset.searchRevision,bodyHash=button.dataset.searchBodyHash;
+ if(plotId){
+  // 搜索命中后可能已经归档、改绑或换稿。重新核对该卡片的这一条来源。
+  const response=await fetch(`${API_BASE}/story/foreshadow-links`,{headers:{
+   'X-Moyu-Project':scope.owner,'X-Moyu-Branch':scope.branch,Accept:'application/json'}});
+  if(!active())return;
+  if(!response.ok)return toast('读取伏笔来源失败，请稍后重试');
+  const result=await response.json();
+  if(!active())return;
+  const link=result?.foreshadowing?.find(row=>row.id===linkId&&row.plot_id===plotId&&row.chapter_id===chapterId);
+  if(!link||link.chapter_title==null||link.stale||link.source_chapter_id&&link.source_chapter_id!==chapterId)
+   return toast('伏笔来源已变化，请重新搜索或在情节与伏笔中核对');
+  if(link.is_plan&&!link.source_quote){openWorkspaceChapter(c.id);render();return}
+  start=link.source_start;end=link.source_end;quote=link.source_quote;
+  revision=link.source_revision_id;bodyHash=link.chapter_hash;
+ }
+ const offsets=Array.from(body);
+ if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||end<=start||end>offsets.length||
+  offsets.slice(start,end).join('')!==quote||!revision||c.revision_id!==revision)
   return toast('原文已经变化，请重新搜索后再定位');
- activeChapter=c.id;storage.set(cacheKey(':active'),c.id);view='editor';aiDraft=null;render();
+ const hash=await sha256(body);
+ if(!active())return;
+ if(hash!==bodyHash)return toast('原文已经变化，请重新搜索后再定位');
+ openWorkspaceChapter(c.id);render();
  const input=document.querySelector('#chapterBody');if(!input)return;
- input.focus();input.setSelectionRange(MoyuSync.utf16Offset(c.body,start),MoyuSync.utf16Offset(c.body,end));
+ input.focus();input.setSelectionRange(MoyuSync.editorOffset(c.body,start),MoyuSync.editorOffset(c.body,end));
  input.scrollTop=Math.max(0,Math.floor(start/40)*26-100);captureSelection();input.scrollIntoView({block:'center'});
+}
+function refreshSubmittedSearch(){
+ const box=document.querySelector('#searchResults');
+ if(!box?.dataset.query)return;
+ const submitted=box.dataset.query;
+ delete box.dataset.query;
+ ++searchRequestSeq;
+ // 只重查已提交且没有改动的词。用户正在改写搜索词时不应自动提交，也不能留下旧稿的定位按钮。
+ if(document.querySelector('#searchInput')?.value.trim()===submitted){
+  box.textContent='作品已更新，正在重新搜索…';
+  void runSearch();
+ }else box.textContent='作品已更新，请重新搜索。';
 }
 async function runSearch(){
  const q=document.querySelector('#searchInput')?.value.trim(),box=document.querySelector('#searchResults');
  const sequence=++searchRequestSeq,owner=requestedProject,branch=state.branch_id||state.project?.branch_id||'main';
+ if(box)box.dataset.query=q||'';
  if(!q){if(box)box.innerHTML='<div class="empty">输入关键词，开始检索。</div>';return}
  let results=[],failure=null;
  if(backendOnline){
@@ -1439,116 +3133,367 @@ async function runSearch(){
  if(box)box.innerHTML=searchResultsMarkup(results,q);
 }
 function headingText(v){return String(v??'').replace(/[\r\n]+/g,' ').trim()||'未命名'}
-function commentText(v){return headingText(v).replace(/-->/g,'—>')}
-function yamlString(v){return JSON.stringify(String(v??''))}
 function downloadText(filename,text,type){const url=URL.createObjectURL(new Blob([text],{type}));const a=document.createElement('a');a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 function exportFilename(ext){let base=headingText(state.project?.title||'小说项目').replace(/[\u0000-\u001f\\/:*?"<>|]+/g,'_').slice(0,80).replace(/^[. ]+|[. ]+$/g,'')||'小说项目';const stem=base.replace(/\.[^.]*$/,'');if(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem))base=`作品_${base}`;return `${base}.${ext}`}
 function exportableChapters(){const chapters=state.chapters||[];const last=chapters[chapters.length-1];return last&&last.status==='草稿'&&!String(last.body||'').trim()?chapters.slice(0,-1):chapters}
 function finalOverrideKey(){const p={project:state.project,chapters:state.chapters,memory:state.memory,plot:state.plot};return `${KEY}:final-override:${aiCandidateHash(JSON.stringify(p))}`}
 function finalOverride(){try{const raw=localStorage.getItem(finalOverrideKey());return raw?JSON.parse(raw):null}catch{return null}}
-function finalGate(){const issues=finalizationIssues();const override=finalOverride();return {issues,override,allowed:!issues.length||!!override}}
-function markdownExport(){
- const gate=finalGate();
- if(!gate.allowed){showFinalizationCheck();toast('终稿导出已阻断：请先处理检查项，或填写作者覆盖理由。');return}
- const p=state.project||{};
- const chapters=exportableChapters();
- const lossManifest=[{feature:'rich_media',status:'unsupported',detail:'当前状态模型只导出纯文本与基本元数据。'},{feature:'docx_pdf_layout',status:'unsupported',detail:'Markdown 不包含分页、版式和字体信息。'},{feature:'ai_provenance',status:'partial',detail:'AI 运行记录保留在本地 SQLite，不嵌入正文。'}];
- const lines=['---',`format: ${yamlString('moyu-markdown-v1')}`,`title: ${yamlString(p.title)}`,`genre: ${yamlString(p.genre)}`,`summary: ${yamlString(p.summary)}`,`goal: ${Number(p.goal)||0}`,`book_status: ${yamlString(p.book_status||'writing')}`,`exported_at: ${yamlString(new Date().toISOString())}`,`chapter_count: ${chapters.length}`,`loss_manifest: ${yamlString(JSON.stringify(lossManifest))}`,'---','',`# ${headingText(p.title)}`,''];
- if(String(p.summary||'').trim())lines.push(String(p.summary).trim(),'');
- lines.push('## 章节','');
- chapters.forEach((c,i)=>{lines.push(`### ${i+1}. ${headingText(c.title)}`,`<!-- moyu-chapter id="${safeId(c.id)}" status="${commentText(c.status)}" review="${commentText(c.review_status||'unreviewed')}" updated="${Number(c.updated)||0}" -->`);if(c.chapter_goal)lines.push(`**本章目标：** ${String(c.chapter_goal).trim()}`);if(c.recap)lines.push(`**章节回顾：** ${String(c.recap).trim()}`);if(c.next_brief)lines.push(`**下一章任务：** ${String(c.next_brief).trim()}`);lines.push('',String(c.body||''),'');});
- lines.push('## 设定卡','');
- state.records.forEach(r=>{lines.push(`### ${headingText(r.type)} · ${headingText(r.name)}`,`<!-- moyu-record id="${safeId(r.id)}" type="${commentText(r.type)}" -->`,'',String(r.description||''),'');});
- lines.push('## 情节与伏笔','');
- for(const [key,label] of [['setup','埋下线索'],['develop','推进中'],['payoff','已回收']]){lines.push(`### ${label}`,'');for(const item of state.plot?.[key]||[]){const text=typeof item==='string'?item:item?.text||'';const id=typeof item==='string'?'':safeId(item?.id);lines.push(`- ${String(text).trim()}${id?` <!-- moyu-plot id="${id}" stage="${key}" -->`:''}`)}lines.push('')}
- lines.push('## 记忆','');
- state.memory.forEach(m=>{lines.push(`- **${headingText(m.type)} · ${headingText(m.name)}**：${String(m.note||'')}`,`  <!-- moyu-memory id="${safeId(m.id)}" status="${commentText(m.status)}" source="${commentText(m.source)}" -->`)});
- downloadText(exportFilename('md'),lines.join('\n'),'text/markdown;charset=utf-8');
- toast('已导出 Markdown 终稿');
+async function downloadFinalPublication(format,gate){
+ const extension=format==='epub'?'epub':'md';
+ const filename=exportFilename(extension);
+ const headers={'X-Moyu-Export-Check':gate.exportCheck};
+ if(gate.override?.reason)headers['X-Moyu-Export-Override']=encodeURIComponent(gate.override.reason);
+ gate.requireCurrent();
+ const response=await fetch(`${API_BASE}/export/${format}`,{headers});
+ gate.requireCurrent();
+ if(!response.ok){
+  const detail=await response.json().catch(()=>({}));
+  gate.requireCurrent();
+  throw new Error(detail.issues?.join('；')||detail.error||'终稿导出未完成');
+ }
+ const blob=await response.blob();
+ gate.requireCurrent();
+ const url=URL.createObjectURL(blob);
+ const a=document.createElement('a');
+ a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),60000);
+ if(blob.size>gate.limits?.bytes||gate.chapterCount>gate.limits?.chapters){
+  const wrap=document.createElement('div');wrap.className='modal-backdrop';
+  wrap.innerHTML=`<div class="modal" role="alertdialog" aria-modal="true" aria-label="导入限制">
+   <h3>这份文件超过了单次导入上限</h3>
+   <p>已发起下载。文件可以留作阅读，但无法整份导回墨屿。迁移作品请使用完整备份，或分卷导出正文。</p>
+   <div class="modal-actions"><button class="primary-btn" data-close>知道了</button></div></div>`;
+  const close=wrap.querySelector('[data-close]');close.onclick=()=>wrap.remove();
+  wrap.addEventListener('keydown',event=>{if(event.key==='Escape'){event.stopPropagation();wrap.remove()}});
+  document.body.append(wrap);close.focus();
+ }
 }
 async function epubExport(){
- let gate;try{gate=await verifiedFinalGate()}catch(error){toast(error.message);return}
- if(!gate.allowed){showFinalizationCheck();toast('EPUB 导出已阻断：请先处理终稿检查项，或填写作者覆盖理由。');return}
- if(!backendOnline){toast('EPUB 导出需要启动 SQLite 服务；当前可先导出 Markdown。');return}
- try{const headers={};if(gate.override?.reason)headers['X-Moyu-Export-Override']=encodeURIComponent(gate.override.reason);const response=await fetch(`${API_BASE}/export/epub`,{headers});if(!response.ok){const detail=await response.json().catch(()=>({}));throw new Error(detail.error||`HTTP ${response.status}`)}const blob=await response.blob();const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=exportFilename('epub');document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);toast('已导出 EPUB（包内包含损失清单）')}catch(error){toast(`EPUB 导出失败：${error.message}`)}
+ try{
+  const gate=await verifiedFinalGate();
+  if(!gate.allowed){await showFinalizationCheck();return}
+  await downloadFinalPublication('epub',gate);
+  toast('已导出 EPUB（包内包含损失清单）');
+ }catch(error){toast(`EPUB 导出失败：${error.message}`)}
 }
-function finalizationIssues(){
- const issues=[];const p=state.project||{};
- if(!String(p.title||'').trim()||p.title==='未命名长篇')issues.push('作品还没有正式标题。');
- if(!String(p.summary||'').trim())issues.push('还没有填写一句话简介。');
- const chapters=state.chapters||[];const exportChapters=exportableChapters();if(!exportChapters.length)issues.push('作品没有可导出的章节正文。');
- chapters.forEach((c,i)=>{const chars=String(c.body||'').replace(/\s/g,'').length;const placeholder=i===chapters.length-1&&c.status==='草稿'&&!chars;if(placeholder)return;if(!chars)issues.push(`第 ${i+1} 章《${headingText(c.title)}》没有正文。`);if(c.status!=='完成')issues.push(`第 ${i+1} 章《${headingText(c.title)}》状态仍为“${headingText(c.status)}”。`);if(chars>0&&chars<60)issues.push(`第 ${i+1} 章《${headingText(c.title)}》正文少于 60 字，请确认是否完整。`);if(c.status==='完成'&&c.review_status!=='passed')issues.push(`第 ${i+1} 章《${headingText(c.title)}》尚未通过本章审查。`)});
- const pending=state.memory.filter(m=>!['已拒绝','rejected','superseded'].includes(m.status)&&(m.status!=='已确认'||m.stale||m.source_span_status!=='valid'));if(pending.length)issues.push(`有 ${pending.length} 条记忆尚未确认或证据已失效。`);
- const openPlot=['setup','develop'].reduce((n,k)=>n+(state.plot?.[k]?.length||0),0);if(openPlot)issues.push(`还有 ${openPlot} 条伏笔处于未回收状态。`);
- return issues;
+function matchesPublicationSource(manifest){
+ if(!confirmedState||confirmedState.head_revision!==manifest.head_revision)return false;
+ const project=manifest.project_metadata;
+ if(!project||!['id','title','summary','genre','goal','book_status'].every(
+  key=>confirmedState.project?.[key]===project[key]))return false;
+ const chapters=exportableChapters();
+ return Array.isArray(manifest.chapters)&&chapters.length===manifest.chapters.length&&
+  chapters.every((chapter,index)=>{
+   const saved=manifest.chapters[index];
+   return saved.id===chapter.id&&saved.revision_id===chapter.revision_id&&
+    saved.title===(chapter.title||`第 ${index+1} 章`)&&saved.status===chapter.status&&
+    saved.review_status===chapter.review_status;
+  });
+}
+function finalOverrideReasonError(reason){
+ if(typeof reason!=='string')return '请填写作者覆盖理由';
+ const text=reason.trim(),count=Array.from(text).length;
+ if(count>2000)return '覆盖理由最多可填写 2000 个字符';
+ if(Array.from(text.replace(/^[\s\u001c-\u001f\u0085]+|[\s\u001c-\u001f\u0085]+$/g,'')).length<8)
+  return '覆盖理由至少需要 8 个字符';
+ try{encodeURIComponent(text)}catch{return '覆盖理由中有不完整的字符，请重新填写'}
+ return '';
 }
 async function verifiedFinalGate(){
- const owner=requestedProject,branch=state.branch_id||'main';
- if(!backendOnline)throw new Error('连接恢复后才能核验终稿；现在可以先导出稿件 JSON');
+ const scope=currentWorkspace();
+ if(!backendOnline)throw new Error('连接恢复后才能核验终稿，现在可以先导出稿件 JSON');
  if(!await syncBackend())throw new Error('当前稿件需要先保存或合并');
- const sequence=mutationSeq;
+ const sequence=mutationSeq,base=confirmedState;
+ const requireCurrent=()=>{
+  if(!isCurrentWorkspace(scope))throw new Error('作品已经切换，请重新检查');
+  if(sequence!==mutationSeq||isDirty()||(base!==confirmedState&&!MoyuSync.sameDraft(base,confirmedState)))throw new Error('稿件发生变化，请重新检查');
+ };
+ requireCurrent();
  const response=await fetch('/api/export/manifest',{headers:{Accept:'application/json'}});
  const manifest=await response.json();
+ requireCurrent();
  if(!response.ok)throw new Error(manifest.error||'终稿检查未完成');
- if(owner!==requestedProject||branch!==(state.branch_id||'main')||
-  manifest.project_id!==owner||manifest.branch_id!==branch)throw new Error('作品已经切换，请重新检查');
- if(sequence!==mutationSeq||isDirty())throw new Error('检查期间稿件发生变化，请重新检查');
- if(!Array.isArray(manifest.finalization?.issues))throw new Error('未取得完整终稿检查结果，请重试');
+ if(manifest.project_id!==scope.owner||manifest.branch_id!==scope.branch)
+  throw new Error('作品已经切换，请重新检查');
+ if(!Array.isArray(manifest.finalization?.issues)||!manifest.export_check)
+  throw new Error('未取得完整终稿检查结果，请重试');
+ if(!matchesPublicationSource(manifest))throw new Error('书库中的稿件已变化，请刷新并确认最新内容再导出');
  const issues=manifest.finalization.issues,storedOverride=finalOverride();
- const override=storedOverride&&MoyuSync.equal(storedOverride.issues,issues)?storedOverride:null;
- return {issues,override,allowed:!issues.length||!!override};
+ const override=storedOverride?.exportCheck===manifest.export_check&&MoyuSync.equal(storedOverride.issues,issues)&&
+  !finalOverrideReasonError(storedOverride.reason)?storedOverride:null;
+ const empty=!manifest.chapter_count,required=manifest.finalization.required;
+ return {issues,override,allowed:!empty&&!required&&(!issues.length||!!override),empty,required,
+  exportCheck:manifest.export_check,requireCurrent,limits:manifest.import_limits,chapterCount:manifest.chapter_count};
 }
 async function showFinalizationCheck(){
- let gate;try{gate=await verifiedFinalGate()}catch(error){toast(error.message);return}
- const owner=requestedProject,branch=state.branch_id||state.project?.branch_id||'main',overrideKey=finalOverrideKey();
+ let gate;try{gate=await verifiedFinalGate();gate.requireCurrent()}catch(error){toast(error.message);return}
+ const scope=currentWorkspace(),overrideKey=finalOverrideKey();
+ const stillCurrent=()=>wrap.isConnected&&isCurrentWorkspace(scope)&&overrideKey===finalOverrideKey();
+ const canAct=()=>{
+  if(stillCurrent())return true;
+  wrap.remove();toast('作品或内容已经变化，请重新打开终稿检查');return false;
+ };
  const issues=gate.issues;const wrap=document.createElement('div');wrap.className='modal-backdrop';
- const body=issues.length?`<p class="modal-help">终稿导出默认被阻断。请处理以下项目；覆盖时必须留下作者理由。</p><ul class="check-list">${issues.map(x=>`<li class="check-bad">阻断 · ${esc(x)}</li>`).join('')}</ul>${gate.override?`<p class="modal-help override-note">已记录作者覆盖：${esc(gate.override.reason||'未填写理由')} · ${esc(gate.override.at||'')}</p>`:''}`:'<p class="modal-help check-ok">已通过基础终稿检查，可以导出并标记全书完稿。</p>';
- const complete=state.project.book_status==='complete'?'<button class="ghost-btn" data-reopen>恢复写作</button>':`<button class="ghost-btn" data-complete ${issues.length&&!gate.override?'disabled':''}>标记全书完稿</button>`;
+ const body=gate.empty?`<p class="modal-help">请先为作品填写正文，再导出终稿。</p>`:issues.length?`<p class="modal-help">${gate.required?'请先补齐章名，再重新检查终稿。':'终稿导出默认被阻断。请处理以下项目，覆盖时必须留下作者理由。'}</p><ul class="check-list">${issues.map(x=>`<li class="check-bad">阻断 · ${esc(x)}</li>`).join('')}</ul>${gate.override?`<p class="modal-help override-note">已记录作者覆盖：${esc(gate.override.reason||'未填写理由')} · ${esc(gate.override.at||'')}</p>`:''}`:'<p class="modal-help check-ok">已通过基础终稿检查，可以导出并标记全书完稿。</p>';
+ const complete=state.project.book_status==='complete'?'<button class="ghost-btn" data-reopen>恢复写作</button>':`<button class="ghost-btn" data-complete ${!gate.allowed?'disabled':''}>标记全书完稿</button>`;
  const exportButton=`<button class="primary-btn" data-export ${!gate.allowed?'disabled':''}>${!gate.allowed?'处理阻断项后导出':'导出 Markdown'}</button>`;
- const overrideButton=issues.length&&!gate.override?'<button class="ghost-btn" data-override>作者覆盖并记录原因</button>':'';
+ const overrideButton=!gate.empty&&!gate.required&&issues.length&&!gate.override?'<button class="ghost-btn" data-override>作者覆盖并记录原因</button>':'';
  wrap.innerHTML=`<div class="modal"><h3>终稿检查</h3>${body}<div class="modal-actions"><button class="ghost-btn" data-close>关闭</button>${overrideButton}${complete}${exportButton}</div></div>`;document.body.append(wrap);
  wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
  wrap.querySelector('[data-override]')?.addEventListener('click',async()=>{
-  const stillCurrent=()=>wrap.isConnected&&owner===requestedProject&&
-   branch===(state.branch_id||state.project?.branch_id||'main')&&overrideKey===finalOverrideKey();
   if(!stillCurrent()){wrap.remove();return}
-  const reason=await requestText('请填写作者覆盖理由（至少 8 个字符）。此理由会和当前稿件指纹一起保存在本机。','',
-   {title:'作者覆盖理由',current:stillCurrent});
+  const reason=await requestText('请填写作者覆盖理由（8 至 2000 个字符）。此理由会和当前稿件指纹一起保存在本机。','',
+   {title:'作者覆盖理由',current:stillCurrent,prepare:(_dialog,input)=>{
+    input.oninput=()=>input.setCustomValidity('');
+    return ()=>{
+     if(Array.from(input.value.trim()).length>2000){
+      input.setCustomValidity(finalOverrideReasonError(input.value));input.reportValidity();return;
+     }
+     return input.value;
+    };
+   }});
   if(!stillCurrent()){wrap.remove();return}
   if(reason===null)return;
-  if(Array.from(reason.trim()).length<8)return toast('覆盖理由至少需要 8 个字符');
+  const reasonError=finalOverrideReasonError(reason);
+  if(reasonError)return toast(reasonError);
   try{
-   localStorage.setItem(overrideKey,JSON.stringify({reason:reason.trim(),at:new Date().toLocaleString(),issues}));
+   localStorage.setItem(overrideKey,JSON.stringify({reason:reason.trim(),at:new Date().toLocaleString(),issues,exportCheck:gate.exportCheck}));
    wrap.remove();showFinalizationCheck();toast('已记录作者覆盖理由；本稿可导出。');
   }catch{toast('无法保存覆盖理由，请先导出 JSON 备份')}
  });
- wrap.querySelector('[data-export]').onclick=()=>{wrap.remove();markdownExport()};
+ wrap.querySelector('[data-export]').onclick=()=>{if(!canAct())return;wrap.remove();editorSurface.exportMarkdown()};
  wrap.querySelector('[data-complete]')?.addEventListener('click',async event=>{
+  if(!canAct())return;
   const button=event.currentTarget;button.disabled=true;
   try{
    if(!(await verifiedFinalGate()).allowed)throw new Error('还有终稿阻断项未处理，请重新检查');
+   if(!canAct())return;
    state.project.book_status='complete';save();
    if(!await syncBackend())throw new Error('完稿状态尚未保存，请保留页面重试');
-   wrap.remove();render();toast('已标记全书完稿');
+   wrap.remove();if(isCurrentWorkspace(scope)){render();toast('已标记全书完稿')}
   }catch(error){toast(error.message);button.disabled=false}
  });
- wrap.querySelector('[data-reopen]')?.addEventListener('click',()=>{state.project.book_status='writing';save();wrap.remove();render();toast('已恢复写作状态')});
+ wrap.querySelector('[data-reopen]')?.addEventListener('click',()=>{if(!canAct())return;state.project.book_status='writing';save();wrap.remove();render();toast('已恢复写作状态')});
 }
-function words(){return state.chapters.reduce((n,c)=>n+c.body.replace(/\s/g,'').length,0)}
+const chapterWordCounts=new WeakMap();
+function chapterNetCharacters(c){
+ if(!c)return 0;
+ let cached=chapterWordCounts.get(c);
+ if(!cached||cached.body!==c.body){
+  cached={body:c.body,count:Array.from(String(c.body||'').replace(/\s/g,'')).length};
+  chapterWordCounts.set(c,cached);
+ }
+ return cached.count;
+}
+function words(){
+ return state.chapters.reduce((total,c)=>total+chapterNetCharacters(c),0);
+}
+function chapterReviewLabel(c,status=chapterReviewStatus(c)){
+ return {passed:'已通过',needs_revision:'需修改',stale:'已过期',pending:'未完成',failed:'失败'}[status]||'未审稿';
+}
+function chapterReviewStatus(c){
+ // 书库核对本章及前文。若审稿回执对应旧稿，只调整显示，保留待核对的报告。
+ const status=c?.review_status;
+ if(status!=='passed'&&status!=='needs_revision')return status;
+ if(!confirmedState)return status;
+ const fields=Object.keys(CHAPTER_DRAFT_LABELS);
+ for(let i=0;i<state.chapters.length;i++){
+  const draft=state.chapters[i],saved=confirmedState.chapters[i];
+  if(draft.id!==saved?.id||fields.some(key=>draft[key]!==saved[key]))return 'stale';
+  if(draft.id===c.id)break;
+ }
+ return status;
+}
+function invalidateChapterReview(c){
+ if(!c.review_status||c.review_status==='unreviewed')return;
+ c.review_status='stale';
+ c.review_valid=false;
+ c.review={...c.review,status:'stale'};
+ c.reviewed_at=null;
+}
+function refreshChapterReviewPill(c){
+ if(!c||c.id!==activeChapter)return;
+ const pill=document.querySelector('.review-pill');
+ if(!pill)return;
+ const status=chapterReviewStatus(c),label='审稿：'+chapterReviewLabel(c,status);
+ if(pill.textContent!==label)pill.textContent=label;
+ pill.classList.toggle('review-passed',status==='passed');
+}
+function refreshEditorCounts(c,libraryChanged=false){
+ refreshChapterReviewPill(c);
+ const count=chapterNetCharacters(c),total=words();
+ const live=document.querySelector('#liveCount');if(live)live.textContent=`${count} 字`;
+ const meta=document.querySelector('#projectMeta');if(meta)meta.textContent=`${state.chapters.length} 章 · ${total} 字`;
+ document.dispatchEvent(new CustomEvent('moyu:editor-counts',{detail:{id:c.id,count,total,libraryChanged}}));
+}
 function chapter(id=activeChapter){return state.chapters.find(c=>c.id===id)}
-function render(){textRequestCancel?.();dismissMemoryEvidence();cacheInstructionDraft();syncReferenceScope();const added=captureMemories();aiDraft=activeCandidate();aiRunId=aiDraft?.ai_run_id||null;
- document.querySelector('#projectTitle').textContent=state.project.title;document.querySelector('#projectTitle').title=state.project.title;document.querySelector('#projectMeta').textContent=`${state.chapters.length} 章 · ${words()} 字`;
+// 先按注册的逆序清理旧界面，再按正序绑定新界面。各页面不得重写 render。
+// 故事结构、书架、目录、开书向导、候选栏、写作任务和文末工具栏都可能在用户按下时收到后台数据。
+// 保留原生点击和移开取消的行为。松开后只按最新数据重绘，不能补发点击。
+let authorControlPress=null;
+function authorBeginControlPress(event){
+ const button=event.target.closest?.('button,[role="button"],.studio-toolbar-more > summary');
+ // 只跟踪后台更新会替换的操作。分组登记，仍由浏览器决定是否产生点击。
+ if(!button||button.disabled||!button.closest(
+  '.story-actions,.story-card-actions,[data-story-id],[data-action="refreshStory"],'+
+  '#projectList,#studioLibraryFilter,#agentSessions,#agentChatActivityStrip,'+
+  '.workbench-library,.studio-wiz-modal,'+
+  '#workbenchCandidateSection .ai-actions,[data-ma-audit-host] [data-editorial-scorecard],'+
+  '[data-ma-model-settings],[data-ma-voice],[data-ma-open-editor],'+
+  '#studioCandidateAuditHost [data-editorial-scorecard],'+
+  '[data-batch-pause],[data-planning-cancel],#taskList .task-actions,'+
+  '#agentChatSend,'+
+  '[data-center-draft-stop],[data-center-draft-clear],[data-theater-stop],'+
+  '#agentChatFeed,#agentChatLiveTrace,.agent-chat-history-list,'+
+  '[data-stop-anim],#writingInboxItems,#writingInboxPagination,[data-ab-pick],'+
+  '[data-ma-run],[data-ma-relay],.studio-editor-bottom-tools'
+ ))return;
+ const keyboard=event.type==='keydown';
+ if(keyboard?event.repeat||![' ','Enter'].includes(event.key):event.button!==0||!event.isPrimary)return;
+ const previous=authorControlPress;
+ previous?.controller.abort();
+ const controller=new AbortController();
+ const press={button,controller,refresh:null};
+ authorControlPress=press;
+ // 另一次按下可能早于上一次延迟的重绘，仍需检查新按钮。
+ if(previous?.refresh)setTimeout(previous.refresh,0);
+ function end(){
+  if(authorControlPress!==press)return;
+  controller.abort();
+  authorControlPress=null;
+  press.refresh?.();
+ }
+ function release(e){
+  if(keyboard?e.key!==event.key:e.pointerId!==event.pointerId)return;
+  if(!keyboard&&event.pointerType==='touch'){
+   // 触屏的 click 可能晚于 pointerup 的下一次计时。滑走或长按没有 click 时限时释放。
+   const timer=setTimeout(end,500);
+   controller.signal.addEventListener('abort',()=>clearTimeout(timer),{once:true});
+   window.addEventListener('pointerdown',next=>{if(next.isPrimary)end()},options);
+   window.addEventListener('click',click=>{
+    if(!click.isTrusted||click.detail===0||click.pointerId>0&&click.pointerId!==event.pointerId)return;
+    // 原控件已被替换或移动时，不能误点现在占据该位置的另一项操作。
+    if(!button.contains(click.target)){click.preventDefault();click.stopImmediatePropagation()}
+    setTimeout(end,0);
+   },options);
+   return;
+  }
+  setTimeout(end,0);
+ }
+ const options={capture:true,signal:controller.signal};
+ window.addEventListener(keyboard?'keyup':'pointerup',release,options);
+ if(!keyboard)window.addEventListener('pointercancel',e=>{if(e.pointerId===event.pointerId)end()},options);
+ window.addEventListener('blur',end,{signal:controller.signal});
+ window.addEventListener('pagehide',end,options);
+ if(keyboard)button.addEventListener('blur',end,options);
+}
+// 先于文档捕获阶段登记。按下时就绪的请求可能在下一个事件监听器前刷新界面。
+window.addEventListener('pointerdown',authorBeginControlPress,true);
+window.addEventListener('keydown',authorBeginControlPress,true);
+
+// 使用正在操作的报告，等原生点击或取消处理完，再提交新评分。失焦、离页和下一次按下也会解除等待。
+function authorWaitForControlRelease(selector){
+ const press=authorControlPress;
+ if(!press?.button.isConnected||!press.button.closest(selector))return null;
+ return new Promise(resolve=>{
+  press.controller.signal.addEventListener('abort',()=>resolve(),{once:true});
+ });
+}
+
+function authorDeferControlRefresh(host,refresh,stillValid){
+ const press=authorControlPress;
+ if(!press?.button.isConnected||!host.contains(press.button)||!stillValid(press.button))return false;
+ press.refresh=()=>{if(host.isConnected&&press.button.isConnected)refresh()};
+ return true;
+}
+
+const renderHooks=[];
+function registerRenderHooks({before,after}){
+ renderHooks.push({before,after});
+}
+function render(options){
+ // 在同一作品内重复打开设置时，避免拆掉已可编辑的表单。全局设置没有助手区，仍会切到书内设置。
+ if(options?.keepSettings&&renderedFormScope&&isCurrentWorkspace(renderedFormScope)&&
+    document.querySelector('#agentSettingsHost')&&document.querySelector('#modelSettings, #agentConnectionSettings'))return;
+ // 任务、书架和助手均可能要求刷新。组字时不得卸载原控件，选字后合并刷新。
+ const composing=activeTextComposition();
+ if(composing){composing.refreshAfterComposition=true;return}
+ if(draftHasContent&&state.chapters.length&&!chapter())selectWorkspaceChapter(restoredChapter());
+ const title=options?.keepLibraryFilter&&document.activeElement?.id==='chapterTitle'?document.activeElement:null;
+ const binding=title&&editorInputBindings.get(title);
+ for(let i=renderHooks.length-1;i>=0;i--)renderHooks[i].before();
+ editorSurface.render(options?.keepLibraryFilter===true);
+ for(const hook of renderHooks)hook.after();
+ if(binding&&!title.isConnected){
+  const next=document.querySelector('#chapterTitle');
+  if(next&&currentEditorInput(next,binding)&&next.value===title.value){
+   next.focus({preventScroll:true});
+   next.setSelectionRange(title.selectionStart,title.selectionEnd,title.selectionDirection);
+   next.scrollLeft=title.scrollLeft;
+  }
+ }
+}
+function replaceSiblings(keep,source){
+ const parent=keep.parentNode,next=source.parentNode;
+ while(keep.previousSibling)keep.previousSibling.remove();
+ while(keep.nextSibling)keep.nextSibling.remove();
+ while(source.previousSibling)keep.before(next.firstChild);
+ while(source.nextSibling)parent.append(source.nextSibling);
+}
+// 后台回读可以更新正文和目录，但不应拆掉正在筛选的输入框。明确导航、切书或换分支仍重建。
+function renderWithLibraryFilter(main,markup,refreshLibrary){
+ if(view==='plot'||view==='world'){
+  const selector=view==='plot'?'#studioPlotFilter':'#studioWorldSearch';
+  const input=main.querySelector(selector);
+  if(!input||(!input.value&&input!==document.activeElement)||!renderedFormScope||!isCurrentWorkspace(renderedFormScope))return false;
+  const template=document.createElement('template');
+  template.innerHTML=markup;
+  const next=template.content.querySelector(selector);
+  if(input.parentElement?.parentElement!==main||next?.parentElement?.parentNode!==template.content)return false;
+  // 先换筛选栏内的统计和按钮，再换其他栏。新卡片按新数据绑定，输入框始终留在原位。
+  replaceSiblings(input,next);
+  replaceSiblings(input.parentElement,next.parentElement);
+  return true;
+ }
+ const library=main.querySelector(':scope > .desktop-workbench > .workbench-library');
+ const filter=library?.querySelector('#workbenchFilter');
+ if(view!=='editor'||!filter||main.childElementCount!==1||(!filter.value&&filter!==document.activeElement)||
+    library.dataset.projectId!==requestedProject||library.dataset.branchId!==(state.branch_id||'main'))return false;
+ const template=document.createElement('template');
+ template.innerHTML=markup;
+ const next=template.content.firstElementChild;
+ if(!next?.matches('.desktop-workbench')||!next.firstElementChild?.matches('.workbench-library'))return false;
+ const layout=library.parentElement;
+ if(library!==layout.firstElementChild||template.content.childElementCount!==1)return false;
+ replaceSiblings(library,next.firstElementChild);
+ refreshLibrary({keepScroll:true});
+ return true;
+}
+function renderActiveView(refreshLibrary){textRequestCancel?.();dismissMemoryEvidence();cacheInstructionDraft();
+ const added=refreshProjectHeader();
  document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view===view));
- document.querySelector('#main').innerHTML=(views[view]||views.dashboard)();bind();ensureFinishButton();saveIndicator();updateTaskCount();
- if(view==='editor')displayCandidate(aiDraft);if(view==='tasks'){renderTaskList();scheduleQueue(0)}
+ // 启动时作品详情与书架可先后到达。留在同一书架时只更新列表，保留按下的按钮和正在输入的搜索框。
+ const main=document.querySelector('#main');
+ if(view!=='library'||!main.querySelector('[data-studio-project-hub]')){
+  const markup=(views[view]||views.dashboard)();
+  // 同一工作区读回时，保留工作间的章节选择和任务列表里的操作按钮，内容各自刷新。
+  const selector={assistant:'#studioMultiAgentDesk',tasks:'#taskList'}[view];
+  const keep=selector&&renderedFormScope&&isCurrentWorkspace(renderedFormScope)&&main.querySelector(':scope > '+selector);
+  if(keep){
+   const template=document.createElement('template');
+   template.innerHTML=markup;
+   const next=template.content.querySelector(selector);
+   if(next?.parentNode===template.content)replaceSiblings(keep,next);
+   else main.innerHTML=markup;
+  }else if(!refreshLibrary||!renderWithLibraryFilter(main,markup,refreshLibrary))main.innerHTML=markup;
+ }
+ renderedFormScope=currentWorkspace();
+ bind();ensureFinishButton();saveIndicator();updateTaskCount();
+ if(view==='editor')editorSurface.presentCandidate(aiDraft);if(view==='tasks'){renderTaskList();taskQueue.schedule(0)}
  if(added)save();if(view==='story'&&backendOnline&&(!storyLoaded||storyLoadedChapter!==activeChapter))actions.refreshStory(true)}
 function ensureFinishButton(){if(view!=='editor'||state.project.book_status==='complete')return;const footer=document.querySelector('.editor-footer');if(!footer||footer.querySelector('[data-action="finishChapter"]'))return;const button=document.createElement('button');button.className='ghost-btn';button.dataset.action='finishChapter';button.textContent='完成本章，写下一章';button.onclick=()=>actions.finishChapter();footer.append(button)}
 function isFreshProject(){const first=state.chapters[0];return state.project.title==='未命名长篇'&&!state.project.summary&&!state.project.genre&&state.chapters.length===1&&first?.title==='第一章 还没有开始的故事'&&first?.body===starter.chapters[0].body}
-function workflowCard(){if(state.project.book_status==='complete')return `<section class="workflow-card workflow-complete"><div><span class="workflow-kicker">创作路径 · 已完成</span><h3>全书已完稿</h3><p>作品已进入收尾状态。你可以先做终稿检查，再导出 Markdown；需要继续修改时可恢复写作。</p></div><button class="primary-btn" data-action="finalCheck">终稿检查</button></section>`;if(isFreshProject())return `<section class="workflow-card workflow-start"><div><span class="workflow-kicker">创作路径 · 第 1 步</span><h3>先把故事说清楚，再开始写第一幕</h3><p>用一分钟填写一句话故事设定、主角和眼前阻力，墨屿会建立故事骨架并把你带进第一章。</p><ol class="workflow-steps"><li>定义故事与主角</li><li>写出第一幕</li><li>确认记忆，再继续下一章</li></ol></div><button class="primary-btn" data-action="startWriting">开始创作</button></section>`;const completed=state.chapters.filter(c=>c.status==='完成').length;const current=state.chapters.find(c=>c.status!=='完成')||state.chapters[state.chapters.length-1];const label=current?.body.trim()?'继续写作':'开始第一幕';const copy=current?.body.trim()?`回到《${current.title}》，把本场景推进到一个不可撤回的选择。`:`《${current?.title||'下一章'}》还没有正文，从一个正在发生的动作开始。`;return `<section class="workflow-card"><div><span class="workflow-kicker">创作路径 · ${completed}/${state.chapters.length} 章完成</span><h3>${completed?`已完成 ${completed} 章，继续保持故事向前`:'故事骨架已建立，开始第一幕'}</h3><p>${copy}</p><ol class="workflow-steps"><li>写作：完成本章任务卡</li><li>审查：确认连续性与记忆</li><li>归档：进入下一章</li></ol></div><button class="primary-btn" data-action="continueWriting">${label}</button></section>`}
-// Escape the one workflow summary that is assembled from a user-controlled title.
-// The legacy template above predates the centralized `esc` helper.
-const _unsafeWorkflowCard=workflowCard;
-workflowCard=()=>{const current=state.chapters.find(c=>c.status!=='完成')||state.chapters[state.chapters.length-1];const html=_unsafeWorkflowCard();return current?.title?html.split(current.title).join(esc(current.title)):html};
+function workflowCard(){if(state.project.book_status==='complete')return `<section class="workflow-card workflow-complete"><div><span class="workflow-kicker">创作路径 · 已完成</span><h3>全书已完稿</h3><p>作品已进入收尾状态。你可以先做终稿检查，再导出 Markdown；需要继续修改时可恢复写作。</p></div><button class="primary-btn" data-action="finalCheck">终稿检查</button></section>`;if(isFreshProject())return `<section class="workflow-card workflow-start"><div><span class="workflow-kicker">创作路径 · 第 1 步</span><h3>先把故事说清楚，再开始写第一幕</h3><p>用一分钟填写一句话故事设定、主角和眼前阻力，墨屿会建立故事骨架并把你带进第一章。</p><ol class="workflow-steps"><li>定义故事与主角</li><li>写出第一幕</li><li>确认记忆，再继续下一章</li></ol></div><button class="primary-btn" data-action="startWriting">开始创作</button></section>`;const completed=state.chapters.filter(c=>c.status==='完成').length;const current=state.chapters.find(c=>c.status!=='完成')||state.chapters[state.chapters.length-1];const label=current?.body.trim()?'继续写作':'开始第一幕';const copy=current?.body.trim()?`回到《${current.title}》，把本场景推进到一个不可撤回的选择。`:`《${current?.title||'下一章'}》还没有正文，从一个正在发生的动作开始。`;return `<section class="workflow-card"><div><span class="workflow-kicker">创作路径 · ${completed}/${state.chapters.length} 章完成</span><h3>${completed?`已完成 ${completed} 章，继续保持故事向前`:'故事骨架已建立，开始第一幕'}</h3><p>${esc(copy)}</p><ol class="workflow-steps"><li>写作：完成本章任务卡</li><li>审查：确认连续性与记忆</li><li>归档：进入下一章</li></ol></div><button class="primary-btn" data-action="continueWriting">${label}</button></section>`}
 function storyEntityOptions(selected=''){
   const rows=state.records.filter(x=>x&&x.id);
   return rows.length?rows.map(x=>`<option value="${safeId(x.id)}" ${String(x.id)===String(selected)?'selected':''}>${esc(x.type||'设定')} · ${esc(x.name||'未命名')}</option>`).join(''):'<option value="">请先在设定库创建人物或势力</option>';
@@ -1562,20 +3507,58 @@ function storyEntityMultiOptions(selected=[]){
 }
 function storyPlotOptions(selected=''){
   const rows=['setup','develop','payoff'].flatMap(stage=>(state.plot?.[stage]||[]).map(x=>typeof x==='string'?{id:'',stage,text:x}:x)).filter(x=>x.id);
-  return rows.length?rows.map(x=>`<option value="${safeId(x.id)}" ${String(x.id)===String(selected)?'selected':''}>${esc(x.stage)} · ${esc(x.text)}</option>`).join(''):'<option value="">请先在情节与伏笔中创建伏笔</option>';
+  const missing=selected&&!rows.some(x=>x.id===selected)?'<option value="" selected>原伏笔卡片已变化，请重新选择</option>':'';
+  return rows.length?missing+rows.map(x=>`<option value="${safeId(x.id)}" ${String(x.id)===String(selected)?'selected':''}>${esc(x.stage)} · ${esc(x.text)}</option>`).join(''):'<option value="">请先在情节与伏笔中创建伏笔</option>';
 }
-function storyModal(title,body,onSubmit){
-  const wrap=document.createElement('div');wrap.className='modal-backdrop';wrap.innerHTML=`<div class="modal story-modal"><h3>${title}</h3>${body}<div class="modal-actions"><button class="ghost-btn" data-close>取消</button><button class="primary-btn" data-ok>保存结构</button></div></div>`;document.body.append(wrap);
-  wrap.querySelector('[data-close]').onclick=()=>wrap.remove();
-  wrap.querySelector('[data-ok]').onclick=async()=>{const button=wrap.querySelector('[data-ok]');button.disabled=true;try{await onSubmit(wrap);wrap.remove();await actions.refreshStory(true);toast('故事结构已保存')}catch(error){button.disabled=false;toast(`保存失败：${error.message}`)}};
-  return wrap;
-}
-async function storyRequest(path,method,body){
-  if(method&&method!=='GET')return durableOperation(path,method,body||{});
-  const response=await fetch(path,{method,headers:{'Content-Type':'application/json',Accept:'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
-  const data=await response.json().catch(()=>({}));
-  if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);
-  return data;
+function storyModal(title,body,onSubmit,item=null){
+ const original=item?MoyuSync.copy(item):null;
+ const scope=currentWorkspace(),wrap=document.createElement('div');
+ wrap.className='modal-backdrop';
+ wrap.innerHTML=`<div class="modal story-modal"><h3>${esc(title)}</h3>${body}
+  <div class="form-error" role="alert"></div>
+  <div class="modal-actions"><button class="ghost-btn" data-close>取消</button><button class="primary-btn" data-ok>保存结构</button></div></div>`;
+ document.body.append(wrap);
+ const close=wrap.querySelector('[data-close]'),button=wrap.querySelector('[data-ok]');
+ const errorText=wrap.querySelector('.form-error');
+ const valid=()=>wrap.isConnected&&isCurrentWorkspace(scope);
+ const lockFields=locked=>{
+  for(const field of wrap.querySelectorAll('input,textarea'))field.readOnly=locked;
+  for(const field of wrap.querySelectorAll('select'))field.disabled=locked;
+  button.disabled=locked;
+ };
+ close.onclick=()=>wrap.remove();
+ button.onclick=async()=>{
+  if(button.disabled||!wrap.isConnected)return;
+  lockFields(true);
+  errorText.textContent='';
+  let committed=false,sending=false;
+  // 正文原句的核对可能晚于取消或切书。发往服务前和排队结束后均须检查原表单。
+  const submit=(path,method,data)=>{
+   requireWorkspace(scope);
+   if(!wrap.isConnected)throw new Error('表单已关闭');
+   if(method==='PATCH'){
+    if(!original?.id)throw new Error('未读到原记录，请刷新结构后重新核对。');
+    data={...data,expected_story:original};
+   }
+   return durableOperation(path,method,data,valid,()=>{committed=true},()=>{sending=true;close.disabled=true});
+  };
+  try{
+   requireWorkspace(scope);
+   await onSubmit(wrap,submit);
+   wrap.remove();
+   if(!isCurrentWorkspace(scope))return;
+   await actions.refreshStory(true);
+   if(isCurrentWorkspace(scope))toast('故事结构已保存');
+  }catch(error){
+   close.disabled=false;
+   if(!wrap.isConnected)return;
+   if(committed)errorText.textContent='已保存到原作品。请关闭窗口，回到原作品刷新后查看。';
+   else if(!valid())errorText.textContent='作品或版本已切换。请复制需要的文字，关闭后回到原作品核对。';
+   else if(sending&&error.receiptUnknown)errorText.textContent='保存结果暂时无法确认。请复制文字，关闭后刷新核对，以免重复新增。';
+   else{lockFields(false);errorText.textContent=`保存失败：${error.message}`}
+  }
+ };
+ return wrap;
 }
 function readStoryForm(wrap,kind){
   const value=id=>wrap.querySelector(`#${id}`)?.value.trim()||'';
@@ -1585,11 +3568,11 @@ function readStoryForm(wrap,kind){
 }
 function relationshipModal(item){
   if(!backendOnline)return toast('启动 SQLite 服务后才能编辑故事结构');
-  const x=item||{};return storyModal(item?'编辑人物关系':'新增人物关系',`<p class="modal-help">关系用于提醒 AI 谁和谁之间存在稳定的目标、冲突或依赖。</p><label>起点设定<select id="storyFrom">${storyEntityOptions(x.from_entity_id)}</select></label><label>终点设定<select id="storyTo">${storyEntityOptions(x.to_entity_id)}</select></label><label>关系类型<input id="storyRelation" value="${esc(x.relation_type||'相关')}" placeholder="盟友 / 敌对 / 亲属 / 欠债"></label><label>备注<textarea id="storyRelationNote" placeholder="关系如何形成，当前状态是什么？">${esc(x.note||'')}</textarea></label>`,async w=>{const data=readStoryForm(w,'relationship');if(!data.from_entity_id||!data.to_entity_id)throw new Error('请选择两个设定');if(data.from_entity_id===data.to_entity_id)throw new Error('起点和终点不能相同');await storyRequest(item?`/api/story/relationships/${encodeURIComponent(item.id)}`:'/api/story/relationships',item?'PATCH':'POST',item?data:data)});
+  const x=item||{};return storyModal(item?'编辑人物关系':'新增人物关系',`<p class="modal-help">关系用于提醒 AI 谁和谁之间存在稳定的目标、冲突或依赖。</p><label>起点设定<select id="storyFrom">${storyEntityOptions(x.from_entity_id)}</select></label><label>终点设定<select id="storyTo">${storyEntityOptions(x.to_entity_id)}</select></label><label>关系类型<input id="storyRelation" value="${esc(x.relation_type||'相关')}" placeholder="盟友 / 敌对 / 亲属 / 欠债"></label><label>备注<textarea id="storyRelationNote" placeholder="关系如何形成，当前状态是什么？">${escTextarea(x.note||'')}</textarea></label>`,async (w,submit)=>{const data=readStoryForm(w,'relationship');if(!data.from_entity_id||!data.to_entity_id)throw new Error('请选择两个设定');if(data.from_entity_id===data.to_entity_id)throw new Error('起点和终点不能相同');await submit(item?`/api/story/relationships/${encodeURIComponent(item.id)}`:'/api/story/relationships',item?'PATCH':'POST',data)},item);
 }
 function timelineModal(item){
   if(!backendOnline)return toast('启动 SQLite 服务后才能编辑故事结构');
-  const x=item||{};return storyModal(item?'编辑时间线事件':'新增时间线事件',`<p class="modal-help">用事件记录“什么时候发生了什么”，帮助检查章节顺序与角色移动。</p><label>事件标题<input id="storyEventTitle" value="${esc(x.title||'')}" placeholder="例如：旧港停电，主角发现门缝里的信"></label><label>时间标记<input id="storyEventTime" value="${esc(x.event_time||'')}" placeholder="第一周·周三 / 纪元 2048"></label><label>关联章节<select id="storyEventChapter">${storyChapterOptions(x.chapter_id)}</select></label><label>涉及设定<select id="storyEventEntities" multiple size="4">${storyEntityMultiOptions(x.entity_ids)}</select></label><label>状态<select id="storyEventStatus"><option value="planned" ${x.status==='planned'?'selected':''}>计划</option><option value="canon" ${x.status==='canon'?'selected':''}>已发生</option><option value="uncertain" ${x.status==='uncertain'?'selected':''}>待确认</option></select></label><label>排序序号<input id="storyEventOrdinal" type="number" min="0" max="1000000" value="${Number(x.ordinal||0)}"></label><label>摘要<textarea id="storyEventSummary" placeholder="事件造成了什么可观察变化？">${esc(x.summary||'')}</textarea></label>`,async w=>{const data=readStoryForm(w,'timeline');if(!data.title)throw new Error('事件标题不能为空');await storyRequest(item?`/api/story/timeline/${encodeURIComponent(item.id)}`:'/api/story/timeline',item?'PATCH':'POST',data)});
+  const x=item||{};return storyModal(item?'编辑时间线事件':'新增时间线事件',`<p class="modal-help">用事件记录“什么时候发生了什么”，帮助检查章节顺序与角色移动。</p><label>事件标题<input id="storyEventTitle" value="${esc(x.title||'')}" placeholder="例如：旧港停电，主角发现门缝里的信"></label><label>时间标记<input id="storyEventTime" value="${esc(x.event_time||'')}" placeholder="第一周·周三 / 纪元 2048"></label><label>关联章节<select id="storyEventChapter">${storyChapterOptions(x.chapter_id)}</select></label><label>涉及设定<select id="storyEventEntities" multiple size="4">${storyEntityMultiOptions(x.entity_ids)}</select></label><label>状态<select id="storyEventStatus"><option value="planned" ${x.status==='planned'?'selected':''}>计划</option><option value="canon" ${x.status==='canon'?'selected':''}>已发生</option><option value="uncertain" ${x.status==='uncertain'?'selected':''}>待确认</option></select></label><label>排序序号<input id="storyEventOrdinal" type="number" min="0" max="1000000" value="${Number(x.ordinal||0)}"></label><label>摘要<textarea id="storyEventSummary" placeholder="事件造成了什么可观察变化？">${escTextarea(x.summary||'')}</textarea></label>`,async (w,submit)=>{const data=readStoryForm(w,'timeline');if(!data.title)throw new Error('事件标题不能为空');await submit(item?`/api/story/timeline/${encodeURIComponent(item.id)}`:'/api/story/timeline',item?'PATCH':'POST',data)},item);
 }
 async function foreshadowSourcePayload(data,quote){
  if(!quote.trim()){
@@ -1598,26 +3581,32 @@ async function foreshadowSourcePayload(data,quote){
  }
  const sourceChapter=chapter(data.chapter_id);
  if(!sourceChapter)throw new Error('请选择原句所在章节');
- let start=sourceChapter.body.indexOf(quote);
- if(start<0)throw new Error('该原句不在所选章节中');
- if(sourceChapter.body.indexOf(quote,start+1)>=0){
-  if(savedSelection?.chapter_id!==sourceChapter.id||savedSelection.body!==sourceChapter.body||
-   savedSelection.body.slice(savedSelection.start,savedSelection.end)!==quote)
+ // 按用户看到的换行找位置，再取回原稿中的文字和范围，不能混用两套坐标。
+ const body=sourceChapter.body,display=MoyuSync.editorText(body),text=MoyuSync.editorText(quote);
+ const index=display.indexOf(text);
+ if(index<0)throw new Error('该原句不在所选章节中');
+ let start=MoyuSync.sourceOffset(body,index),end=MoyuSync.sourceOffset(body,index+text.length);
+ if(display.indexOf(text,index+1)>=0){
+  if(savedSelection?.chapter_id!==sourceChapter.id||savedSelection.body!==body||
+   MoyuSync.editorText(body.slice(savedSelection.start,savedSelection.end))!==text)
    throw new Error('原句重复，请先在正文中选中具体一处，再打开此窗口');
-  start=savedSelection.start;
+  start=savedSelection.start;end=savedSelection.end;
  }
- return {...data,source_quote:quote,source_start:MoyuSync.codepointOffset(sourceChapter.body,start),
-  source_end:MoyuSync.codepointOffset(sourceChapter.body,start+quote.length),source_body_hash:await sha256(sourceChapter.body)};
+ return {...data,source_quote:body.slice(start,end),source_start:MoyuSync.codepointOffset(body,start),
+  source_end:MoyuSync.codepointOffset(body,end),source_body_hash:await sha256(body)};
 }
 function foreshadowModal(item){
   if(!backendOnline)return toast('启动 SQLite 服务后才能编辑故事结构');
   const x=item||{};
-  const selectedQuote=savedSelection?.chapter_id===activeChapter?savedSelection.body.slice(savedSelection.start,savedSelection.end):'';
-  return storyModal(item?'编辑伏笔链接':'新增伏笔链接',`<p class="modal-help">把一个伏笔卡片绑定到埋下、推进或回收它的章节，形成可追踪生命周期。</p><label>伏笔卡片<select id="storyPlot">${storyPlotOptions(x.plot_id)}</select></label><label>生命周期<select id="storyForeshadowKind"><option value="plant" ${x.kind==='plant'?'selected':''}>埋下</option><option value="develop" ${x.kind==='develop'?'selected':''}>推进</option><option value="payoff" ${x.kind==='payoff'?'selected':''}>回收</option></select></label><label>关联章节<select id="storyForeshadowChapter">${storyChapterOptions(x.chapter_id||activeChapter)}</select></label><label>正文原句<textarea id="storyForeshadowQuote">${esc(x.source_quote||selectedQuote)}</textarea></label><label>备注<textarea id="storyForeshadowNote" placeholder="这一动作让读者知道什么，留下什么问题？">${esc(x.note||'')}</textarea></label>`,async w=>{
+  const selectedQuote=!item&&savedSelection?.chapter_id===activeChapter?savedSelection.body.slice(savedSelection.start,savedSelection.end):'';
+  const plots=Object.values(state.plot).flat().filter(p=>p?.id).map(({id,stage,text})=>({id,stage,text}));
+  return storyModal(item?'编辑伏笔链接':'新增伏笔链接',`<p class="modal-help">把一个伏笔卡片绑定到埋下、推进或回收它的章节，形成可追踪生命周期。</p><label>伏笔卡片<select id="storyPlot">${storyPlotOptions(x.plot_id)}</select></label><label>生命周期<select id="storyForeshadowKind"><option value="plant" ${x.kind==='plant'?'selected':''}>埋下</option><option value="develop" ${x.kind==='develop'?'selected':''}>推进</option><option value="payoff" ${x.kind==='payoff'?'selected':''}>回收</option></select></label><label>关联章节<select id="storyForeshadowChapter">${storyChapterOptions(item?x.chapter_id:activeChapter)}</select></label><label>正文原句<textarea id="storyForeshadowQuote">${escTextarea(x.source_quote||selectedQuote)}</textarea></label><label>备注<textarea id="storyForeshadowNote" placeholder="这一动作让读者知道什么，留下什么问题？">${escTextarea(x.note||'')}</textarea></label>`,async (w,submit)=>{
    let data=readStoryForm(w,'foreshadow');if(!data.plot_id)throw new Error('请先创建并选择伏笔卡片');
    data=await foreshadowSourcePayload(data,w.querySelector('#storyForeshadowQuote').value);
-   await storyRequest(item?`/api/story/foreshadow-links/${encodeURIComponent(item.id)}`:'/api/story/foreshadow-links',item?'PATCH':'POST',data);
-  });
+   data.expected_plot=plots.find(plot=>plot.id===data.plot_id);
+   if(!data.expected_plot)throw new Error('伏笔卡片已变化，请重新打开核对');
+   await submit(item?`/api/story/foreshadow-links/${encodeURIComponent(item.id)}`:'/api/story/foreshadow-links',item?'PATCH':'POST',data);
+  },item);
 }
 function storyGraphSvg(relationships){
   const nodes=[];const seen=new Set();
@@ -1637,28 +3626,80 @@ function storyTimelineHtml(events){
   return `<ol class="story-timeline">${events.map((event,index)=>{const chapterTitle=event.chapter_id?state.chapters.find(chapter=>chapter.id===event.chapter_id)?.title||'章节已删除':'未绑定章节';const status=event.status==='canon'?'已发生':event.status==='uncertain'?'待确认':'计划';const entities=(event.entity_ids||[]).map(id=>state.records.find(record=>record.id===id)?.name).filter(Boolean);return `<li class="story-timeline-item"><span class="story-timeline-dot" aria-hidden="true"></span><div class="story-timeline-content"><div class="story-timeline-heading"><span class="story-timeline-time">${esc(event.event_time||`事件 ${index+1}`)}</span><span class="story-scope-badge story-status-${esc(event.status||'planned')}">${status}</span></div><strong>${esc(event.title)}</strong><p>${esc(event.summary||'尚未填写事件摘要。')}</p><small>${esc(chapterTitle)}${entities.length?` · 涉及：${esc(entities.join('、'))}`:''}</small></div></li>`}).join('')}</ol>`;
 }
 function chapterNumberFromScope(value){if(typeof value==='number'&&Number.isFinite(value))return Math.trunc(value);const match=String(value||'').match(/(?:chapter|ch|第)?\s*(\d+)/i);return match?Number(match[1]):null}
+function knowledgeBranches(scope){
+ const list=Array.isArray(scope?.branches)&&scope.branches.length?scope.branches:scope?.branch_ids;
+ return Array.isArray(list)?list.filter(id=>typeof id==='string'||Number.isInteger(id)).map(String):[];
+}
 function localKnowledgeReasons(item){
-  const current=Math.max(1,state.chapters.findIndex(chapter=>chapter.id===activeChapter)+1);const scope=item?.knowledge_scope&&typeof item.knowledge_scope==='object'?item.knowledge_scope:{};const reasons=[];const start=chapterNumberFromScope(scope.available_from)??chapterNumberFromScope(item.valid_start);const end=chapterNumberFromScope(item.valid_end);if(start&&start>current)reasons.push('future_reveal');if(end&&end<current)reasons.push('state_expired');const branches=scope.branches||scope.branch_ids;if(Array.isArray(branches)&&branches.length&&!branches.map(String).includes('main'))reasons.push('branch_scope');const allowed=scope.chapters;if(Array.isArray(allowed)&&allowed.length&&!allowed.map(chapterNumberFromScope).includes(current))reasons.push('chapter_scope');return reasons}
-function knowledgeReasonLabel(reason){return ({future_reveal:'未来章节尚未揭示',state_expired:'状态已过有效章节',branch_scope:'不属于当前分支',chapter_scope:'不属于当前章节范围'})[reason]||reason}
+ const current=Math.max(1,state.chapters.findIndex(chapter=>chapter.id===activeChapter)+1);
+ const branch=state.branch_id||state.project?.branch_id||'main';
+ const scope=item?.knowledge_scope||{};
+ const reasons=[];
+ const start=chapterNumberFromScope(scope.available_from)??chapterNumberFromScope(item.valid_start);
+ const end=chapterNumberFromScope(item.valid_end);
+ if(start&&start>current)reasons.push('future_reveal');
+ if(end&&end<current)reasons.push('state_expired');
+ const branches=knowledgeBranches(scope);
+ if([item.branch_id,scope.branch_id].some(id=>id!=null&&String(id)!==branch)||
+   (branches.length&&!branches.includes(branch)))reasons.push('branch_scope');
+ const allowed=scope.chapters;
+ if(Array.isArray(allowed)&&allowed.length&&!allowed.map(chapterNumberFromScope).includes(current))reasons.push('chapter_scope');
+ return reasons;
+}
+function knowledgeReasonLabel(reason){return ({ledger_history:'不属于当前章节的状态版本',future_state:'尚未到生效章节',expired_state:'状态已过有效期',unbounded_private_material:'私有状态未指定知情人',pov_knowledge:'当前视角尚未知晓',record_scope:'所属设定暂不可见',future_reveal:'未来章节尚未揭示',state_expired:'状态已过有效章节',branch_scope:'不属于当前分支',chapter_scope:'不属于当前章节范围'})[reason]||reason}
 function knowledgeScopeHtml(){
-  const states=storyMap.character_states||[];const scope=storyMap.knowledge_scope||{};const filtered=new Map((scope.filtered||[]).map(item=>[String(item.id),Array.isArray(item.reasons)?item.reasons:[]]));const rows=states.map(item=>{const reasons=filtered.get(String(item.id))||localKnowledgeReasons(item);return {...item,reasons,visible:!reasons.length}});const hidden=rows.filter(item=>!item.visible);const visible=rows.length-hidden.length;const chapterIndex=Math.max(1,state.chapters.findIndex(chapter=>chapter.id===activeChapter)+1);if(!rows.length)return '<div class="empty">暂无人物状态。状态写入后，这里会显示它在当前章节是否可被 AI 看见。</div>';return `<div class="scope-summary"><strong>第 ${chapterIndex} 章可见 ${scope.character_states_visible??visible} 条</strong><span>已过滤 ${scope.character_states_filtered??hidden.length} 条</span><small>过滤只影响注入 AI 的当前上下文，不会删除原始状态。</small></div><div class="scope-review-list">${rows.map(item=>`<article class="scope-review-row ${item.visible?'scope-visible':'scope-filtered'}"><div><strong>${esc(item.entity_name||item.entity_id||'未命名人物')}</strong><span class="scope-attribute">${esc(item.attribute||'状态')}：${esc(typeof item.value==='string'?item.value:JSON.stringify(item.value??''))}</span></div><span class="story-scope-badge">${item.visible?'当前可见':'已过滤'}</span>${item.visible?`<p>时间 ${esc(item.valid_start||'未限定')}–${esc(item.valid_end||'未限定')} · 分支 ${esc((item.knowledge_scope?.branches||item.knowledge_scope?.branch_ids||['未限定']).join?.('、')||'未限定')}</p>`:`<p class="check-bad">原因：${esc(item.reasons.map(knowledgeReasonLabel).join('、')||'范围条件不满足')}</p>`}</article>`).join('')}</div>`;
+ const states=storyMap.character_states||[],scope=storyMap.knowledge_scope||{};
+ const sample=Array.isArray(scope.filtered)?scope.filtered:[];
+ // 服务端的过滤明细包含多种素材且有条数上限。仅在明细缺失时对未列出的角色做本地判断。
+ const complete=Array.isArray(scope.filtered)&&scope.filtered_count===sample.length;
+ const filtered=new Map(sample.filter(item=>item&&(!item.kind||item.kind==='character_state'))
+  .map(item=>[String(item.id),Array.isArray(item.reasons)?item.reasons:[]]));
+ const rows=states.map(item=>{
+  const exact=storyMap.character_scope?.[item.id];
+  if(Array.isArray(exact))return {...item,reasons:exact,visible:!exact.length};
+  const reasons=filtered.get(String(item.id))??(complete?[]:localKnowledgeReasons(item));
+  return {...item,reasons,visible:!filtered.has(String(item.id))&&!reasons.length};
+ });
+ const hidden=rows.filter(item=>!item.visible);const visible=rows.length-hidden.length;const chapterIndex=Math.max(1,state.chapters.findIndex(chapter=>chapter.id===activeChapter)+1);if(!rows.length)return '<div class="empty">暂无人物状态。状态写入后，这里会显示它在当前章节是否可被 AI 看见。</div>';return `<div class="scope-summary"><strong>第 ${chapterIndex} 章可见 ${scope.character_states_visible??visible} 条</strong><span>已过滤 ${scope.character_states_filtered??hidden.length} 条</span><small>过滤只影响注入 AI 的当前上下文，不会删除原始状态。</small></div><div class="scope-review-list">${rows.map(item=>`<article class="scope-review-row ${item.visible?'scope-visible':'scope-filtered'}"><div><strong>${esc(item.entity_name||item.entity_id||'未命名人物')}</strong><span class="scope-attribute">${esc(item.attribute||'状态')}：${esc(typeof item.value==='string'?item.value:JSON.stringify(item.value??''))}</span></div><span class="story-scope-badge">${item.visible?'当前可见':'已过滤'}</span>${item.visible?`<p>时间 ${esc(item.valid_start||'未限定')}–${esc(item.valid_end||'未限定')} · 分支 ${esc(knowledgeBranches(item.knowledge_scope).join('、')||'未限定')}</p>`:`<p class="check-bad">原因：${esc(item.reasons.map(knowledgeReasonLabel).join('、')||'范围条件不满足')}</p>`}</article>`).join('')}</div>`;
+}
+function storyItem(kind,id){
+ const rows={relationship:storyMap.relationships,timeline:storyMap.timeline,foreshadow:storyMap.foreshadowing}[kind];
+ return rows?.find(row=>row.id===id);
+}
+function editStoryItem(kind,id){
+ const item=storyItem(kind,id);
+ if(!item)return toast('未读到原记录，请刷新结构后重新核对。');
+ return {relationship:relationshipModal,timeline:timelineModal,foreshadow:foreshadowModal}[kind](item);
 }
 async function deleteStoryItem(kind,id){
   if(!backendOnline)return toast('启动 SQLite 服务后才能编辑故事结构');
+  const item=storyItem(kind,id);
+  if(!item)return toast('未读到原记录，请刷新结构后重新核对。');
   if(!confirm('删除这条结构记录？正文和设定卡不会被删除。'))return;
   const base={relationship:'/api/story/relationships',timeline:'/api/story/timeline',foreshadow:'/api/story/foreshadow-links'}[kind];
-  try{await storyRequest(`${base}/${encodeURIComponent(id)}`,'DELETE',{reason:'author removed from story map'});await actions.refreshStory(true);toast('结构记录已删除')}catch(error){toast(`删除失败：${error.message}`)}
+  const scope=currentWorkspace();
+  try{
+   await durableOperation(`${base}/${encodeURIComponent(id)}`,'DELETE',{reason:'author removed from story map',expected_story:MoyuSync.copy(item)});
+   if(!isCurrentWorkspace(scope))return;
+   await actions.refreshStory(true);
+   if(isCurrentWorkspace(scope))toast('结构记录已删除');
+  }catch(error){if(isCurrentWorkspace(scope))toast(`删除失败：${error.message}`)}
 }
+// 各个面板在脚本加载时登记入口。同名入口是编程错误，不能静默替换前一个面板。
+function registerWorkspaceView(name,renderer){
+ if(Object.hasOwn(views,name)||typeof renderer!=='function')throw new Error('页面入口重复或无效：'+name);
+ views[name]=renderer;
+}
+function registerWorkspaceAction(name,handler){
+ if(Object.hasOwn(actions,name)||typeof handler!=='function')throw new Error('操作入口重复或无效：'+name);
+ actions[name]=handler;
+}
+
 const views={
-dashboard:()=>`<div class="view-head"><div><h2>早上好，继续写下去</h2><p>把脑海里的世界，变成可以回看的故事。</p></div>${state.project.book_status==='complete'?'': '<button class="primary-btn" data-action="newChapter">＋ 新建章节</button>'}</div>${workflowCard()}<div class="stats"><div class="stat-card"><div class="stat-label">当前字数</div><div class="stat-value">${words().toLocaleString()}</div><div class="stat-note">目标 ${Number(state.project.goal||0).toLocaleString()} 字</div></div><div class="stat-card"><div class="stat-label">章节</div><div class="stat-value">${state.chapters.length}</div><div class="stat-note">${state.chapters.filter(c=>c.status==='完成').length} 章已完成</div></div><div class="stat-card"><div class="stat-label">设定卡片</div><div class="stat-value">${state.records.length}</div><div class="stat-note">人物、地点与其他设定</div></div><div class="stat-card"><div class="stat-label">写作进度</div><div class="stat-value">${state.project.goal?Math.min(100,Math.round(words()/state.project.goal*100)):0}%</div><div class="stat-note">按作品目标计算</div></div></div><div class="dashboard-grid"><section class="panel"><div class="panel-title"><h3>最近章节</h3><span>${state.chapters.length} 个章节</span></div><div class="chapter-list">${state.chapters.slice().reverse().slice(0,5).map((c,i)=>`<div class="chapter-row" data-chapter="${safeId(c.id)}"><div class="chapter-number">${state.chapters.indexOf(c)+1}</div><div><strong>${esc(c.title)}</strong><small>${new Date(c.updated).toLocaleDateString('zh-CN')} · ${c.body.replace(/\s/g,'').length} 字</small></div><div class="chapter-status">${esc(c.status)}</div></div>`).join('')}</div></section><section class="panel"><div class="panel-title"><h3>写作提示</h3><span>今天</span></div><div class="record-card" style="box-shadow:none"><span class="record-tag">场景练习</span><h4>让角色做一个无法撤回的选择</h4><p>选择前，写出他最害怕失去什么；选择后，让环境立刻产生一个具体变化。</p></div><div class="record-card" style="box-shadow:none;margin-top:10px"><span class="record-tag">小目标</span><h4>今天写 500 字</h4><p>不修改、不查资料，只把一个场景写完。完成比完美更重要。</p></div></section></div>`,
-editor:()=>{let c=chapter();return `<div class="view-head"><div><h2>章节 + AI 写作</h2><p>先完成，再让助手给候选。所有 AI 内容都先预览，只有你点击采纳才会进入正文。</p></div>${state.project.book_status==='complete'?'':isFreshProject()?'<button class="primary-btn" data-action="startWriting">从故事设定开始</button>':'<button class="primary-btn" data-action="newChapter">＋ 新建章节</button>'}</div><div class="editor-layout"><aside class="chapter-sidebar"><h3>章节目录</h3>${state.chapters.map((x,i)=>`<button class="chapter-select ${x.id===c?.id?'active':''}" data-chapter="${safeId(x.id)}">第 ${i+1} 章 · ${esc(x.title)}<small>${x.body.replace(/\s/g,'').length} 字 · ${esc(x.status)}</small></button>`).join('')}</aside><section class="editor-card">${c?`<div class="editor-toolbar"><button data-format="bold"><b>粗体</b></button><button data-format="quote">引用</button><button data-format="scene">场景分隔</button><button class="ghost-btn" data-action="reviewChapter">审查本章</button><button class="ghost-btn" data-action="revisionHistory">历史版本</button><span class="editor-meta">Markdown · 本地自动保存</span></div><input class="title-input" id="chapterTitle" value="${esc(c.title)}" aria-label="章节标题"><textarea class="chapter-editor" id="chapterBody" aria-label="章节正文">${esc(c.body)}</textarea><div class="chapter-plan"><div class="panel-title"><h3>本章任务卡</h3><span>写前目标 · 写后回顾</span></div><div class="plan-grid"><label>本章目标<input id="chapterGoal" value="${esc(c.chapter_goal)}" placeholder="角色要得到什么，必须付出什么代价？"></label><label>视角<input id="chapterPov" value="${esc(c.pov)}" placeholder="例如：林岚 / 第一人称"></label><label>场景计划<textarea id="chapterScenePlan" placeholder="入口、阻力、转折、出口">${esc(c.scene_plan)}</textarea></label><label>伏笔动作<textarea id="chapterForeshadowing" placeholder="埋下、推进或回收哪些线索？">${esc(c.foreshadowing_op)}</textarea></label><label>章节回顾<textarea id="chapterRecap" placeholder="发生了什么，谁的状态改变？">${esc(c.recap)}</textarea></label><label>下一章任务<textarea id="chapterNextBrief" placeholder="下一章从哪个未解决的问题开始？">${esc(c.next_brief)}</textarea></label><label>章节出口 / 钩子<textarea id="chapterHook" placeholder="读者必须继续读下去的具体问题或变化">${esc(c.hook)}</textarea></label></div></div><div class="editor-footer"><span>⌘ S 保存</span><span id="liveCount">${c.body.replace(/\s/g,'').length} 字</span><select id="chapterStatus"><option ${c.status==='草稿'?'selected':''}>草稿</option><option ${c.status==='进行中'?'selected':''}>进行中</option><option ${c.status==='完成'?'selected':''}>完成</option></select><span class="review-pill">审查：${esc(c.review_status==='passed'?'通过':c.review_status==='needs_revision'?'需修改':'未审查')}</span></div><div class="ai-copilot"><div class="ai-copilot-head"><div><h3>AI 创作助手</h3><p>召回当前章节、任务卡、相邻章节、设定卡和已确认记忆，生成可审阅候选。</p></div><span class="ai-badge" id="aiBadge">${aiStatus.mode==='provider'?'模型已连接':'离线模式'}</span></div><div class="ai-controls"><select id="aiTask" aria-label="AI 任务"><option value="continue">续写当前场景</option><option value="scene">生成场景卡</option><option value="outline">规划故事走向</option><option value="brainstorm">发散三个走向</option><option value="polish">润色当前章节</option><option value="summary">总结当前章节</option><option value="check">连续性检查</option></select><input id="aiInstruction" maxlength="2000" placeholder="补充要求，例如：保持克制、增加动作细节…"><button class="primary-btn" id="aiGenerate">生成候选</button></div><label class="ai-budget-toggle" id="aiBudgetRow" hidden><input type="checkbox" id="aiBudgetContinuation"> 按字数预算多轮续写（约 3,000 字）</label><p class="ai-status" id="aiStatus">${aiDraft?'已保留上次候选。':'候选只会在你点击采纳后进入正文。'}</p><textarea class="ai-output" id="aiOutput" aria-label="AI 候选结果" placeholder="生成结果会显示在这里，你可以先编辑再采纳。">${aiDraft?esc(aiDraft.text):''}</textarea><div class="ai-result-meta"><span>当前助手：${esc(aiStatus.model||'离线创作助手')} · 记忆优先人工确认</span><div class="ai-actions"><button class="ghost-btn" id="aiCopy" ${aiDraft?'':'disabled'}>复制候选</button><button class="ghost-btn" id="aiClear">清空</button><button class="primary-btn" id="aiAdopt" ${aiDraft?'':'disabled'}>采纳</button></div></div></div>`:'<div class="empty">还没有章节，点击右上角开始。</div>'}</section></div>`},
-memory:()=>`<div class="view-head"><div><h2>记忆中枢</h2><p>把长篇里的关键事实变成可追溯、可确认的记忆，避免写长后遗忘。</p></div><button class="primary-btn" data-action="refreshMemory">↻ 刷新记忆</button></div><div class="panel"><div class="panel-title"><h3>记忆工作流</h3><span>候选 → 确认 → 回忆</span></div><p style="color:var(--muted);font-size:13px;line-height:1.8">在章节中使用标记：<b>【人物】沈砚</b>、<b>【物品】旧钥匙</b>、<b>【伏笔】门后的脚步</b>。系统会把它们捕获为候选记忆；你确认后，未来的连续性检查才会把它当成事实。每条候选都保留原文摘录、章节和字符范围，来源缺失或版本变化时会标记为证据失效。</p></div><div class="record-grid memory-grid" style="margin-top:17px">${state.memory.map(m=>`<article class="record-card memory-card"><span class="record-tag memory-status">${esc(m.type)} · ${esc(memoryStatusLabel(m.status,m.stale))}</span><h4>${esc(m.name)}</h4><p class="memory-evidence"><strong>来源章节：</strong><span class="memory-source-chapter">${esc(memorySourceText(m))}</span><br><strong>来源范围：</strong><span class="memory-source-span">${esc(memorySpanText(m))}</span><br><strong>原文摘录：</strong><span class="memory-source-quote">${esc(memoryQuoteText(m))}</span><br><strong>证据状态：</strong><span class="memory-source-status">${esc(m.source_span_status||'未验证')}</span>${m.stale?'<br><strong class="check-bad">需要重新定位</strong>':''}${m.assertion_id?'<br><strong>正典 assertion：</strong><span class="memory-source-status">'+esc(m.assertion_id)+'</span>':''}<br>${esc(m.note)}</p><div class="memory-actions"><button class="ghost-btn" data-memory-evidence="${safeId(m.id)}">查看证据</button><button class="ghost-btn" data-memory-reanchor="${safeId(m.id)}">重新定位</button><button class="ghost-btn" data-memory="${safeId(m.id)}" ${m.status==='已确认'&&!m.stale?'disabled':''}>${m.status==='已确认'&&!m.stale?'已确认':'确认记忆'}</button><button class="ghost-btn danger-btn" data-memory-reject="${safeId(m.id)}">拒绝</button><button class="ghost-btn" data-memory-review="${safeId(m.id)}">重新审查</button></div></article>`).join('')||'<div class="empty">还没有捕获到候选记忆。去章节里用【人物】、【物品】或【伏笔】标记关键内容。</div>'}</div>`,
-world:()=>`<div class="view-head"><div><h2>设定库</h2><p>把需要连续记住的东西，放在故事外面。</p></div><button class="primary-btn" data-action="newRecord">＋ 新建设定</button></div><div class="record-grid">${state.records.map(r=>`<article class="record-card"><span class="record-tag">${esc(r.type)}</span><h4>${esc(r.name)}</h4>${Array.isArray(r.aliases)&&r.aliases.length?`<small class="record-aliases">别名：${esc(r.aliases.join('、'))}</small>`:''}<p>${esc(r.description)}</p><small class="record-scope">${esc(recordScopeLabel(r))}</small><div class="knowledge-card-actions"><button class="ghost-btn" data-record="${safeId(r.id)}">编辑</button><button class="ghost-btn" data-record-knowledge="${safeId(r.id)}">关联与原文</button></div></article>`).join('')||'<div class="empty">还没有设定卡片。</div>'}</div>`,
-plot:()=>`<div class="view-head"><div><h2>情节与伏笔</h2><p>让每一条线索都有去处，让每一次回收都更有力量。</p></div><button class="primary-btn" data-action="newPlot">＋ 新增伏笔</button></div><div class="plot-board">${[['setup','埋下线索'],['develop','推进中'],['payoff','已回收']].map(([k,t])=>`<section class="plot-col"><h4>${t} <span style="color:var(--muted);font-weight:400">${state.plot[k].length}</span></h4>${state.plot[k].map((x,i)=>`<div class="plot-item">${esc(typeof x==='string'?x:x.text)}<small>点击卡片后可在下一版移动状态</small></div>`).join('')||'<div class="empty" style="padding:18px">暂无记录</div>'}</section>`).join('')}</div>`,
 story:()=>{const editable=backendOnline;const actionButtons=editable?'<div class="story-actions"><button class="ghost-btn" data-action="addRelationship">＋关系</button><button class="ghost-btn" data-action="addTimeline">＋事件</button><button class="ghost-btn" data-action="addForeshadow">＋伏笔链接</button></div>':'';const edit=(kind,id)=>editable?`<div class="story-card-actions"><button class="ghost-btn" data-action="edit${kind}" data-story-id="${safeId(id)}">编辑</button><button class="ghost-btn danger-btn" data-action="delete${kind}" data-story-id="${safeId(id)}">删除</button></div>`:'';return `<div class="view-head"><div><h2>故事结构</h2><p>把人物关系、时间线和伏笔生命周期变成可编辑的故事地图，写作前先校准，写作后再回看。</p></div><div class="view-head-actions"><button class="ghost-btn" data-action="refreshStory">↻ 刷新结构</button>${actionButtons}</div></div>${editable?'':'<section class="workflow-card"><div><span class="workflow-kicker">故事结构需要后端服务</span><h3>启动 SQLite 后编辑关系与时间线</h3><p>当前仍可在章节和设定库离线写作；启动本地服务后，这里的结构记录会和 AI 上下文、审查结果同步。</p></div><button class="primary-btn" data-action="refreshStory">重新连接</button></section>'}<section class="panel story-panel-wide"><div class="panel-title"><div><h3>关系图谱</h3><p class="panel-subtitle">从结构记录快速查看人物、势力和地点之间的稳定关系。</p></div><span>${storyMap.relationships.length} 条关系</span></div>${storyGraphSvg(storyMap.relationships)}</section><section class="panel story-panel-wide"><div class="panel-title"><div><h3>时间线总览</h3><p class="panel-subtitle">按排序序号和时间标记排列，计划事件与已发生事件一眼可见。</p></div><span>${storyMap.timeline.length} 个事件</span></div>${storyTimelineHtml(storyMap.timeline)}</section><section class="panel story-panel-wide"><div class="panel-title"><div><h3>人物状态知识范围</h3><p class="panel-subtitle">审查当前章节注入 AI 的状态边界，明确每条状态为何可见或被过滤。</p></div><span>${storyMap.character_states?.length||0} 条状态</span></div>${knowledgeScopeHtml()}</section><div class="story-grid"><section class="panel"><div class="panel-title"><h3>人物关系明细</h3><span>${storyMap.relationships.length} 条</span></div>${storyMap.relationships.map(r=>`<article class="result story-card"><strong>${esc(r.from_name)} → ${esc(r.to_name)}</strong><p>${esc(r.relation_type)} · ${esc(r.note||'')}</p>${edit('Relationship',r.id)}</article>`).join('')||'<div class="empty">暂无关系。点击“＋关系”把人物、势力或物品连接起来。</div>'}</section><section class="panel"><div class="panel-title"><h3>时间线明细</h3><span>${storyMap.timeline.length} 个事件</span></div>${storyMap.timeline.map(t=>`<article class="result story-card"><strong>${esc(t.event_time||'未定时间')} · ${esc(t.title)}</strong><p>${esc(t.summary||'')}</p><small>${t.chapter_id?'已绑定章节':'未绑定章节'} · ${esc(t.status||'planned')}</small>${edit('Timeline',t.id)}</article>`).join('')||'<div class="empty">暂无事件。先记录一个改变局面的瞬间。</div>'}</section></div><section class="panel story-panel-wide"><div class="panel-title"><h3>伏笔生命周期</h3><span>${storyMap.foreshadowing.length} 条链接</span></div>${storyMap.foreshadowing.map(f=>`<article class="result story-card"><strong>${esc(f.kind==='plant'?'埋下':f.kind==='develop'?'推进':'回收')} · ${esc(f.text)}</strong><p>${esc(f.chapter_title||'未绑定章节')} · ${esc(f.note||'')}</p>${edit('Foreshadow',f.id)}</article>`).join('')||'<div class="empty">暂无伏笔链接。先在“情节与伏笔”创建卡片，再绑定发生章节。</div>'}</section><section class="panel story-panel-wide"><div class="panel-title"><h3>冲突提示</h3><span>${storyMap.conflicts.length} 个</span></div>${storyMap.conflicts.map(c=>`<article class="result check-bad"><strong>冲突实体：${esc(c.entity_id)}</strong><p>记忆 ${esc(c.memory_id||'')} · ${esc(c.status||'')}，请回到记忆中枢核对证据。</p></article>`).join('')||'<div class="empty">当前没有检测到记忆冲突。</div>'}</section>`},
 search:()=>`<div class="view-head"><div><h2>全文搜索</h2><p>搜索章节正文和设定卡片。</p></div></div><div class="search-box"><input id="searchInput" placeholder="搜索人物、句子、关键词…"><button class="primary-btn" data-action="search">搜索</button></div><div id="searchResults"><div class="empty">输入关键词，开始检索。</div></div>`
 };
-function requestText(label,initial='',{title='填写内容',current=null}={}){
+function requestText(label,initial='',{title='填写内容',current=null,prepare=null}={}){
  textRequestCancel?.();
  const owner=requestedProject,branch=state.branch_id||state.project?.branch_id||'main';
  const stillCurrent=()=>owner===requestedProject&&branch===(state.branch_id||state.project?.branch_id||'main')&&
@@ -1673,7 +3714,7 @@ function requestText(label,initial='',{title='填写内容',current=null}={}){
    <textarea id="${identifier}" data-text-input rows="4" autocomplete="off" autofocus></textarea>
    <div class="modal-actions"><button type="button" class="ghost-btn" data-text-cancel>取消</button>
    <button type="submit" class="primary-btn" data-text-submit>确认</button></div></form>`;
-  const input=dialog.querySelector('[data-text-input]');input.value=String(initial??'');
+  const input=dialog.querySelector('[data-text-input]');input.value=String(initial??'');input.defaultValue=input.value;
   let settled=false;
   const finish=value=>{
    if(settled)return;settled=true;
@@ -1684,7 +3725,14 @@ function requestText(label,initial='',{title='填写内容',current=null}={}){
   };
   const cancel=()=>finish(null);textRequestCancel=cancel;
   dialog.querySelector('[data-text-cancel]').onclick=cancel;
-  dialog.querySelector('form').onsubmit=event=>{event.preventDefault();finish(stillCurrent()?input.value:null)};
+  const readValue=prepare?.(dialog,input)||(()=>input.value);
+  dialog.querySelector('form').onsubmit=event=>{
+   event.preventDefault();
+   if(settled)return;
+   if(!stillCurrent())return cancel();
+   const value=readValue();
+   if(value!==undefined)finish(value);
+  };
   dialog.addEventListener('cancel',event=>{event.preventDefault();cancel()});
   dialog.addEventListener('close',cancel);
   document.body.append(dialog);
@@ -1692,52 +3740,94 @@ function requestText(label,initial='',{title='填写内容',current=null}={}){
   catch{cancel();toast('填写窗口暂时无法打开，请重新操作')}
  });
 }
-function modal(title,body,onSave){const wrap=document.createElement('div');wrap.className='modal-backdrop';wrap.innerHTML=`<div class="modal"><h3>${title}</h3>${body}<div class="modal-actions"><button class="ghost-btn" data-close>取消</button><button class="primary-btn" data-ok>保存</button></div></div>`;document.body.append(wrap);wrap.querySelector('[data-close]').onclick=()=>wrap.remove();wrap.querySelector('[data-ok]').onclick=()=>{if(onSave(wrap)===false)return;wrap.remove();save();render();toast('已保存')};return wrap}
+function modal(title,body,onSave){const scope=currentWorkspace();const wrap=document.createElement('div');wrap.className='modal-backdrop';wrap.innerHTML=`<div class="modal"><h3>${title}</h3>${body}<div class="modal-actions"><button class="ghost-btn" data-close>取消</button><button class="primary-btn" data-ok>保存</button></div></div>`;document.body.append(wrap);wrap.querySelector('[data-close]').onclick=()=>wrap.remove();wrap.querySelector('[data-ok]').onclick=()=>{if(!isCurrentWorkspace(scope))return toast('作品或版本已切换，请保留输入内容并回到原作品重新打开');if(onSave(wrap)===false)return;wrap.remove();save();render();toast('已保存')};return wrap}
 function bind(){
- document.querySelectorAll('[data-chapter]').forEach(b=>b.onclick=()=>{if(activeChapter!==b.dataset.chapter)aiDraft=null;activeChapter=b.dataset.chapter;view='editor';render()});
+ document.querySelectorAll('[data-chapter]').forEach(b=>b.onclick=()=>{if(openWorkspaceChapter(b.dataset.chapter))render()});
  document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>actions[b.dataset.action]?.(b));
  const title=document.querySelector('#chapterTitle'),body=document.querySelector('#chapterBody'),status=document.querySelector('#chapterStatus');
  if(title&&body){
   bindEditorInputSync(title,'title');bindEditorInputSync(body,'body');
-  const sync=(key,value)=>{
+  const sync=(key,input)=>{
    const c=chapter();if(!c)return;
+   // 单行输入框会去除换行，多行输入框会把回车折叠成换行。只接收显示内容的实际变化。
+   const raw=c[key]||'',value=input.value;
+   if(value===raw||value===(input.tagName==='TEXTAREA'?MoyuSync.editorText(raw):raw.replace(/[\r\n]/g,'')))return;
    c[key]=value;c.updated=Date.now();
-   document.querySelector('#liveCount').textContent=`${c.body.replace(/\s/g,'').length} 字`;
-   save();document.querySelector('#projectMeta').textContent=`${state.chapters.length} 章 · ${words()} 字`;
+   invalidateChapterReview(c);
+   save();refreshEditorCounts(c);
   };
-  title.oninput=()=>sync('title',title.value);
-  body.oninput=()=>sync('body',body.value);
+  title.oninput=()=>sync('title',title);
+  body.oninput=()=>sync('body',body);
   Object.entries(CHAPTER_PLAN_FIELDS).forEach(([id,key])=>{
-   const input=document.querySelector('#'+id);input?.addEventListener('input',()=>sync(key,input.value));
+   const input=document.querySelector('#'+id);
+   if(!input)return;
+   bindEditorInputSync(input,key);
+   input.addEventListener('input',()=>sync(key,input));
   });
  }
- if(status)status.onchange=()=>{const c=chapter();if(!c)return;c.status=status.value;c.review_status='unreviewed';c.updated=Date.now();save();toast(`章节状态已更新为“${c.status}”`)};
- document.querySelector('#searchInput')?.addEventListener('keydown',e=>e.key==='Enter'&&actions.search());document.querySelectorAll('[data-record]').forEach(b=>b.onclick=()=>editRecord(b.dataset.record));document.querySelectorAll('[data-memory]').forEach(b=>b.onclick=()=>decideMemory(b.dataset.memory,'accepted').catch(error=>toast(`记忆确认失败：${error.message}`)));document.querySelectorAll('[data-memory-evidence]').forEach(b=>b.onclick=()=>showMemoryEvidence(b.dataset.memoryEvidence));document.querySelectorAll('[data-memory-reanchor]').forEach(b=>b.onclick=()=>reanchorMemory(b.dataset.memoryReanchor));document.querySelectorAll('[data-memory-reject]').forEach(b=>b.onclick=()=>decideMemory(b.dataset.memoryReject,'rejected').catch(error=>toast(`记忆拒绝失败：${error.message}`)));document.querySelectorAll('[data-memory-review]').forEach(b=>b.onclick=()=>decideMemory(b.dataset.memoryReview,'candidate').catch(error=>toast(`记忆更新失败：${error.message}`)));document.querySelector('#aiGenerate')?.addEventListener('click',generateAI);document.querySelector('#aiAdopt')?.addEventListener('click',adoptAI);document.querySelector('#aiCopy')?.addEventListener('click',async()=>{if(!aiDraft)return;try{await navigator.clipboard.writeText(document.querySelector('#aiOutput').value);toast('候选已复制')}catch{document.querySelector('#aiOutput').select()}});document.querySelector('#aiClear')?.addEventListener('click',clearAI);document.querySelector('#aiOutput')?.addEventListener('input',editCandidateText);const generateButton=document.querySelector('#aiGenerate');if(generateButton&&!generateButton.parentElement.querySelector('[data-context-preview]')){const preview=document.createElement('button');preview.className='ghost-btn';preview.dataset.contextPreview='1';preview.textContent='上下文预览';preview.onclick=()=>actions.contextPreview();generateButton.after(preview);const contract=document.createElement('button');contract.className='ghost-btn';contract.textContent='任务契约';contract.onclick=aiPromptContract;preview.after(contract)}
+ if(status){
+  const scope=currentWorkspace(),id=activeChapter;
+  status.onchange=()=>{
+   if(!isCurrentWorkspace(scope)||id!==activeChapter||document.querySelector('#chapterStatus')!==status)return;
+   const c=chapter(id);if(!c||c.status===status.value)return;
+   c.status=status.value;invalidateChapterReview(c);c.updated=Date.now();
+   save();refreshEditorCounts(c);toast(`章节状态已更新为“${c.status}”`);
+  };
+ }
+ document.querySelector('#searchInput')?.addEventListener('keydown',e=>e.key==='Enter'&&actions.search());document.querySelectorAll('[data-record]').forEach(b=>b.onclick=()=>editorSurface.editRecord(b.dataset.record));document.querySelector('#aiGenerate')?.addEventListener('click',editorSurface.generate);document.querySelector('#aiAdopt')?.addEventListener('click',adoptAI);document.querySelector('#aiCopy')?.addEventListener('click',async()=>{if(!aiDraft)return;try{await navigator.clipboard.writeText(document.querySelector('#aiOutput').value);toast('候选已复制')}catch{document.querySelector('#aiOutput').select()}});document.querySelector('#aiClear')?.addEventListener('click',clearAI);const generateButton=document.querySelector('#aiGenerate');if(generateButton&&!generateButton.parentElement.querySelector('[data-context-preview]')){const preview=document.createElement('button');preview.className='ghost-btn';preview.dataset.contextPreview='1';preview.textContent='上下文预览';preview.onclick=()=>actions.contextPreview();generateButton.after(preview);const contract=document.createElement('button');contract.className='ghost-btn';contract.textContent='任务契约';contract.onclick=aiPromptContract;preview.after(contract)}
+ // 回执迟到时焦点可能仍在旧稿。保护选字以及分次输入，避免一句话落在两份稿件里。
+ authorGuardButtonAction(document.querySelector('#aiClear'),authorCaptureCandidateAction);
+ bindCandidateOutput(document.querySelector('#aiOutput'));
  bindInstructionDraft();syncBudgetContinuationRow();
  renderReferenceTools();document.querySelector('#aiTask')?.addEventListener('change',()=>{renderReferenceTools();syncBudgetContinuationRow()});
 }
-window.addEventListener('beforeunload',()=>cacheInstructionDraft());
-document.addEventListener('click',e=>{const button=e.target.closest?.('[data-chapter]');if(button?.dataset.chapter)storage.set(ACTIVE_KEY,button.dataset.chapter)});
+window.addEventListener('beforeunload',retryInstructionDrafts);
+
 document.addEventListener('click',e=>{
  const assertion=e.target.closest?.('[data-assertion-review]');if(!assertion)return;e.preventDefault();e.stopPropagation();
  const wrap=assertion.closest('[data-memory-evidence-dialog]'),scope=memoryEvidenceScopes.get(wrap);
  if(!memoryEvidenceCurrent(scope)){wrap?.remove();return}
  reviewAssertion(assertion.dataset.assertionReview,assertion.dataset.assertionState,assertion.dataset.memoryId,scope,wrap);
 },true);
-document.addEventListener('click',async e=>{
- const reject=e.target.closest?.('[data-memory-reject]'),review=e.target.closest?.('[data-memory-review]');
- const accept=e.target.closest?.('[data-memory]'),id=reject?.dataset.memoryReject||review?.dataset.memoryReview||accept?.dataset.memory;
- if(!id)return;e.preventDefault();e.stopPropagation();
- if(reject){
-  const scope=memoryEvidenceScope(),stillCurrent=()=>memoryEvidenceCurrent(scope)&&reject.isConnected;
-  const reason=await requestText('可选：为什么拒绝这条记忆？','',{title:'拒绝记忆',current:stillCurrent});
-  if(reason===null||!stillCurrent())return;
-  decideMemory(id,'rejected',reason).catch(error=>toast(`记忆拒绝失败：${error.message}`));
- }else if(review)decideMemory(id,'candidate').catch(error=>toast(`记忆重新审查失败：${error.message}`));
- else decideMemory(id,'accepted').catch(error=>toast(`记忆确认失败：${error.message}`));
-},true);
 document.addEventListener('click',event=>{const button=event.target.closest?.('[data-search-jump]');if(!button)return;event.preventDefault();openSearchEvidence(button).catch(error=>toast(`原文定位失败：${error.message}`))});
-const actions={refreshStory:async(silent=false)=>{if(!backendOnline){if(!silent)toast('启动 SQLite 服务后才能读取故事结构');return}try{const r=await fetch('/api/story-map',{headers:{Accept:'application/json'}});if(!r.ok)throw new Error(`HTTP ${r.status}`);const structure=await r.json();structure.knowledge_scope={};try{const context=await fetch(`/api/context?chapter_id=${encodeURIComponent(activeChapter||'')}&retrieval_profile=${profileQuery()}`,{headers:{Accept:'application/json'}});if(context.ok){const contextData=await context.json();structure.knowledge_scope=contextData.budget?.knowledge_scope||{}}}catch{}storyMap={...structure,character_states:Array.isArray(structure.character_states)?structure.character_states:[],knowledge_scope:structure.knowledge_scope||{}};storyLoaded=true;storyLoadedChapter=activeChapter;render();if(!silent)toast('故事结构已刷新')}catch(e){if(!silent)toast(`读取故事结构失败：${e.message}`)}},addRelationship:()=>relationshipModal(),addTimeline:()=>timelineModal(),addForeshadow:()=>foreshadowModal(),editRelationship:button=>relationshipModal(storyMap.relationships.find(x=>x.id===button?.dataset.storyId)),editTimeline:button=>timelineModal(storyMap.timeline.find(x=>x.id===button?.dataset.storyId)),editForeshadow:button=>foreshadowModal(storyMap.foreshadowing.find(x=>x.id===button?.dataset.storyId)),deleteRelationship:button=>deleteStoryItem('relationship',button?.dataset.storyId),deleteTimeline:button=>deleteStoryItem('timeline',button?.dataset.storyId),deleteForeshadow:button=>deleteStoryItem('foreshadow',button?.dataset.storyId),refreshMemory:()=>{captureMemories();save();render();toast('已刷新记忆候选')},newChapter:()=>{if(state.project.book_status==='complete')return toast('全书已完稿，请先在终稿检查中恢复写作');const c={id:crypto.randomUUID(),title:`第 ${state.chapters.length+1} 章`,body:'',status:'草稿',updated:Date.now()};state.chapters.push(c);activeChapter=c.id;localStorage.setItem(ACTIVE_KEY,c.id);view='editor';save();render()},newRecord:()=>editRecord(),newPlot:()=>modal('新增伏笔',`<label>伏笔内容</label><textarea id="plotText" placeholder="例如：第一章出现的旧钥匙……"></textarea>`,w=>{const v=w.querySelector('#plotText').value.trim();if(v)state.plot.setup.push(v)})};
+async function refreshStory(silent=false){
+ const sequence=++storyRefreshSequence;
+ const host=document.querySelector('#main [data-action="refreshStory"]');
+ if(view!=='story'||!host){storyLoaded=false;return}
+ if(!backendOnline){if(silent!==true)toast('连接本机服务后才能读取故事结构');return}
+ const scope=referenceScope(),key=referenceScopeKey(scope);
+ const headers={Accept:'application/json','X-Moyu-Project':scope.project_id,'X-Moyu-Branch':scope.branch_id};
+ // 本页可能在等待期间被关闭，或在原作品原章节重新打开。只有最新一页可以重绘。
+ const current=()=>sequence===storyRefreshSequence&&host.isConnected&&view==='story'&&
+  key===referenceScopeKey()&&key===storyScopeKey;
+ try{
+  const result=await fetch('/api/story-map',{headers});
+  if(!result.ok)throw new Error(`读取失败（${result.status}）`);
+  const structure=await result.json();
+  if(!current())return;
+  structure.knowledge_scope={};
+  try{
+   const context=await fetch(`/api/context?chapter_id=${encodeURIComponent(scope.chapter_id||'')}&retrieval_profile=${profileQuery()}&character_scope=1`,{headers});
+   if(context.ok){
+    const data=await context.json();
+    structure.knowledge_scope=data.budget?.knowledge_scope||{};
+    structure.character_scope=data.character_scope;
+   }
+  }catch{}
+  if(!current())return;
+  const apply=()=>{
+   // 保持按下时看到的内容与按钮一致，直到浏览器完成原本的点击或取消。
+   if(!current())return;
+   storyMap={...structure,character_states:Array.isArray(structure.character_states)?structure.character_states:[]};
+   storyLoaded=true;storyLoadedChapter=activeChapter;render();
+   if(silent!==true)toast('故事结构已刷新');
+  };
+  if(!authorDeferControlRefresh(document.querySelector('#main'),apply,()=>true))apply();
+ }catch(error){
+  if(current())toast(`故事结构读取失败，请刷新重试（${error.message}）`);
+ }
+}
+const actions={refreshStory,addRelationship:()=>relationshipModal(),addTimeline:()=>timelineModal(),addForeshadow:()=>foreshadowModal(),editRelationship:button=>editStoryItem('relationship',button?.dataset.storyId),editTimeline:button=>editStoryItem('timeline',button?.dataset.storyId),editForeshadow:button=>editStoryItem('foreshadow',button?.dataset.storyId),deleteRelationship:button=>deleteStoryItem('relationship',button?.dataset.storyId),deleteTimeline:button=>deleteStoryItem('timeline',button?.dataset.storyId),deleteForeshadow:button=>deleteStoryItem('foreshadow',button?.dataset.storyId),refreshMemory:()=>{captureMemories(true);save();render()},newRecord:()=>editorSurface.editRecord()};
 actions.finalCheck=()=>showFinalizationCheck();
 actions.search=runSearch;
 actions.contextPreview=async()=>{
@@ -1826,6 +3916,7 @@ actions.contextPreview=async()=>{
     const preview=document.createElement('div');preview.className='modal-backdrop';preview.dataset.referencePreview='1';
     preview.innerHTML=`<div class="modal candidate-modal"><h3>完整 Prompt 预览</h3><p class="modal-help">${data.prompt_chars||0} 字符，
      约 ${data.estimated_tokens||0} tokens</p>${referencePassageMarkup(data.reference_passages)}
+     ${pinMemoryPreview(data.memory_report)}
      <pre class="prompt-preview">${esc((data.system||'')+'\n\n'+(data.user||''))}</pre>
      <div class="modal-actions"><button type="button" class="ghost-btn" data-close>关闭</button></div></div>`;
     document.body.append(preview);preview.querySelector('[data-close]').onclick=()=>preview.remove();
@@ -1834,12 +3925,11 @@ actions.contextPreview=async()=>{
   };
  }catch(error){if(sequence===aiPreviewSeq)toast(error.message)}
 };
-function localReview(c){const chars=c.body.replace(/\s/g,'').length;const blocking=[];const warnings=[];if(chars<60)blocking.push({code:'too_short',message:'正文少于 60 个非空白字符。'});if(c.status!=='完成')blocking.push({code:'status_incomplete',message:'章节状态还不是“完成”。'});if(!c.chapter_goal)warnings.push({code:'missing_goal',message:'没有填写本章任务卡目标。'});if(!c.hook)warnings.push({code:'missing_hook',message:'没有填写章节出口或钩子。'});if(!c.recap)warnings.push({code:'missing_recap',message:'尚未沉淀章节回顾，长篇召回会变弱。'});const tags=[...c.body.matchAll(/(?:【|\[)(人物|物品|地点|势力)(?:】|\])\s*([^\n，。]+)/g)];tags.forEach(t=>{if(!state.records.some(r=>r.type===t[1]&&r.name===t[2].trim()))warnings.push({code:'unknown_entity',message:`标记实体“${t[2].trim()}”尚未进入设定库。`})});const pending=state.memory.filter(m=>m.source_chapter_id===c.id&&m.status!=='已确认').length;if(pending)warnings.push({code:'pending_memory',message:`本章仍有 ${pending} 条记忆候选未确认。`});return {chapter_id:c.id,status:blocking.length?'needs_revision':'passed',score:Math.max(0,100-blocking.length*35-warnings.length*8),blocking,warnings,checked_at:new Date().toISOString()}}
+function localReview(c){const chars=chapterNetCharacters(c);const blocking=[];const warnings=[];if(chars<60)blocking.push({code:'too_short',message:'正文少于 60 个非空白字符。'});if(c.status!=='完成')blocking.push({code:'status_incomplete',message:'章节状态还不是“完成”。'});if(!c.chapter_goal)warnings.push({code:'missing_goal',message:'没有填写本章任务卡目标。'});if(!c.hook)warnings.push({code:'missing_hook',message:'没有填写章节出口或钩子。'});if(!c.recap)warnings.push({code:'missing_recap',message:'尚未沉淀章节回顾，长篇召回会变弱。'});const tags=[...c.body.matchAll(/(?:【|\[)(人物|物品|地点|势力)(?:】|\])\s*([^\n，。]+)/g)];tags.forEach(t=>{if(!state.records.some(r=>r.type===t[1]&&r.name===t[2].trim()))warnings.push({code:'unknown_entity',message:`标记实体“${t[2].trim()}”尚未进入设定库。`})});const pending=state.memory.filter(m=>m.source_chapter_id===c.id&&m.status!=='已确认').length;if(pending)warnings.push({code:'pending_memory',message:`本章仍有 ${pending} 条记忆候选未确认。`});return {chapter_id:c.id,status:blocking.length?'needs_revision':'passed',score:Math.max(0,100-blocking.length*35-warnings.length*8),blocking,warnings,checked_at:new Date().toISOString()}}
 function showReviewReport(report){const wrap=document.createElement('div');wrap.className='modal-backdrop';const items=[...(report.blocking||[]).map(x=>`<li class="check-bad">阻断 · ${esc(x.message)}</li>`),...(report.warnings||[]).map(x=>`<li>建议 · ${esc(x.message)}</li>`)];wrap.innerHTML=`<div class="modal"><h3>本章审查 · ${report.score} 分</h3><p class="modal-help">审查只生成报告，不会自动改正文。${report.status==='passed'?'当前章节满足基础归档条件。':'请处理阻断项，或由作者确认后继续。'}</p>${items.length?`<ul class="check-list">${items.join('')}</ul>`:'<p class="modal-help check-ok">没有发现基础阻断项或提醒。</p>'}<div class="modal-actions"><button class="ghost-btn" data-close>关闭</button></div></div>`;document.body.append(wrap);wrap.querySelector('[data-close]').onclick=()=>wrap.remove()}
-actions.reviewChapter=async()=>{const c=chapter();if(!c)return toast('请先选择章节');let report;if(backendOnline){try{const r=await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chapter_id:c.id})});if(!r.ok)throw new Error(`HTTP ${r.status}`);report=await r.json()}catch{report=localReview(c)}}else report=localReview(c);c.review=report;c.review_status=report.status;c.reviewed_at=report.checked_at;save();render();showReviewReport(report)};actions.revisionHistory=async()=>{const c=chapter();if(!c)return toast('请先选择章节');if(!backendOnline)return toast('启动 SQLite 服务后才能查看历史版本');try{const response=await fetch(`/api/chapters/${encodeURIComponent(c.id)}/revisions?include_body=1&diff=1`);if(!response.ok)throw new Error(`HTTP ${response.status}`);const data=await response.json();const rows=(data.revisions||[]).map((revision,index)=>`<article class="record-card"><strong>版本 ${data.revisions.length-index} · ${esc(revision.operation)}</strong><p class="modal-help">${esc(revision.created_at)} · ${revision.characters} 字<br>${esc(revision.preview||'（空正文）')}</p><details><summary>查看正文与差异</summary><pre class="prompt-preview">${esc(revision.body||'')}</pre>${revision.diff?`<pre class="prompt-preview">${esc(revision.diff)}</pre>`:'<p class="modal-help">当前版本没有上一版可比较。</p>'}</details><button class="ghost-btn" data-restore-revision="${safeId(revision.id)}">预览后恢复为新版本</button></article>`).join('');const wrap=document.createElement('div');wrap.className='modal-backdrop';wrap.innerHTML=`<div class="modal"><h3>《${esc(c.title)}》历史版本</h3><p class="modal-help">恢复会先显示目标正文与差异，确认后创建新 revision；旧来源片段会标记为 stale。</p><div class="revision-list">${rows||'<p class="modal-help">暂无历史版本。</p>'}</div><div class="modal-actions"><button class="ghost-btn" data-close>关闭</button></div></div>`;document.body.append(wrap);wrap.querySelector('[data-close]').onclick=()=>wrap.remove();wrap.querySelectorAll('[data-restore-revision]').forEach(button=>button.onclick=async()=>{const rev=(data.revisions||[]).find(x=>x.id===button.dataset.restoreRevision);if(!rev)return;if(!confirm(`确认恢复此版本（${rev.characters} 字）？\n\n${(rev.body||'').slice(0,300)}`))return;button.disabled=true;try{const restore=await fetch(`/api/chapters/${encodeURIComponent(c.id)}/restore-revision`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision_id:button.dataset.restoreRevision})});if(!restore.ok){const error=await restore.json().catch(()=>({}));throw new Error(error.error||`HTTP ${restore.status}`)}const updated=await restore.json();const index=state.chapters.findIndex(item=>item.id===c.id);if(index>=0)state.chapters[index]={...state.chapters[index],...updated};save();wrap.remove();render();toast('已恢复为新版本，请重新审查章节与记忆')}catch(error){button.disabled=false;toast(`恢复失败：${error.message}`)}})}catch(error){toast(`历史版本读取失败：${error.message}`)}};
-actions.startWriting=()=>modal('开始一个新故事',`<p class="modal-help">先回答五个问题，墨屿会建立故事骨架并把你带进第一章。之后每一章都沿着“写作 → 记忆确认 → 回顾 → 下一章”推进。</p><label>作品名</label><input id="wTitle" placeholder="例如：雾中的第七码头"><label>一句话故事设定</label><textarea id="wPremise" placeholder="谁，在什么处境下，想得到什么？"></textarea><label>类型</label><input id="wGenre" placeholder="例如：悬疑 / 科幻 / 言情"><label>主角</label><input id="wHero" placeholder="姓名或身份"><label>眼前阻力</label><textarea id="wConflict" placeholder="什么正在阻止主角？本章必须付出什么代价？"></textarea>`,w=>{const title=w.querySelector('#wTitle').value.trim(),premise=w.querySelector('#wPremise').value.trim(),genre=w.querySelector('#wGenre').value.trim(),hero=w.querySelector('#wHero').value.trim(),conflict=w.querySelector('#wConflict').value.trim();if(!title||!premise||!hero||!conflict){toast('请至少填写作品名、故事设定、主角和眼前阻力');return false}state.project={...state.project,title,genre,summary:premise,book_status:'writing'};let first=state.chapters[0];if(!first||first.title==='第一章 还没有开始的故事'){first={id:crypto.randomUUID(),title:'第一章 · 起点',body:'',status:'草稿',updated:Date.now()};state.chapters=[first]}first.title='第一章 · 起点';first.body=`场景目标：让读者看见主角此刻最想得到什么。\n\n眼前阻力：${conflict}\n\n【人物】${hero}\n\n从一个正在发生的动作开始：`;first.status='进行中';first.chapter_goal=conflict;first.review_status='unreviewed';first.review={};first.updated=Date.now();activeChapter=first.id;localStorage.setItem(ACTIVE_KEY,first.id);if(!state.records.some(r=>r.type==='人物'&&r.name===hero))state.records.push({id:crypto.randomUUID(),type:'人物',name:hero,description:`主角。欲望来自：${premise}`});if(!state.plot.setup.some(x=>(typeof x==='string'?x:x.text)===conflict))state.plot.setup.push(conflict);view='editor';aiDraft=null});
-actions.continueWriting=()=>{if(state.project.book_status==='complete')return toast('全书已完稿，请先在终稿检查中恢复写作');const current=state.chapters.find(c=>c.status!=='完成')||state.chapters[state.chapters.length-1];if(!current)return actions.startWriting();activeChapter=current.id;view='editor';render()};
-actions.finishChapter=()=>{if(state.project.book_status==='complete')return toast('全书已完稿，请先在终稿检查中恢复写作');const c=chapter();if(!c||c.body.replace(/\s/g,'').length<60)return toast('先写出至少一小段正文，再归档本章');const previousStatus=c.status;c.status='完成';captureMemories();const report=localReview(c);if(report.blocking.length&&!confirm(`本章还有 ${report.blocking.length} 个阻断项，仍要归档吗？`)){c.status=previousStatus;return}c.review=report;c.review_status=report.status;c.reviewed_at=report.checked_at;c.updated=Date.now();const next={id:crypto.randomUUID(),title:`第 ${state.chapters.length+1} 章`,body:'',status:'草稿',updated:Date.now()};state.chapters.push(next);activeChapter=next.id;localStorage.setItem(ACTIVE_KEY,next.id);aiDraft=null;view='editor';save();render();toast('本章已归档，下一章已经准备好')};
+
+actions.startWriting=()=>modal('开始一个新故事',`<p class="modal-help">先回答五个问题，墨屿会建立故事骨架并把你带进第一章。之后每一章都沿着“写作 → 记忆确认 → 回顾 → 下一章”推进。</p><label>作品名</label><input id="wTitle" placeholder="例如：雾中的第七码头"><label>一句话故事设定</label><textarea id="wPremise" placeholder="谁，在什么处境下，想得到什么？"></textarea><label>类型</label><input id="wGenre" placeholder="例如：悬疑 / 科幻 / 言情"><label>主角</label><input id="wHero" placeholder="姓名或身份"><label>眼前阻力</label><textarea id="wConflict" placeholder="什么正在阻止主角？本章必须付出什么代价？"></textarea>`,w=>{const title=w.querySelector('#wTitle').value.trim(),premise=w.querySelector('#wPremise').value.trim(),genre=w.querySelector('#wGenre').value.trim(),hero=w.querySelector('#wHero').value.trim(),conflict=w.querySelector('#wConflict').value.trim();if(!title||!premise||!hero||!conflict){toast('请至少填写作品名、故事设定、主角和眼前阻力');return false}state.project={...state.project,title,genre,summary:premise,book_status:'writing'};let first=state.chapters[0];if(!first||first.title==='第一章 还没有开始的故事'){first={id:crypto.randomUUID(),title:'第一章 · 起点',body:'',status:'草稿',updated:Date.now()};state.chapters=[first]}first.title='第一章 · 起点';first.body=`场景目标：让读者看见主角此刻最想得到什么。\n\n眼前阻力：${conflict}\n\n【人物】${hero}\n\n从一个正在发生的动作开始：`;first.status='进行中';first.chapter_goal=conflict;first.review_status='unreviewed';first.review={};first.updated=Date.now();selectWorkspaceChapter(first.id);if(!state.records.some(r=>r.type==='人物'&&r.name===hero))state.records.push({id:crypto.randomUUID(),type:'人物',name:hero,description:`主角。欲望来自：${premise}`});if(!state.plot.setup.some(x=>(typeof x==='string'?x:x.text)===conflict))state.plot.setup.push(conflict);setWorkspaceView('editor');aiDraft=null});
+actions.continueWriting=()=>{if(state.project.book_status==='complete')return toast('全书已完稿，请先在终稿检查中恢复写作');const current=state.chapters.find(c=>c.status!=='完成')||state.chapters[state.chapters.length-1];if(!current)return actions.startWriting();openWorkspaceChapter(current.id);render()};
 function recordKnowledgeOwners(record){
  const scope=record.knowledge_scope||{},lists=[record.known_by,scope.known_by,scope.characters,scope.entities]
   .filter(value=>Array.isArray(value)&&(value.length||record.private||scope.private));
@@ -1856,18 +3946,28 @@ function recordScopeLabel(record){
  if(mode&&mode!=='world_truth')parts.push({character_belief:'人物认知',author_plan:'作者计划',narrator:'叙述信息',inference:'推测'}[mode]||mode);
  return parts.join(' · ');
 }
-function editRecord(id){
+function recordEditSnapshot(record,includeScope=false){
+ if(!record)return null;
+ const fields={type:record.type,name:record.name,aliases:record.aliases||[],description:record.description||''};
+ if(includeScope){
+  for(const key of ['knowledge_scope','known_by','private','epistemic_mode','available_from','valid_start','valid_end'])
+   fields[key]=record[key]??null;
+ }
+ return MoyuSync.copy(fields);
+}
+function openRecordForm(id){
  const r=id?state.records.find(x=>x.id===id):{type:'人物',name:'',description:'',aliases:[]};if(!r)return;
+ const expectedRecord=id?recordEditSnapshot(r,true):null;
  const owner=requestedProject,branch=state.branch_id||state.project?.branch_id||'main',scope=r.knowledge_scope||{},owners=recordKnowledgeOwners(r);
  const current=()=>owner===requestedProject&&branch===(state.branch_id||state.project?.branch_id||'main');
  const start=chapterNumberFromScope(scope.available_from||r.available_from||r.valid_start||scope.valid_start)||'';
  const end=chapterNumberFromScope(r.valid_end||scope.valid_end)||'';
  const visibility=owners===null?'all':owners.length?'people':'author';
  const modes={world_truth:'世界事实',character_belief:'人物认知或误信',author_plan:'尚未发生的作者计划',narrator:'叙述信息',inference:'推测'};
- authorForm(id?'编辑设定':'新建设定',`<label>类型</label><input id="recordType" value="${esc(r.type)}" placeholder="人物 / 地点 / 势力 / 物品">
+ editorSurface.form(id?'编辑设定':'新建设定',`<label>类型</label><input id="recordType" value="${esc(r.type)}" placeholder="人物 / 地点 / 势力 / 物品">
  <label>名称</label><input id="recordName" value="${esc(r.name)}" required>
  <label>别名</label><input id="recordAliases" value="${esc((Array.isArray(r.aliases)?r.aliases:[]).join('、'))}" placeholder="阿岚、小岚">
- <label>描述</label><textarea id="recordDesc">${esc(r.description)}</textarea>
+ <label>描述</label><textarea id="recordDesc">${escTextarea(r.description)}</textarea>
  <fieldset class="record-scope-fields"><legend>写作可见范围</legend>
  <label>信息类型<select id="recordMode">${Object.entries(modes).map(([value,label])=>`<option value="${value}" ${(r.epistemic_mode||scope.epistemic_mode||'world_truth')===value?'selected':''}>${label}</option>`).join('')}</select></label>
  <label>可用视角<select id="recordVisibility"><option value="all" ${visibility==='all'?'selected':''}>所有视角</option><option value="people" ${visibility==='people'?'selected':''}>仅指定知情人物</option><option value="author" ${visibility==='author'?'selected':''}>仅作者可见</option></select></label>
@@ -1891,16 +3991,65 @@ function editRecord(id){
   if(!payload.name)throw new Error('请填写设定名称');
   if(Array.from(payload.name).length>500||Array.from(payload.type).length>100||Array.from(payload.description).length>20000)
    throw new Error('设定名称、类型或描述超过支持的字数');
+  if(id)payload.expected_record=expectedRecord;
   if(backendOnline)await durableOperation(id?`/api/records/${encodeURIComponent(id)}`:'/api/records',id?'PATCH':'POST',payload,current);
   else{
    const target=id?state.records.find(item=>item.id===id):{id:crypto.randomUUID()};
    Object.assign(target,payload);if(!id)state.records.push(target);save();
   }
   if(!current())return;
-  if(typeof authorRefreshWorkbenchKnowledge==='function'&&authorRefreshWorkbenchKnowledge())authorLoadWorkbenchContext();
-  else render();
+  editorSurface.refreshKnowledge();
   toast(backendOnline?'设定和可见范围已保存到本机':'设定和可见范围已保留为本页草稿');
  });
 }
-function toast(t){const x=document.querySelector('#toast');x.textContent=t;x.classList.add('show');setTimeout(()=>x.classList.remove('show'),1500)}
-document.querySelectorAll('.nav-item').forEach(b=>b.onclick=()=>{view=b.dataset.view;render()});document.querySelector('#editProjectBtn').onclick=()=>modal('编辑作品信息',`<label>作品名</label><input id="pTitle" value="${esc(state.project.title)}"><label>一句话简介</label><textarea id="pSummary">${esc(state.project.summary)}</textarea><label>目标字数</label><input id="pGoal" type="number" value="${state.project.goal||50000}">`,w=>{state.project.title=w.querySelector('#pTitle').value||'未命名长篇';state.project.summary=w.querySelector('#pSummary').value;state.project.goal=Number(w.querySelector('#pGoal').value)||50000});document.querySelector('#finalCheckBtn').onclick=showFinalizationCheck;document.querySelector('#markdownExportBtn').onclick=markdownExport;document.querySelector('#epubExportBtn').onclick=epubExport;document.querySelector('#exportBtn').onclick=()=>{downloadText(exportFilename('json'),JSON.stringify(state,null,2),'application/json;charset=utf-8');toast('已导出 JSON 备份')};document.querySelector('#importBtn').onclick=()=>document.querySelector('#fileInput').click();document.querySelector('#fileInput').onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{try{const imported=normalizeState(JSON.parse(rd.result));if(!imported)throw new Error('invalid');delete imported.version;delete imported.full_state;state=imported;activeChapter=state.chapters[0]?.id;save();render();toast('已导入作品')}catch{toast('文件格式不正确')}};rd.readAsText(f)};document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save();toast('已保存')}});render();hydrate();loadAIStatus();
+let toastDismissTimer=null;
+function toast(t,duration=1500){
+ const x=document.querySelector('#toast');
+ clearTimeout(toastDismissTimer);
+ x.textContent=t;
+ x.classList.add('show');
+ toastDismissTimer=setTimeout(()=>{
+  x.classList.remove('show');
+  toastDismissTimer=null;
+ },duration);
+}
+document.querySelector('#finalCheckBtn').onclick=showFinalizationCheck;
+document.querySelector('#importBtn').onclick=()=>document.querySelector('#fileInput').click();
+// 章节计划等子编辑器已经处理过保存时，不再用正文的保存状态覆盖它们。
+document.addEventListener('keydown',async event=>{
+ if(event.defaultPrevented||!(event.metaKey||event.ctrlKey)||event.key.toLowerCase()!=='s')return;
+ event.preventDefault();
+ if(!editorSurface||event.isComposing||event.keyCode===229||event.repeat)return;
+ if(editorSurface.hasDialog())return toast('请先处理当前对话框');
+ if(desktopOffline)return showDesktopRecovery();
+ const scope=currentWorkspace();
+ if(!await bookNavigation.savePlan())return;
+ if(!isCurrentWorkspace(scope))return;
+ if(mergePending){showMergeConflict();return}
+ if(windowDrafts.hasPending()){
+  retryBufferedDrafts();
+  // 只改了窗口便签或助手消息时，不为一次重试制造新的正文版本。
+  if(!isDirty()&&!saveError&&!syncInFlight&&!hasUnstoredCandidateEdits())
+   return toast(windowDrafts.hasPending()?'草稿暂存失败，请保持窗口打开或复制留存。':'草稿已暂存到本机');
+ }
+ try{
+  if(hasUnstoredCandidateEdits()){
+   taskQueue.persist({immediate:true});
+   if(aiDraft)editorSurface.presentCandidate(aiDraft);
+  }
+  save();
+  const saved=await syncBackend();
+  if(!isCurrentWorkspace(scope)||editorSurface.hasDialog())return;
+  const pending=hasUnstoredCandidateEdits();
+  if(saved&&!isDirty()&&!saveError&&!mergePending){
+   if(windowDrafts.hasPending())return toast('正文已保存，另有草稿暂存失败，请保持窗口打开。');
+   toast(pending?'正文已保存，候选修改未保存，请先复制留存':'已保存到本机');
+   return;
+  }
+  if(mergePending){showMergeConflict();return}
+  const cached=cacheDraft();
+  saveIndicator();
+  const message=!cached?saveError:saveError||'已暂存草稿，尚未同步到本机书库';
+  toast(pending?message+'。候选修改未保存，请先复制留存':message);
+ }catch(error){if(isCurrentWorkspace(scope))toast('保存尚未完成，请保持窗口打开并检查保存状态')}
+});

@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import heapq
 import io
 import json
 import math
@@ -330,6 +331,7 @@ JSON_REFERENCES = {
     "result_revision_id": "document_revision", "entity_id": "entity", "record_id": "entity",
     "subject_entity_id": "entity", "from_entity_id": "entity", "to_entity_id": "entity",
     "source_span_id": "source_span", "candidate_memory_id": "candidate_memory",
+    "old_source_span_id": "source_span", "new_source_span_id": "source_span",
     "assertion_id": "assertion", "source_assertion_id": "assertion",
     "character_state_id": "character_state", "plot_id": "app_plot_item",
     "memory_id": "candidate_memory", "relation_id": "app_story_relation",
@@ -504,12 +506,19 @@ def tables(conn):
         if row[0] not in SKIP_TABLES and not row[0].startswith("app_search_fts_")]
 
 
-def _portable_model_settings(raw):
+def _portable_model_settings(raw, *, restoring=False):
     from .moyu_settings import PARAMETERS, TASKS, _connection_options
 
     settings = _strict_json(raw)
     if not isinstance(settings, dict):
         raise ValueError("备份中的模型设置格式无效")
+    raw_settings = settings
+    has_old_credential = any(
+        (v := raw_settings.get(key)) not in (None, "", [], {}) and not (isinstance(v, str) and not v.strip())
+        for key in ("_credential_ref", "api_key", "token", "authorization")
+    )
+    if not settings.get("connection_workflow") and has_old_credential:
+        settings["base_url"] = ""
     public = {"base_url", "model", "models", "styles", "parameters", "task_parameters", "daily_limit",
               "api_protocol", "output_token_parameter", "include_usage",
               "provider", "custom_request_path", "models_path", "user_agent",
@@ -583,6 +592,12 @@ def _portable_model_settings(raw):
         settings["task_connections"] = {}
     if settings.get("connection_workflow"):
         settings.update(base_url="", model="", models={})
+    if restoring:
+        # 备份不携带本机手填记录。仅保护清洗后确实随书带入的设置，不信任包内私有标记。
+        fields = settings.keys() & {"daily_limit", "parameters", "task_parameters"}
+        if "max_tokens" in settings.get("parameters", {}):
+            fields.add("max_tokens")
+        settings["_manual_generation_fields"] = sorted(fields)
     settings["_credential_ref"] = None
     settings["last_probe"] = None
     return json.dumps(settings, ensure_ascii=False, allow_nan=False)
@@ -601,9 +616,37 @@ def _scrub_studio_connections(table, row):
     elif table == "app_studio_editorial_policy":
         if "executive_editor_connection_id" in row:
             row["executive_editor_connection_id"] = ""
-    elif table == "app_studio_partner_prefs":
-        if "model_connection_id" in row:
-            row["model_connection_id"] = ""
+    elif table == "app_studio_partner_prefs" and "model_connection_id" in row:
+        row["model_connection_id"] = ""
+
+
+def _detach_deleted_chat_links(conn, tables):
+    """A removed discussion leaves a historical job. Only detach its obsolete
+    pointer on export. Never modify the live job or relax incoming ZIP checks.
+    """
+    if not {"app_agent_chat_turn", "app_agent_chat_session"} <= tables.keys():
+        return
+    bound = {row["job_id"] for row in tables["app_agent_chat_turn"]}
+    for job in tables.get("app_ai_job", []):
+        if job["task"] != "assistant_chat" or job["id"] in bound:
+            continue
+        context = _strict_json(job["context_json"])
+        marker = context.get("_agent_chat") if isinstance(context, dict) else None
+        if not isinstance(marker, dict) or set(marker) != {"chat_session_id", "chat_turn_id"}:
+            continue
+        if not all(isinstance(value, str) and value.strip() for value in marker.values()):
+            continue
+        # Check the entire snapshot. A link into another book or a different
+        # live turn is a mismatch, not evidence of a deleted discussion.
+        if conn.execute("SELECT 1 FROM app_agent_chat_turn WHERE id=? OR job_id=?",
+                        (marker["chat_turn_id"], job["id"])).fetchone():
+            raise ValueError("备份中的聊天消息与模型任务归属不一致")
+        session = conn.execute("SELECT project_id,branch_id FROM app_agent_chat_session WHERE id=?",
+                               (marker["chat_session_id"],)).fetchone()
+        if session and (session[0], session[1]) != (job["project_id"], job["branch_id"]):
+            raise ValueError("备份中的聊天记录跨越了作品或稿件分支")
+        del context["_agent_chat"]
+        job["context_json"] = json.dumps(context, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
 def capture(conn, project):
@@ -629,6 +672,11 @@ def capture(conn, project):
             query, args = f'SELECT * FROM "{table}" WHERE entity_id IN (SELECT id FROM entity WHERE project_id=?)', (project,)
         else:
             continue
+        # The reader uses insertion order for the current revision and the
+        # default branch. An index on created_at may reorder edits after a
+        # clock correction, even when the database itself is intact.
+        if table in {"document_revision", "branch", "event_log", "app_chapter_analysis", "app_story_review"}:
+            query += " ORDER BY rowid"
         rows = []
         for row in conn.execute(query, args):
             item = dict(row)
@@ -640,6 +688,7 @@ def capture(conn, project):
                     item[key] = {"$blob": base64.b64encode(value).decode("ascii")}
             rows.append(item)
         result[table] = rows
+    _detach_deleted_chat_links(conn, result)
     # Global author/provenance agents are included only when this book actually
     # references them. Recovery must never borrow their IDs from another device.
     for table in ("actor", "prov_agent"):
@@ -658,6 +707,20 @@ def capture(conn, project):
         for row in conn.execute(f'SELECT * FROM "{table}" WHERE project_id IS NULL ORDER BY rowid'):
             if row["id"] in referenced:
                 result[table].append(dict(row))
+    # Schema v1 stored only an author ID. Its v1.1 migration creates the actor
+    # table without backfilling historical rows. Preserve those IDs in this
+    # book's snapshot without borrowing another book's author or granting the
+    # historical reference the role of the current user. Incoming ZIPs still
+    # require a complete, self-contained actor graph.
+    if "actor" in result:
+        authors = {row["id"] for row in result["actor"]}
+        for table in ("document_revision", "event_log", "deletion_event", "audit_event"):
+            for row in result.get(table, []):
+                identity = row.get("actor_id")
+                if identity and identity not in authors:
+                    result["actor"].append({"id": identity, "project_id": project,
+                                            "kind": "legacy", "name": "旧稿未记录作者资料"})
+                    authors.add(identity)
     return {"format": "moyu-complete-project", "version": 1, "project_id": project,
             "schema_version": conn.execute("PRAGMA user_version").fetchone()[0],
             "tables": result}
@@ -694,9 +757,11 @@ def create(conn, database, directory, project, branch, timestamp):
         archive.writestr("project.json", raw)
         archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False))
     package = buffer.getvalue()
+    del raw, payload
     path = directory / (backup_id + ".zip")
+    # Only unlink a file this call created. An existing archive must survive a collision.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as output:
             output.write(package)
         if os.name == "posix":
@@ -704,6 +769,7 @@ def create(conn, database, directory, project, branch, timestamp):
         loaded = read(path, project)
         if loaded["sha256"] != digest:
             raise ValueError("backup verification failed")
+        validate_payload(conn, loaded["payload"], manifest=loaded["manifest"])
         conn.execute("INSERT INTO app_backup_artifact VALUES(?,?,?,?,?,?,?,?)",
                      (backup_id, project, branch, title, timestamp, len(package), digest,
                       json.dumps(manifest, ensure_ascii=False)))
@@ -775,6 +841,67 @@ def read(path, project=None):
     return read_bytes(raw, project)
 
 
+class HistoryUnavailable(Exception):
+    """A history entry may have survived without its separate ZIP file."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+def history_status(path: Path, size: int) -> str:
+    """One metadata lookup per row. Validate the contents only when opened."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "unavailable"
+    if not stat.S_ISREG(info.st_mode):
+        return "unavailable"
+    if not info.st_size or info.st_size != size:
+        return "changed"
+    return "present"
+
+
+def read_history(conn: sqlite3.Connection, directory: Path, backup_id: str,
+                 project: str, branch: str) -> tuple[bytes, dict]:
+    """Open the exact artifact once. Restore and download verify the same bytes."""
+    row = conn.execute(
+        "SELECT size_bytes,sha256 FROM app_backup_artifact WHERE id=? AND project_id=? AND branch_id=?",
+        (backup_id, project, branch),
+    ).fetchone()
+    if not row:
+        raise HistoryUnavailable(404, "备份不存在")
+    path = directory / (backup_id + ".zip")
+    missing = "备份文件缺失，历史记录仍保留。请从电脑选择原 ZIP，或为当前作品新建完整备份。"
+    changed = "文件与备份记录不符，请选择原来的完整备份 ZIP。"
+    unavailable = "暂时无法读取备份文件，请检查文件位置和读取权限。"
+    status = history_status(path, row["size_bytes"])
+    if status == "missing":
+        raise HistoryUnavailable(404, missing)
+    if status == "changed":
+        raise HistoryUnavailable(409, changed)
+    if status != "present":
+        raise HistoryUnavailable(409, unavailable)
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_ARCHIVE_BYTES + 1)
+    except FileNotFoundError as exc:
+        raise HistoryUnavailable(404, missing) from exc
+    except OSError as exc:
+        raise HistoryUnavailable(409, unavailable) from exc
+    try:
+        archive = read_bytes(raw, project)
+    except ValueError as exc:
+        raise HistoryUnavailable(409, "备份文件未通过校验，请选择另一份完整备份 ZIP。") from exc
+    manifest = archive["manifest"]
+    if (manifest.get("id") != backup_id or manifest.get("branch_id") != branch
+            or archive["sha256"] != row["sha256"] or len(raw) != row["size_bytes"]):
+        raise HistoryUnavailable(409, changed)
+    return raw, archive
+
+
 def _blob(value):
     if not isinstance(value, dict) or set(value) != {"$blob"} or not isinstance(value["$blob"], str):
         raise ValueError("备份中的原始字节格式无效")
@@ -807,12 +934,117 @@ def _schema(conn, data):
     return result
 
 
-def _decoded_data(data, schema):
+def _order_revision_chains(data):
+    """Rebuild each node's append order, including old time-sorted archives."""
+    rows = data.get("document_revision", [])
+    positions = {}
+    for index, row in enumerate(rows):
+        key = row["branch_id"], row["document_node_id"]
+        positions.setdefault(key, []).append(index)
+    for node in data.get("document_node", []):
+        if node.get("kind") == "chapter" and (node["branch_id"], node["id"]) not in positions:
+            raise ValueError("备份中的章节缺少正文版本，无法确定末版")
+    heads = {branch.get("head_revision") for branch in data.get("branch", [])}
+    for slots in positions.values():
+        # Each original edit, including a restore, appends a child of the
+        # immediately preceding revision. Do not infer history from timestamps
+        # or random IDs. Retain interleaving between independent documents.
+        children = {}
+        for index in slots:
+            row = rows[index]
+            parent = row["parent_id"]
+            if parent in children or (parent is not None and parent in heads):
+                raise ValueError("备份的正文版本有分叉或与分支最新稿不一致，无法确定末版")
+            children[parent] = row
+        parent = None
+        for index in slots:
+            row = children.pop(parent, None)
+            if row is None:
+                raise ValueError("备份的正文版本缺失或形成循环，无法确定末版")
+            rows[index] = row
+            parent = row["id"]
+
+
+def _order_story_reviews(data):
+    """旧备份可能按最后一次决定排序。只用同章报告明确记录的替代关系校正先后。"""
+    rows = data.get("app_story_review", [])
+    positions = {}
+    for index, row in enumerate(rows):
+        group = row["project_id"], row["branch_id"], row["chapter_id"]
+        positions.setdefault(group, []).append(index)
+    for slots in positions.values():
+        if len(slots) < 2:
+            continue
+        locations = {rows[i]["id"]: i for i in slots}
+        incoming = dict.fromkeys(slots, 0)
+        successors = {}
+        for i in slots:
+            payload = _strict_json(rows[i]["payload_json"])
+            target = payload.get("superseded_by") if isinstance(payload, dict) else None
+            if isinstance(target, str) and target in locations:
+                successors[i] = locations[target]
+                incoming[locations[target]] += 1
+        if all(i < j for i, j in successors.items()):
+            continue
+        # 其余章节的位置保持原状。多个报告都能排入时，优先沿用备份里的顺序。
+        ready = [i for i in slots if not incoming[i]]
+        ordered = []
+        while ready:
+            i = heapq.heappop(ready)
+            ordered.append(rows[i])
+            if i in successors:
+                j = successors[i]
+                incoming[j] -= 1
+                if not incoming[j]:
+                    heapq.heappush(ready, j)
+        if len(ordered) != len(slots):
+            raise ValueError("备份里的审稿报告相互替代，无法确定处理顺序，未恢复任何内容")
+        for i, item in zip(slots, ordered, strict=True):
+            rows[i] = item
+
+
+
+# 仅接纳创作台明确迁移过的旧列组合。整张表必须来自同一结构，
+# 不为基础资料、未知列或个别损坏的行猜值。顺序与本地升级保持一致。
+_STUDIO_COLUMN_UPGRADES = {
+    "app_studio_project_profile": (
+        {"platform": "", "preset_id": ""},
+        {"total_volumes": 0, "words_per_chapter": 0},
+    ),
+    "app_studio_voice_profile": (
+        {"preset_id": "", "platform_override": "", "renwei_enabled": 1,
+         "auto_temp_enabled": 1, "style_note": ""},
+        {"anti_ai_enabled": 1},
+    ),
+    "app_studio_partner_prefs": ({"execution_mode": "propose"},),
+}
+
+
+def _upgrade_studio_rows(table, rows, columns):
+    if not rows or table not in _STUDIO_COLUMN_UPGRADES:
+        return []
+    missing = columns - rows[0].keys()
+    if not missing:
+        return []
+    defaults = {}
+    for group in reversed(_STUDIO_COLUMN_UPGRADES[table]):
+        defaults.update(group)
+        if missing == defaults.keys() and all(row.keys() == columns - missing for row in rows):
+            for row in rows:
+                row.update(defaults)
+            return [f"{table}.{field}" for field in defaults]
+    raise ValueError("备份与当前版本的数据格式不一致")
+
+
+def _decoded_data(data, schema, *, defaults_applied=None):
     decoded = copy.deepcopy(data)
     identifiers = {}
     for table, rows in decoded.items():
         columns = schema[table]["columns"]
         column_names = {column[1] for column in columns}
+        applied = _upgrade_studio_rows(table, rows, column_names)
+        if defaults_applied is not None:
+            defaults_applied.extend(applied)
         primary = [column[1] for column in columns if column[5]]
         seen = set()
         for row in rows:
@@ -843,7 +1075,10 @@ def _decoded_data(data, schema):
                 elif not isinstance(value, (str, int, float, bytes)):
                     raise ValueError("备份字段类型错误")
                 if name.endswith("_json") and value is not None:
-                    _strict_json(value)
+                    parsed = _strict_json(value)
+                    if ((table, name) in {("app_chapter_meta", "review_json"), ("candidate_memory", "payload_json")}
+                            and not isinstance(parsed, dict)):
+                        raise ValueError("备份中的章节审阅或记忆资料格式无效")
             identity = tuple(row[key] for key in primary)
             if not primary or identity in seen or any(value == "" for value in identity):
                 raise ValueError("备份记录身份重复或缺失")
@@ -853,6 +1088,8 @@ def _decoded_data(data, schema):
                 if identifier in identifiers:
                     raise ValueError("备份的持久身份重复")
                 identifiers[identifier] = (table, row)
+    _order_revision_chains(decoded)
+    _order_story_reviews(decoded)
     return decoded, identifiers
 
 
@@ -861,9 +1098,23 @@ def _check_graph(data, schema, project, *, full):
                for table, rows in data.items()}
     all_ids = {identity: row for index in indexes.values() for identity, row in index.items()}
 
+    # 同一整理任务可多次重试，关系表只记录首次任务。反向检查声明，
+    # 防止只保留空关系表就被当成无整理功能的旧包。
+    declarations = {}
+    retries = {}
+
+    def note_revision(run_id, binding):
+        if binding is None:
+            return
+        if not isinstance(binding, dict) or not isinstance(binding.get("parent_run_id"), str):
+            raise ValueError("备份中的候选整理声明无效")
+        parent = binding["parent_run_id"]
+        if declarations.setdefault(run_id, parent) != parent:
+            raise ValueError("备份中的候选整理声明不一致")
+
     def require(table, identity):
         if identity is None:
-            return None
+            raise ValueError("备份中的资料缺少必要引用")
         result = indexes.get(table, {}).get(identity)
         if result is None:
             raise ValueError("备份中的资料引用不属于当前作品或缺少原记录")
@@ -884,9 +1135,9 @@ def _check_graph(data, schema, project, *, full):
 
     for table, rows in data.items():
         for row in rows:
-            if "project_id" in row and row["project_id"] != project:
-                if not (table in {"actor", "prov_agent"} and row["project_id"] is None):
-                    raise ValueError("备份包含其他作品资料")
+            if ("project_id" in row and row["project_id"] != project
+                    and not (table in {"actor", "prov_agent"} and row["project_id"] is None)):
+                raise ValueError("备份包含其他作品资料")
             if row.get("branch_id") is not None:
                 branch = require("branch", row["branch_id"])
                 if branch.get("project_id") != project:
@@ -918,9 +1169,10 @@ def _check_graph(data, schema, project, *, full):
                     raise ValueError("备份中的资料跨越了稿件分支")
             if table == "document_revision":
                 node = require("document_node", row["document_node_id"])
-                parent = require("document_revision", row.get("parent_id"))
+                parent_id = row.get("parent_id")
                 if node["branch_id"] != row["branch_id"] or (
-                        parent and parent["document_node_id"] != row["document_node_id"]):
+                        parent_id is not None and require("document_revision", parent_id)["document_node_id"]
+                        != row["document_node_id"]):
                     raise ValueError("备份中的正文版本归属不一致")
             elif table == "branch" and row.get("head_revision") is not None:
                 if require("document_revision", row["head_revision"])["branch_id"] != row["id"]:
@@ -961,8 +1213,11 @@ def _check_graph(data, schema, project, *, full):
                 context = _strict_json(row["context_json"])
                 if not isinstance(context, dict):
                     raise ValueError("备份中的模型任务上下文格式无效")
-                if row.get("result_json") is not None and not isinstance(_strict_json(row["result_json"]), dict):
-                    raise ValueError("备份中的模型结果格式无效")
+                if row.get("result_json") is not None:
+                    result = _strict_json(row["result_json"])
+                    if not isinstance(result, dict):
+                        raise ValueError("备份中的模型结果格式无效")
+                    note_revision(row["ai_run_id"], result.get("candidate_revision"))
                 current = context.get("current_chapter")
                 if current is not None and (
                         not isinstance(current, dict) or current.get("id") != row["chapter_id"]):
@@ -971,17 +1226,18 @@ def _check_graph(data, schema, project, *, full):
                 if isinstance(source, dict) and source.get("chapter_id") not in (None, row["chapter_id"]):
                     raise ValueError("备份中的模型任务与来源章节不一致")
                 for binding_key in ("_candidate_revision", "candidate_revision"):
-                    if context.get(binding_key) and "app_candidate_revision" not in data:
-                        raise ValueError("备份缺少候选整理关系")
+                    note_revision(row["ai_run_id"], context.get(binding_key))
+                if row.get("retry_of"):
+                    retries.setdefault(row["retry_of"], []).append(row["ai_run_id"])
             elif table == "ai_run":
-                if not isinstance(_strict_json(row["consent_json"]), dict):
-                    raise ValueError("备份中的模型授权记录格式无效")
                 consent = _strict_json(row["consent_json"])
-                if consent.get("candidate_revision") and "app_candidate_revision" not in data:
-                    raise ValueError("备份缺少候选整理关系")
+                if not isinstance(consent, dict):
+                    raise ValueError("备份中的模型授权记录格式无效")
+                note_revision(row["id"], consent.get("candidate_revision"))
             elif table == "app_studio_wiki_note" and row.get("source_entity_id"):
                 require("entity", row["source_entity_id"])
 
+    pending = []
     for row in data.get("app_candidate_revision", []):
         parent = require("ai_run", row["parent_run_id"])
         child = require("app_ai_job", row["job_id"])
@@ -994,6 +1250,21 @@ def _check_graph(data, schema, project, *, full):
                 or not isinstance(binding.get("root_run_id"), str)):
             raise ValueError("备份中的父子候选关系不一致")
         require("ai_run", binding.get("root_run_id"))
+        if child.get("retry_of"):
+            raise ValueError("备份中的整理关系未指向首次任务")
+        pending.append(child["ai_run_id"])
+    linked = set()
+    while pending:
+        current = pending.pop()
+        if current in linked:
+            continue
+        linked.add(current)
+        for retry in retries.get(current, ()):
+            if declarations.get(retry) != declarations[current]:
+                raise ValueError("备份中的重试与原候选整理关系不一致")
+            pending.append(retry)
+    if declarations.keys() - linked:
+        raise ValueError("备份缺少候选整理关系")
     for row in data.get("app_planning_attempt", []):
         if row.get("job_id") and full:
             job = require("app_ai_job", row["job_id"])
@@ -1063,10 +1334,10 @@ def _check_chat_graph(data, indexes, project, branch_of):
                             or binding.get("chat_session_id") != row["session_id"]
                             or binding.get("chat_turn_id") != row["id"]):
                         raise ValueError("备份中的聊天消息与模型任务归属不一致")
-            if table == "app_agent_chat_action":
-                if (row["kind"] not in {"continue", "polish", "inspect", "plan", "next_chapter", "open", "save_inspiration"}
-                        or row["status"] not in {"proposed", "confirming", "confirmed", "dismissed"}):
-                    raise ValueError("备份中的聊天动作类型或状态无效")
+            if table == "app_agent_chat_action" and (
+                    row["kind"] not in {"continue", "polish", "inspect", "plan", "next_chapter", "open", "save_inspiration"}
+                    or row["status"] not in {"proposed", "confirming", "confirmed", "dismissed"}):
+                raise ValueError("备份中的聊天动作类型或状态无效")
 
             for field, raw in row.items():
                 if field.endswith("_json") and raw is not None:
@@ -1165,6 +1436,8 @@ def _check_json_graph(value, indexes, project, branch, *, key="", historical=Fal
 
 
 def _check_content(data, indexes):
+    if any(row.get("event_type") == "project.purged" for row in data.get("event_log", [])):
+        raise ValueError("备份中的作品带有移除标记，请选择移除前的完整备份")
     revision_text = {}
     for row in data.get("document_revision", []):
         try:
@@ -1194,6 +1467,10 @@ def _check_content(data, indexes):
             from .moyu_import import parse_import
             parsed = parse_import(row["source_bytes"], row["filename"])
             metadata = _strict_json(row["metadata_json"])
+            if isinstance(metadata, dict) and metadata.get("source_version") == "revised":
+                if "revision_preview" not in parsed:
+                    raise ValueError("备份中标记的修订稿与原始文件不一致")
+                parsed = parsed["revision_preview"]
             text = "".join(chapter["body"] for chapter in parsed["chapters"])
             if (not isinstance(metadata, dict) or parsed["metadata"]["text_sha256"] != row["text_sha256"]
                     or metadata.get("text_sha256") != row["text_sha256"]):
@@ -1322,6 +1599,17 @@ def _insert_data(conn, data, order):
                              ("success", row["confirmed_by"], row["id"]))
 
 
+def _prefer_source_branch(data, source_branch):
+    """Match the workspace's first-active-by-rowid rule on decoded copies only."""
+    branches = data["branch"]
+    for index, branch in enumerate(branches):
+        if branch["id"] == source_branch and branch["status"] == "active":
+            # Keep all other branches in their original relative order.
+            branches.insert(0, branches.pop(index))
+            return
+    raise ValueError("所选稿件分支不存在、已归档或已合并，请从活动分支重新备份或复制")
+
+
 def validate_payload(conn, payload, *, manifest=None):
     """Validate a closed project graph against schema, with no target writes."""
     current_version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -1338,7 +1626,10 @@ def validate_payload(conn, payload, *, manifest=None):
     if manifest is not None:
         _manifest_binding(payload, manifest)
     schema = _schema(conn, data)
-    decoded, _ = _decoded_data(data, schema)
+    defaults = []
+    decoded, _ = _decoded_data(data, schema, defaults_applied=defaults)
+    if manifest is not None:
+        _prefer_source_branch(decoded, manifest["branch_id"])
     indexes = _check_graph(decoded, schema, payload["project_id"], full=full)
     _check_content(decoded, indexes)
     order = _table_order(decoded, schema)
@@ -1362,7 +1653,7 @@ def validate_payload(conn, payload, *, manifest=None):
                 raise ValueError("备份中的资料引用校验失败")
     except sqlite3.Error as error:
         raise ValueError("备份资料不满足当前版本的数据约束，未恢复任何内容") from error
-    return {"status": "compatible", "defaults_applied": [],
+    return {"status": "compatible", "defaults_applied": sorted(defaults),
             "absent_known_additive_tables": sorted((KNOWN_ADDITIVE_TABLES & existing_tables) - set(data))}
 
 
@@ -1400,6 +1691,16 @@ def remap_value(value, mapping, identities=None, key=""):
         return [remap_value(item, mapping, identities, key) for item in value]
     if isinstance(value, dict):
         result = {name: remap_value(item, mapping, identities, name) for name, item in value.items()}
+        # 报告中的资料编号也要指向副本。保留原校验值，旧报告仍须按新书核对，
+        # 作者可依据副本中的当前资料解释，不能直接沿用旧报告确认新稿。
+        if key in {"material_source", "decision_material_source"} and isinstance(result.get("dependencies"), list):
+            extra = {"project": "project", "record": "entity", "foreshadowing": "app_foreshadow_link",
+                     "plot_thread": "plot_thread"}
+            for source in result["dependencies"]:
+                if isinstance(source, dict) and isinstance(source.get("kind"), str) and source["kind"] in extra:
+                    target = extra[source["kind"]]
+                    if "id" in source:
+                        source["id"] = _remap_reference(source["id"], mapping, identities, target)
         if isinstance(value.get("id"), str) and value["id"] in mapping:
             # id is structural only on objects that explicitly declare their kind.
             kind = value.get("kind") or value.get("material_kind")
@@ -1415,7 +1716,7 @@ def remap_ai_record(value, mapping, identities=None, key=""):
     return remap_value(value, mapping, identities, key)
 
 
-def transplant(conn, payload, new_project, title=None):
+def transplant(conn, payload, new_project, title=None, *, source_branch=None):
     """Restore as an independent book, keeping the current book and its history."""
     started = time.perf_counter()
     validate_payload(conn, payload)
@@ -1425,6 +1726,8 @@ def transplant(conn, payload, new_project, title=None):
         raise ValueError("恢复副本的作品身份已存在")
     schema = _schema(conn, payload["tables"])
     data, _ = _decoded_data(payload["tables"], schema)
+    if source_branch is not None:
+        _prefer_source_branch(data, source_branch)
     if title is None or title == "":
         original_title = data["project"][0].get("name")
         restored_title = original_title[:PROJECT_TITLE_LIMIT - len(RESTORE_TITLE_SUFFIX)] + RESTORE_TITLE_SUFFIX
@@ -1469,7 +1772,7 @@ def transplant(conn, payload, new_project, title=None):
         reference_columns.add("id")
         for row in rows:
             if table == "app_model_settings":
-                row["settings_json"] = _portable_model_settings(row["settings_json"])
+                row["settings_json"] = _portable_model_settings(row["settings_json"], restoring=True)
             _scrub_studio_connections(table, row)
             if table == "app_studio_wiki_note" and row.get("source_entity_id"):
                 old_seid = row["source_entity_id"]
@@ -1479,6 +1782,12 @@ def transplant(conn, payload, new_project, title=None):
                     val = row.get(col)
                     if isinstance(val, str) and val:
                         row[col] = mapping.get(val, val)
+            # Older detached rows lack a session whose read-only flag can
+            # protect them. Retain their prior status as historical data.
+            if (table in {"app_studio_partner_proposal", "app_studio_partner_tx"}
+                    and row["session_id"] not in identities.get("app_agent_chat_session", set())
+                    and not row["status"].startswith("restored_")):
+                row["status"] = "restored_" + row["status"]
             if table == "app_studio_partner_proposal":
                 for col in ("session_id", "turn_id", "target_id"):
                     val = row.get(col)
@@ -1502,12 +1811,17 @@ def transplant(conn, payload, new_project, title=None):
                         continue
                     parsed = _strict_json(value)
                     if (table, key) in UNCHANGED_JSON:
-                        if table == "app_studio_partner_proposal" and key == "payload_json" and isinstance(parsed, dict):
+                        if table == "app_studio_partner_proposal" and isinstance(parsed, dict):
+                            # Only declared links change. Preserve prose, diffs,
+                            # original undo snapshots and their fingerprints.
                             changed = dict(parsed)
-                            for id_k in ("chapter_id", "record_id", "target_id", "stage_id"):
-                                old_v = changed.get(id_k)
-                                if isinstance(old_v, str) and old_v:
-                                    changed[id_k] = mapping.get(old_v, old_v)
+                            for id_k, target in {**JSON_REFERENCES, "tx_id": "app_studio_partner_tx",
+                                                 "stage_id": "app_studio_volume_stage"}.items():
+                                if id_k in changed:
+                                    changed[id_k] = _remap_reference(changed[id_k], mapping, identities, target)
+                            target_id = changed.get("target_id")
+                            if isinstance(target_id, str) and target_id:
+                                changed["target_id"] = mapping.get(target_id, target_id)
                         else:
                             changed = parsed
                     elif table == "app_timeline_event" and key == "entity_ids_json":
@@ -1518,10 +1832,26 @@ def transplant(conn, payload, new_project, title=None):
                         changed = [mapping.get(item, item) if isinstance(item, str) else item for item in parsed]
                     else:
                         changed = remap_value(parsed, mapping, identities)
+                        if (table == "app_ai_job" and key == "result_json" and isinstance(changed, dict)
+                                and changed.get("mode") == "partner_stream"):
+                            events = changed.get("tool_events")
+                            for item in [changed, *(events if isinstance(events, list) else [])]:
+                                if isinstance(item, dict) and "tx_id" in item:
+                                    item["tx_id"] = _remap_reference(
+                                        item["tx_id"], mapping, identities, "app_studio_partner_tx")
                         if (table in {"app_chapter_analysis", "app_story_review"}
                                 and key == "payload_json" and isinstance(changed, dict)
                                 and changed.get("id") in identities[table]):
                             changed["id"] = mapping[changed["id"]]
+                            if table == "app_story_review":
+                                # 只替换这份审稿和单条决定中指向其他报告的编号，保留原文和解释。
+                                if "superseded_by" in changed:
+                                    changed["superseded_by"] = _remap_reference(
+                                        changed["superseded_by"], mapping, identities, table)
+                                for finding in changed.get("findings") or []:
+                                    if isinstance(finding, dict) and "accepted_after_review_id" in finding:
+                                        finding["accepted_after_review_id"] = _remap_reference(
+                                            finding["accepted_after_review_id"], mapping, identities, table)
                     row[key] = json.dumps(changed, ensure_ascii=False, allow_nan=False)
                 elif key in reference_columns and isinstance(value, str):
                     row[key] = mapping.get(value, value)

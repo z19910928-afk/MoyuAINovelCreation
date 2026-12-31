@@ -12,6 +12,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.moyu_provider import (
@@ -98,8 +99,8 @@ def native_events(text="第一段第二段"):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    requests = []
-    scripts = {}
+    requests: ClassVar[list[dict]] = []
+    scripts: ClassVar[dict[str, tuple[int, str, list[bytes | int | float]]]] = {}
     lock = threading.Lock()
 
     def _record(self, payload=None):
@@ -146,6 +147,9 @@ class Handler(BaseHTTPRequestHandler):
 class ResponsesTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        with Handler.lock:
+            Handler.requests = []
+            Handler.scripts = {}
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         cls.server.daemon_threads = True
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)

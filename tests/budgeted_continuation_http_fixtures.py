@@ -20,11 +20,13 @@ import sys
 import tempfile
 import threading
 import time
+from typing import ClassVar
 import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -61,12 +63,12 @@ def requested_round(payload: dict) -> int:
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    calls: list[dict] = []
+    calls: ClassVar[list[dict]] = []
     lock = threading.Lock()
     release = threading.Event()
     # boom / trunc 只在第一次遇到时失败/截断：同一个 case 既能造出可重试的失败，
     # 又能在「重试」时给出成功。重试会校验模型身份，不能中途改 settings 换 case。
-    failed: set[str] = set()
+    failed: ClassVar[set[str]] = set()
 
     def do_POST(self) -> None:
         raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
@@ -82,6 +84,8 @@ class Handler(BaseHTTPRequestHandler):
         index = requested_round(payload)
         if case == "gate":
             # 挂住这一轮，让测试有机会在「正在生成」时请求取消。
+            type(self).release.wait(5)
+        elif case == "gatefinal" and index == 3:
             type(self).release.wait(5)
         elif case == "gate2" and index == 2:
             # 只挂第 2 轮：这一轮确实已经发出去，测试才能证明失败/取消轮也进账。
@@ -178,6 +182,8 @@ class Handler(BaseHTTPRequestHandler):
 class BudgetedContinuationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        # 本轮只关闭自己创建的线程池。类清理时恢复调用方原来的线程池。
+        cls.enterClassContext(patch.object(server, "_AI_EXECUTOR", None))
         cls.provider = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         cls.provider.daemon_threads = True
         cls.provider_thread = threading.Thread(target=cls.provider.serve_forever, daemon=True)
@@ -195,7 +201,13 @@ class BudgetedContinuationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix="moyu-budgeted-continuation-")
         self.root = Path(self.tmp.name)
+        self.addCleanup(setattr, server, "DB_PATH", server.DB_PATH)
         server.DB_PATH = self.root / "book.sqlite3"
+        previous_dir = os.environ.get("MOYU_CREDENTIALS_DIR")
+        if previous_dir is None:
+            self.addCleanup(os.environ.pop, "MOYU_CREDENTIALS_DIR", None)
+        else:
+            self.addCleanup(os.environ.update, MOYU_CREDENTIALS_DIR=previous_dir)
         os.environ["MOYU_CREDENTIALS_DIR"] = str(self.root / "private-keys")
         server.init_db()
         with server.connect() as conn:
@@ -382,6 +394,71 @@ class BudgetedContinuationTests(unittest.TestCase):
 
     # ---- 4. 取消能中断 -----------------------------------------------------------
 
+    def _close_during_round(self, case: str, number: int, target: int) -> dict:
+        self.settings(case)
+        with (patch.object(server, "_AI_STOPPING", threading.Event()),
+              patch.object(server, "_AI_EXECUTOR", None),
+              patch.object(server, "_AI_FUTURES", {}),
+              patch.object(server, "_AI_CANCEL_EVENTS", {})):
+            try:
+                status, job = self.enqueue(budget={"target_characters": target, "max_rounds": 6}, defer=False)
+                self.assertEqual(status, 202, job)
+                for _ in range(400):
+                    if len(self.calls_of(case)) >= number:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(len(self.calls_of(case)), number)
+                server.stop_ai_workers()
+                Handler.release.set()
+                detail = self.wait_job(job["id"])
+            finally:
+                Handler.release.set()
+                if server._AI_EXECUTOR is not None:
+                    server._AI_EXECUTOR.shutdown(wait=True)
+        self.assertEqual(len(self.calls_of(case)), number, "服务停止后不得自动派发新一轮")
+        result = detail["result"]
+        report = result["budgeted_continuation"]
+        body = "\n\n".join(round_text(index) for index in range(1, number + 1))
+        self.assertEqual(report["rounds"], number)
+        self.assertEqual(report["dispatched_calls"], number)
+        self.assertEqual(result["text"], body)
+        self.assertEqual(result["billing_state"], "usage_reported")
+        self.assert_chunks_form_one_segment(job["ai_run_id"], body)
+        run = self.run_row(job["ai_run_id"])
+        self.assertEqual(json.loads(run["token_json"])["usage"]["total_tokens"], 34 * number)
+        self.assertEqual(json.loads(run["consent_json"])["billing_state"], "usage_reported")
+        self.assertEqual(server.recover_ai_jobs(), [], "有已发记录的任务不能自动重放")
+        return detail
+
+    def test_shutdown_keeps_first_round_and_retries_only_on_request(self) -> None:
+        detail = self._close_during_round("gate", 1, 1000)
+        self.assertEqual(detail["status"], "failed")
+        self.assertFalse(detail["result"]["safe_to_apply"])
+        self.assertEqual(detail["result"]["error_code"], "automatic_dispatch_stopped")
+        self.assertEqual(detail["result"]["budgeted_continuation"]["stop_reason"], "failed")
+        self.assertEqual(len(self.calls_of("gate")), 1)
+        status, retried = self.request("POST", f"/api/ai/jobs/{detail['id']}/retry", {})
+        self.assertEqual(status, 202, retried)
+        resumed = self.wait_job(retried["id"])
+        self.assertEqual(resumed["status"], "success")
+        report = resumed["result"]["budgeted_continuation"]
+        self.assertEqual(report["resumed_from_run"], detail["ai_run_id"])
+        self.assertEqual(report["seed_characters"], 200)
+        self.assertTrue(resumed["result"]["text"].startswith(detail["result"]["text"]))
+        self.assertEqual(report["dispatched_calls"], len(self.calls_of("gate")) - 1)
+
+    def test_shutdown_keeps_two_confirmed_rounds_without_a_third(self) -> None:
+        detail = self._close_during_round("gate2", 2, 1000)
+        self.assertEqual(detail["status"], "failed")
+        self.assertFalse(detail["result"]["safe_to_apply"])
+        self.assertEqual(detail["result"]["error_code"], "automatic_dispatch_stopped")
+
+    def test_shutdown_keeps_target_reached_in_flight(self) -> None:
+        detail = self._close_during_round("gatefinal", 3, 600)
+        self.assertEqual(detail["status"], "success")
+        self.assertTrue(detail["result"]["safe_to_apply"])
+        self.assertEqual(detail["result"]["budgeted_continuation"]["stop_reason"], "target_reached")
+
     def test_cancel_stops_before_next_round(self) -> None:
         self.settings("gate")
         status, job = self.enqueue(budget={"target_characters": 1000, "max_rounds": 6}, defer=False)
@@ -470,7 +547,9 @@ class BudgetedContinuationTests(unittest.TestCase):
         self.assertEqual(result["mode"], "offline")
         self.assertEqual(result["usage_state"], "not_applicable")
         self.assertEqual(result["billing_state"], "not_dispatched")
-        self.assertGreaterEqual(report["dispatched_calls"], 1)
+        self.assertGreaterEqual(report["rounds"], 1)
+        self.assertEqual(report["rounds"], len(report["round_metrics"]))
+        self.assertEqual(report["dispatched_calls"], 0)
         self.assertTrue(result["text"])
         self.assertEqual(self.calls_of("offline"), [])
 

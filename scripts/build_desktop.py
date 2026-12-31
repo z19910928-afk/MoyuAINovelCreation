@@ -100,8 +100,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--arch", choices=("arm64", "x64"), help="Must match the current machine.")
     parser.add_argument("--backend-only", action="store_true", help="Only build the native backend.")
     parser.add_argument("--dir", action="store_true", help="Build an unpacked desktop application.")
+    parser.add_argument("--local-preview", action="store_true", help="Build an isolated, non-updating test app with --dir.")
     parser.add_argument("--node", default=os.environ.get("MOYU_NODE_BINARY", "node"))
     args = parser.parse_args(argv)
+    if args.local_preview and (not args.dir or args.backend_only):
+        parser.error("--local-preview requires --dir and cannot create release packages.")
     if args.backend_only and args.dir:
         parser.error("--backend-only and --dir cannot be combined.")
     if sys.version_info[:2] != (3, 11):
@@ -119,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     environment = os.environ.copy()
     environment["CSC_IDENTITY_AUTO_DISCOVERY"] = "false"
-    dist_dir = ROOT / "dist"
+    dist_dir = ROOT / ("dist-preview" if args.local_preview else "dist")
     staging_out: Path | None = None
     if target == "mac" and os.environ.get("GITHUB_ACTIONS") != "true":
         # macOS iCloud/FileProvider attaches com.apple.fileprovider.fpfs#P & FinderInfo
@@ -139,6 +142,11 @@ def main(argv: list[str] | None = None) -> int:
             "--publish",
             "never",
         ]
+        if args.local_preview:
+            command.extend(["-c.extraMetadata.moyuLocalPreview=true",
+                            "-c.appId=com.moyu.writer.preview.r3", "-c.productName=墨屿·三次改进体验版"])
+            if staging_out is None:
+                command.append(f"-c.directories.output={dist_dir}")
         if target == "mac":
             after_pack = ROOT / "desktop" / "after_pack.cjs"
             if after_pack.is_file():

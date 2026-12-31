@@ -1,12 +1,16 @@
 """Project-scoped LangGraph persistence in the same transaction as queued jobs."""
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping, Sequence
 import json
 import threading
 import uuid
+from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
-    BaseCheckpointSaver, CheckpointTuple, WRITES_IDX_MAP, get_checkpoint_metadata,
+    BaseCheckpointSaver, ChannelVersions, Checkpoint, CheckpointMetadata, CheckpointTuple,
+    WRITES_IDX_MAP, get_checkpoint_metadata,
 )
 
 
@@ -37,6 +41,12 @@ def install_schema(conn):
         conn.execute(statement)
 
 
+def _required_id(value: str | None) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("写作任务进度编号缺失或无效。")
+    return value
+
+
 class ScopedCheckpointSaver(BaseCheckpointSaver):
     """The server binds scope; graph configuration can never select another session.
 
@@ -55,8 +65,9 @@ class ScopedCheckpointSaver(BaseCheckpointSaver):
         self.thread_id = f"{self.project}:{self.branch}:{session_id}"
         self.lock = threading.RLock()
 
-    def _scope(self, config):
-        if config["configurable"].get("thread_id") != self.thread_id:
+    def _scope(self, config: RunnableConfig) -> tuple[str, str | None]:
+        settings = config.get("configurable")
+        if not isinstance(settings, Mapping) or settings.get("thread_id") != self.thread_id:
             raise ValueError("写作任务不属于当前作品。")
         row = self.conn.execute(
             "SELECT restored_read_only FROM app_agent_session WHERE id=? AND project_id=? AND branch_id=?",
@@ -64,16 +75,19 @@ class ScopedCheckpointSaver(BaseCheckpointSaver):
         ).fetchone()
         if row is None or row[0]:
             raise ValueError("恢复的写作任务仅供回看，不能继续执行。")
-        return config["configurable"].get("checkpoint_ns", "")
+        namespace = settings.get("checkpoint_ns", "")
+        if not isinstance(namespace, str):
+            raise ValueError("写作任务进度分区无效。")
+        key = settings.get("checkpoint_id")
+        return namespace, _required_id(key) if key is not None else None
 
-    def _config(self, namespace, key):
+    def _config(self, namespace: str, key: str) -> RunnableConfig:
         return {"configurable": {"thread_id": self.thread_id,
                                  "checkpoint_ns": namespace, "checkpoint_id": key}}
 
-    def get_tuple(self, config):
+    def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
         with self.lock:
-            namespace = self._scope(config)
-            key = config["configurable"].get("checkpoint_id")
+            namespace, key = self._scope(config)
             query = "SELECT checkpoint_key,parent_key,type,checkpoint,metadata FROM app_agent_checkpoint WHERE session_id=? AND project_id=? AND branch_id=? AND checkpoint_ns=?"
             args = [self.session_id, self.project, self.branch, namespace]
             if key:
@@ -94,21 +108,25 @@ class ScopedCheckpointSaver(BaseCheckpointSaver):
                 [(w[0], w[1], self.serde.loads_typed((w[2], w[3]))) for w in writes],
             )
 
-    def put(self, config, checkpoint, metadata, new_versions):
+    def put(self, config: RunnableConfig, checkpoint: Checkpoint, metadata: CheckpointMetadata,
+            new_versions: ChannelVersions) -> RunnableConfig:
         with self.lock:
-            namespace = self._scope(config)
+            namespace, parent = self._scope(config)
+            key = _required_id(checkpoint.get("id"))
             kind, value = self.serde.dumps_typed(checkpoint)
             self.conn.execute(
                 "INSERT INTO app_agent_checkpoint VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(session_id,checkpoint_ns,checkpoint_key) DO UPDATE SET type=excluded.type,checkpoint=excluded.checkpoint,metadata=excluded.metadata",
                 ("agcp_" + uuid.uuid4().hex, self.project, self.branch, self.session_id,
-                 checkpoint["id"], namespace, config["configurable"].get("checkpoint_id"),
+                 key, namespace, parent,
                  kind, value, json.dumps(get_checkpoint_metadata(config, metadata), ensure_ascii=False)),
             )
-            return self._config(namespace, checkpoint["id"])
+            return self._config(namespace, key)
 
-    def put_writes(self, config, writes, task_id, task_path=""):
+    def put_writes(self, config: RunnableConfig, writes: Sequence[tuple[str, Any]],
+                   task_id: str, task_path: str = "") -> None:
         with self.lock:
-            namespace = self._scope(config)
+            namespace, key = self._scope(config)
+            key = _required_id(key)
             replace = all(channel in WRITES_IDX_MAP for channel, _ in writes)
             conflict = " DO UPDATE SET channel=excluded.channel,type=excluded.type,value=excluded.value" if replace else " DO NOTHING"
             for idx, (channel, item) in enumerate(writes):
@@ -116,25 +134,41 @@ class ScopedCheckpointSaver(BaseCheckpointSaver):
                 self.conn.execute(
                     "INSERT INTO app_agent_write VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(session_id,checkpoint_ns,checkpoint_key,task_id,idx)" + conflict,
                     ("agwr_" + uuid.uuid4().hex, self.project, self.branch, self.session_id,
-                     config["configurable"]["checkpoint_id"], namespace, task_id, task_path,
+                     key, namespace, task_id, task_path,
                      WRITES_IDX_MAP.get(channel, idx), channel, kind, value),
                 )
 
-    def list(self, config, *, filter=None, before=None, limit=None):
+    def list(self, config: RunnableConfig | None, *, filter: dict[str, Any] | None = None,
+             before: RunnableConfig | None = None, limit: int | None = None) -> Iterator[CheckpointTuple]:
+        # An unfiltered history still belongs only to the server-bound session.
         with self.lock:
-            namespace = self._scope(config)
-            rows = self.conn.execute(
-                "SELECT checkpoint_key FROM app_agent_checkpoint WHERE session_id=? AND project_id=? AND branch_id=? AND checkpoint_ns=? ORDER BY checkpoint_key DESC",
-                (self.session_id, self.project, self.branch, namespace),
-            ).fetchall()
-            count = 0
-            for row in rows:
-                if before and row[0] >= before["configurable"]["checkpoint_id"]:
-                    continue
-                item = self.get_tuple(self._config(namespace, row[0]))
-                if filter and any(item.metadata.get(k) != v for k, v in filter.items()):
-                    continue
-                if limit is not None and count >= limit:
-                    break
-                count += 1
-                yield item
+            if config is None:
+                config = {"configurable": {"thread_id": self.thread_id}}
+            namespace, key = self._scope(config)
+            query = ("SELECT checkpoint_ns,checkpoint_key FROM app_agent_checkpoint "
+                     "WHERE session_id=? AND project_id=? AND branch_id=?")
+            args = [self.session_id, self.project, self.branch]
+            if "checkpoint_ns" in config.get("configurable", {}):
+                query += " AND checkpoint_ns=?"
+                args.append(namespace)
+            if key is not None:
+                query += " AND checkpoint_key=?"
+                args.append(key)
+            if before is not None:
+                cursor = before.get("configurable")
+                if not isinstance(cursor, Mapping) or cursor.get("thread_id", self.thread_id) != self.thread_id:
+                    raise ValueError("写作任务进度游标无效。")
+                query += " AND checkpoint_key<?"
+                args.append(_required_id(cursor.get("checkpoint_id")))
+            rows = self.conn.execute(query + " ORDER BY checkpoint_key DESC", args).fetchall()
+        count = 0
+        for namespace, key in rows:
+            if limit is not None and count >= limit:
+                break
+            item = self.get_tuple(self._config(namespace, key))
+            if item is None:
+                continue
+            if filter and any(item.metadata.get(k) != v for k, v in filter.items()):
+                continue
+            count += 1
+            yield item

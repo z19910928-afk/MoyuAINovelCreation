@@ -67,6 +67,26 @@ class AutoBackupTests(unittest.TestCase):
             self.assertEqual(interval_skip["status"], "skipped")
             self.assertEqual(interval_skip["reason"], "interval")
 
+    def test_missing_or_damaged_last_snapshot_is_replaced_even_before_interval(self) -> None:
+        for fault in ("missing", "truncated", "same_size_damage"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
+                db = Path(temp) / "book.sqlite3"
+                _make_sample_db(db, "未改动的原稿")
+                first = auto_backup.run_once(db)
+                previous = Path(first["path"])
+                if fault == "missing":
+                    previous.rename(db.parent / "moved.sqlite3")
+                elif fault == "truncated":
+                    previous.write_bytes(b"")
+                else:
+                    with previous.open("r+b") as handle:
+                        handle.write(b"damaged")
+                replacement = auto_backup.run_once(db)
+                self.assertEqual(replacement["status"], "created")
+                self.assertEqual(replacement["sha256"], first["sha256"])
+                self.assertTrue(Path(replacement["path"]).is_file())
+                self.assertEqual(auto_backup.run_once(db, min_interval_seconds=0)["reason"], "unchanged")
+
     def test_rotates_snapshots_keeping_newest_count(self) -> None:
         with tempfile.TemporaryDirectory(prefix="moyu-auto-backup-rotate-") as temp:
             db = Path(temp) / "moyu.sqlite3"
@@ -88,12 +108,27 @@ class AutoBackupTests(unittest.TestCase):
             self.assertEqual(remaining, sorted(created_names[-3:]))
 
     def test_server_launcher_uses_existing_backend_db_path_constant(self) -> None:
+        import runpy
+        from unittest.mock import patch
+        from backend import moyu_service_lock, moyu_studio_ext
         from backend import server as service
 
-        self.assertTrue(hasattr(service, "DB_PATH"))
-        launcher_source = (ROOT / "server.py").read_text(encoding="utf-8")
-        self.assertIn("service.DB_PATH", launcher_source)
-        self.assertNotIn("service.DEFAULT_DB", launcher_source)
+        # Follow the launcher into service.main without binding a port or
+        # touching a real book. Check the path actually passed to the scheduler.
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(service, "DB_PATH", Path(directory) / "book.sqlite3"), \
+                patch.object(moyu_studio_ext, "install") as install, \
+                patch.object(service, "ThreadingHTTPServer") as listener, \
+                patch.object(moyu_service_lock, "claim_database") as own, \
+                patch.object(service, "init_db"), patch.object(service, "resume_saved_work"), \
+                patch.object(auto_backup, "start_scheduler") as schedule:
+            runpy.run_path(str(ROOT / "server.py"), run_name="__main__")
+            install.assert_called_once_with(service)
+            own.assert_called_once_with(service.DB_PATH)
+            schedule.assert_called_once()
+            self.assertEqual(schedule.call_args.args, (service.DB_PATH,))
+            self.assertTrue(schedule.call_args.kwargs["stop_event"].is_set())
+            listener.return_value.server_close.assert_called_once()
 
 
 if __name__ == "__main__":

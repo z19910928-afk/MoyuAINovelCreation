@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+from typing import ClassVar
 import unittest
 from unittest.mock import patch
 
@@ -60,7 +61,7 @@ class PlanningProvider(Provider):
 
 
 class MaterialScopeOrderHTTP(unittest.TestCase):
-    observations = []
+    observations: ClassVar[list[dict[str, object]]] = []
     queue = GuidanceAliasHTTP.queue
     process = GuidanceAliasHTTP.process
     preview = GuidanceAliasHTTP.preview
@@ -70,6 +71,12 @@ class MaterialScopeOrderHTTP(unittest.TestCase):
     change = MaterialDependencyHTTP.change
     frozen = MaterialDependencyHTTP.frozen
     apply = MaterialDependencyHTTP.apply
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        Provider.total_calls = 0
+        cls.observations = []
 
     def setUp(self):
         self.exchanges = []
@@ -315,7 +322,7 @@ def main():
     result = unittest.TextTestRunner(verbosity=2, resultclass=EvidenceResult).run(suite)
     after = fingerprints()
     report = {
-        "passed": result.wasSuccessful(), "checks": result.testsRun, "cases": result.cases,
+        "passed": result.testsRun > 0 and result.wasSuccessful(), "checks": result.testsRun, "cases": result.cases,
         "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
         "observations": copy.deepcopy(MaterialScopeOrderHTTP.observations),
         "free_provider_calls": Provider.total_calls, "paid_provider_calls": 0,

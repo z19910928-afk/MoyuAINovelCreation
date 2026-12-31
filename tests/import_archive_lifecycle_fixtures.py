@@ -98,8 +98,8 @@ def _decode_backup_value(value):
 
 def _expected_restored_row(table: str, row: dict, mapping: dict):
     expected = {}
-    for key, value in row.items():
-        value = _decode_backup_value(value)
+    for key, raw_value in row.items():
+        value = _decode_backup_value(raw_value)
         if key.endswith("_json") and isinstance(value, str):
             value = json.dumps(_json_remap(json.loads(value), mapping), ensure_ascii=False)
         elif isinstance(value, str):
@@ -468,9 +468,9 @@ def _seed_complex_rows(source_project: str, branch_id: str, actor_id: str):
 
 
 def main() -> int:
-    with tempfile.TemporaryDirectory(prefix="moyu-import-archive-") as temp:
+    with (tempfile.TemporaryDirectory(prefix="moyu-import-archive-") as temp,
+          patch.object(server, "DB_PATH", Path(temp) / "book.sqlite3")):
         temp_root = Path(temp)
-        server.DB_PATH = temp_root / "book.sqlite3"
         server._IMPORT_PREVIEWS.clear()
         server.init_db()
         http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
@@ -480,7 +480,9 @@ def main() -> int:
         try:
             status, initial = _request(base, "GET", "/api/state")
             _assert_status(status, initial, 200)
-            root_project = initial["project"]["id"]
+            project = initial["project"]
+            if not isinstance(project, dict) or not isinstance(project.get("id"), str) or not project["id"].strip():
+                raise AssertionError("Initial state must identify the source project")
             root_count = len(_request(base, "GET", "/api/projects")[1]["projects"])
 
             text = (

@@ -1,6 +1,7 @@
 'use strict';
 
 const {openView, clickExportAction, clickProjectProfile} = require('./_studio_ui_helper.cjs');
+const {seedBranch, openBranch} = require('./_workspace_branch.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -22,6 +23,7 @@ if (fs.existsSync(reportPath)) throw new Error('Evidence exists; choose a new re
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const pendingKey = 'mo-yu-novel-v1:portable-restore-pending';
+const recordPrefix = 'mo-yu-novel-v1:portable-restore-entry:';
 const capturedTableCount = 60;
 const chatTableRows = {
   app_agent_chat_session: 2,
@@ -29,11 +31,11 @@ const chatTableRows = {
   app_agent_chat_action: 4,
 };
 const sourceFiles = [
-  'frontend/app.js', 'frontend/author-workspace.js', 'frontend/styles.css', 'frontend/index.html', 'backend/server.py',
-  'backend/moyu_portable.py', 'backend/moyu_backups.py', 'backend/moyu_workspace.py', 'backend/moyu_import.py',
+  'frontend/app.js', ...require('./_frontend_sources.cjs').workspaceFiles, 'frontend/styles.css', 'frontend/index.html', 'backend/server.py',
+  'backend/moyu_studio_ext.py', 'backend/moyu_portable.py', 'backend/moyu_backups.py', 'backend/moyu_workspace.py', 'backend/moyu_import.py',
   'backend/moyu_planning.py', 'backend/moyu_revision.py', 'backend/moyu_records.py',
   'backend/moyu_agent_checkpoint.py', 'backend/moyu_agent_service.py', 'backend/moyu_writing_agent.py', 'requirements.txt',
-  'tests/portable_backup_fixtures.py', 'tests/portable_backup_browser_regressions.cjs',
+  'tests/portable_backup_fixtures.py', 'tests/portable_backup_browser_regressions.cjs', 'tests/_workspace_branch.cjs',
 ];
 const fingerprints = () => Object.fromEntries(sourceFiles.map(file =>
   [file, hash(fs.readFileSync(path.join(root, file)))]));
@@ -71,6 +73,9 @@ server.call_ai_provider = forbidden("provider")
 server.start_ai_worker = forbidden("worker")
 urllib.request.urlopen = forbidden("outbound")
 server.SEARCH_INDEX_MODE = "none"
+if role == "retired-owner":
+    from backend import moyu_studio_ext
+    moyu_studio_ext.install(server)
 server.init_db()
 if role == "source":
     with server.connect() as conn:
@@ -385,15 +390,27 @@ async function submit(page, title) {
 async function opened(page, expectedId) {
   await page.waitForFunction(({id, key}) => !document.querySelector('[data-portable-preview]') &&
     backendOnline && state.project.id === requestedProject &&
-    localStorage.getItem(key) === null &&
+    localStorage.getItem(key) === null && !Object.keys(localStorage).some(k => {
+      if (!k.startsWith('mo-yu-novel-v1:portable-restore-entry:')) return false;
+      const entry = JSON.parse(localStorage.getItem(k));
+      return entry.pending && !windowDrafts.liveWriter(entry.writer);
+    }) &&
     (id ? state.project.id === id : state.project.id !== 'default-project'),
   {id: expectedId || null, key: pendingKey}, {timeout: 15000});
   await waitSaved(page);
   return page.evaluate(() => state.project.id);
 }
 
+async function storedRecords(page) {
+  return page.evaluate(prefix => Object.keys(localStorage).filter(k => k.startsWith(prefix))
+    .map(k => JSON.parse(localStorage.getItem(k))), recordPrefix);
+}
+
 async function pending(page) {
-  return page.evaluate(key => JSON.parse(localStorage.getItem(key) || 'null'), pendingKey);
+  const owned = (await storedRecords(page)).filter(row => row.pending);
+  const writer = await page.evaluate(() => windowDrafts.writer);
+  const found = owned.find(row => row.writer === writer) || (owned.length === 1 && owned[0]);
+  return found ? found.pending : page.evaluate(key => JSON.parse(localStorage.getItem(key) || 'null'), pendingKey);
 }
 
 async function projectCache(page, project) {
@@ -965,6 +982,10 @@ async function main() {
     await test(`预览响应迟到时${interruption}使窗口失效，不能应用原文件`, async () => {
       await casePage(async page => {
         let other;
+        const branch = 'synthetic-other-branch';
+        // 建立独立分支后再记录书库对照，防止测试向不存在的分支自动保存。
+        const branchChapter = interruption === 'branch'
+          ? seedBranch(path.join(targetService.directory, 'book.sqlite3'), 'default-project', branch) : null;
         if (interruption === 'project') {
           other = (await api('/api/projects', 'POST', {title: '切换目标作品'})).project;
           await switchProject(page, other.id);
@@ -990,7 +1011,8 @@ async function main() {
         } else if (interruption === 'project') {
           assert.equal(await page.evaluate(id => authorSwitchProject(id), other.id), true);
         } else {
-          await page.evaluate(() => {state.branch_id = 'synthetic-other-branch'; render();});
+          await openBranch(page, 'default-project', branch);
+          assert.equal(await page.evaluate(() => activeChapter), branchChapter);
         }
         release();
         await waitFor(async () => postsSince(start, '/api/backups/import/cancel')
@@ -1000,7 +1022,7 @@ async function main() {
         await waitFor(async () => (await control(targetService, 'status')).pending === 0,
           'interrupted preview release');
         await page.unroute(pattern, handler);
-        if (interruption === 'branch') await page.evaluate(() => {state.branch_id = 'main'; render();});
+        if (interruption === 'branch') await openBranch(page, 'default-project', 'main');
         await assertUnchanged(before);
       });
     });
@@ -1274,6 +1296,192 @@ async function main() {
       assert.equal(postsSince(start).length, 2);
     });
   });
+  async function openSecondBackup(page, duplicate = false) {
+    const peer = await page.context().newPage();
+    peer.on('pageerror', error => results.page_errors.push({case: currentCase, message: safe(error.message)}));
+    if (duplicate) {
+      const values = await page.evaluate(() => Object.entries(sessionStorage));
+      await peer.addInitScript(pairs => {
+        if (location.protocol === 'http:' && !sessionStorage.getItem('copied')) {
+          for (const [key, value] of pairs) sessionStorage.setItem(key, value);
+          sessionStorage.setItem('copied', 'yes');
+        }
+      }, values);
+    }
+    await peer.goto(base);
+    await peer.waitForFunction(() => typeof backendOnline !== 'undefined' && backendOnline);
+    if (await peer.evaluate(() => document.body.classList.contains('is-project-hub') || view === 'library')) {
+      await switchProject(peer, 'default-project');
+    }
+    await backupsPage(peer);
+    await peer.evaluate(() => authorPortableReleasePromise);
+    return peer;
+  }
+  for (const fallback of [false, true]) {
+    await test((fallback ? '无窗口锁' : '正常') + '复制标签页后各自校验，刷新时只释放本页的预览', async () => {
+      await casePage(async page => {
+        if (fallback) {
+          await page.context().addInitScript(() => Object.defineProperty(navigator, 'locks', {value: undefined}));
+          await page.reload();
+          await page.waitForFunction(() => backendOnline);
+          await backupsPage(page);
+          assert.equal(await page.evaluate(() => Boolean(navigator.locks)), false);
+        }
+        const before = await control(targetService, 'freeze');
+        const first = await preview(page, '甲窗校验.zip');
+        const start = requestLog.length;
+        assert.equal(await page.evaluate(() => {
+          window.addEventListener('beforeunload', event => event.preventDefault(), {once: true});
+          return window.dispatchEvent(new Event('beforeunload', {cancelable: true}));
+        }), false);
+        const peer = await openSecondBackup(page, true);
+        try {
+          assert.notEqual(await peer.evaluate(() => windowDrafts.member('test')),
+            await page.evaluate(() => windowDrafts.member('test')));
+          assert.equal((await control(targetService, 'status')).pending, 1, '另一窗口打开备份中心时应保留首个预览');
+          const second = await preview(peer, '乙窗校验.zip');
+          assert.notEqual(second.preview_id, first.preview_id);
+          assert.equal((await control(targetService, 'status')).pending, 2);
+          await peer.reload();
+          await peer.waitForFunction(() => backendOnline);
+          await backupsPage(peer);
+          await waitFor(async () => (await control(targetService, 'status')).pending === 1, '仅释放刷新窗口的预览');
+          await peer.evaluate(() => authorPortableReleasePromise);
+          assert.equal(await page.evaluate(() => authorPortableDialog.preview.preview_id), first.preview_id);
+          assert.equal((await control(targetService, 'status')).pending, 1);
+          assert.equal(postsSince(start, '/api/backups/import/cancel').filter(row => row.body.preview_id === first.preview_id).length, 0);
+          await closePreview(page);
+          assert.equal(postsSince(start, '/api/backups/import/cancel').filter(row => row.body.preview_id === first.preview_id).length, 1);
+          assert.equal(postsSince(start).length, 0);
+          await assertUnchanged(before);
+        } finally {
+          await peer.close();
+        }
+      });
+    });
+  }
+  await test('两个窗口分别确认恢复但都未收到回执，各自重试只打开原副本', async () => {
+    await casePage(async page => {
+      const before = await control(targetService, 'status');
+      const first = await lostApply(page, '甲窗确认');
+      const peer = await openSecondBackup(page);
+      try {
+        assert.equal(await peer.locator('[data-portable-resume]').count(), 0);
+        const second = await lostApply(peer, '乙窗确认');
+        assert.notEqual(second.request.preview_id, first.request.preview_id);
+        const saved = (await storedRecords(page)).filter(row => row.pending);
+        assert.equal(saved.length, 2);
+        for (const row of saved) assertPendingIdentity(row.pending);
+        assert.deepEqual((await pending(page)).request, first.request);
+        assert.deepEqual((await pending(peer)).request, second.request);
+        await submit(peer);
+        await opened(peer, second.result.project.id);
+        assert.equal((await storedRecords(page)).length, 1);
+        assert.deepEqual((await pending(page)).request, first.request);
+        await page.reload();
+        await page.waitForFunction(() => backendOnline);
+        await backupsPage(page);
+        await page.locator('[data-portable-resume]').click();
+        await submit(page);
+        await opened(page, first.result.project.id);
+        assert.deepEqual(await storedRecords(page), []);
+        assert.equal((await control(targetService, 'status')).projects.length, before.projects.length + 2);
+      } finally {
+        await peer.close();
+      }
+    });
+  });
+  await test('旧版遗留的未确认预览和已保存回执可释放并接着打开', async () => {
+    await casePage(async page => {
+      const selected = await preview(page, '旧版校验.zip');
+      await page.evaluate(({token, prefix}) => {
+        const {scope, preview_id, expires_at} = JSON.parse(localStorage.getItem(prefix + token));
+        localStorage.setItem('mo-yu-novel-v1:portable-restore-unconfirmed', JSON.stringify([{scope, preview_id, expires_at}]));
+        localStorage.removeItem(prefix + token);
+      }, {token: selected.preview_id, prefix: recordPrefix});
+      await page.reload();
+      await page.waitForFunction(() => backendOnline);
+      await backupsPage(page);
+      await waitFor(async () => (await control(targetService, 'status')).pending === 0, '旧版校验编号被释放');
+      await page.evaluate(() => authorPortableReleasePromise);
+      assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('mo-yu-novel-v1:portable-restore-unconfirmed'))), []);
+      const before = await control(targetService, 'status');
+      const lost = await lostApply(page, '旧版确认');
+      await page.evaluate(({key, entry}) => {
+        localStorage.setItem(key, JSON.stringify(JSON.parse(localStorage.getItem(entry)).pending));
+        localStorage.removeItem(entry);
+      }, {key: pendingKey, entry: recordPrefix + lost.request.preview_id});
+      await page.reload();
+      await page.waitForFunction(() => backendOnline);
+      await backupsPage(page);
+      await page.locator('[data-portable-resume]').click();
+      assert.deepEqual((await pending(page)).request, lost.request);
+      await submit(page);
+      await opened(page, lost.result.project.id);
+      assert.equal((await control(targetService, 'status')).projects.length, before.projects.length + 1);
+      assert.deepEqual(await storedRecords(page), []);
+    });
+  });
+  await test('模拟旧窗口意外退出留有占用标记，另一页核实后再接管预览与回执', async () => {
+    await casePage(async page => {
+      const before = await control(targetService, 'status');
+      // 模拟进程未收到离开通知。标记留在本地，浏览器会释放已关闭页面占用的锁。
+      async function closeWithoutRelease(peer) {
+        const {writer, slot} = await peer.evaluate(() => {
+          const key = 'mo-yu-novel-v1:draft-writer:' + windowDrafts.writer;
+          return {writer: windowDrafts.writer, slot: localStorage.getItem(key)};
+        });
+        assert.ok(slot);
+        await peer.close();
+        // 正常关闭通知可能比 close() 晚到，给模拟的残留记录单独的写入者编号。
+        const stale = await page.evaluate(({writer, slot, prefix}) => {
+          const key = Object.keys(localStorage).find(k => k.startsWith(prefix) &&
+            JSON.parse(localStorage.getItem(k)).writer === writer);
+          if (!key) throw new Error('没有找到已关闭窗口的恢复编号');
+          const id = crypto.randomUUID();
+          localStorage.setItem('mo-yu-novel-v1:draft-writer:' + id, slot);
+          localStorage.setItem(key, JSON.stringify({...JSON.parse(localStorage.getItem(key)), writer: id}));
+          return id;
+        }, {writer, slot, prefix: recordPrefix});
+        assert.equal(await page.evaluate(id => windowDrafts.liveWriter(id), stale), true);
+        return stale;
+      }
+      const native = await page.evaluate(() => !!navigator.locks?.query);
+      const orphan = await openSecondBackup(page);
+      await preview(orphan, '校验未完成.zip');
+      const first = await closeWithoutRelease(orphan);
+      await openView(page, 'editor');
+      await backupsPage(page);
+      if (!native) {
+        assert.equal((await control(targetService, 'status')).pending, 1);
+        assert.equal(await page.evaluate(id => windowDrafts.liveWriter(id), first), true);
+        // 未提供锁的浏览器不能仅凭超时认定另一窗口已经退出。补交离开通知再重试。
+        await page.evaluate(id => localStorage.removeItem('mo-yu-novel-v1:draft-writer:' + id), first);
+        await openView(page, 'editor');
+        await backupsPage(page);
+      }
+      await waitFor(async () => (await control(targetService, 'status')).pending === 0, '无人持有的旧校验编号被释放');
+      assert.equal(await page.evaluate(id => windowDrafts.liveWriter(id), first), false);
+      const receipt = await openSecondBackup(page);
+      const lost = await lostApply(receipt, '恢复窗口意外退出');
+      const second = await closeWithoutRelease(receipt);
+      await openView(page, 'editor');
+      await backupsPage(page);
+      if (!native) {
+        assert.equal(await page.locator('[data-portable-resume]').count(), 0);
+        await page.evaluate(id => localStorage.removeItem('mo-yu-novel-v1:draft-writer:' + id), second);
+        await openView(page, 'editor');
+        await backupsPage(page);
+      }
+      await page.locator('[data-portable-resume]').click({timeout: 8000});
+      assert.equal(await page.evaluate(id => windowDrafts.liveWriter(id), second), false);
+      assert.deepEqual((await pending(page)).request, lost.request);
+      await submit(page);
+      await opened(page, lost.result.project.id);
+      assert.equal((await control(targetService, 'status')).projects.length, before.projects.length + 1);
+      assert.deepEqual(await storedRecords(page), []);
+    });
+  });
   await test('连续两次未确认预览刷新均释放身份，第三次仍能选择恢复取消', async () => {
     await casePage(async page => {
       const before = await control(targetService, 'freeze');
@@ -1291,45 +1499,89 @@ async function main() {
       await assertUnchanged(before);
     });
   });
-  await test('预览响应尚未到达时刷新仍释放上传前身份，迟到响应不能占用服务器槽', async () => {
-    await casePage(async page => {
-      const before = await control(targetService, 'freeze');
-      const start = requestLog.length;
-      let held, release;
-      const gate = new Promise(resolve => {release = resolve;});
-      const pattern = '**/api/backups/import/preview';
-      const handler = async route => {
-        if (route.request().postDataJSON().filename !== '未到响应前刷新.zip') return route.continue();
-        const request = route.request().postDataJSON();
-        assert.ok(/^restore_preview_[a-f0-9]{32}$/.test(request.preview_id));
-        const response = await route.fetch();
-        held = await response.json();
-        assert.equal(held.preview_id, request.preview_id);
-        await gate;
-        await route.fulfill({response}).catch(() => {});
-      };
-      await page.route(pattern, handler);
-      await choose(page, '未到响应前刷新.zip');
-      await waitFor(() => held, 'preview response held before refresh');
-      const stored = await page.evaluate(() => JSON.parse(localStorage.getItem(
-        'mo-yu-novel-v1:portable-restore-unconfirmed') || '[]'));
-      assert.ok(stored.some(row => row.preview_id === held.preview_id));
-      assert.equal((await control(targetService, 'status')).pending, 1);
-      await page.reload();
-      await page.waitForFunction(() => backendOnline);
-      await backupsPage(page);
-      await waitFor(async () => (await control(targetService, 'status')).pending === 0,
-        'unseen response preview released after refresh');
-      release();
-      await waitFor(async () => postsSince(start, '/api/backups/import/cancel')
-        .some(row => row.body.preview_id === held.preview_id), 'preissued identity canceled');
-      await preview(page, '刷新后仍可校验.zip');
-      await closePreview(page);
-      await page.unroute(pattern, handler);
-      assert.equal(postsSince(start).length, 0);
-      await assertUnchanged(before);
+  for (const [choice, name] of [
+    ['refresh', '预览响应尚未到达时刷新仍释放上传前身份，迟到响应不能占用服务器槽'],
+    ['leave', '预览途中确认离开，由新页释放旧预览且只发一次取消'],
+    ['stay', '预览途中撤销离开再遇网络失败，仍能主动关闭并再次校验'],
+  ]) {
+    await test(name, async () => {
+      await casePage(async page => {
+        const before = await control(targetService, 'freeze');
+        const start = requestLog.length;
+        let held, release;
+        const gate = new Promise(resolve => {release = resolve;});
+        const pattern = '**/api/backups/import/preview';
+        const handler = async route => {
+          if (route.request().postDataJSON().filename !== '未到响应前刷新.zip') return route.continue();
+          const request = route.request().postDataJSON();
+          assert.ok(/^restore_preview_[a-f0-9]{32}$/.test(request.preview_id));
+          const response = await route.fetch();
+          held = await response.json();
+          assert.equal(held.preview_id, request.preview_id);
+          await gate;
+          if (choice === 'stay') await route.abort('failed').catch(() => {});
+          else await route.fulfill({response}).catch(() => {});
+        };
+        await page.route(pattern, handler);
+        await choose(page, '未到响应前刷新.zip');
+        await waitFor(() => held, 'preview response held before refresh');
+        const stored = await storedRecords(page);
+        assert.ok(stored.some(row => row.preview_id === held.preview_id));
+        assert.equal((await control(targetService, 'status')).pending, 1);
+        // 旧页在离开时还可能尝试发送被浏览器拦下的请求，请求日志看不到这类尝试。
+        await page.evaluate(() => {
+          const call = window.authorJSON;
+          window.authorJSON = (input, options) => {
+            if (input === '/api/backups/import/cancel') sessionStorage.setItem('oldPageTriedCancel', 'yes');
+            return call(input, options);
+          };
+        });
+        if (choice === 'refresh') {
+          await page.reload();
+        } else {
+          await page.locator('[data-portable-preview] [role="status"]').click();
+          await page.evaluate(() => window.addEventListener('beforeunload', event => {
+            event.preventDefault();
+            event.returnValue = '';
+          }, {once: true}));
+          const notice = page.waitForEvent('dialog', {timeout: 8000});
+          const loaded = choice === 'leave' ? page.waitForEvent('load', {timeout: 12000}) : null;
+          await page.evaluate(() => { setTimeout(() => location.reload(), 0); });
+          const dialog = await notice;
+          assert.equal(dialog.type(), 'beforeunload');
+          if (choice === 'leave') {
+            await dialog.accept();
+            await loaded;
+          } else {
+            await dialog.dismiss();
+          }
+        }
+        if (choice === 'stay') {
+          release();
+          await page.locator('[data-portable-preview] .form-error').filter({hasText: /./}).waitFor();
+          assert.equal((await control(targetService, 'status')).pending, 1);
+          assert.equal(await page.evaluate(() => sessionStorage.getItem('oldPageTriedCancel')), null);
+          await closePreview(page);
+        } else {
+          await page.waitForFunction(() => backendOnline);
+          await backupsPage(page);
+          await waitFor(async () => (await control(targetService, 'status')).pending === 0,
+            'unseen response preview released after refresh');
+          assert.equal(await page.evaluate(() => sessionStorage.getItem('oldPageTriedCancel')), null);
+          release();
+        }
+        await waitFor(async () => postsSince(start, '/api/backups/import/cancel')
+          .some(row => row.body.preview_id === held.preview_id), 'preissued identity canceled');
+        await preview(page, '刷新后仍可校验.zip');
+        await closePreview(page);
+        await page.unroute(pattern, handler);
+        assert.equal(postsSince(start).length, 0);
+        assert.equal(postsSince(start, '/api/backups/import/cancel')
+          .filter(row => row.body.preview_id === held.preview_id).length, 1);
+        await assertUnchanged(before);
+      });
     });
-  });
+  }
   await test('取消请求网络失败后刷新保留身份，恢复连接能释放并再次选择', async () => {
     await casePage(async page => {
       const before = await control(targetService, 'freeze');
@@ -1347,11 +1599,11 @@ async function main() {
       await page.waitForFunction(() => backendOnline);
       await backupsPage(page);
       await page.locator('[data-portable-release]').waitFor();
-      const orphanRecords = await page.evaluate(() => JSON.parse(localStorage.getItem(
-        'mo-yu-novel-v1:portable-restore-unconfirmed') || '[]'));
+      const orphanRecords = await storedRecords(page);
       assert.ok(orphanRecords.some(row => row.preview_id === selected.preview_id));
       for (const row of orphanRecords) {
-        assert.deepEqual(Object.keys(row).sort(), ['preview_id', 'scope', 'expires_at'].sort());
+        assert.deepEqual(Object.keys(row).sort(), ['preview_id', 'scope', 'expires_at', 'writer'].sort());
+        assert.match(row.writer, /^[a-f0-9-]{36}$/);
       }
       fail = false;
       await page.locator('[data-portable-release]').click();
@@ -1364,6 +1616,284 @@ async function main() {
       await assertUnchanged(before);
     });
   });
+  // 真实创作台支持删除作品。使用单独的临时书库核对原项目已经消失的恢复记录。
+  async function retiredOwnerCase(id, run) {
+    const previous = targetService;
+    const isolated = await launchService('retired-owner', path.join(temporary, 'retired-' + id));
+    try {
+      targetService = isolated;
+      base = isolated.base;
+      await casePage(run);
+      assert.equal((await control(targetService, 'status')).pending, 0);
+    } finally {
+      targetService = previous;
+      base = previous.base;
+      await stopService(isolated);
+    }
+  }
+  const removeOrigin = id => api('/api/studio/projects/' + id, 'DELETE',
+    {confirm_delete: true, force_delete: true});
+  async function temporaryOwner(page) {
+    const {project} = await api('/api/projects', 'POST', {title: '临时发起作品'});
+    await switchProject(page, project.id);
+    await backupsPage(page);
+    return project;
+  }
+  await test('回执在途时发起作品被移除，按旧身份只读核对并打开已建立的唯一副本', async () => {
+    await retiredOwnerCase('saved', async page => {
+      const owner = await temporaryOwner(page);
+      const start = requestLog.length;
+      const lost = await lostApply(page, '保留上次副本');
+      const entry = await pending(page);
+      await closePreview(page);
+      await switchProject(page, 'default-project');
+      await removeOrigin(owner.id);
+      await backupsPage(page);
+      const check = (route, request = lost.request, scope = entry.scope) =>
+        fetch(base + '/api/backups/import/' + route, {method: 'POST', headers: {
+          'Content-Type': 'application/json', 'X-Moyu-Project': scope.project_id, 'X-Moyu-Branch': scope.branch_id,
+        }, body: JSON.stringify(request)});
+      for (const wrong of [{title: '不同书名'}, {archive_sha256: '0'.repeat(64)}]) {
+        assert.equal((await check('status', {...lost.request, ...wrong})).status, 409);
+      }
+      assert.equal((await check('status', lost.request, {...entry.scope, branch_id: 'missing'})).status, 404);
+      assert.equal((await check('status', lost.request, {project_id: 'default-project', branch_id: 'main'})).status, 409);
+      assert.equal((await check('apply')).status, 404);
+      const refused = await fetch(base + '/api/backups/import/status', {method: 'POST', headers: {
+        'Content-Type': 'application/json', 'X-Moyu-Project': entry.scope.project_id,
+        'X-Moyu-Branch': entry.scope.branch_id, 'Origin': 'https://other.invalid',
+      }, body: JSON.stringify(lost.request)});
+      assert.equal(refused.status, 403);
+      const receipt = await (await check('status')).json();
+      assert.equal(receipt.retired_scope, true);
+      assert.equal(receipt.result.project.id, lost.result.project.id);
+      assert.equal(receipt.result.state, undefined);
+      const statusPath = '**/api/backups/import/status';
+      await page.route(statusPath, r => r.abort('failed'));
+      await page.locator('[data-portable-resume]').click();
+      await page.locator('#toast').filter({hasText: /仍待核对/}).waitFor({timeout: 5000});
+      assert.deepEqual(await pending(page), entry);
+      await page.unroute(statusPath);
+      await page.locator('[data-portable-resume]').click();
+      await page.locator('[data-portable-preview] [type="submit"]').filter({hasText: '重新打开副本'}).waitFor();
+      assert.equal((await pending(page)).project.id, lost.result.project.id);
+      await submit(page);
+      await opened(page, lost.result.project.id);
+      assert.equal(postsSince(start).length, 1);
+      await backupsPage(page);
+      await preview(page, '另一本书.zip');
+      await closePreview(page);
+    });
+  });
+  await test('原作品移除前请求未送达，禁止在新书提交旧请求，重选先核对并清理预览', async () => {
+    await retiredOwnerCase('unsent', async page => {
+      const owner = await temporaryOwner(page);
+      await preview(page);
+      const applyPath = '**/api/backups/import/apply';
+      await page.route(applyPath, r => r.abort('failed'));
+      await submit(page, '没有送达的请求');
+      await page.locator('[data-portable-preview] .form-error').filter({hasText: /.+/}).waitFor();
+      await page.unroute(applyPath);
+      const entry = await pending(page);
+      await page.locator('[data-portable-preview] [data-close]').click();
+      await switchProject(page, 'default-project');
+      await removeOrigin(owner.id);
+      await backupsPage(page);
+      const start = requestLog.length;
+      await page.locator('[data-action="importBackup"]').click();
+      const dialog = page.locator('[data-portable-preview]');
+      await dialog.getByText(/原作品已移除/).waitFor();
+      assert.equal(await dialog.locator('[type="submit"]').isDisabled(), true);
+      assert.deepEqual((await pending(page)).request, entry.request);
+      const choosing = page.waitForEvent('filechooser');
+      await dialog.locator('[data-reselect]').click();
+      const chooseNew = await choosing;
+      assert.equal(await pending(page), null);
+      assert.equal((await control(targetService, 'status')).pending, 0);
+      assert.equal(postsSince(start).length, 0);
+      await chooseNew.setFiles(archivePath);
+      await page.locator('#portableRestoreTitle').waitFor();
+      await closePreview(page);
+    });
+  });
+  await test('空书架恢复后回执丢失，重开可核对原副本，无第二次写入', async () => {
+    await retiredOwnerCase('empty', async page => {
+      await removeOrigin('default-project');
+      await page.reload();
+      await page.waitForFunction(() => backendOnline && view === 'library' && state.empty_workspace);
+      const start = requestLog.length;
+      const lost = await lostApply(page, '空书架首次恢复');
+      await closePreview(page);
+      await page.reload();
+      await page.waitForFunction(() => backendOnline && typeof authorPortablePending === 'function');
+      await choose(page, '再次选择.zip');
+      await page.locator('[data-portable-preview] [type="submit"]').filter({hasText: '重新打开副本'}).waitFor();
+      await submit(page);
+      await opened(page, lost.result.project.id);
+      assert.equal(postsSince(start).length, 1);
+    });
+  });
+
+  await test('空书架新请求未送达时，重新核对保留可用的预览并按原编号恢复', async () => {
+    await retiredOwnerCase('empty-pending', async page => {
+      await removeOrigin('default-project');
+      await page.reload();
+      await page.waitForFunction(() => backendOnline && view === 'library' && state.empty_workspace);
+      const start = requestLog.length;
+      const previewId = (await preview(page)).preview_id;
+      const wrongScope = await fetch(base + '/api/backups/import/cancel', {method: 'POST', headers: {
+        'Content-Type': 'application/json', 'X-Moyu-Project': 'default-project', 'X-Moyu-Branch': 'missing',
+      }, body: JSON.stringify({preview_id: previewId})});
+      assert.equal(wrongScope.status, 404);
+      assert.equal((await control(targetService, 'status')).pending, 1);
+      const applyPath = '**/api/backups/import/apply';
+      await page.route(applyPath, r => r.abort('failed'));
+      await submit(page, '首个请求未送达');
+      await page.locator('[data-portable-preview] .form-error').filter({hasText: /.+/}).waitFor();
+      await page.unroute(applyPath);
+      await page.locator('[data-portable-preview] [data-close]').click();
+      await page.reload();
+      await page.waitForFunction(() => backendOnline && view === 'library' && state.empty_workspace);
+      await choose(page);
+      await page.locator('[data-portable-preview] [type="submit"]').filter({hasText: '确认保存结果'}).waitFor();
+      assert.equal((await pending(page)).request.preview_id, previewId);
+      assert.equal((await control(targetService, 'status')).pending, 1);
+      assert.equal(postsSince(start, '/api/backups/import/cancel').length, 0);
+      await submit(page);
+      await opened(page);
+      assert.deepEqual(postsSince(start).map(r => r.body.preview_id), [previewId, previewId]);
+    });
+  });
+
+  for (const known of [true, false]) {
+    await test(`原作品仍在，${known ? '打开失败' : '未收到回执'}后另一窗口移除副本，核实后才允许重选 ZIP`, async () => {
+      await retiredOwnerCase(known ? 'known-copy' : 'lost-copy', async page => {
+        const start = requestLog.length;
+        const lost = await lostApply(page, '另一窗移除的副本');
+        const id = lost.result.project.id;
+        const modal = page.locator('[data-portable-preview]');
+        if (known) {
+          await modal.locator('[data-reselect]').click();
+          await modal.locator('[type="submit"]').filter({hasText: '重新打开副本'}).waitFor();
+          const failRead = route => route.request().headers()['x-moyu-project'] === id
+            ? route.fulfill({status: 503, contentType: 'application/json', body: '{"error":"合成读取失败"}'})
+            : route.continue();
+          await page.route('**/api/state', failRead);
+          await submit(page);
+          await modal.locator('.form-error').filter({hasText: /暂时无法打开/}).waitFor();
+          await page.unroute('**/api/state', failRead);
+          assert.equal((await pending(page)).project.id, id);
+        }
+        await closePreview(page);
+        if (known) await switchProject(page, 'default-project');
+        await backupsPage(page);
+        const other = await page.context().newPage();
+        try {
+          await other.goto(base);
+          const removed = await other.evaluate(async project => {
+            const r = await fetch('/api/studio/projects/' + project, {method: 'DELETE',
+              headers: {'Content-Type': 'application/json'}, body: JSON.stringify({confirm_delete: true, force_delete: true})});
+            return r.ok;
+          }, id);
+          assert.equal(removed, true);
+        } finally {
+          await other.close();
+        }
+        const entry = await pending(page);
+        await page.locator('[data-portable-resume]').click();
+        if (!known) await modal.locator('[data-reselect]').click();
+        await modal.getByText(/副本已被移除/).waitFor();
+        assert.equal(await modal.locator('[type="submit"]').isDisabled(), true);
+        assert.deepEqual(await pending(page), entry);
+        const status = '**/api/backups/import/status';
+        await page.route(status, route => route.abort('failed'));
+        await modal.locator('[data-reselect]').click();
+        await modal.locator('.form-error').filter({hasText: /.+/}).waitFor();
+        assert.deepEqual(await pending(page), entry);
+        await page.unroute(status);
+        const choosing = page.waitForEvent('filechooser');
+        await modal.locator('[data-reselect]').click();
+        const chooseNew = await choosing;
+        assert.equal(await pending(page), null);
+        assert.equal(postsSince(start).length, 1);
+        assert.equal(await page.evaluate(() => state.project.id), 'default-project');
+        await chooseNew.setFiles(archivePath);
+        await page.locator('#portableRestoreTitle').waitFor();
+        await closePreview(page);
+      });
+    });
+  }
+  await test('确认保存结果时原作品被移除，书架自动回到另一作品，迟到的回执只记下原副本，不切书也不重复建立', async () => {
+    await retiredOwnerCase('changed', async page => {
+      const owner = await temporaryOwner(page);
+      const start = requestLog.length;
+      const lost = await lostApply(page, '重开前切书');
+      let held, release;
+      const gate = new Promise(resolve => {release = resolve;});
+      const path = '**/api/backups/import/apply';
+      await page.route(path, async route => {
+        const response = await route.fetch();
+        held = await response.json();
+        await gate;
+        await route.fulfill({response});
+      });
+      try {
+        await submit(page);
+        await waitFor(() => held, 'saved confirmation before switching project');
+        assert.equal(held.project.id, lost.result.project.id);
+        assert.equal(held.idempotent, true);
+        await removeOrigin(owner.id);
+        await page.evaluate(() => authorRefreshHubProfile());
+        await page.waitForFunction(() => requestedProject === 'default-project' && backendOnline);
+      } finally {
+        release();
+      }
+      await waitFor(async () => (await pending(page))?.project?.id === held.project.id, 'known project remembered');
+      await waitSaved(page);
+      assert.equal(await page.evaluate(() => state.project.id), 'default-project');
+      assert.equal(await page.locator('[data-portable-preview]').count(), 0);
+      await page.unroute(path);
+      await switchProject(page, 'default-project');
+      await backupsPage(page);
+      await page.locator('[data-portable-resume]').click();
+      await submit(page);
+      await opened(page, held.project.id);
+      assert.deepEqual(postsSince(start).map(r => r.body.preview_id), [lost.request.preview_id, lost.request.preview_id]);
+    });
+  });
+  for (const startedEmpty of [false, true]) {
+    await test(startedEmpty ? '空书架校验后别窗建书，原请求不能重定向到新书' :
+      '原默认书校验后被移除，空书架不得沿用同名身份建立副本', async () => {
+      await retiredOwnerCase(startedEmpty ? 'empty-then-new' : 'default-then-empty', async page => {
+        if (startedEmpty) {
+          await removeOrigin('default-project');
+          await page.reload();
+          await page.waitForFunction(() => backendOnline && view === 'library' && state.empty_workspace);
+        }
+        const selected = await preview(page);
+        if (startedEmpty) await api('/api/projects', 'POST', {title: '另一个窗口创建'});
+        else await removeOrigin('default-project');
+        const data = {preview_id: selected.preview_id, archive_sha256: selected.archive_sha256,
+          title: '不允许建立的副本', confirm: true};
+        const request = (route, body, project = 'default-project') => fetch(base + '/api/backups/import/' + route, {
+          method: 'POST', headers: {'Content-Type': 'application/json', 'X-Moyu-Project': project,
+            'X-Moyu-Branch': 'main'}, body: JSON.stringify(body),
+        });
+        const before = await control(targetService, 'freeze');
+        for (const project of ['default-project', '']) {
+          const response = await request('apply', data, project);
+          assert.ok([404, 409].includes(response.status), 'unexpected apply status ' + response.status);
+        }
+        const response = await request('status', data);
+        assert.equal(response.status, 200);
+        const status = await response.json();
+        assert.equal(status.saved, false);
+        assert.equal(status.retired_scope, true);
+        await assertUnchanged(before);
+        await closePreview(page);
+      });
+    });
+  }
   assert.deepEqual(results.page_errors, []);
   assert.deepEqual(results.external_browser_requests, []);
   assert.equal(hash(fs.readFileSync(sourceService.database)), sourceFileHash);

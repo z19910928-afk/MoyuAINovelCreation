@@ -7,13 +7,8 @@ let writingInboxSequence=0;
 let writingInboxSummarySequence=0;
 let writingInboxTimer=null;
 let writingInboxSummaryTimer=null;
-let writingInboxFocusedAgent=null;
 let writingInboxActionBusy=false;
 
-function writingInboxScope(){
- return {project:requestedProject||state.project?.id||'default-project',
-  branch:state.branch_id||state.project?.branch_id||'main'};
-}
 function writingInboxHasProject(){
  return state?.empty_workspace!==true&&Boolean(String(requestedProject||state?.project?.id||'').trim());
 }
@@ -21,12 +16,6 @@ function writingInboxScopeCurrent(scope){
  const current=writingInboxScope();return current.project===scope.project&&current.branch===scope.branch;
 }
 function writingInboxHeaders(scope){return {'X-Moyu-Project':scope.project,'X-Moyu-Branch':scope.branch}}
-function writingInboxAgentQuery(scope){
- if(view!=='assistant'||!writingInboxFocusedAgent)return '';
- const focus=writingInboxFocusedAgent,current=writingInboxScope();
- if(focus.project!==current.project||focus.branch!==current.branch||scope.owner!==requestedProject||scope.branch!==current.branch)return '';
- return '?session_id='+encodeURIComponent(focus.id);
-}
 function writingInboxCount(data){
  if(!Number.isInteger(data.total_all)||data.total_all<0||!Number.isInteger(data.total)||data.total<0||
   !Array.isArray(data.items)||!['agent','queue','analysis','review'].every(key=>
@@ -40,8 +29,8 @@ function showWritingInboxCount(value,error=false){
  if(label)label.textContent=value===null?'…':String(value);
  if(button){
   button.toggleAttribute('data-unavailable',error);
-  const hideEmpty=!error&&value===0&&view!=='inbox';
-  button.hidden=hideEmpty;
+  // 有作品时，零项也保留入口，避免待办加载完成时推移顶栏。
+  button.hidden=value===0&&!writingInboxHasProject()&&view!=='inbox';
   button.title=error?'全书待办暂未读到':value===null?'正在读取全书待办':`全书待办 · ${value} 项`;
   button.setAttribute('aria-label',button.title);
   button.querySelector('small').textContent=value===null?'…':value>99?'99+':String(value);
@@ -49,7 +38,7 @@ function showWritingInboxCount(value,error=false){
 }
 async function refreshWritingInboxCount(){
  clearTimeout(writingInboxSummaryTimer);
- if(view==='inbox')return;
+ if(!authorBackgroundReadsAllowed()||view==='inbox')return;
  if(!writingInboxHasProject()){showWritingInboxCount(0);return;}
  const scope=writingInboxScope(),sequence=++writingInboxSummarySequence;
  if(!backendOnline){showWritingInboxCount(null,true);return}
@@ -64,15 +53,17 @@ async function refreshWritingInboxCount(){
 }
 function scheduleWritingInboxCount(){
  clearTimeout(writingInboxSummaryTimer);
- writingInboxSummaryTimer=setTimeout(refreshWritingInboxCount,300);
+ // 确认离开后，旧页的计时器仍可能运行。只执行本次页面安排的读取。
+ const current=authorReadStillCurrent();
+ writingInboxSummaryTimer=setTimeout(()=>{if(current())refreshWritingInboxCount()},300);
 }
-views.inbox=()=>`${authorPageHead('全书待办','<button type="button" class="ghost-btn" data-inbox-refresh>刷新</button>')}
+registerWorkspaceView("inbox",()=>`${authorPageHead('全书待办','<button type="button" class="ghost-btn" data-inbox-refresh>刷新</button>')}
  <div class="inbox-summary"><p>等待你处理的计划、候选、记忆与审稿</p><span id="writingInboxTotal" role="status">正在读取…</span></div>
  <div class="inbox-filters" role="group" aria-label="待办分类">${Object.entries(writingInboxKinds).map(([key,label])=>
   `<button type="button" data-inbox-kind="${key}" aria-pressed="${writingInboxKind===key}">${label}<span data-inbox-kind-count="${key}">…</span></button>`).join('')}</div>
  <p class="inbox-page-state" id="writingInboxPageState" aria-live="polite"></p>
  <div id="writingInboxItems" aria-live="polite"><p class="empty">正在核对全书待办…</p></div>
- <div id="writingInboxPagination" class="inbox-pagination"></div>`;
+ <div id="writingInboxPagination" class="inbox-pagination"></div>`);
 
 function bindWritingInboxPage(){
  document.querySelector('[data-inbox-refresh]')?.addEventListener('click',()=>loadWritingInbox());
@@ -144,12 +135,13 @@ async function loadWritingInbox(){
 }
 function writingInboxOpenChapter(chapterId){
  if(!chapter(chapterId))throw new Error('来源章节已不存在，请刷新全书待办');
- activeChapter=chapterId;storage.set(cacheKey(':active'),chapterId);view='editor';render();
+ openWorkspaceChapter(chapterId);render();
 }
 async function openWritingInboxItem(row,scope,button,current){
  if(!current())return;
- button.disabled=true;
+ // 禁用按钮会同步触发键盘失焦，须先告知定时刷新已有操作。
  writingInboxActionBusy=true;
+ button.disabled=true;
  const errorHost=button.closest('.inbox-row').querySelector('[data-inbox-item-error]');
  errorHost.textContent='';
  try{
@@ -160,7 +152,7 @@ async function openWritingInboxItem(row,scope,button,current){
    const data=await authorJSON('/api/writing-agent?session_id='+encodeURIComponent(row.ref_id),{headers});
    if(!current())return;
    if(!data.sessions?.some(item=>item.id===row.ref_id))throw new Error('这条写作任务已不存在');
-   writingInboxFocusedAgent={...scope,id:row.ref_id};view='assistant';render();return;
+   focusInboxAgent({...scope,id:row.ref_id});setWorkspaceView('assistant');render();return;
   }
   if(row.action==='open_memory'){
    const base=MoyuSync.copy(confirmedState),remote=await readServerState(scope.project,scope.branch);
@@ -169,7 +161,7 @@ async function openWritingInboxItem(row,scope,button,current){
    if(mergePending)throw new Error('当前稿件存在待合并的改动，请先完成合并');
    const id=row.memory_id||row.ref_id;
    if(!state.memory.some(item=>item.id===id))throw new Error('这条记忆已不存在，请刷新全书待办');
-   view='memory';render();
+   setWorkspaceView('memory');render();
    const card=[...document.querySelectorAll('[data-memory-evidence]')]
     .find(item=>item.dataset.memoryEvidence===id)?.closest('.memory-card');
    if(card){
@@ -237,41 +229,40 @@ function installWritingInboxButton(){
  if(document.querySelector('#writingInboxBtn'))return;
  const button=document.createElement('button');button.type='button';button.id='writingInboxBtn';button.className='ghost-btn top-action-btn inbox-top-button';
  button.innerHTML='全书待办<small>…</small>';button.title='全书待办';button.setAttribute('aria-label','全书待办');
- button.onclick=async()=>{
-  if(typeof authorBlueprintDirty!=='undefined'&&authorBlueprintDirty&&typeof authorSaveBlueprint==='function'&&!await authorSaveBlueprint())return;
-  writingInboxOffset=0;view='inbox';render();
- };
+ button.onclick=()=>authorNavigateTo('inbox',resetWritingInboxPage);
  document.querySelector('.top-actions')?.prepend(button);
 }
 function renderWritingInboxFocus(){
  const focus=writingInboxFocusedAgent;if(view!=='assistant'||!focus||!writingInboxScopeCurrent(focus))return;
  const note=document.createElement('div');note.className='inbox-focus-note';
  note.innerHTML='<span>来自全书待办的写作任务</span><button type="button" class="ghost-btn">查看全部任务</button>';
- note.querySelector('button').onclick=()=>{writingInboxFocusedAgent=null;render()};
+ note.querySelector('button').onclick=()=>{focusInboxAgent(null);render()};
  document.querySelector('#writingAgent')?.before(note);
 }
 
-const writingInboxOriginalRender=render;
-render=function(){
- ++writingInboxSequence;
- document.querySelectorAll('[data-inbox-job-dialog]').forEach(dialog=>typeof dialog._close==='function'?dialog._close():dialog.remove());
- writingInboxOriginalRender();installWritingInboxButton();
- if(view==='inbox')bindWritingInboxPage();
- else{renderWritingInboxFocus();scheduleWritingInboxCount()}
-};
-const writingInboxNav=document.querySelector('[data-view="inbox"]');
-if(writingInboxNav){
- writingInboxNav.title='全书待办';writingInboxNav.setAttribute('aria-label','全书待办');
- writingInboxNav.onclick=async()=>{
-  if(typeof authorBlueprintDirty!=='undefined'&&authorBlueprintDirty&&typeof authorSaveBlueprint==='function'&&!await authorSaveBlueprint())return;
-  writingInboxOffset=0;view='inbox';render();
- };
-}
+registerRenderHooks({
+ before(){
+  ++writingInboxSequence;
+  document.querySelectorAll('[data-inbox-job-dialog]').forEach(dialog=>typeof dialog._close==='function'?dialog._close():dialog.remove());
+ },
+ after(){
+  installWritingInboxButton();
+  if(view==='inbox')bindWritingInboxPage();
+  else{renderWritingInboxFocus();scheduleWritingInboxCount()}
+ }
+});
+function resetWritingInboxPage(){writingInboxOffset=0}
 installWritingInboxButton();scheduleWritingInboxCount();
-writingInboxTimer=setInterval(()=>{
- if(document.hidden||writingInboxActionBusy)return;
+function pollWritingInbox(){
+ if(!authorBackgroundReadsAllowed()||document.hidden||writingInboxActionBusy)return;
  if(document.querySelector('[data-inbox-job-dialog]'))return;
  if(typeof authorIsHubMode==='function'&&authorIsHubMode())return;
- if(view==='inbox')loadWritingInbox();else refreshWritingInboxCount();
-},30000);
+ if(view!=='inbox'){refreshWritingInboxCount();return}
+ // 先让浏览器完成原来的点击。翻页已主动读取，打开详情中或已离开本页也无需再读。
+ const host=document.querySelector('#main'),sequence=writingInboxSequence;
+ const resume=()=>{if(sequence===writingInboxSequence)pollWritingInbox()};
+ if(host&&authorDeferControlRefresh(host,resume,button=>button.closest('#writingInboxItems,#writingInboxPagination')))return;
+ loadWritingInbox();
+}
+writingInboxTimer=setInterval(pollWritingInbox,30000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleWritingInboxCount()});

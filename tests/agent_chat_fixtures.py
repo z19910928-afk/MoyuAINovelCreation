@@ -14,6 +14,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+from typing import ClassVar
 import unittest
 from unittest.mock import patch
 
@@ -48,7 +49,7 @@ def source_fingerprints():
 
 class Provider(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    calls: list[dict] = []
+    calls: ClassVar[list[dict]] = []
     database: Path | None = None
     started = threading.Event()
     release = threading.Event()
@@ -1147,7 +1148,7 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(len(Provider.calls), 1)
 
     def test_blueprint_change_during_reply_keeps_text_for_chapter_and_project_discussion(self):
-        for include in (True, False):
+        def check_blueprint_change(include):
             with self.subTest(include_chapter=include):
                 def change(_queued):
                     with closing(server.connect()) as conn, conn:
@@ -1166,6 +1167,9 @@ class ChatTests(unittest.TestCase):
                 self.assertTrue(historical["messages"][-1]["content"])
                 self.assertEqual(historical["messages"][-1]["actions"], [])
                 self.assertEqual(self.counts()[2:4], (0, 0))
+
+        for include in (True, False):
+            check_blueprint_change(include)
         self.assertEqual(len(Provider.calls), 2)
 
     def test_old_reference_reply_is_marked_in_the_next_turn_history(self):
@@ -1190,8 +1194,7 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(len(Provider.calls), 2)
 
     def test_saved_chat_tampering_during_reply_still_fails_instead_of_becoming_old_reference(self):
-        for field in ("job_context", "both_contexts", "source", "references",
-                      "job_chapter", "request_audit", "session_binding"):
+        def check_tampering(field):
             with self.subTest(field=field):
                 def tamper(queued):
                     with closing(server.connect()) as conn, conn:
@@ -1245,6 +1248,10 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(message["actions"], [])
                 self.assertNotIn("context_stale", message)
                 self.assertEqual(self.counts()[2:4], (0, 0))
+
+        for field in ("job_context", "both_contexts", "source", "references",
+                      "job_chapter", "request_audit", "session_binding"):
+            check_tampering(field)
         self.assertEqual(len(Provider.calls), 7)
 
     def test_old_reference_reply_survives_backup_restore_without_any_actions(self):
@@ -1287,7 +1294,7 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(len(Provider.calls), 1)
 
     def test_changed_materials_do_not_turn_canceled_or_incomplete_replies_into_success(self):
-        for case in ("held-actions", "held-eof", "held-length"):
+        def check_interrupted_reply(case):
             with self.subTest(case=case):
                 def change(queued):
                     with closing(server.connect()) as conn, conn:
@@ -1306,6 +1313,9 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(historical["messages"][-1]["actions"], [])
                 self.assertNotIn("context_stale", historical["messages"][-1])
                 self.assertEqual(self.counts()[2:4], (0, 0))
+
+        for case in ("held-actions", "held-eof", "held-length"):
+            check_interrupted_reply(case)
         self.assertEqual(len(Provider.calls), 3)
 
     def test_other_projects_and_branches_cannot_read_or_submit_chat_artifacts(self):
@@ -1338,6 +1348,31 @@ class ChatTests(unittest.TestCase):
                         self.assertEqual(status, 404, rejected)
                         self.assertEqual(self.snapshot(), before)
         self.assertEqual(len(Provider.calls), 1)
+
+    def test_queued_reply_prevents_deletion_and_finished_job_survives_deleted_turn(self):
+        from backend import moyu_studio_partner as partner
+
+        self.configure("actions")
+        session = self.create()["session"]
+        status, queued = self.send(session)
+        self.assertEqual(status, 202, queued)
+        with closing(server.connect()) as conn, conn:
+            tid = conn.execute("SELECT id FROM app_agent_chat_turn").fetchone()["id"]
+            for remove, key in ((partner.delete_partner_turn, tid), (partner.delete_partner_session, session["id"])):
+                with self.assertRaisesRegex(ValueError, "正在回复"):
+                    remove(conn, self.project, self.branch, key)
+        job, _ = self.process(queued)
+        self.assertEqual(job["status"], "success")
+        with closing(server.connect()) as conn, conn:
+            partner.delete_partner_turn(conn, self.project, self.branch, tid)
+            copy = backups.capture(conn, self.project)
+            self.assertFalse(copy["tables"]["app_agent_chat_action"])
+            self.assertFalse(copy["tables"]["app_agent_chat_turn"])
+            self.assertEqual(len(copy["tables"]["app_ai_job"]), 1)
+            self.assertNotIn("_agent_chat", json.loads(copy["tables"]["app_ai_job"][0]["context_json"]))
+            restored = backups.transplant(conn, copy, "finished_discussion_book")
+            self.assertTrue(restored["identity_map"][session["id"]])
+            self.assertTrue(conn.execute("SELECT 1 FROM app_quota_reservation").fetchone())
 
     def test_restore_is_read_only_and_local_connection_is_not_transferred(self):
         result = self.complete("actions")
@@ -1648,11 +1683,12 @@ class ChatTests(unittest.TestCase):
 def main():
     started = datetime.now(timezone.utc).isoformat()
     source_before = source_fingerprints()
+    ChatTests.total_local_calls = 0
     result = unittest.TextTestRunner(verbosity=2).run(
         unittest.defaultTestLoader.loadTestsFromTestCase(ChatTests))
     source_after = source_fingerprints()
     report = {
-        "passed": result.wasSuccessful(), "tests": result.testsRun,
+        "passed": result.testsRun > 0 and result.wasSuccessful(), "tests": result.testsRun,
         "failures": len(result.failures), "errors": len(result.errors),
         "local_provider_calls": ChatTests.total_local_calls,
         "paid_provider_calls": 0, "real_database_access": False,

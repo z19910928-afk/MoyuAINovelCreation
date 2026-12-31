@@ -9,6 +9,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,7 +60,7 @@ def completion(content: str = "安全正文", finish: str | None = "stop",
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    requests: list[dict] = []
+    requests: ClassVar[list[dict]] = []
     lock = threading.Lock()
 
     def do_POST(self) -> None:
@@ -274,6 +275,8 @@ class Handler(BaseHTTPRequestHandler):
 class ProtocolTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        with Handler.lock:
+            Handler.requests = []
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         cls.server.daemon_threads = True
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)

@@ -44,6 +44,7 @@
   const INACTIVE_HINT = '同动作已有生效版本，本条不会生效';
 
   let templates = [];
+  let promptRevision = null;
   let catalog = { active_suite_id: null, suites: [], snippets: [], action_specs: {} };
   let packsExpanded = true;
   let showAllSnippets = false;
@@ -109,9 +110,10 @@
   }
 
   function recencyCompare(left, right) {
-    const t1 = Date.parse(String(left.updated_at || '')) || 0;
-    const t2 = Date.parse(String(right.updated_at || '')) || 0;
-    if (t1 !== t2) return t1 - t2;
+    // 书库使用统一的 UTC 时间文本。Date.parse 会丢掉毫秒以下的差别。
+    const t1 = String(left.updated_at || '');
+    const t2 = String(right.updated_at || '');
+    if (t1 !== t2) return t1 > t2 ? 1 : -1;
     return rowOrder(left) - rowOrder(right);
   }
 
@@ -226,6 +228,13 @@
     const template = current();
     if (!template || template.is_builtin) return false;
     return draftName !== String(template.name) || draftBody !== String(template.body);
+  }
+
+  registerWorkspaceExitCheck('prompt-workshop', () => isDirty() || busy ||
+    !!document.querySelector('[data-prompt-modal] [data-import-json]')?.value.trim());
+
+  function mayDiscardDraft() {
+    return !isDirty() || confirm('模板有未保存的修改，继续会放弃本次编辑。是否继续？');
   }
 
   function syncDraft() {
@@ -488,7 +497,7 @@
       fieldHtml('promptBody', '正文',
         '<textarea id="promptBody" data-prompt-body rows="16" spellcheck="false" ' +
         'placeholder="在这里写提示词正文；可点击上方「写作技法积木」一键拼装专业创作规则">' +
-        esc(draftBody) + '</textarea>') +
+        escTextarea(draftBody) + '</textarea>') +
       (actionError ? '<div class="prompt-state prompt-state--error" role="alert"><strong>' +
         esc(actionError) + '</strong></div>' : '') +
       '<div class="prompt-editor-foot"><span class="prompt-dirty" data-prompt-dirty aria-live="polite"></span>' +
@@ -541,7 +550,7 @@
       snippetsBarHtml(action, !builtin) +
       fieldHtml('promptBody', '正文',
         '<textarea id="promptBody" data-prompt-body rows="18" spellcheck="false"' +
-        (builtin ? ' readonly' : '') + '>' + esc(draftBody) + '</textarea>',
+        (builtin ? ' readonly' : '') + '>' + escTextarea(draftBody) + '</textarea>',
         builtin ? '只读：可点「用大师版升级本项」或「另存为自定义」后自由精修。' : '修改并点击「保存」后立即在所有写作、润色、大纲与编辑部任务中生效。') +
       (actionError ? '<div class="prompt-state prompt-state--error" role="alert"><strong>' +
         esc(actionError) + '</strong></div>' : '') +
@@ -592,9 +601,14 @@
   function updateControls() {
     const root = mountedRoot;
     if (!root) return;
+    // 请求期间仍显示未保存提示，读回书库内容后再清除。
     const dirty = isDirty();
     const dirtyNode = root.querySelector('[data-prompt-dirty]');
     if (dirtyNode) dirtyNode.textContent = dirty ? '有未保存的修改' : '';
+    if (busy || loading) {
+      root.querySelectorAll('input, textarea, button, select').forEach(control => { control.disabled = true; });
+      return;
+    }
     const save = root.querySelector('[data-prompt-save]');
     if (save) {
       if (creating) {
@@ -629,7 +643,7 @@
 
   function statusMessage(status, payload) {
     const detail = String((payload && payload.error) || '').trim();
-    if (status === 409) return detail ? BUILTIN_HINT + '（' + detail + '）' : BUILTIN_HINT;
+    if (status === 409) return detail || BUILTIN_HINT;
     if (status === 404) return detail || '模板不存在，可能已被删除，请刷新列表。';
     if (status === 403) return '请求被拒绝：请刷新页面后重试。';
     if (status === 400) return detail || '提交的内容不合法，请检查动作、名称与正文。';
@@ -638,6 +652,10 @@
 
   async function request(method, path, body) {
     const options = { method: method, headers: { Accept: 'application/json' } };
+    if (method !== 'GET' && path !== '/api/ai/prompt-preview') {
+      if (!promptRevision) throw new Error('未读取到提示词版本，请保留输入并刷新工坊。');
+      options.headers['X-Moyu-Prompt-Revision'] = promptRevision;
+    }
     if (body !== undefined) {
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(body);
@@ -649,6 +667,7 @@
 
   async function load(options) {
     const settings = options || {};
+    if (settings.manual && (busy || loading || !mayDiscardDraft())) return;
     const token = ++requestSequence;
     loading = true;
     errorText = '';
@@ -667,6 +686,7 @@
       if (catRes && catRes.response && catRes.response.ok && catRes.payload && Array.isArray(catRes.payload.suites)) {
         catalog = catRes.payload;
       }
+      promptRevision = tplRes.payload.prompt_revision;
       templates = items.map((item, index) => Object.assign({}, item, { _order: index }))
         .sort(compareTemplates);
       loading = false;
@@ -684,7 +704,7 @@
   }
 
   async function mutate(work, successText) {
-    if (busy) return false;
+    if (busy || loading) return false;
     const token = ++mutateToken;
     busy = true;
     actionError = '';
@@ -706,6 +726,7 @@
   }
 
   async function applySuite(suiteId, onlyAction) {
+    if (!mayDiscardDraft()) return false;
     const suite = (catalog.suites || []).find(s => s.id === suiteId);
     const label = suite ? suite.name : suiteId;
     return mutate(async () => {
@@ -775,7 +796,7 @@
       '<button type="button" class="ghost-btn" data-prompt-modal-close>关闭</button></div></div>';
     document.body.appendChild(wrap);
     wrap.querySelectorAll('[data-prompt-modal-close]').forEach(btn => { btn.onclick = () => wrap.remove(); });
-    wrap.addEventListener('click', ev => { if (ev.target === wrap) wrap.remove(); });
+    wrap.addEventListener('click', ev => { if (ev.target === wrap && !wrap.querySelector('[data-import-confirm]:disabled')) wrap.remove(); });
     return wrap;
   }
 
@@ -843,9 +864,10 @@
   }
 
   function openImportModal() {
-    const bodyHtml = '<p class="modal-help">选择之前导出的墨屿提示词 <code>.json</code> 文件，或直接粘贴 JSON 资产包内容。</p>' +
+    const bodyHtml = '<p class="modal-help">选择墨屿提示词 <code>.json</code> 文件或粘贴内容。导入会修改整个书库的共享提示词。</p>' +
       '<div class="prompt-import-box">' +
         '<input type="file" accept=".json,application/json" data-import-file>' +
+        '<span class="modal-help" role="status" data-import-status></span>' +
         '<textarea rows="10" data-import-json placeholder=\'{"templates":[{"action":"ai.task.continue","name":"我的续写","body":"..."}]}\'></textarea>' +
         '<label class="prompt-import-check"><input type="checkbox" data-import-replace> 导入前清空现有自定义模板（保留内置出厂模板）</label>' +
       '</div>';
@@ -853,16 +875,40 @@
       '<button type="button" class="primary-btn" data-import-confirm>导入并生效</button>');
     const fileInput = wrap.querySelector('[data-import-file]');
     const textArea = wrap.querySelector('[data-import-json]');
+    const submit = wrap.querySelector('[data-import-confirm]');
+    const status = wrap.querySelector('[data-import-status]');
+    // 文件读取不会因换选或手填而取消。只有最近一次输入可以决定导入内容。
+    let readSequence = 0;
+    textArea.oninput = () => {
+      ++readSequence;
+      fileInput.value = '';
+      status.textContent = '';
+      submit.disabled = false;
+    };
     fileInput.onchange = async () => {
+      const token = ++readSequence;
       const file = fileInput.files && fileInput.files[0];
-      if (!file) return;
+      if (!file) {
+        status.textContent = '';
+        submit.disabled = false;
+        return;
+      }
+      submit.disabled = true;
+      status.textContent = '正在读取文件。直接编辑下方内容可改为手动导入。';
       try {
-        textArea.value = await file.text();
+        const content = await file.text();
+        if (token !== readSequence || !wrap.isConnected) return;
+        textArea.value = content;
+        status.textContent = '';
+        submit.disabled = false;
       } catch {
-        toast('读取本地文件失败，请重试或直接粘贴 JSON 内容');
+        if (token !== readSequence || !wrap.isConnected) return;
+        fileInput.value = '';
+        status.textContent = '文件读取失败，原输入已保留。请重新选择文件，或编辑下方内容后再导入。';
       }
     };
-    wrap.querySelector('[data-import-confirm]').onclick = async () => {
+    submit.onclick = async () => {
+      if (submit.disabled || !mayDiscardDraft()) return;
       let parsed;
       try {
         parsed = JSON.parse(textArea.value.trim());
@@ -872,8 +918,10 @@
       const list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.templates) ? parsed.templates : null);
       if (!list || !list.length) return toast('未找到有效的 templates 列表');
       const replaceExisting = wrap.querySelector('[data-import-replace]').checked;
-      wrap.remove();
-      await mutate(async () => {
+      if (busy || loading) return;
+      const controls = wrap.querySelectorAll('button,input,textarea');
+      controls.forEach(el => { el.disabled = true; });
+      const done = await mutate(async () => {
         const res = await request('POST', '/api/studio/prompt-workshop/import', {
           templates: list,
           replace_existing: replaceExisting
@@ -885,6 +933,11 @@
         await load();
         return true;
       }, '已导入 ' + list.length + ' 条提示词模板并立即生效');
+      if (done) wrap.remove();
+      else {
+        controls.forEach(el => { el.disabled = false; });
+        toast(actionError || '未能导入，原输入已保留。');
+      }
     };
   }
 
@@ -1040,6 +1093,7 @@
   }
 
   function cancelCreating() {
+    if (!mayDiscardDraft()) return;
     creating = false;
     actionError = '';
     if (!selectedId) pickDefault();
@@ -1050,6 +1104,7 @@
   function handleClick(event) {
     const target = event.target;
     if (!target || typeof target.closest !== 'function') return;
+    if (busy || loading) return;
     const row = target.closest('[data-prompt-id]');
     if (row) {
       event.preventDefault();
@@ -1145,13 +1200,13 @@
     const main = document.querySelector('#main');
     if (!main) return;
     const root = main.querySelector('[data-prompt-root]');
-    if (!root) { mountedRoot = null; ++mutateToken; busy = false; return; }
+    if (!root) { mountedRoot = null; return; }
     if (root === mountedRoot) return;
     mountedRoot = root;
-    ++mutateToken;
-    busy = false;
     root.addEventListener('click', handleClick);
     root.addEventListener('input', handleInput);
+    // 路由切换或主视图重新绘制时保留未提交的模板。保存中的回执也仍由原请求处理。
+    if (isDirty() || busy || loading) { renderPanel(); return; }
     errorText = '';
     actionError = '';
     creating = false;
@@ -1166,10 +1221,10 @@
   }
 
   /* 视图骨架：render() 每次重建 #main，这里只做同步占位。 */
-  views.prompts = () => '<div class="view-head"><div><h2>提示词工坊</h2>' +
+  registerWorkspaceView("prompts",() => '<div class="view-head"><div><h2>提示词工坊</h2>' +
     '<p>墨屿全链路小说创作提示词工程：内置 8 套大师创作套装与 12 枚写作技法积木，一键启用即可重塑 AI 的文笔、视角、节奏与去 AI 味能力。</p></div>' +
     '<div class="view-head-actions"><button type="button" class="ghost-btn" data-prompt-refresh>↻ 刷新</button></div></div>' +
-    '<div class="prompt-workshop" data-prompt-root aria-live="polite"></div>';
+    '<div class="prompt-workshop" data-prompt-root aria-live="polite"></div>');
 
   document.addEventListener('click', event => {
     const target = event.target;

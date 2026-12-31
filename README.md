@@ -4,27 +4,27 @@
 
 # 墨屿 · Moyu
 
-### 写到 100 万字也不吃书的开源免费中文 AI 小说创作台
+### 为中文长篇创作设计的开源免费 AI 小说创作台
 
 <p>
   <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/latest">
-    <img alt="最新版本 v0.1.16" src="https://img.shields.io/badge/最新版本-v0.1.16-0f766e?style=flat-square">
+    <img alt="最新版本 v0.1.17" src="https://img.shields.io/badge/最新版本-v0.1.17-0f766e?style=flat-square">
   </a>
   <img alt="支持系统 macOS 15+ / Windows 64" src="https://img.shields.io/badge/支持系统-macOS%2015%2B%20%7C%20Windows%2064-1e293b?style=flat-square">
-  <img alt="数据隐私 100% 本地存储" src="https://img.shields.io/badge/数据隐私-100%25%20本地存储-059669?style=flat-square">
+  <img alt="书库保存在本机" src="https://img.shields.io/badge/书库-本机保存-059669?style=flat-square">
   <a href="LICENSE">
     <img alt="MIT 免费开源" src="https://img.shields.io/badge/开源免费-MIT%20许可证-16a34a?style=flat-square">
   </a>
 </p>
 
 <p>
-  <strong>⬇️ 免费下载 v0.1.16：</strong>
-  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.16/Moyu-0.1.16-mac-arm64.dmg"><strong>🍎 Mac Apple 芯片 (M1–M4)</strong></a> ·
-  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.16/Moyu-0.1.16-mac-x64.dmg"><strong>💻 Mac Intel</strong></a> ·
-  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.16/Moyu-0.1.16-win-x64.exe"><strong>🪟 Windows 64 位</strong></a> ·
-  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/tag/v0.1.16">全部发布包</a>
+  <strong>⬇️ 免费下载 v0.1.17：</strong>
+  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.17/Moyu-0.1.17-mac-arm64.dmg"><strong>🍎 Mac Apple 芯片 (M1–M4)</strong></a> ·
+  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.17/Moyu-0.1.17-mac-x64.dmg"><strong>💻 Mac Intel</strong></a> ·
+  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.17/Moyu-0.1.17-win-x64.exe"><strong>🪟 Windows 64 位</strong></a> ·
+  <a href="https://github.com/z19910928-afk/MoyuAINovelCreation/releases/tag/v0.1.17">全部发布包</a>
   <br>
-  <sub>不卖算力包、不按字数抽成 · 自带 DeepSeek / Claude / GPT / 千问 API 或零费用本机 Ollama · 装好后自动检查新版并一键升级</sub>
+  <sub>不卖算力包、不按字数抽成 · 自带 DeepSeek / Claude / GPT / 千问 API 或零费用本机 Ollama · 正式桌面版支持检查更新</sub>
 </p>
 
 <p>
@@ -49,11 +49,11 @@
 
 | 用普通 AI 聊天框写长篇 | 用墨屿写长篇 |
 | :--- | :--- |
-| 写过 20 章就忘设定，死人复活、道具错乱 | **🕸 记忆中枢关系网 + 入稿前防吃书拦截 + 7 类逻辑体检**，长篇脉络全程在线 |
+| 写过 20 章就忘设定，死人复活、道具错乱 | **记忆中枢关系网、入稿检查和 7 类一致性检查**，帮助作者复核长篇设定 |
 | 书名文青没人点，开局慢热留不住读者 | **🍅 番茄 / 起点 / 晋江 / 七猫 / 飞卢爆款立项工坊**，按平台节奏一条龙建书 |
 | 满屏“嘴角勾起弧度”“空气仿佛凝固”的 AI 味 | **⚡ 8 套去 AI 味大师提示词 + 仿写你自己的代表作 + 24 类套话实时扫描** |
-| 想改三句话却被重写整章，复制粘贴到崩溃 | **划词 7 项定向精修 + A/B 双版 PK + 红绿逐条比稿采纳**，绝不擅自改原稿 |
-| 高价会员按字数抽成，还怕云端封号丢稿 | **MIT 免费开源 + 100% 本地硬盘存储 + 自动滚动备份**，自带便宜 API 或免费本地模型 |
+| 想改三句话却被重写整章，复制粘贴到崩溃 | **划词 7 项定向精修 + A/B 双版 PK + 红绿逐条比稿采纳**，确认前可核对原文 |
+| 高价会员按字数抽成，还怕云端封号丢稿 | **MIT 免费开源，书库保存在本机，支持自动滚动备份**。外部模型可能按量收费 |
 
 ---
 
@@ -63,8 +63,8 @@
 <tr>
 <td width="50%" valign="top">
 
-### 🕸 记忆中枢：写到百章不吃书
-可视化全书关系星图 `⌘K` 一键呼出，写每章自动唤醒相关人物、势力与伏笔；核心设定钉为「常驻记忆」永不遗忘，入稿前自动拦截“死人复活”等低级吃书。
+### 🕸 记忆中枢与章节一致性检查
+按 `⌘K` 打开全书关系图。创作台按章登记的关系变化会随章节顺序回放，旧版没有来源章节的关系沿用现有设定。常驻区优先带入最多 24 条笔记，每条正文取前 220 字。可用空间和章节可见范围还会限制实际内容，请看提示词预览中的遗漏和截短提醒。已故角色出场检测依据文字线索，结果需作者核对。
 
 </td>
 <td width="50%" valign="top">
@@ -109,7 +109,7 @@
 ## 核心界面实拍
 
 ### 🕸 记忆中枢：可视化全书关系星图
-> **看图重点**：主角、反派、盟友、势力、法宝与长线伏笔用彩色中文关系线直观串联；点任意节点即可编辑双链笔记或设为 AI 必读红线，写每章自动沿着关系网唤醒上下文。
+> **看图重点**：主角、反派、盟友、势力、法宝与长线伏笔用彩色中文关系线直观串联；点任意节点即可编辑双链笔记或设为常驻记忆，写每章自动沿着关系网唤醒上下文。
 
 <p align="center">
   <img src="docs/images/readme-memory-hub-graph.png" alt="墨屿记忆中枢：全书关系星图与彩色中文语义连线" width="100%">
@@ -135,9 +135,9 @@
 
 | 你的电脑 | 下载桌面安装包（开箱即用，装好后自动检查更新并一键升级） | 版本 |
 | :--- | :--- | :---: |
-| 🍎 **Mac · Apple 芯片（M1–M4，需 macOS 15+）** | [**立即下载 DMG 安装包**](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.16/Moyu-0.1.16-mac-arm64.dmg) | `v0.1.16` |
-| 💻 **Mac · Intel 芯片（需 macOS 15+）** | [**立即下载 DMG 安装包**](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.16/Moyu-0.1.16-mac-x64.dmg) | `v0.1.16` |
-| 🪟 **Windows · 64 位系统** | [**立即下载 EXE 安装程序**](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.16/Moyu-0.1.16-win-x64.exe) | `v0.1.16` |
+| 🍎 **Mac · Apple 芯片（M1–M4，需 macOS 15+）** | [**立即下载 DMG 安装包**](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.17/Moyu-0.1.17-mac-arm64.dmg) | `v0.1.17` |
+| 💻 **Mac · Intel 芯片（需 macOS 15+）** | [**立即下载 DMG 安装包**](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.17/Moyu-0.1.17-mac-x64.dmg) | `v0.1.17` |
+| 🪟 **Windows · 64 位系统** | [**立即下载 EXE 安装程序**](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.17/Moyu-0.1.17-win-x64.exe) | `v0.1.17` |
 
 1. **安装打开**：Mac 双击 `.dmg` 将「墨屿」拖进 **「应用程序」文件夹** 运行；Windows 双击 `.exe` 安装（升级和卸载均保留你的全部小说数据）。
 2. **接上你的模型**：进入「⚙️ 模型连接」，支持 DeepSeek、Claude、OpenAI、通义千问、硅基流动或零费用本机 **Ollama**，自动拉取模型列表、测试通过即可开写。
@@ -158,9 +158,10 @@
 
 ## 数据隐私与源码运行
 
-- **断网可写、不怕封号**：全部书稿、历史版本与记忆库只存在你自己的电脑硬盘里（Mac：`~/Library/Application Support/Moyu/`，Windows：`%APPDATA%\Moyu\`），仅在你主动触发 AI 时发送当次所需上下文。
-- **密钥物理隔离**：API 密钥独立存放在本机私密目录，绝不写入任何导出稿件或备份压缩包。
-- **自动更新零丢稿**：桌面版启动后静默检查 GitHub 新版并核验安全指纹，点一下自动存稿升级并重启，原稿与滚动备份丝毫不动。
+- **离线写作**可直接在本机编辑。正式桌面版书库和历史版本位于 Mac 的 `~/Library/Application Support/Moyu/` 或 Windows 的 `%APPDATA%\Moyu\`，体验版另用 `Moyu-Preview-R3`。备份目录为书库旁的 `auto-backups`。同一块硬盘上的备份无法抵御硬盘损坏，请另存重要作品。
+- **外部模型**可能收到选中的正文、资料和提示词。开启自动任务、恢复延后任务或使用多轮生成时，单次操作可能发送多次请求。请核对目标服务和限额，费用以服务商账单为准。只用离线编辑时无需配置模型。
+- **凭据**单独存放在本机 `credentials` 目录。分享前请检查作品、提示词和手工粘贴的内容，不要把整个应用数据目录发给别人。
+- **桌面更新**会访问 GitHub 并检查下载文件。更新前请先确认已保存，重要作品另做备份。本机改进体验版关闭检查更新。
 
 <details>
 <summary><strong>💻 开发者：从源码启动与目录结构（需 Python 3.11）</strong></summary>
@@ -192,8 +193,8 @@ tests/     前后端契约测试、自动更新端到端测试与真实桌面冒
 <details>
 <summary><strong>📚 文档索引与诚实工程边界</strong></summary>
 
-- **文档直达**：[桌面安装与自动更新说明](docs/desktop-packaging.md) · [v0.1.16 发布说明](docs/releases/v0.1.16.md) · [更新记录](docs/CHANGELOG.md) · [使用与开发参考](docs/reference-guide.md) · [七类一致性引擎](docs/consistency-engine.md) · [贡献指南](CONTRIBUTING.md) · [安全说明](.github/SECURITY.md)
-- **诚实边界**：墨屿当前为单人本机技术预览版（不含多人协同或公网多租户）；三平台安装包自动验收均在隔离临时库与本机模拟服务下完成；3,000 字预算续写一次通过率基准（Q1）为 `7/9 = 77.8%`。故事的灵魂与每一次采纳决定始终属于作者本人。
+- **文档直达**：[桌面安装与自动更新说明](docs/desktop-packaging.md) · [v0.1.17 发布说明](docs/releases/v0.1.17.md) · [更新记录](docs/CHANGELOG.md) · [使用与开发参考](docs/reference-guide.md) · [七类一致性引擎](docs/consistency-engine.md) · [贡献指南](CONTRIBUTING.md) · [安全说明](.github/SECURITY.md)
+- **使用范围**限单人本机。v0.1.16 的 3,000 字续写实验使用本机模拟服务，允许在一次任务内多轮生成。9 份样例中 7 份（77.8%）符合该实验的目标，低于 80% 的项目目标。实验检查长度等程序规则，不能据此推断真实模型的文笔或读者评价。
 
 </details>
 

@@ -113,7 +113,7 @@ def _row(conn, query, parameters):
     row = cursor.fetchone()
     if row is None:
         raise ValueError(_CHANGED)
-    return dict(zip((column[0] for column in cursor.description), row))
+    return dict(zip((column[0] for column in cursor.description), row, strict=True))
 
 
 def _decoded(row):
@@ -269,6 +269,15 @@ def capture(conn: sqlite3.Connection, project: str, branch: str, context: Mappin
         identities.add((kind, item["id"]))
         if kind == "assertion" and item.get("memory_id"):
             identities.add(("memory", item["memory_id"]))
+        # 账本卡片和状态的可见性取决于来源章当前所在的位置。
+        # 即便本轮没有引用该章正文，移动或移除来源章也应使旧候选失效。
+        if kind in {"record", "character_state"}:
+            origin = item if kind == "record" else item.get("knowledge_scope")
+            if isinstance(origin, Mapping) and origin.get("source_chapter_id"):
+                chapter_id = origin["source_chapter_id"]
+                if not isinstance(chapter_id, str):
+                    raise ValueError("账本资料的来源章节编号无效，请核对资料。")
+                identities.add(("chapter", chapter_id))
 
     if context.get("current_chapter"):
         add("chapter", context["current_chapter"])

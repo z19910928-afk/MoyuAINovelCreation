@@ -110,6 +110,7 @@ def preview(conn, data, scope):
         entry = _PREVIEWS.get(token)
         if entry:
             if (entry["scope"] != _scope(scope) or entry["database"] != database
+                    or bool(entry.get("empty_workspace")) != bool(scope.get("empty_workspace"))
                     or entry["raw"] != raw or entry["filename"] != filename):
                 raise RestoreConflict("这次预览的文件或作品已变化，请重新选择完整备份。")
         elif (len(_PREVIEWS) >= MAX_PENDING
@@ -118,6 +119,7 @@ def preview(conn, data, scope):
         else:
             entry = {
                 "raw": raw, "filename": filename, "scope": _scope(scope), "database": database,
+                "empty_workspace": bool(scope.get("empty_workspace")),
                 "created": time.monotonic(), "lock": threading.Lock(), "stage": "validating",
                 "expires_at": (datetime.now(timezone.utc) + timedelta(seconds=PREVIEW_SECONDS)).isoformat(),
             }
@@ -235,6 +237,11 @@ def _restore_request(data, scope):
     return token, archive_hash, title, request_hash, key
 
 
+def _restore_reply(conn, callbacks, result, token):
+    # 同一 ZIP 可恢复多次。仅在回复中回显本次编号，历史记录仍按原键和请求摘要核对。
+    return {**callbacks["response"](conn, result), "preview_id": token}
+
+
 def status(conn, data, scope, callbacks):
     token, _archive_hash, _title, request_hash, key = _restore_request(data, scope)
     with _LOCK:
@@ -242,15 +249,20 @@ def status(conn, data, scope, callbacks):
         entry = _PREVIEWS.get(token)
         if entry and (entry["scope"] != _scope(scope) or entry["database"] != _database(conn)):
             raise RestoreConflict("作品或分支已经切换，请回到原来的恢复窗口。")
-    acquired = entry and entry["lock"].acquire(timeout=30)
-    if entry and not acquired:
+    preview_lock = entry["lock"] if entry is not None else None
+    if preview_lock is not None and not preview_lock.acquire(timeout=30):
         raise RestoreConflict("恢复仍在保存，请稍后确认保存结果。")
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
             previous = _receipt(conn, key, request_hash, scope)
             if previous:
-                return {"saved": True, "result": callbacks["response"](conn, previous)}
+                if purged_scope(conn, previous["project_id"], previous["branch_id"]):
+                    return {"saved": True, "result": {"removed": True, "project_id": previous["project_id"],
+                                                      "preview_id": token}}
+                return {"saved": True, "result": _restore_reply(conn, callbacks, previous, token)}
+            if entry and bool(entry.get("empty_workspace")) != bool(scope.get("empty_workspace")):
+                return {"saved": False, "preview_available": False, "retired_scope": True}
             with _LOCK:
                 available = bool(_PREVIEWS.get(token) is entry and entry
                                  and time.monotonic() - entry["created"] <= PREVIEW_SECONDS)
@@ -258,15 +270,15 @@ def status(conn, data, scope, callbacks):
         finally:
             conn.rollback()
     finally:
-        if acquired:
-            entry["lock"].release()
+        if preview_lock is not None:
+            preview_lock.release()
 
 
 def apply(conn, data, scope, callbacks):
     token, archive_hash, title, request_hash, key = _restore_request(data, scope)
     previous = _receipt(conn, key, request_hash, scope)
     if previous:
-        return 200, {**callbacks["response"](conn, previous), "idempotent": True}
+        return 200, {**_restore_reply(conn, callbacks, previous, token), "idempotent": True}
     database = _database(conn)
     with _LOCK:
         _prune()
@@ -274,7 +286,7 @@ def apply(conn, data, scope, callbacks):
         if not entry:
             previous = _receipt(conn, key, request_hash, scope)
             if previous:
-                return 200, {**callbacks["response"](conn, previous), "idempotent": True}
+                return 200, {**_restore_reply(conn, callbacks, previous, token), "idempotent": True}
             raise ValueError("恢复预览已过期或服务已重启，请重新选择完整备份 ZIP。")
         if entry["scope"] != _scope(scope) or entry["database"] != database:
             raise RestoreConflict("作品或分支已经切换，请重新选择完整备份。")
@@ -283,7 +295,7 @@ def apply(conn, data, scope, callbacks):
     try:
         previous = _receipt(conn, key, request_hash, scope)
         if previous:
-            return 200, {**callbacks["response"](conn, previous), "idempotent": True}
+            return 200, {**_restore_reply(conn, callbacks, previous, token), "idempotent": True}
         with _LOCK:
             if _PREVIEWS.get(token) is not entry:
                 raise ValueError("恢复预览已经关闭，请重新选择完整备份 ZIP。")
@@ -301,17 +313,20 @@ def apply(conn, data, scope, callbacks):
         try:
             previous = _receipt(conn, key, request_hash, scope)
             if previous:
-                result = {**callbacks["response"](conn, previous), "idempotent": True}
+                result = {**_restore_reply(conn, callbacks, previous, token), "idempotent": True}
                 conn.commit()
                 return 200, result
+            if _preview_scope_retired(conn, entry, scope):
+                raise RestoreConflict("原作品或空书架状态已变化，请重新选择完整备份。")
             restored = backups.transplant(
-                conn, archive["payload"], "book_" + uuid.uuid4().hex, title.strip())
+                conn, archive["payload"], "book_" + uuid.uuid4().hex, title.strip(),
+                source_branch=archive["manifest"]["branch_id"])
             restored.update(archive_sha256=archive_hash, project_sha256=archive["sha256"])
             callbacks["record"](conn, key, {
                 "target_scope": _scope(scope), "request_sha256": request_hash, "result": restored,
                 "archive_sha256": archive_hash, "project_sha256": archive["sha256"],
             })
-            result = {**callbacks["response"](conn, restored), "idempotent": False}
+            result = {**_restore_reply(conn, callbacks, restored, token), "idempotent": False}
             conn.commit()
         except Exception:
             conn.rollback()
@@ -322,3 +337,24 @@ def apply(conn, data, scope, callbacks):
         return 201, result
     finally:
         entry["lock"].release()
+
+
+def purged_scope(conn, project, branch):
+    """Only an explicit removal event for the matching project and branch closes a saved receipt."""
+    return conn.execute(
+        "SELECT 1 FROM branch b WHERE b.project_id=? AND b.id=? AND EXISTS ("
+        "SELECT 1 FROM event_log e WHERE e.project_id=b.project_id AND e.event_type='project.purged')",
+        (project, branch),
+    ).fetchone() is not None
+
+
+def _preview_scope_retired(conn, entry, scope):
+    # 空书架和原默认作品使用相同的编号。预览只属于当时的书架状态，已保存回执仍可按原编号查询。
+    if not entry.get("empty_workspace"):
+        return bool(scope.get("empty_workspace")) or purged_scope(conn, scope["project_id"], scope["branch_id"])
+    if not scope.get("empty_workspace"):
+        return True
+    return conn.execute(
+        "SELECT 1 FROM project p WHERE NOT EXISTS ("
+        "SELECT 1 FROM event_log e WHERE e.project_id=p.id AND e.event_type='project.purged') LIMIT 1"
+    ).fetchone() is not None

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {execFile, spawn} = require('node:child_process');
+const {once} = require('node:events');
 const {promisify} = require('node:util');
 const runtime = require('./runtime.cjs');
 
@@ -40,15 +41,15 @@ relaunch_app() {
 
 WAIT_COUNT=0
 while kill -0 "$PARENT_PID" 2>/dev/null; do
-  WAIT_COUNT=$((WAIT_COUNT + 1))
   if [ "$WAIT_COUNT" -ge 100 ]; then
-    exit 0
+    exit 2
   fi
+  WAIT_COUNT=$((WAIT_COUNT + 1))
   sleep 0.2
 done
 
 if kill -0 "$PARENT_PID" 2>/dev/null; then
-  exit 0
+  exit 2
 fi
 
 sleep 0.3
@@ -81,7 +82,7 @@ for ($i = 0; $i -lt 100; $i++) {
   if (-not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }
   Start-Sleep -Milliseconds 200
 }
-if (Get-Process -Id $parentPid -ErrorAction SilentlyContinue) { exit 0 }
+if (Get-Process -Id $parentPid -ErrorAction SilentlyContinue) { exit 2 }
 Start-Sleep -Milliseconds 300
 
 try {
@@ -145,6 +146,10 @@ function makeAbortError(message = 'The operation was aborted.') {
   const err = new Error(message);
   err.name = 'AbortError';
   return err;
+}
+
+function abortReason(signal) {
+  return signal?.reason?.name === 'TimeoutError' ? signal.reason : makeAbortError();
 }
 
 function toHeaders(rawHeaders) {
@@ -216,7 +221,7 @@ function createElectronFetch(netModule) {
     const signal = options.signal || null;
 
     if (signal?.aborted) {
-      reject(makeAbortError());
+      reject(abortReason(signal));
       return;
     }
 
@@ -259,7 +264,7 @@ function createElectronFetch(netModule) {
     };
 
     abortListener = () => {
-      const abortErr = makeAbortError();
+      const abortErr = abortReason(signal);
       if (streamErrorSink) {
         streamErrorSink(abortErr);
       }
@@ -338,7 +343,7 @@ function createElectronFetch(netModule) {
           });
           res.on('error', err => finishError(err));
           res.on('aborted', () => {
-            finishError(signal?.aborted ? makeAbortError() : new Error('UPDATE_STREAM_ABORTED'));
+            finishError(signal?.aborted ? abortReason(signal) : new Error('UPDATE_STREAM_ABORTED'));
           });
         },
         pull() {
@@ -357,7 +362,7 @@ function createElectronFetch(netModule) {
 
     req.on('error', err => failRequest(err));
     req.on('abort', () => {
-      failRequest(signal?.aborted ? makeAbortError() : new Error('UPDATE_REQUEST_ABORTED'));
+      failRequest(signal?.aborted ? abortReason(signal) : new Error('UPDATE_REQUEST_ABORTED'));
     });
 
     if (options.body !== undefined && options.body !== null) {
@@ -466,7 +471,7 @@ async function downloadAndHashFile(url, destinationPath, {
     else signal.addEventListener('abort', onParentAbort, {once: true});
   }
   resetIdleTimer();
-  let writer = null;
+  let writer = null, reader = null;
   try {
     const response = await fetchWithTrustedRedirects(url, {
       fetchImpl, headers, signal: mergedSignal, urlValidator,
@@ -480,21 +485,24 @@ async function downloadAndHashFile(url, destinationPath, {
       throw new Error('UPDATE_DOWNLOAD_TOO_LARGE');
     }
     const hasher = crypto.createHash('sha256');
-    writer = fs.createWriteStream(partPath, {mode: 0o600});
+    writer = await fs.promises.open(partPath, 'wx', 0o600);
     let downloadedBytes = 0;
     let lastProgressAt = 0;
 
-    const writeChunk = chunk => new Promise((resolve, reject) => {
-      if (!writer.write(chunk)) {
-        writer.once('drain', resolve);
-        writer.once('error', reject);
-      } else {
-        resolve();
+    // Waiting for each write surfaces filesystem errors even when a chunk fits
+    // the buffer, and avoids accumulating error listeners after every drain.
+    const writeChunk = async chunk => {
+      let offset = 0;
+      while (offset < chunk.length) {
+        mergedSignal.throwIfAborted();
+        const {bytesWritten} = await writer.write(chunk, offset, chunk.length - offset);
+        if (!bytesWritten) throw new Error('UPDATE_FILE_WRITE_FAILED');
+        offset += bytesWritten;
       }
-    });
+    };
 
     if (response.body && typeof response.body.getReader === 'function') {
-      const reader = response.body.getReader();
+      reader = response.body.getReader();
       const readWithAbort = () => new Promise((resolve, reject) => {
         if (mergedSignal.aborted) {
           reader.cancel().catch(() => {});
@@ -544,10 +552,10 @@ async function downloadAndHashFile(url, destinationPath, {
       await writeChunk(buf);
       if (onProgress) onProgress({downloadedBytes, totalBytes: totalBytes || downloadedBytes});
     }
-    await new Promise((resolve, reject) => {
-      writer.once('error', reject);
-      writer.end(resolve);
-    });
+    mergedSignal.throwIfAborted();
+    await writer.close();
+    writer = null;
+    mergedSignal.throwIfAborted();
     fs.renameSync(partPath, destinationPath);
     return {
       filePath: destinationPath,
@@ -555,7 +563,8 @@ async function downloadAndHashFile(url, destinationPath, {
       bytes: downloadedBytes,
     };
   } catch (error) {
-    if (writer) {try {writer.destroy();} catch {}}
+    if (reader) reader.cancel().catch(() => {});
+    if (writer) await writer.close().catch(() => {});
     safeRemove(partPath);
     if (timedOut) throw new Error('UPDATE_IDLE_TIMEOUT');
     throw error;
@@ -565,6 +574,37 @@ async function downloadAndHashFile(url, destinationPath, {
       try {signal.removeEventListener('abort', onParentAbort);} catch {}
     }
   }
+}
+
+// A previously downloaded package is only reusable after comparing its actual
+// bytes with this release's freshly checked checksum. Never use a stored path.
+async function verifyLocalPackage(filePath, expected, size, signal) {
+  try {
+    const stat = await fs.promises.lstat(filePath);
+    if (!stat.isFile() || !stat.size || stat.size > MAX_RELEASE_ASSET_BYTES ||
+        (size && size !== stat.size)) return null;
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath, {signal});
+    for await (const chunk of stream) hash.update(chunk);
+    const sha256 = hash.digest('hex');
+    return sha256EqualHex(sha256, expected) ? {filePath, sha256, bytes: stat.size} : null;
+  } catch (error) {
+    if (signal?.aborted) throw abortReason(signal);
+    return null;
+  }
+}
+
+async function reuseStagedPackage(root, version, asset, checksum, signal) {
+  const entries = await fs.promises.readdir(root, {withFileTypes: true}).catch(() => []);
+  const prefix = 'v' + version + '-';
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith(prefix) ||
+        !/^\d+$/.test(entry.name.slice(prefix.length))) continue;
+    const candidate = path.join(root, entry.name, path.basename(asset.name));
+    const cached = await verifyLocalPackage(candidate, checksum, asset.size, signal);
+    if (cached) return cached;
+  }
+  return null;
 }
 
 async function fetchChecksumText(url, {
@@ -669,8 +709,11 @@ function friendlyErrorMessage(error) {
   if (code.includes('UPDATE_CHECK_HTTP_404')) {
     return 'GitHub 仓库暂无可下载的正式版本。';
   }
+  if (code.includes('ENOSPC') || code.includes('UPDATE_FILE_WRITE_FAILED')) {
+    return '更新文件写入失败，请检查磁盘可用空间后重试。';
+  }
   if (code.includes('UPDATE_CHECKSUM_MISMATCH')) {
-    return '安装包 SHA-256 校验未通过，已自动删除临时文件以保障安全，请稍后重试。';
+    return '安装包 SHA-256 校验未通过，已阻止安装，请重新下载。';
   }
   if (code.includes('UPDATE_CHECKSUM_MISSING')) {
     return '当前发布版本缺少官方 SHA-256 校验文件，已阻止自动安装，请前往 GitHub 发布页核对。';
@@ -734,12 +777,28 @@ function createDesktopUpdater({
   skipCodesignVerify = false,
   relaunchAfterUpdate = true,
   checkIntervalMs = DEFAULT_CHECK_INTERVAL_MS,
+  checksumTimeoutMs = 20000,
+  retryDelayMs = 1200,
 } = {}) {
   const prefsPath = path.join(userDataDir, 'updater-prefs.json');
   const updatesRoot = path.join(userDataDir, 'updates');
   let prefs = readJsonFile(prefsPath);
   if (typeof prefs.autoCheckEnabled !== 'boolean') prefs.autoCheckEnabled = true;
   if (typeof prefs.autoDownloadEnabled !== 'boolean') prefs.autoDownloadEnabled = true;
+
+  // The detached helper can still be waiting for the previous process
+  // after its quit event. Only the version actually opened proves success.
+  const reopenedOriginal = packaged &&
+    runtime.compareVersions(currentVersion, prefs.pendingAppliedFrom) === 0 &&
+    runtime.compareVersions(prefs.pendingAppliedTo, currentVersion) === 1;
+  function takeUnappliedUpdate() {
+    // Do not consume this reminder if startup failed before the editor opened.
+    if (!reopenedOriginal || !prefs.pendingAppliedTo) return false;
+    delete prefs.pendingAppliedFrom;
+    delete prefs.pendingAppliedTo;
+    persistPrefs();
+    return true;
+  }
 
   let justUpdated = null;
   if (prefs.pendingAppliedTo && runtime.compareVersions(currentVersion, prefs.pendingAppliedTo) === 0) {
@@ -849,13 +908,19 @@ function createDesktopUpdater({
     if (['downloading', 'verifying', 'installing'].includes(state.state)) {
       return getStatus();
     }
-    checkInFlight = (async () => {
+    checkInFlight = Promise.resolve().then(async () => {
       const prevState = state.state;
       const nowMs = Date.now();
       const lastMs = prefs.lastCheckedAt ? Date.parse(prefs.lastCheckedAt) : 0;
       if (silent && !force && lastMs && (nowMs - lastMs) < checkIntervalMs && prefs.cachedRelease) {
-        applyReleasePayload(prefs.cachedRelease, {silent});
-        return getStatus();
+        try {
+          applyReleasePayload(prefs.cachedRelease, {silent});
+          return getStatus();
+        } catch {
+          // A stale preference file must not disable future update checks.
+          delete prefs.cachedRelease;
+          delete prefs.etag;
+        }
       }
       state.state = 'checking';
       state.error = '';
@@ -911,10 +976,8 @@ function createDesktopUpdater({
         state.state = silent && prevState === 'downloaded' ? 'downloaded' : 'error';
         emit();
         return getStatus();
-      } finally {
-        checkInFlight = null;
       }
-    })();
+    }).finally(() => {checkInFlight = null;});
     return checkInFlight;
   }
 
@@ -971,6 +1034,7 @@ function createDesktopUpdater({
     }
     if (!latestSelection || !latestSelection.asset) {
       await checkForUpdates({silent: false, force: true});
+      if (downloadController) return getStatus();
     }
     if (!latestSelection || runtime.compareVersions(latestSelection.tag, state.current_version) <= 0) {
       return getStatus();
@@ -991,7 +1055,8 @@ function createDesktopUpdater({
 
     const stagingDir = path.join(updatesRoot, `v${version}-${Date.now()}`);
     const destPath = path.join(stagingDir, path.basename(asset.name));
-    downloadController = new AbortController();
+    const controller = new AbortController();
+    downloadController = controller;
     state.state = 'downloading';
     state.error = '';
     state.downloaded_bytes = 0;
@@ -1008,7 +1073,8 @@ function createDesktopUpdater({
           const checksumText = await fetchChecksumText(checksumAsset.url, {
             fetchImpl,
             headers: reqHeaders,
-            signal: downloadController.signal,
+            signal: controller.signal,
+            timeoutMs: checksumTimeoutMs,
             urlValidator,
           });
           const sums = runtime.parseSha256Sums(checksumText);
@@ -1020,10 +1086,13 @@ function createDesktopUpdater({
             throw new Error('UPDATE_CHECKSUM_MISMATCH');
           }
 
+          downloaded = await reuseStagedPackage(updatesRoot, version, asset, expectedSha256, controller.signal);
+          controller.signal.throwIfAborted();
+          if (downloaded) break;
           downloaded = await downloadAndHashFile(asset.url, destPath, {
             fetchImpl,
             headers: reqHeaders,
-            signal: downloadController.signal,
+            signal: controller.signal,
             urlValidator,
             onProgress: ({downloadedBytes, totalBytes}) => {
               state.downloaded_bytes = downloadedBytes;
@@ -1036,19 +1105,17 @@ function createDesktopUpdater({
           break;
         } catch (attemptError) {
           safeRemove(stagingDir);
-          if (attempt >= 2 || downloadController.signal.aborted || !shouldRetryDownloadError(attemptError)) {
+          if (attempt >= 2 || controller.signal.aborted || !shouldRetryDownloadError(attemptError)) {
             throw attemptError;
           }
           state.downloaded_bytes = 0;
           state.progress = 0;
           emit();
-          await new Promise(resolve => setTimeout(resolve, 1200));
-          if (downloadController.signal.aborted) {
-            throw makeAbortError();
-          }
+          await require('node:timers/promises').setTimeout(retryDelayMs, undefined, {signal: controller.signal});
         }
       }
 
+      controller.signal.throwIfAborted();
       state.state = 'verifying';
       state.progress = 99;
       emit();
@@ -1059,7 +1126,8 @@ function createDesktopUpdater({
       }
 
       // Clean older staged versions before storing the verified one.
-      if (downloadedArtifact && downloadedArtifact.stagingDir && downloadedArtifact.stagingDir !== stagingDir) {
+      const verifiedDir = path.dirname(downloaded.filePath);
+      if (downloadedArtifact && downloadedArtifact.stagingDir && downloadedArtifact.stagingDir !== verifiedDir) {
         safeRemove(downloadedArtifact.stagingDir);
       }
 
@@ -1067,7 +1135,7 @@ function createDesktopUpdater({
         version,
         tag,
         filePath: downloaded.filePath,
-        stagingDir,
+        stagingDir: verifiedDir,
         installMode,
         assetName: asset.name,
         sha256: downloaded.sha256,
@@ -1081,7 +1149,7 @@ function createDesktopUpdater({
       return getStatus();
     } catch (error) {
       safeRemove(stagingDir);
-      const aborted = error?.name === 'AbortError' || String(error?.message || '').includes('Abort');
+      const aborted = controller.signal.aborted;
       state.state = aborted ? 'available' : 'error';
       state.error = aborted ? '' : friendlyErrorMessage(error);
       state.downloaded_bytes = 0;
@@ -1089,14 +1157,13 @@ function createDesktopUpdater({
       emit();
       return getStatus();
     } finally {
-      downloadController = null;
+      if (downloadController === controller) downloadController = null;
     }
   }
 
   function cancelDownload() {
     if (downloadController) {
       try {downloadController.abort();} catch {}
-      downloadController = null;
     }
     return getStatus();
   }
@@ -1121,6 +1188,10 @@ function createDesktopUpdater({
     emit();
 
     try {
+      if (!await verifyLocalPackage(downloadedArtifact.filePath, downloadedArtifact.sha256)) {
+        downloadedArtifact = null;
+        throw new Error('UPDATE_CHECKSUM_MISMATCH');
+      }
       if (platform === 'darwin') {
         if (!macBundle) throw new Error('UPDATE_MAC_BUNDLE_INVALID');
         if (macBundle.readOnlyVolume) throw new Error('UPDATE_MAC_READONLY_VOLUME');
@@ -1160,6 +1231,7 @@ function createDesktopUpdater({
               detached: true,
               stdio: 'ignore',
             });
+            await once(child, 'spawn');
             child.unref();
           } else {
             const uidArg = typeof process.getuid === 'function' ? String(process.getuid()) : '';
@@ -1178,11 +1250,7 @@ function createDesktopUpdater({
             await execFileAsync('/usr/bin/osascript', ['-e', osaScript], {timeout: 120000});
           }
         };
-        return {status: getStatus(), launch, rollback: () => {
-          state.state = 'downloaded';
-          state.error = '';
-          emit();
-        }};
+        return {status: getStatus(), launch, rollback: rollbackInstall};
       }
 
       if (platform === 'win32') {
@@ -1218,13 +1286,10 @@ function createDesktopUpdater({
               MOYU_UPD_RELAUNCH: relaunchAfterUpdate ? '1' : '0',
             },
           });
+          await once(child, 'spawn');
           child.unref();
         };
-        return {status: getStatus(), launch, rollback: () => {
-          state.state = 'downloaded';
-          state.error = '';
-          emit();
-        }};
+        return {status: getStatus(), launch, rollback: rollbackInstall};
       }
 
       throw new Error('UPDATE_UNSUPPORTED_PLATFORM');
@@ -1237,6 +1302,15 @@ function createDesktopUpdater({
       emit();
       return {status: getStatus(), launch: null};
     }
+  }
+
+  function rollbackInstall() {
+    delete prefs.pendingAppliedFrom;
+    delete prefs.pendingAppliedTo;
+    persistPrefs();
+    state.state = 'downloaded';
+    state.error = '';
+    emit();
   }
 
   async function installUpdate() {
@@ -1283,6 +1357,7 @@ function createDesktopUpdater({
 
   return {
     getStatus,
+    takeUnappliedUpdate,
     updatePreferences,
     checkForUpdates,
     downloadUpdate,

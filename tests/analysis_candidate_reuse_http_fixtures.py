@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+from typing import ClassVar
 import unittest
 from unittest.mock import patch
 
@@ -55,12 +56,18 @@ def artifact_ids(candidate):
 
 
 class AnalysisCandidateReuseHTTP(unittest.TestCase):
-    observations = []
+    observations: ClassVar[list[dict]] = []
     process = legacy.MaterialLegacyHTTP.process
     preview = legacy.MaterialLegacyHTTP.preview
     body = legacy.MaterialLegacyHTTP.body
     state = legacy.MaterialLegacyHTTP.state
     change = legacy.MaterialLegacyHTTP.change
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        Provider.total_calls = 0
+        cls.observations = []
 
     def setUp(self):
         self.exchanges = []
@@ -421,7 +428,7 @@ def main():
     after = fingerprints()
     after_capture = freeze_sources("after", after)
     report = safe_report({
-        "passed": result.wasSuccessful() and before == after,
+        "passed": result.testsRun > 0 and result.wasSuccessful() and before == after,
         "checks": result.testsRun, "cases": result.cases,
         "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
         "observations": copy.deepcopy(AnalysisCandidateReuseHTTP.observations),

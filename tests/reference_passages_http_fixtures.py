@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from typing import ClassVar
 import sqlite3
 import sys
 import threading
@@ -87,7 +88,7 @@ def stable_audit(audit):
 
 
 class LocalReferenceProvider(Provider):
-    raw_requests = []
+    raw_requests: ClassVar[list[bytes]] = []
     lock = threading.Lock()
     text = "雨水顺着窗框淌下，她松开抵着铜扣的手。"
 
@@ -113,10 +114,16 @@ class LocalReferenceProvider(Provider):
 
 
 class ReferencePassagesHTTP(unittest.TestCase):
-    observations = []
+    observations: ClassVar[list[dict]] = []
     queue = GuidanceAliasHTTP.queue
     process = GuidanceAliasHTTP.process
     body = GuidanceAliasHTTP.body
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        Provider.total_calls = 0
+        cls.observations = []
 
     def setUp(self):
         self.exchanges = []
@@ -868,7 +875,7 @@ def main():
     result = unittest.TextTestRunner(verbosity=2, resultclass=EvidenceResult).run(suite)
     after = fingerprints()
     report = {
-        "passed": result.wasSuccessful() and before == after,
+        "passed": result.testsRun > 0 and result.wasSuccessful() and before == after,
         "checks": result.testsRun, "cases": result.cases,
         "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
         "observations": copy.deepcopy(ReferencePassagesHTTP.observations),

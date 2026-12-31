@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+from typing import ClassVar
 import urllib.error
 import urllib.request
 from unittest.mock import patch
@@ -23,7 +24,7 @@ def encode(value):
 
 
 class Provider(BaseHTTPRequestHandler):
-    calls = []
+    calls: ClassVar[list[dict]] = []
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -59,8 +60,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="moyu-guidance-") as tmp:
         environment = {"MOYU_AI_BASE_URL": "", "MOYU_AI_MODEL": "", "MOYU_AI_API_KEY": "",
                        "MOYU_SECRET_KEY": "", "MOYU_CREDENTIALS_DIR": str(Path(tmp) / "credentials")}
-        with patch.dict(os.environ, environment):
-            server.DB_PATH = Path(tmp) / "book.sqlite3"
+        with patch.dict(os.environ, environment), patch.object(server, "DB_PATH", Path(tmp) / "book.sqlite3"):
             server.init_db()
             provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
             http = ThreadingHTTPServer(("127.0.0.1", 0), App)
@@ -160,7 +160,9 @@ def main():
 
                 # POV aliases select the same stable scene, without exposing
                 # the other viewpoint through the generated scene_plan text.
-                state = call("GET", "/api/state")[1]
+                status, state = call("GET", "/api/state")
+                assert status == 200, state
+                assert any(chapter["id"] == chapter_id for chapter in state["chapters"])
                 assert call("POST", "/api/records", {"type": "人物", "name": "林岚", "aliases": ["岚"],
                                                    "description": "守窗的人。"})[0] == 201
                 assert call("PATCH", "/api/chapters/" + chapter_id, {"pov": "岚"})[0] == 200

@@ -2,8 +2,8 @@
 
 This module owns no database transaction. The caller must reserve its budget
 before dispatch and persist each ``on_chunk`` callback in a short transaction.
-Generation requests are never automatically retried: an interrupted dispatched
-request may be billed. Model inventory GETs may reconnect once before a response.
+Interrupted generation requests are never automatically retried. An explicit
+HTTP 400 output limit rejection permits one smaller, separately metered request.
 """
 from __future__ import annotations
 
@@ -18,7 +18,8 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping
+from types import MappingProxyType
+from typing import Any, Callable, Mapping, TypeGuard
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 
@@ -48,7 +49,7 @@ _NESTED_CAP_KEYS = ("top_provider", "limits", "architecture", "model_info", "det
 _MODEL_SUFFIX_TOKENS_RE = re.compile(r"(?i)(?:^|[-_:/@])(\d+(?:\.\d+)?)\s*([mk])(?:$|[-_:/@])")
 _CEILING_RANGE_RE = re.compile(
     r"(?:\[\s*\d+\s*,\s*(\d{3,6})\s*\]|"
-    r"(?:<=|less than or equal to|at most|maximum(?: is| of| allowed)?|max(?:imum)?(?: value)?(?: is)?|exceeds?|不超过|上限(?:为|是)?|1\s*[至到~-]\s*)\s*(\d{3,6}))",
+    r"(?:<=|less than or equal to|at most|maximum(?: is| of| allowed)?|max(?:imum)?(?: value)?(?: is)?|exceeds?|不超过|上限(?:为|是)?|1\s*(?:to|[至到~-])\s*)\s*(\d{3,6}))",
     re.IGNORECASE,
 )
 
@@ -73,9 +74,13 @@ def _positive_cap_int(value: Any, low: int, high: int) -> int | None:
     if isinstance(value, float) and math.isfinite(value) and value.is_integer():
         number = int(value)
         return number if low <= number <= high else None
-    if isinstance(value, str) and value.strip().isdigit():
-        number = int(value.strip())
-        return number if low <= number <= high else None
+    if isinstance(value, str):
+        # Capability hints are optional. Invalid or excessively long digits must
+        # not prevent the user from seeing the rest of a model catalogue.
+        digits = value.strip().lstrip("0")
+        if digits.isdecimal() and len(digits) <= len(str(high)):
+            number = int(digits)
+            return number if low <= number <= high else None
     return None
 
 
@@ -396,9 +401,6 @@ def _parse_max_tokens_ceiling(detail: str, requested: int) -> int | None:
                 candidates.append(val)
     if candidates:
         return max(candidates)
-    for tier in (65_536, 32_768, 16_384, 8_192, 4_096):
-        if tier < requested:
-            return tier
     return None
 _STRING = {"type": "string", "maxLength": 200_000}
 _SHORT_STRING = {"type": "string", "maxLength": 12_000}
@@ -482,6 +484,24 @@ class ProviderError(ValueError):
                 "billing_state": self.billing_state, "http_status": self.http_status}
 
 
+class ProviderDispatchStopped(ProviderError):
+    """The automatic queue stopped before this write. Earlier writes may exist."""
+
+    def __init__(self) -> None:
+        super().__init__("本机服务正在关闭，未继续发送模型请求。已发请求的用量请核对调用记录。",
+                         code="automatic_dispatch_stopped", status="unknown")
+        # Only the caller's ledger can confirm that *no* request was sent.
+        self.confirmed_unsent = False
+
+
+class ProviderInterrupted(KeyboardInterrupt):
+    """Keep operator cancellation semantics while carrying the metering evidence."""
+
+    def __init__(self, original: KeyboardInterrupt, partial_result: dict[str, Any]) -> None:
+        super().__init__(*original.args)
+        self.partial_result = partial_result
+
+
 class ProviderCanceled(ProviderError):
     def __init__(self, *, partial_result: dict[str, Any] | None = None,
                  request_dispatched: bool = False) -> None:
@@ -493,7 +513,8 @@ class ProviderCanceled(ProviderError):
 
 
 def _finite_number(value: Any, label: str, minimum: float, maximum: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or (isinstance(value, float) and not math.isfinite(value))):
         raise ProviderError(f"{label} 必须是有效数字。", code="invalid_request")
     if value < minimum or value > maximum:
         raise ProviderError(f"{label} 超出允许范围。", code="invalid_request")
@@ -525,7 +546,7 @@ def validate_json(value: Any, schema: Mapping[str, Any], path: str = "$",
         "string": lambda item: isinstance(item, str),
         "integer": lambda item: isinstance(item, int) and not isinstance(item, bool),
         "number": lambda item: isinstance(item, (int, float)) and not isinstance(item, bool)
-                              and math.isfinite(item),
+                              and (isinstance(item, int) or math.isfinite(item)),
         "boolean": lambda item: isinstance(item, bool),
         "null": lambda item: item is None,
     }
@@ -561,7 +582,8 @@ def validate_json(value: Any, schema: Mapping[str, Any], path: str = "$",
             raise ProviderError(f"结构化回复 {path} 的文字长度不符合约定。",
                                 code="invalid_structured_output")
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
-        if not math.isfinite(value) or value < schema.get("minimum", -math.inf) or value > schema.get("maximum", math.inf):
+        if ((isinstance(value, float) and not math.isfinite(value))
+                or value < schema.get("minimum", -math.inf) or value > schema.get("maximum", math.inf)):
             raise ProviderError(f"结构化回复 {path} 的数字不符合约定。",
                                 code="invalid_structured_output")
     elif value is not None and not isinstance(value, bool):
@@ -614,7 +636,7 @@ def normalize_chat_reply(raw: str, schema: Mapping[str, Any]) -> dict[str, Any]:
                                 code="invalid_structured_output")
         reply, actions = structured.get("reply"), structured.get("actions", [])
     validate_json(reply, schema["properties"]["reply"])
-    if not reply.strip():
+    if not isinstance(reply, str) or not reply.strip():
         raise ProviderError("总管未返回有效回复。", code="invalid_structured_output")
     if _CHAT_INTERNAL_MARKER.search(reply):
         raise ProviderError("总管回复混入内部标记，请重新发送消息。",
@@ -623,6 +645,8 @@ def normalize_chat_reply(raw: str, schema: Mapping[str, Any]) -> dict[str, Any]:
     action_schema = schema["properties"]["actions"]["items"]
     if isinstance(actions, list):
         for action in actions[:20]:
+            if not isinstance(action, dict):
+                continue
             try:
                 validate_json(action, action_schema)
             except ProviderError:
@@ -666,7 +690,8 @@ def request_messages(payload: Mapping[str, Any],
             reconstructed.append({"role": "system", "content": system_text})
         for message in raw_messages:
             if (not isinstance(message, dict)
-                    or message.get("role") not in {"user", "assistant"}
+                    or not isinstance(message.get("role"), str)
+                    or message["role"] not in {"user", "assistant"}
                     or not isinstance(message.get("content"), str)
                     or set(message) - {"role", "content"}):
                 raise ProviderError("模型请求必须保留有效的角色和文字消息。", code="invalid_request")
@@ -685,7 +710,7 @@ def request_messages(payload: Mapping[str, Any],
                 or message["role"] not in {"system", "developer", "user", "assistant"}
                 or not isinstance(message.get("content"), str)
                 or set(message) - {"role", "content", "name"}
-                or protocol == "responses" and "name" in message):
+                or (protocol == "responses" and "name" in message)):
             raise ProviderError("模型请求必须保留有效的角色和文字消息。",
                                 code="invalid_request")
     return messages
@@ -791,6 +816,14 @@ def _models_connection_error(error: BaseException, *, timed_out: bool = False) -
                          code="models_connection_interrupted")
 
 
+def _require_complete_body(response: http.client.HTTPResponse) -> None:
+    # read1() returns b"" on a premature EOF even with Content-Length set.
+    # A parsable JSON prefix alone does not confirm a complete transmission.
+    remaining = getattr(response, "length", None)
+    if remaining:
+        raise http.client.IncompleteRead(b"", remaining)
+
+
 def list_models(config: Mapping[str, Any]) -> dict[str, Any]:
     """Read bounded model identifiers without generating or following redirects."""
     transport = _transport_endpoint(config, models=True)
@@ -857,6 +890,8 @@ def list_models(config: Mapping[str, Any]) -> dict[str, Any]:
         if timed_out.is_set() or time.monotonic() - started >= total_timeout:
             raise ProviderError("获取模型列表超时，请稍后重试或手动填写模型名称。",
                                 code="models_timeout")
+        if connection is None or response is None:
+            raise _models_connection_error(http.client.HTTPException())
         if response.status != 200:
             descriptions = {
                 401: "密钥无效或已过期，请检查访问密钥。",
@@ -878,10 +913,12 @@ def list_models(config: Mapping[str, Any]) -> dict[str, Any]:
             if remaining <= 0:
                 raise ProviderError("获取模型列表超时，请稍后重试或手动填写模型名称。",
                                     code="models_timeout")
-            if connection.sock:
-                connection.sock.settimeout(max(0.1, remaining))
+            sock = connection.sock
+            if sock is not None:
+                sock.settimeout(max(0.1, remaining))
             raw = response.read1(min(65_536, MAX_RESPONSE_BYTES - total + 1))
             if not raw:
+                _require_complete_body(response)
                 break
             total += len(raw)
             if total > MAX_RESPONSE_BYTES:
@@ -897,6 +934,7 @@ def list_models(config: Mapping[str, Any]) -> dict[str, Any]:
             raise ProviderError("服务返回的模型列表格式无效，可继续手动填写模型名称。",
                                 code="invalid_models_response")
         models: list[str] = []
+        discovered: dict[str, dict[str, Any]] = {}
         redacted_endpoint = _redact(endpoint, secret)
         cache_keys = (_normalize_service_key(redacted_endpoint), _normalize_service_key(str(config.get("base_url") or "")))
         for row in data:
@@ -908,9 +946,12 @@ def list_models(config: Mapping[str, Any]) -> dict[str, Any]:
             safe = _redact(model, secret)
             api_caps = extract_api_model_capabilities(row)
             if api_caps:
-                _cache_discovered_caps(cache_keys, safe, api_caps)
+                discovered[safe] = api_caps
             if safe not in models:
                 models.append(safe)
+        # Do not update limits for any row if a later row invalidates the response.
+        for safe, api_caps in discovered.items():
+            _cache_discovered_caps(cache_keys, safe, api_caps)
         return {"models": sorted(models, key=str.casefold), "endpoint": redacted_endpoint}
     except ProviderError:
         raise
@@ -1205,14 +1246,21 @@ def _normalize_tools(tools: Any) -> list[dict[str, Any]]:
     for item in tools:
         if not isinstance(item, Mapping):
             raise ProviderError("工具定义项必须为对象。", code="invalid_request")
-        spec = item.get("function") if item.get("type") == "function" and isinstance(item.get("function"), Mapping) else item
+        # Responses definitions are flat even when type == "function".
+        spec = item.get("function", item) if item.get("type") == "function" else item
+        if not isinstance(spec, Mapping):
+            raise ProviderError("工具定义必须为对象。", code="invalid_request")
         name = spec.get("name")
         if not isinstance(name, str) or not name.strip() or len(name) > 100:
             raise ProviderError("工具名称无效。", code="invalid_request")
         desc = spec.get("description", "")
         if not isinstance(desc, str):
             raise ProviderError("工具描述必须为文字。", code="invalid_request")
-        params = spec.get("parameters") or spec.get("input_schema") or {"type": "object", "properties": {}}
+        params = spec.get("parameters")
+        if params is None or params == {}:
+            params = spec.get("input_schema")
+        if params is None or params == {}:
+            params = {"type": "object", "properties": {}}
         if not isinstance(params, Mapping):
             raise ProviderError("工具参数 Schema 必须为对象。", code="invalid_request")
         normalized.append({
@@ -1226,26 +1274,33 @@ def _normalize_tools(tools: Any) -> list[dict[str, Any]]:
 def _normalize_tool_call_entry(raw: Any, fallback_idx: int) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise ProviderError("助手工具调用项无效。", code="invalid_request")
-    fn = raw.get("function") if isinstance(raw.get("function"), Mapping) else raw
-    name = str(fn.get("name") or "").strip()
-    if not name or len(name) > 100:
+    fn = raw.get("function", raw)
+    if not isinstance(fn, Mapping):
+        raise ProviderError("助手工具定义必须为对象。", code="invalid_request")
+    name = fn.get("name")
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
         raise ProviderError("助手工具调用缺少有效名称。", code="invalid_request")
-    call_id = str(raw.get("id") or raw.get("call_id") or f"call_{fallback_idx}").strip()[:128]
+    call_id = raw.get("id") or raw.get("call_id") or f"call_{fallback_idx}"
+    if not isinstance(call_id, str) or not call_id.strip() or len(call_id.strip()) > 128:
+        raise ProviderError("助手工具调用编号无效。", code="invalid_request")
     raw_args = fn.get("arguments")
-    if isinstance(raw_args, Mapping):
-        args_dict = dict(raw_args)
-        args_json = json.dumps(args_dict, ensure_ascii=False)
-    elif isinstance(raw_args, str):
-        args_json = raw_args
-        try:
-            parsed = json.loads(raw_args) if raw_args.strip() else {}
-            args_dict = parsed if isinstance(parsed, dict) else {}
-        except Exception:
-            args_dict = {}
-    else:
-        args_dict = {}
-        args_json = "{}"
-    return {"id": call_id, "name": name, "arguments_json": args_json, "arguments_dict": args_dict}
+    if raw_args is None or (isinstance(raw_args, str) and not raw_args.strip()):
+        raw_args = {}
+    try:
+        if isinstance(raw_args, Mapping):
+            args_dict = dict(raw_args)
+            args_json = json.dumps(args_dict, ensure_ascii=False, allow_nan=False)
+        elif isinstance(raw_args, str):
+            args_json = raw_args
+            args_dict = json.loads(raw_args)
+            if not isinstance(args_dict, dict):
+                raise ValueError
+        else:
+            raise ValueError
+        validate_json(args_dict, {})
+    except (TypeError, ValueError, RecursionError):
+        raise ProviderError("助手工具调用参数必须为有效的 JSON 对象。", code="invalid_request") from None
+    return {"id": call_id.strip(), "name": name.strip(), "arguments_json": args_json, "arguments_dict": args_dict}
 
 
 def _validate_and_format_tool_messages(
@@ -1352,6 +1407,8 @@ def prepare_chat_request(
     """Return the exact safe payload and audit fields used for preview and send."""
     if not isinstance(config, Mapping) or response_format not in {"text", "json"}:
         raise ProviderError("模型请求设置无效。", code="invalid_request")
+    if config.get("_credential_missing"):
+        raise ProviderError("原连接密钥不可用，请重新填写密钥并测试后再发送。", code="invalid_configuration")
     protocol = _api_protocol(config)
     transport = _transport_endpoint(config)
     endpoint, host, port, path = (transport[key] for key in ("endpoint", "host", "port", "path"))
@@ -1584,7 +1641,7 @@ def prepare_chat_request(
             "payload": payload, "body": body, "request_audit": _redact(audit, secret)}
 
 
-def _token_count(value: Any) -> bool:
+def _token_count(value: Any) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
@@ -1647,13 +1704,13 @@ def usage_accounting(usage: Any, observation: Any = None) -> dict[str, Any]:
         if _token_count(observed_lower):
             lower_bound = max(lower_bound, observed_lower)
         if (not metadata_valid or state == "inconsistent" or observed_state == "inconsistent"
-                or observed_state == "reported" and (
-                    state != "reported" or observed_total != confirmed_total)
-                or state == "reported" and lower_bound > confirmed_total):
+                or (observed_state == "reported" and (
+                    state != "reported" or observed_total != confirmed_total))
+                or (state == "reported" and (confirmed_total is None or lower_bound > confirmed_total))):
             state, confirmed_total, source = "inconsistent", None, "inconsistent_provider_counters"
         elif observed_state != "reported" and state == "reported":
             state, confirmed_total, source = "partial", None, "partial_provider_counters"
-        elif observed_state == "partial" or state == "unknown" and lower_bound:
+        elif observed_state == "partial" or (state == "unknown" and lower_bound):
             state, confirmed_total, source = "partial", None, "partial_provider_counters"
     return {"state": state, "total_tokens": confirmed_total,
             "reported_tokens_lower_bound": lower_bound, "source": source}
@@ -1669,9 +1726,10 @@ def _usage(value: Any) -> dict[str, Any] | None:
             raise ProviderError("提供方用量记录必须为非负整数。", code="invalid_response")
     for key in ("prompt_tokens_details", "completion_tokens_details"):
         details = value.get(key)
-        if details is not None:
-            if not isinstance(details, dict) or any(isinstance(item, bool) or not isinstance(item, int) or item < 0 for item in details.values() if item is not None):
-                raise ProviderError("提供方详细用量记录无效。", code="invalid_response")
+        if details is not None and (
+                not isinstance(details, dict)
+                or any(not _token_count(item) for item in details.values() if item is not None)):
+            raise ProviderError("提供方详细用量记录无效。", code="invalid_response")
     return value
 
 
@@ -1745,8 +1803,7 @@ def reasoning_field_counts(result: Mapping[str, Any]) -> tuple[int, int]:
     if isinstance(summary, dict):
         nonempty = summary.get("nonempty_events")
         invalid = summary.get("invalid_events", 0)
-        if all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
-               for value in (nonempty, invalid)):
+        if _token_count(nonempty) and _token_count(invalid):
             if "invalid_events" in summary or nonempty > 0:
                 return nonempty, invalid
             legacy_zero = True
@@ -1890,7 +1947,7 @@ class _Accumulator:
                     candidates.append(unfenced)
                 lb = unfenced.find("{")
                 rb = unfenced.rfind("}")
-                if lb >= 0 and rb > lb:
+                if lb >= 0 and rb > lb and not unfenced.startswith(("[", '"')):
                     sub = unfenced[lb:rb + 1]
                     if sub not in candidates:
                         candidates.append(sub)
@@ -1902,6 +1959,7 @@ class _Accumulator:
                     try:
                         obj = json.loads(cand)
                         if isinstance(obj, dict):
+                            validate_json(obj, {})
                             loaded = obj
                             break
                         last_exc = ValueError("tool arguments must be a JSON object")
@@ -1992,8 +2050,8 @@ class _Accumulator:
     def current_usage_accounting(self) -> dict[str, Any]:
         observed = usage_accounting(self.usage)
         if (self.usage_sequence_inconsistent
-                or observed["total_tokens"] is not None
-                and self.usage_lower_bound > observed["total_tokens"]):
+                or (observed["total_tokens"] is not None
+                    and self.usage_lower_bound > observed["total_tokens"])):
             return usage_accounting(self.usage, {
                 "state": "inconsistent", "total_tokens": None,
                 "reported_tokens_lower_bound": self.usage_lower_bound,
@@ -2054,15 +2112,26 @@ class _Accumulator:
         self.protocol_events.append(shape)
         if not isinstance(data, dict):
             raise ProviderError("提供方回复必须为对象。", code="invalid_response")
-        if "usage" in data and data["usage"] is not None:
-            self.observe_usage(data["usage"])
-        if data.get("error") is not None or event == "error":
-            raise ProviderError("提供方在生成途中返回错误。", code="provider_stream_error")
         choices = data.get("choices")
         is_empty_usage_tail = bool(
             sse and isinstance(choices, list) and len(choices) == 0
             and (isinstance(data.get("usage"), dict) or isinstance(data.get("moderation"), dict))
         )
+
+        if "id" in data:
+            if not isinstance(data["id"], str) or len(data["id"]) > 512:
+                raise ProviderError("提供方返回的请求身份无效。", code="invalid_response")
+            # SSE event ids identify individual chunks. The JSON id identifies
+            # the answer and must stay stable across content-bearing frames.
+            identifier = _redact(data["id"], self.secret)
+            if identifier and not is_empty_usage_tail:
+                if self.provider_id and self.provider_id != identifier:
+                    raise ProviderError("流式回复的回答编号发生改变。", code="invalid_response")
+                self.provider_id = identifier
+        if "usage" in data and data["usage"] is not None:
+            self.observe_usage(data["usage"])
+        if data.get("error") is not None or event == "error":
+            raise ProviderError("提供方在生成途中返回错误。", code="provider_stream_error")
 
         def observe_model(choice=None):
             if is_empty_usage_tail and choice is None:
@@ -2073,10 +2142,6 @@ class _Accumulator:
             self._observe_model_name(model, allow_tail_alias=is_empty_usage_tail, sse=sse)
 
         observe_model()
-        if "id" in data:
-            if not isinstance(data["id"], str) or len(data["id"]) > 512:
-                raise ProviderError("提供方返回的请求身份无效。", code="invalid_response")
-            self.provider_id = _redact(data["id"], self.secret)
         if not isinstance(choices, list):
             raise ProviderError("提供方回复缺少有效候选列表。", code="invalid_response")
         if not choices:
@@ -2130,33 +2195,60 @@ class _Accumulator:
         if piece:
             self.feed(piece, event=event, provider_id=provider_id or self.provider_id)
         raw_tool_calls = message.get("tool_calls")
-        if isinstance(raw_tool_calls, list):
+        if raw_tool_calls is not None and not isinstance(raw_tool_calls, list):
+            raise ProviderError("提供方返回的工具调用列表无效。", code="invalid_response")
+        if raw_tool_calls:
             for pos, tc in enumerate(raw_tool_calls):
                 if not isinstance(tc, dict):
-                    continue
-                tc_idx = tc.get("index")
-                if isinstance(tc_idx, bool) or not isinstance(tc_idx, int) or tc_idx < 0:
-                    tc_idx = pos
-                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
-                tc_id = tc.get("id") if isinstance(tc.get("id"), str) else ""
-                tc_name = fn.get("name") if isinstance(fn.get("name"), str) else ""
-                tc_args = fn.get("arguments")
-                if isinstance(tc_args, str):
-                    if sse:
-                        self._record_tool_call(tc_idx, call_id=tc_id, name=tc_name, arguments_piece=tc_args)
-                    else:
-                        self._record_tool_call(tc_idx, call_id=tc_id, name=tc_name, arguments_full=tc_args)
-                elif tc_id or tc_name:
-                    self._record_tool_call(tc_idx, call_id=tc_id, name=tc_name)
-        elif isinstance(message.get("function_call"), dict):
-            fn = message["function_call"]
-            tc_name = fn.get("name") if isinstance(fn.get("name"), str) else ""
-            tc_args = fn.get("arguments") if isinstance(fn.get("arguments"), str) else ""
-            if tc_name or tc_args:
-                if sse:
-                    self._record_tool_call(0, call_id="call_0", name=tc_name, arguments_piece=tc_args)
-                else:
-                    self._record_tool_call(0, call_id="call_0", name=tc_name, arguments_full=tc_args)
+                    raise ProviderError("提供方返回的工具调用项无效。", code="invalid_response")
+                self._chat_tool_call(tc, pos, sse=sse)
+        elif message.get("function_call") is not None:
+            self._chat_tool_call({"id": "call_0", "function": message["function_call"]}, 0, sse=sse)
+
+    def _chat_tool_call(self, tc: Mapping[str, Any], pos: int, *, sse: bool) -> None:
+        # Metadata can arrive in different events from the arguments. Never
+        # combine a previous tool's arguments with a replacement name or id.
+        index = tc.get("index", pos)
+        if not _token_count(index):
+            raise ProviderError("工具调用序号无效。", code="invalid_response")
+        fn = tc.get("function")
+        if fn is None and sse and tc.get("id"):
+            fn = {}
+        if not isinstance(fn, Mapping):
+            raise ProviderError("工具调用内容必须为对象。", code="invalid_response")
+        call_id = tc.get("id")
+        name = fn.get("name")
+        if call_id is None:
+            call_id = ""
+        if name is None:
+            name = ""
+        if (not isinstance(call_id, str) or len(call_id) > 128
+                or not isinstance(name, str) or len(name) > 128 or (not sse and not name.strip())):
+            raise ProviderError("工具调用编号或名称无效。", code="invalid_response")
+        previous = self._tool_calls_by_index.get(index)
+        if previous and ((call_id and previous["id"] and previous["id"] != call_id)
+                         or (name and previous["name"] and previous["name"] != name)):
+            raise ProviderError("同一工具调用的编号或名称发生改变。", code="invalid_response")
+        args = fn.get("arguments")
+        if isinstance(args, dict):
+            # Some compatible providers return an object instead of JSON text.
+            # Preserve it as a complete value. It cannot replace earlier pieces.
+            try:
+                args = json.dumps(args, ensure_ascii=False, allow_nan=False)
+            except (TypeError, ValueError, RecursionError):
+                raise ProviderError("工具调用参数格式无效。", code="invalid_response") from None
+            if previous and previous["raw_arguments"] and previous["raw_arguments"] != args:
+                raise ProviderError("完整工具参数与已收到的分片冲突。", code="invalid_response")
+            self._record_tool_call(index, call_id=call_id, name=name, arguments_full=args)
+        elif isinstance(args, str):
+            if sse:
+                self._record_tool_call(index, call_id=call_id, name=name, arguments_piece=args)
+            else:
+                self._record_tool_call(index, call_id=call_id, name=name, arguments_full=args)
+        elif args is None and (call_id or name):
+            self._record_tool_call(index, call_id=call_id, name=name)
+        else:
+            raise ProviderError("工具调用参数格式无效。", code="invalid_response")
 
     def result(self, *, sse: bool, state: str | None = None,
                finalize: bool = False) -> dict[str, Any]:
@@ -2184,6 +2276,9 @@ class _Accumulator:
                 state = "refused"
             if sse and not self.saw_done:
                 state = "unknown"
+        if (finalize and self.api_protocol == "chat_completions"
+                and state in {"complete", "tool_call"} and len(tool_calls) != len(self._tool_calls_order)):
+            raise ProviderError("提供方返回了未完成的工具调用。", code="invalid_response")
         structured = None
         if self.response_format == "json" and self.text and state == "complete":
             if self.task == "assistant_chat":
@@ -2309,7 +2404,7 @@ class _ResponsesAccumulator(_Accumulator):
         return identifier
 
     def _text(self, output_index: Any, content_index: Any, item_id: Any,
-              text: Any, *, cumulative: bool, closed: bool = False) -> None:
+              text: Any, *, cumulative: bool, closed: bool = False) -> str:
         key = (self._index(output_index), self._index(content_index))
         self._item_identity(key[0], item_id, "message")
         if not isinstance(text, str):
@@ -2317,7 +2412,7 @@ class _ResponsesAccumulator(_Accumulator):
                                 code="invalid_response")
         part = self.parts.setdefault(key, {"text": "", "closed": False})
         if cumulative:
-            if not text.startswith(part["text"]) or part["closed"] and text != part["text"]:
+            if not text.startswith(part["text"]) or (part["closed"] and text != part["text"]):
                 raise ProviderError("Responses 最终正文与已收到的分片不一致。",
                                     code="invalid_response")
             piece = text[len(part["text"]):]
@@ -2335,6 +2430,7 @@ class _ResponsesAccumulator(_Accumulator):
             self.raw_text += piece
             self.feed(piece, event="response.output_text", provider_id=self.provider_id)
         part["closed"] = part["closed"] or closed
+        return text
 
     def _reasoning(self, value: Any, *, cumulative: bool = False) -> None:
         self.reasoning_field_events += 1
@@ -2354,10 +2450,8 @@ class _ResponsesAccumulator(_Accumulator):
                                 code="invalid_response")
         kind = part.get("type")
         if kind == "output_text":
-            text = part.get("text")
-            self._text(output_index, content_index, item_id, text,
-                       cumulative=True, closed=closed)
-            return text
+            return self._text(output_index, content_index, item_id, part.get("text"),
+                              cumulative=True, closed=closed)
         if kind == "refusal":
             self._item_identity(output_index, item_id, "message")
             if not isinstance(part.get("refusal"), str):
@@ -2519,7 +2613,7 @@ class _ResponsesAccumulator(_Accumulator):
         sequence = data.get("sequence_number")
         if sequence is not None:
             if (not _token_count(sequence)
-                    or self.sequence is not None and sequence <= self.sequence):
+                    or (self.sequence is not None and sequence <= self.sequence)):
                 raise ProviderError("Responses 流式事件序号无效。",
                                     code="invalid_response")
             self.sequence = sequence
@@ -2643,13 +2737,13 @@ class _AnthropicAccumulator(_Accumulator):
     """Parse native Anthropic /v1/messages JSON and SSE streams safely."""
 
     api_protocol = "anthropic_messages"
-    _STOP_MAP = {
+    _STOP_MAP = MappingProxyType({
         "end_turn": "stop",
         "stop_sequence": "stop",
         "max_tokens": "length",
         "tool_use": "tool_calls",
         "refusal": "content_filter",
-    }
+    })
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -2681,6 +2775,8 @@ class _AnthropicAccumulator(_Accumulator):
         mapped = self._STOP_MAP.get(reason)
         if mapped is None:
             raise ProviderError("Anthropic 返回了未知结束原因。", code="invalid_response")
+        if self.finish_reason and self.finish_reason != mapped:
+            raise ProviderError("Anthropic 返回了冲突的结束原因。", code="invalid_response")
         if reason == "refusal":
             self.refused = True
         self.finish_reason = mapped
@@ -2745,7 +2841,10 @@ class _AnthropicAccumulator(_Accumulator):
             msg = data.get("message")
             if isinstance(msg, dict):
                 if isinstance(msg.get("id"), str) and msg["id"]:
-                    self.provider_id = _redact(msg["id"], self.secret)[:512]
+                    identifier = _redact(msg["id"], self.secret)
+                    if len(identifier) > 512 or (self.provider_id and self.provider_id != identifier):
+                        raise ProviderError("Anthropic 流式回复的回答编号无效或发生改变。", code="invalid_response")
+                    self.provider_id = identifier
                 self._observe_anthropic_usage(msg.get("usage"))
             return
         if kind == "content_block_start":
@@ -2829,6 +2928,8 @@ def _read_sse(response: Any, accumulator: _Accumulator,
             if accumulator.api_protocol == "responses":
                 raise ProviderError("Responses 缺少原生结束事件，不能把 [DONE] 当作生成完成。",
                                     code="invalid_response")
+            if accumulator.api_protocol == "anthropic_messages":
+                raise ProviderError("Anthropic 缺少 message_stop 结束事件。", code="invalid_response")
             accumulator.saw_done = True
             return
         accumulator.payload(_load_json(raw_event), sse=True,
@@ -2923,6 +3024,7 @@ def call_chat_completion(
     stream: bool = False, parameters: Mapping[str, Any] | None = None,
     on_chunk: ChunkCallback | None = None, cancel_event: threading.Event | None = None,
     on_dispatch: DispatchCallback | None = None,
+    can_dispatch: Callable[[], bool] | None = None,
     request_id: str | None = None, schema: Mapping[str, Any] | None = None,
     tools: list[dict[str, Any]] | None = None, tool_choice: Any = None,
     _clamped_retry: bool = False, _trace_session: Any = None,
@@ -3051,10 +3153,16 @@ def call_chat_completion(
                 pass
         return exc
 
+    def check_dispatch() -> None:
+        if can_dispatch is not None and not can_dispatch():
+            raise ProviderDispatchStopped()
+
     retry_clamped_tokens: int | None = None
     try:
+        check_dispatch()
         connection.connect()
         assert_running()
+        check_dispatch()
         if connection.sock:
             connection.sock.settimeout(max(0.1, total_timeout - (time.monotonic() - started)))
         if on_dispatch:
@@ -3062,11 +3170,16 @@ def call_chat_completion(
                               "dispatch_state": "dispatch_intent_recorded"}
             try:
                 on_dispatch(dispatch_audit)
+            except ProviderError:
+                raise
             except Exception:
                 raise ProviderError("无法保存发送前账本，模型请求未发送。",
                                     code="dispatch_audit_failed") from None
             prepared["request_audit"].update(dispatch_audit)
         assert_running()
+        # The ledger write may have waited on another transaction. Check once
+        # more here, never while reading a request that has already left.
+        check_dispatch()
         # Mark before send: a failed write may have delivered a billable prefix.
         state["dispatched"] = True
         prepared["request_audit"]["dispatched"] = True
@@ -3077,6 +3190,7 @@ def call_chat_completion(
         assert_running()
         header_id = response.getheader("x-request-id", "")
         prepared["request_audit"]["provider_request_id"] = _redact(header_id, secret)[:512]
+        prepared["request_audit"]["http_status"] = response.status
         if response.status != 200:
             clamped_hint: int | None = None
             error_detail = ""
@@ -3116,6 +3230,7 @@ def call_chat_completion(
                     assert_running()
                     raw = response.read1(min(65_536, response_limit - state["response_bytes"] + 1))
                     if not raw:
+                        _require_complete_body(response)
                         break
                     account(raw)
                     pieces.append(raw)
@@ -3154,8 +3269,7 @@ def call_chat_completion(
             code="interrupted", status="unknown",
             partial_result=accumulator.result(sse=native_sse, state="unknown"),
             request_dispatched=state["dispatched"]))
-        exc.partial_result = retained.partial_result
-        raise
+        raise ProviderInterrupted(exc, retained.partial_result) from exc
     except (OSError, http.client.HTTPException):
         try:
             assert_running()
@@ -3175,17 +3289,40 @@ def call_chat_completion(
             response.close()
         monitor.join(timeout=1)
 
-    retried = call_chat_completion(
-        config, messages, task=task, response_format=response_format,
-        max_tokens=retry_clamped_tokens, stream=stream, parameters=parameters,
-        on_chunk=on_chunk, cancel_event=cancel_event, on_dispatch=None,
-        request_id=request_id, schema=schema, tools=tools, tool_choice=tool_choice,
-        _clamped_retry=True, _trace_session=trace_session,
-    )
-    retried["request_audit"] = {
-        **prepared["request_audit"],
-        "provider_clamped_max_tokens": retry_clamped_tokens,
-        "response_bytes": (retried.get("request_audit") or {}).get("response_bytes", 0),
-        "provider_request_id": (retried.get("request_audit") or {}).get("provider_request_id", ""),
-    }
+    # Never combine the rejected body with the successful response id. Preserve
+    # both attempts without duplicating the prompt. The caller owns the frozen
+    # first body used to check explicit retries.
+    first = prepared["request_audit"]
+
+    def retain_attempts(target: dict[str, Any]) -> None:
+        actual = target.setdefault("request_audit", dict(first))
+        actual["provider_clamped_max_tokens"] = retry_clamped_tokens
+        actual["attempts"] = [
+            {k: item[k] for k in ("request_id", "request_sha256", "request_bytes", "effective_parameters",
+                                   "dispatched", "http_status", "provider_request_id", "response_bytes") if k in item}
+            for item in ([first, actual] if actual.get("request_id") != first["request_id"] else [first])
+        ]
+
+    try:
+        retried = call_chat_completion(
+            config, messages, task=task, response_format=response_format,
+            max_tokens=retry_clamped_tokens, stream=stream, parameters=parameters,
+            on_chunk=on_chunk, cancel_event=cancel_event, on_dispatch=on_dispatch,
+            can_dispatch=can_dispatch, request_id=None, schema=schema, tools=tools, tool_choice=tool_choice,
+            _clamped_retry=True, _trace_session=trace_session,
+        )
+    except ProviderInterrupted as exc:
+        retain_attempts(exc.partial_result)
+        if exc.partial_result.get("billing_state") == "not_dispatched":
+            exc.partial_result["billing_state"] = "unknown"
+        raise
+    except ProviderError as exc:
+        retain_attempts(exc.partial_result)
+        if not exc.request_dispatched:
+            # The second attempt did not leave this machine. The first one did.
+            exc.request_dispatched = True
+            exc.billing_state = "unknown"
+            exc.partial_result["billing_state"] = "unknown"
+        raise
+    retain_attempts(retried)
     return retried

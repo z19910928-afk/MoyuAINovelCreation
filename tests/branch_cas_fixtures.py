@@ -45,7 +45,7 @@ def main() -> int:
         status, state = request(base, "GET", "/api/state")
         assert status == 200 and state.get("head_revision")
         initial_head = state["head_revision"]
-        chapter = state["chapters"][0]
+        _ = state["chapters"][0]  # 保留对初始书库首章的读取。
 
         status, conflict = request(base, "POST", "/api/chapters", {"title": "冲突创建", "body": "x", "expected_head": "stale-head"})
         assert status == 409 and conflict.get("current_head") == initial_head, conflict
