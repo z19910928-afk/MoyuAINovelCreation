@@ -147,8 +147,39 @@ async function withEditor({tmp,data,env},run) {
       page.on('pageerror',e=>errors.push(e.message));
       page.on('dialog',d=>{if(d.type()!=='beforeunload')d.dismiss().catch(()=>{});});
       const identityValue=await phase('start.identity',()=>boundedEval(app,({app,BrowserWindow,dialog},output)=>{
+        const fs=process.getBuiltinModule('node:fs');
         const wc=BrowserWindow.getAllWindows()[0].webContents;
         app.__decisions=[];app.__downloads=[];
+        const downloadsDiag={platform:process.platform,originalDir:'unchecked',set:'unchecked'};
+        if(process.platform==='win32'){
+          let originalDownloads;
+          let gotOriginal=false;
+          try{
+            originalDownloads=app.getPath('downloads');
+            gotOriginal=true;
+          }catch(e){
+            downloadsDiag.originalDir='getpath-error';
+          }
+          if(gotOriginal){
+            try{
+              downloadsDiag.originalDir=fs.statSync(originalDownloads).isDirectory()?'directory-exists':'exists-not-directory';
+            }catch(e){
+              downloadsDiag.originalDir=(e&&e.code==='ENOENT')?'not-exist':'stat-error';
+            }
+          }
+          try{
+            const target=output.downloads;
+            if(!fs.statSync(target).isDirectory())throw new Error('target-not-directory');
+            fs.accessSync(target,fs.constants.W_OK);
+            app.setPath('downloads',target);
+            const actual=app.getPath('downloads');
+            if(!fs.statSync(actual).isDirectory())throw new Error('actual-not-directory');
+            if(fs.realpathSync(actual)!==fs.realpathSync(target))throw new Error('path-mismatch');
+            downloadsDiag.set='downloads-set-ok';
+          }catch(e){
+            downloadsDiag.set='downloads-set-failed';
+          }
+        }
         dialog.showMessageBoxSync=(_win,options)=>{
           app.__decisions.push(options.detail);
           return app.__acceptExit?1:0;
@@ -159,8 +190,15 @@ async function withEditor({tmp,data,env},run) {
           item.setSavePath(file);
           item.once('done',(_done,status)=>app.__downloads.push(status));
         });
-        return {pid:app.__moyuSmokeBackend?.pid,dir:app.getPath('userData'),session:wc.session.getStoragePath()};
-      },{json:path.join(tmp,'recovery.json'),txt:path.join(tmp,'recovery.txt')},'start.identity',remaining(15000,'start.identity')));
+        return {pid:app.__moyuSmokeBackend?.pid,dir:app.getPath('userData'),session:wc.session.getStoragePath(),downloadsDiag};
+      },{json:path.join(tmp,'recovery.json'),txt:path.join(tmp,'recovery.txt'),downloads:tmp},'start.identity',remaining(15000,'start.identity')));
+      if(process.platform==='win32'){
+        const downloadsDiag=identityValue&&identityValue.downloadsDiag;
+        const originalDir=downloadsDiag&&downloadsDiag.originalDir?downloadsDiag.originalDir:'diagnostic-missing';
+        const setState=downloadsDiag&&downloadsDiag.set?downloadsDiag.set:'diagnostic-missing';
+        console.error(`[start.identity][win32] downloads-original=${originalDir} downloads-set=${setState}`);
+        if(setState!=='downloads-set-ok')throw new Error('start.identity downloads-path setup assertion failed');
+      }
       checkActive();
       assert.equal(fs.realpathSync(identityValue.dir),fs.realpathSync(data));
       assert(fs.realpathSync(identityValue.session).startsWith(fs.realpathSync(data)+path.sep));

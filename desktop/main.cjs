@@ -372,8 +372,26 @@ async function registerLocalProtocol() {
       item.cancel();
       return;
     }
-    item.setSaveDialogOptions({title: '保存作品文件',
-      defaultPath: path.join(app.getPath('downloads'), path.basename(item.getFilename()))});
+    // 预填不可用时保留 Electron 默认另存对话框。
+    let saveOptions;
+    try {
+      const downloads = app.getPath('downloads');
+      if (downloads) {
+        saveOptions = {title: '保存作品文件',
+          defaultPath: path.join(downloads, path.basename(item.getFilename()))};
+      } else if (smoke) {
+        console.warn('[download] save dialog fallback: default directory unavailable');
+      }
+    } catch {
+      if (smoke) console.warn('[download] save dialog fallback: default path unavailable');
+    }
+    if (saveOptions) {
+      try {
+        item.setSaveDialogOptions(saveOptions);
+      } catch {
+        if (smoke) console.warn('[download] save dialog fallback: options unavailable');
+      }
+    }
     item.once('done', (_doneEvent, state) => {
       if (state === 'interrupted' && window && !window.isDestroyed()) {
         dialog.showMessageBox(window, {type: 'error', title: '文件没有保存成功',

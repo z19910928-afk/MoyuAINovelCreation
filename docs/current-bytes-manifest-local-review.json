@@ -271,8 +271,8 @@
     },
     {
       "path": "desktop/main.cjs",
-      "lines": 792,
-      "sha256": "820de1ee2942accdeeb788d1da4728a738d8c5126652a7455b7a5cb0bafc648c"
+      "lines": 810,
+      "sha256": "03460398ed91f527102e2fbe101c2829b4daa4d1b68e71c8605523dc5e447eab"
     },
     {
       "path": "desktop/runtime.cjs",
@@ -1051,8 +1051,8 @@
     },
     {
       "path": "tests/desktop_lifecycle.test.cjs",
-      "lines": 503,
-      "sha256": "35db3938483ae2de9bd6d3e0adae4ca7a53b551c2dfd53a946f29a84a6a06d2a"
+      "lines": 541,
+      "sha256": "ac02766bbb691e5f6d927284697260cfdc908822a8398739948ba3d6926167d1"
     },
     {
       "path": "tests/desktop_queue_stop_fixtures.py",
