@@ -32,6 +32,7 @@ function probe(p){return new Promise(res=>{const s=net.connect({host:'127.0.0.1'
   const smokeRoot=fs.mkdtempSync(path.join(tmp,'moyu-desktop-smoke-'));
   const home=path.join(tmp,'home'),data=path.join(smokeRoot,'data'),downloads=path.join(tmp,'downloads');
   fs.mkdirSync(home,{recursive:true});fs.mkdirSync(data);
+  if(['raw','known','folder','docs'].includes(profile))fs.mkdirSync(path.join(home,'Desktop'),{recursive:true});
   if(profile==='known')fs.mkdirSync(downloads,{recursive:true});
   if(profile==='folder')fs.mkdirSync(path.join(home,'Downloads'),{recursive:true});
   if(profile==='desk')fs.mkdirSync(path.join(home,'Desktop'),{recursive:true});
@@ -86,7 +87,7 @@ function probe(p){return new Promise(res=>{const s=net.connect({host:'127.0.0.1'
    try{userDataPath=app.getPath('userData');}catch{}
    try{sessionPath=win.webContents.session.getStoragePath();}catch{}
    if(!inside(userDataPath)||!inside(sessionPath))throw new Error();
-   win.webContents.session.on('will-download',(_e,item,contents)=>{if(contents!==win.webContents)return;rec({time:Date.now(),event:'entered'});if(a.mode==='auto'){const n=item.getFilename().toLowerCase().endsWith('.json')?'auto.json':'auto.txt';item.setSavePath(path.join(a.tmp,'out',n));}item.once('done',(_d,state)=>rec({time:Date.now(),event:'done',state:String(state)}));});
+   win.webContents.session.on('will-download',(_e,item,contents)=>{if(contents!==win.webContents)return;rec({time:Date.now(),event:'entered'});if(a.mode==='auto'){const n=item.getFilename().toLowerCase().endsWith('.json')?'auto.json':'auto.txt';item.setSavePath(path.join(a.tmp,'out',n));}item.once('done',(_d,state)=>{let p='',ok=false;try{const v=item.getSavePath();if(typeof v==='string'){p=v;ok=true;}}catch{}let hasPath=false,inTmp=false,inOut=false,exactTxt=false,exactJson=false,fnMatch=false;try{hasPath=ok&&p.length>0;if(hasPath){inTmp=inside(p);const out=path.join(a.tmp,'out');const rel=path.relative(out,p);inOut=rel===''||(!path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep));const norm=x=>process.platform==='win32'?path.resolve(x).toLowerCase():path.resolve(x);exactTxt=norm(p)===norm(path.join(out,'native.txt'));exactJson=norm(p)===norm(path.join(out,'native.json'));fnMatch=path.basename(p)===item.getFilename();}}catch{}rec({time:Date.now(),event:'done',state:String(state),inOut,exactTxt,exactJson,inTmp,fnMatch,hasPath});});});
    const b=app.__moyuSmokeBackend||{},pid=Number(b.pid);let p=Number(b.port);
    if(!(p>1)){try{p=Number(new URL(String(b.url||b.origin||win.webContents.getURL())).port);}catch{}}
    const raw=win.getNativeWindowHandle(),hwnd=(raw.length>=8?raw.readBigUInt64LE(0):BigInt(raw.readUInt32LE(0))).toString();

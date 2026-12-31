@@ -148,9 +148,25 @@ def same(a,b): return os.path.normcase(os.path.normpath(a.strip().strip('"')))==
 def reval_save(h,ed=0,p=None): sv,er,ov,un=scan(p or ""); e=file_edit(h); fail("FAIL_REVALIDATE") if (er or ov or un or sv!=[h] or not e or (ed and e!=ed) or (p is not None and not same(text(e,2048) or "",p))) else None; return e
 def reval_error(h,tgt=""): sv,er,ov,un=scan(tgt); fail("FAIL_REVALIDATE") if (ov or un or len(er)!=1 or er[0][0]!=h) else None; return er[0]
 def reval_over(oh,sh,ed,p,fi): sv,er,ov,un=scan(p); fail("FAIL_REVALIDATE") if (er or un or sv!=[sh] or len(ov)!=1 or ov[0]!=(oh,sh) or file_edit(sh)!=ed or not same(text(ed,2048) or "",p) or not over_sem(oh,p) or fid(p)!=fi) else None
+def _char_input(ed,s):
+ if not ed or not win32gui.IsWindow(ed) or cls(ed).lower()!="edit" or not win32gui.IsWindowVisible(ed) or not win32gui.IsWindowEnabled(ed): return 0
+ if not isinstance(s,str) or not s or not os.path.isabs(s) or not s.isascii(): return 0
+ if any(ord(c)<32 or ord(c)>126 for c in s): return 0
+ if msg(ed,0x0007,0,0,300) is None: return 0
+ if msg(ed,0x00B1,0,-1,300) is None: return 0
+ n=0
+ for ch in s:
+  if msg(ed,0x0102,ord(ch),1,300) is None: return 0
+  n+=1
+ return n
 def set_target(h,p):
- ed=file_edit(h); fail("FAIL_EDIT") if not ed or not settext(ed,p) else None; time.sleep(.15); g=text(ed,2048)
- fail("FAIL_EDIT") if g is None or not os.path.isabs(g.strip().strip('"')) or not same(g,p) else None; return ed
+ fail("FAIL_EDIT") if not h or not win32gui.IsWindow(h) else None
+ ed=file_edit(h); fail("FAIL_EDIT") if not ed else None
+ fail("FAIL_EDIT") if not win32gui.IsWindow(ed) or not win32gui.IsWindowVisible(ed) or not win32gui.IsWindowEnabled(ed) or cls(ed).lower()!="edit" or pidof(ed)!=pidof(h) or not win32gui.IsChild(h,ed) else None
+ n=_char_input(ed,p); fail("FAIL_EDIT") if n!=len(p) else None
+ time.sleep(.15); g=text(ed,2048); e2=file_edit(h)
+ fail("FAIL_EDIT") if not e2 or e2!=ed or not win32gui.IsWindow(e2) or not win32gui.IsChild(h,e2) or pidof(e2)!=pidof(h) or g is None or not os.path.isabs(g.strip().strip('"')) or not same(g,p) else None
+ log("CTRL_COUNTS",edit_id=cid(ed),char_input=n); return ed
 def wait_closed(h,to=8):
  end=time.monotonic()+to
  while time.monotonic()<end and win32gui.IsWindow(h) and win32gui.IsWindowVisible(h):time.sleep(.08)

@@ -15,6 +15,18 @@ module.exports=async function exercise({page,editor,app,child,identity,tmp,mode,
  const until=async(fn,ms,code)=>{const end=Date.now()+ms;while(Date.now()<end){check();if(await fn())return;await sleep(30)}fail(code)};
  const canon=v=>{if(Array.isArray(v))return '['+v.map(canon).join(',')+']';if(v&&typeof v==='object')return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}';return JSON.stringify(v)};
  const logFile=(k,b)=>console.log('H FILE kind='+k+' bytes='+b.length+' sha256='+sha(b)+' ok=1');
+ let clickEv=-1;
+ const hFiles=()=>{try{return fs.readdirSync(out,{withFileTypes:true}).filter(e=>e.isFile()).map(e=>String(e.name))}catch{return null}};
+ const hTmpN=()=>{try{return fs.readdirSync(out,{withFileTypes:true}).filter(e=>e.isFile()&&/\.(crdownload|tmp)$/i.test(e.name)).length}catch{return -1}};
+ const hState=()=>{try{
+  const all=traces(),ev=clickEv>=0?all.slice(clickEv):[],cnt=n=>ev.filter(e=>e&&e.event===n).length;let latest=null;
+  for(let i=ev.length-1;i>=0;i--)if(ev[i]&&ev[i].event==='done'){latest=ev[i];break}
+  const st=cnt('done'),comp=ev.filter(e=>e&&e.event==='done'&&e.state==='completed').length;
+  const canc=ev.filter(e=>e&&e.event==='done'&&e.state==='cancelled').length,intr=ev.filter(e=>e&&e.event==='done'&&e.state==='interrupted').length;
+  const bit=(o,k)=>o&&o[k]===true?1:0,fsn=hFiles(),norm=new Set((fsn||[]).map(n=>String(n).toLowerCase()));
+  console.log('H STATE click_marked='+(clickEv>=0?1:0)+' entered='+cnt('entered')+' done='+st+' completed='+comp+' cancelled='+canc+' interrupted='+intr+' latest_done='+(latest?1:0)+' in_out='+bit(latest,'inOut')+' exact_txt='+bit(latest,'exactTxt')+' exact_json='+bit(latest,'exactJson')+' in_tmp='+bit(latest,'inTmp')+' fn_match='+bit(latest,'fnMatch')+' has_path='+bit(latest,'hasPath'));
+  console.log('H STATE out_files='+(fsn?fsn.length:-1)+' native_txt='+(fs.existsSync(fNativeTxt)?1:0)+' native_json='+(fs.existsSync(fNativeJson)?1:0)+' dup_txt='+(Array.from(norm).some(n=>/\.txt\.txt$/.test(n))?1:0)+' dup_json='+(Array.from(norm).some(n=>/\.json\.json$/.test(n))?1:0)+' out_crdownload_tmp='+hTmpN());
+ }catch{}};
  const chkTxt=(f,exp,k)=>{const b=fs.readFileSync(f);need(Buffer.compare(b,exp)===0,'TXT_BYTES');logFile(k,b)};
  const chkJson=(f,s,k)=>{let b,j;try{b=fs.readFileSync(f)}catch{fail('JSON_READ')}try{j=JSON.parse(b.toString('utf8'))}catch{fail('JSON_PARSE')}
   need(j&&j.project&&typeof j.project==='object'&&!Array.isArray(j.project)&&canon(j.project)===canon(s.project),'JSON_PROJECT');
@@ -42,7 +54,7 @@ module.exports=async function exercise({page,editor,app,child,identity,tmp,mode,
   p.once('close',code=>{procClosed=true;finish(timedOut?-4:spawnError?-3:(code===null?-1:code))});
   timer=setTimeout(()=>{if(procClosed||settled)return;timedOut=true;killOwned()},27000)});
  const clickSafe=async loc=>{try{await loc.click({timeout:18000});return null}catch(e){return (e&&e.name)||'Error'}};
- const trigger=async(action,file,loc)=>{const dp=runDialog(action,file),ce=await clickSafe(loc),d=await dp;
+ const trigger=async(action,file,loc)=>{clickEv=action==='auto'?-1:traces().length;const dp=runDialog(action,file),ce=await clickSafe(loc),d=await dp;
   if(ce){const en=(typeof ce==='string'&&/^[A-Za-z][A-Za-z0-9_]*$/.test(ce))?ce:'Error';console.log('H CLICK_FAIL action='+action+' error='+en)}return {d,ce}};
  const closeRecovery=async()=>{if(await page.evaluate(()=>!!document.querySelector('#desktopRecovery[open]')))
   await box.locator('[data-stay]').click({timeout:6000})};
@@ -152,10 +164,10 @@ module.exports=async function exercise({page,editor,app,child,identity,tmp,mode,
   need(traces().filter(e=>e.event==='uncaught').length===0,'UNCAUGHT');
   need(await editor.inputValue()===offline,'FINAL_EDIT');
   need(await page.evaluate(()=>isDirty()&&!cacheDraft()&&backendOnline===false),'FINAL_FLAG');
-  console.log('H VERIFY final mode=native completed='+expect+' uncaught=0 ok=1');check();
+  hState();console.log('H VERIFY final mode=native completed='+expect+' uncaught=0 ok=1');check();
  }catch(e){
   const nm=(e&&e.name)?e.name:'Error';
   const cd=(e&&typeof e.message==='string'&&/^H_[A-Z0-9_]+$/.test(e.message))?e.message:'H_ERROR';
-  console.log('H FAIL stage='+stage+' error='+nm+' code='+cd);throw new Error(cd);
+  console.log('H FAIL stage='+stage+' error='+nm+' code='+cd);hState();throw new Error(cd);
  }
 };
