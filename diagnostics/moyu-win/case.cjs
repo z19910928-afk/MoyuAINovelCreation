@@ -27,7 +27,7 @@ function check(){if(Date.now()>=HARD-1000)throw named('TimeoutError');}
 function probe(p){return new Promise(res=>{const s=net.connect({host:'127.0.0.1',port:p});let done=false;const f=v=>{if(!done){done=true;s.destroy();res(v);}};s.once('connect',()=>f(false));s.once('error',()=>f(true));s.setTimeout(800,()=>f(false));});}
 (async()=>{
  try{
-  if(args.length!==5||!['old','fixed'].includes(version)||!['raw','known','folder','desk','docs','normal','paired'].includes(profile)||!['auto','native'].includes(mode)||!path.isAbsolute(appRoot)||!path.isAbsolute(tmp))throw new TypeError();
+  if(args.length!==5||!['old','fixed'].includes(version)||!['raw','known','folder','desk','docs','normal','paired','bare'].includes(profile)||!['auto','native'].includes(mode)||!path.isAbsolute(appRoot)||!path.isAbsolute(tmp))throw new TypeError();
   fs.mkdirSync(tmp,{recursive:true});
   const smokeRoot=fs.mkdtempSync(path.join(tmp,'moyu-desktop-smoke-'));
   const home=path.join(tmp,'home'),data=path.join(smokeRoot,'data'),downloads=path.join(tmp,'downloads');
@@ -79,7 +79,7 @@ function probe(p){return new Promise(res=>{const s=net.connect({host:'127.0.0.1'
    try{const p=app.getPath('downloads');if(typeof p!=='string'||!p)throw new Error();originalPath=p;originalOk=true;}catch{originalError='Error';}
    let setOk=false;
    if(a.profile==='known'){app.setPath('downloads',a.downloads);const got=app.getPath('downloads');if(fs.realpathSync(got)!==fs.realpathSync(a.downloads))throw new Error();setOk=true;}
-   const effective=['folder','desk','docs','normal','paired'].includes(a.profile)?(originalOk?'known':'raw'):a.profile;
+   const effective=a.profile==='bare'?'raw':(['folder','desk','docs','normal','paired'].includes(a.profile)?(originalOk?'known':'raw'):a.profile);
    const wins=BrowserWindow.getAllWindows().filter(w=>!w.isDestroyed()),win=wins.find(w=>w.isVisible())||wins[0];
    if(!win)throw new Error();win.show();if(!win.isVisible())throw new Error();
    const inside=p=>{try{if(typeof p!=='string'||!p||!path.isAbsolute(p))return false;const rel=path.relative(a.tmp,p);return rel===''||(!path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep));}catch{return false;}};

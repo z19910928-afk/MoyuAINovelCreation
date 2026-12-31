@@ -5,7 +5,7 @@ import psutil,pywintypes,win32api,win32con,win32event,win32file,win32job,win32pr
 RT=Path(__file__).resolve().parents[2];CT=170.;GN=1490.;EG=5.;KG=3.;SL=.05;CNW=0x08000000;SUSP=4
 C={'old':'b18d581d80e116a6a54b52f8e88f299aea3f2749','fixed':'807cb168f1e5b221564ac34907e2345dd6137879'}
 H={'old':'820de1ee2942accdeeb788d1da4728a738d8c5126652a7455b7a5cb0bafc648c','fixed':'03460398ed91f527102e2fbe101c2829b4daa4d1b68e71c8605523dc5e447eab'}
-R=[('fixed','raw','native'),('old','raw','native'),('fixed','raw','auto'),('old','raw','auto'),('fixed','known','native'),('old','known','native'),('fixed','known','auto'),('old','known','auto'),('old','raw','auto'),('fixed','raw','auto'),('old','folder','native'),('fixed','desk','native'),('fixed','docs','native'),('fixed','normal','native'),('fixed','paired','native')]
+R=[('fixed','raw','native'),('old','raw','native'),('fixed','raw','auto'),('old','raw','auto'),('fixed','known','native'),('old','known','native'),('fixed','known','auto'),('old','known','auto'),('old','raw','auto'),('fixed','raw','auto'),('old','folder','native'),('fixed','desk','native'),('fixed','docs','native'),('fixed','normal','native'),('fixed','paired','native'),('old','raw','auto'),('fixed','bare','native'),('old','bare','auto')]
 K=r'[a-z][a-z0-9_-]{0,39}';V=r'(?:-?\d{1,16}(?:\.\d{1,8})?|[A-Za-z0-9][A-Za-z0-9_.-]{0,63})';P=K+'='+V;Q=P+r'(?: '+P+r'){0,23}'
 HT=r'(?:FILE|ACTION|CLICK_FAIL|BASELINE|STOP|STATE|EVIDENCE|FAIL|CTRL_COUNTS)'
 L=r'[A-Z][A-Z0-9_]{0,39}'

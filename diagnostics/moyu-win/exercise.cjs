@@ -9,7 +9,7 @@ module.exports=async function exercise({page,editor,app,child,identity,tmp,mode,
  const completed=()=>traces().filter(e=>e.event==='done'&&e.state==='completed').length;
  const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
  const tmpR=path.resolve(tmp),out=path.join(tmpR,'out'),box=page.locator('#desktopRecovery');
- const holdCase=path.basename(tmpR).startsWith('moyu-cell-02-')&&version==='old'&&profile==='raw'&&mode==='native';
+ const holdCase=version==='old'&&profile==='raw'&&((path.basename(tmpR).startsWith('moyu-cell-02-')&&mode==='native')||(path.basename(tmpR).startsWith('moyu-cell-16-')&&mode==='auto'));
  const fAutoTxt=path.join(out,'auto.txt'),fAutoJson=path.join(out,'auto.json');
  const fNativeTxt=path.join(out,'native.txt'),fNativeJson=path.join(out,'native.json');
  const fErr=path.join(out,'error.txt'),fOw=path.join(out,'overwrite.txt');

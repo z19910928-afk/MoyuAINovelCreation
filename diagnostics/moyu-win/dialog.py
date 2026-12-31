@@ -26,17 +26,14 @@ def evof(t):
  t=normtxt(t); return (int("javascript error" in t),int("uncaught exception" in t),int(re.search(r"failed to get ['\"]?downloads['\"]? path",t) is not None))
 def classic(h): return " ".join([text(h) or ""]+[t for c in kids(h) if (t:=text(c,4096))])
 def shell_ev(h):
- ks=kids(h) if h and win32gui.IsWindow(h) else []
- bs=[c for c in ks if cls(c).lower()=="button"]
- b=bs[0] if len(bs)==1 and win32gui.IsWindowVisible(bs[0]) and win32gui.IsWindowEnabled(bs[0]) and cid(bs[0]) in (1,2) and norm(text(bs[0],128))=="ok" else 0
- if not (b and pidof(h)==MAIN and cls(h)=="#32770"): return (0,)*9
+ if not (h and win32gui.IsWindow(h) and pidof(h)==MAIN and cls(h)=="#32770"): return (0,)*9
  t=normtxt(classic(h)+" "+" ".join(uia_texts(h))); desktop=int(re.search(r"\bdesktop\b",t) is not None); documents=int(re.search(r"\bdocuments?\b",t) is not None); downloads=int(re.search(r"\bdownloads?\b",t) is not None); offline=int(re.search(r"\boffline\b",t) is not None)
  pathmiss=int(re.search(r"\b(?:path|folder|directory|location|item)\b[^.]{0,120}\b(?:not found|cannot be found|could not be found|cannot find|could not find|does not exist|doesn't exist|not exist|invalid|not valid|not appear to be valid|unavailable|not available|not accessible|inaccessible|no longer located|missing)\b",t) is not None or re.search(r"\b(?:cannot find|could not find|couldn't find|can't find|invalid)\b[^.]{0,120}\b(?:path|folder|directory|location|item)\b",t) is not None or re.search(r"\b(?:directory|folder) name is invalid\b|\b(?:path|folder|directory)\s+(?:is|was)\s+invalid\b|\bthe system cannot find the path\b|\bcould not find this item\b|\bwindows cannot find\b|\bno longer located\b",t) is not None or re.search(r"(?:\bdesktop\b|\bdocuments?\b|\bdownloads?\b)[^.]{0,80}\b(?:not found|missing|unavailable|not available|not accessible|inaccessible|does not exist|doesn't exist|invalid|not valid)\b",t) is not None)
  location=int(re.search(r"\blocation\b[^.]{0,90}\b(?:not available|unavailable|not accessible|inaccessible|cannot be found|could not be found|not found)\b|\b(?:not available|unavailable|not accessible|inaccessible)\b[^.]{0,90}\blocation\b",t) is not None)
  permission=int(re.search(r"\b(?:access (?:is )?denied|permission denied|do not have (?:the )?(?:appropriate )?permissions?|don't have permission|not authorized|folder access denied|not accessible|inaccessible|unable to access|cannot access|can't access|could not access)\b",t) is not None)
  network=int(re.search(r"\bnetwork\b[^.]{0,80}\b(?:path|location|drive|connection|resource|name)\b[^.]{0,80}\b(?:not found|unavailable|not available|unreachable|disconnected|no longer available)\b|\bnetwork path (?:was )?not found\b|\bnetwork\b[^.]{0,40}\b(?:unavailable|not available|offline|not connected)\b|\b(?:disconnected|offline)\b[^.]{0,60}\b(?:network|folder|location|drive|file)\b",t) is not None)
  bad=int(re.search(r"\b(?:delete|overwrite|replace|format|erase)\b",t) is not None)
- strict=int(re.search(r"\blocation is not available\b|\bthe system cannot find the path specified\b|\b(?:path|folder|directory) (?:is |was )?(?:not found|missing|unavailable|not available|does not exist|doesn't exist|cannot be found|could not be found|invalid)\b|\b(?:cannot|could not) find (?:the )?(?:path|folder|directory)\b|\bwindows cannot find (?:the )?(?:path|folder|directory)\b",t) is not None)
+ strict=int(re.search(r"\blocation is not available\b|\bthe system cannot find the path specified\b|\b(?:path|folder|directory|desktop) (?:is |was )?(?:not found|missing|unavailable|not available|does not exist|doesn't exist|cannot be found|could not be found|invalid)\b|\b(?:cannot|could not) find (?:the )?(?:path|folder|directory)\b|\bwindows cannot find (?:the )?(?:path|folder|directory)\b",t) is not None)
  good=int(not bad and strict)
  return desktop,documents,downloads,pathmiss,location,permission,network,offline,good
 def uia_parts(h):
@@ -62,6 +59,24 @@ def uia_texts(h):
    except Exception:pass
   return ts
  except Exception:return []
+def uia_in_titlebar(c,h):
+ p=c.parent()
+ while p is not None:
+  ei=p.element_info
+  if getattr(ei,"handle",None)==h:return False
+  if (getattr(ei,"control_type","") or "").lower()=="titlebar":return True
+  p=p.parent()
+ return False
+def uia_content(h):
+ try:
+  from pywinauto import Desktop
+  w=Desktop(backend="uia").window(handle=h); bs=[]; es=0
+  for c in w.descendants():
+   t=(getattr(c.element_info,"control_type","") or "").lower(); tb=uia_in_titlebar(c,h)
+   if t=="edit":es+=1
+   elif t=="button" and not tb and c.is_visible() and c.is_enabled():bs.append(c)
+  return bs,es
+ except Exception:return None,None
 def uia_btn_named(h,lab):
  try:
   from pywinauto import Desktop
@@ -130,12 +145,18 @@ def save_set():
  return [h for h in tops() if BROWSER in owners(h) and file_edit(h) and btn(h,(1,),"save") and btn(h,(2,),"cancel")]
 def shell_ok(h):
  if not (h and win32gui.IsWindow(h) and win32gui.IsWindowVisible(h) and pidof(h)==MAIN and cls(h)=="#32770"):return 0,(0,)*9
- ks=kids(h); bs=[c for c in ks if cls(c).lower()=="button"]; b=bs[0] if len(bs)==1 and win32gui.IsWindowVisible(bs[0]) and win32gui.IsWindowEnabled(bs[0]) and cid(bs[0]) in (1,2) and norm(text(bs[0],128))=="ok" else 0; e=shell_ev(h); ss=save_set(); oc=owners(h)
- if not (len(ss)==1 and len(oc)>=2 and oc[0]==ss[0] and BROWSER in owners(ss[0]) and BROWSER in oc and not any(cls(c).lower()=="edit" for c in ks) and b and e[8]):return 0,e
- return b,e
+ ks=kids(h); e=shell_ev(h); ss=save_set(); oc=owners(h)
+ if not (len(ss)==1 and len(oc)>=2 and oc[0]==ss[0] and BROWSER in owners(ss[0]) and BROWSER in oc and not any(cls(c).lower()=="edit" for c in ks) and e[8]):return 0,e
+ try:
+  ub,ue=uia_content(h)
+  if ub is None or ue!=0 or len(ub)!=1 or norm(ub[0].window_text())!="ok":return 0,e
+  nb=[c for c in ks if cls(c).lower()=="button" and win32gui.IsWindowVisible(c) and win32gui.IsWindowEnabled(c)]
+  if len(nb)>1 or (len(nb)==1 and norm(text(nb[0],128)) not in ("","ok")):return 0,e
+ except Exception:return 0,e
+ return ub[0],e
 def unk_log(h,marked=0):
- k=kids(h); s=btn(h,(1,),"save"); e=file_edit(h); c=btn(h,(2,),"cancel"); y=btn(h,(6,),"yes"); n=btn(h,(7,),"no"); oc=owners(h); ev=err_info(h)[0]; sh=shell_ev(h); bs=[x for x in k if cls(x).lower()=="button"]; b=bs[0] if len(bs)==1 and win32gui.IsWindowVisible(bs[0]) and win32gui.IsWindowEnabled(bs[0]) and cid(bs[0]) in (1,2) and norm(text(bs[0],128))=="ok" else 0
- log("CTRL_COUNTS",total=len(k),edit=sum(cls(x).lower()=="edit" for x in k),button=sum(cls(x).lower()=="button" for x in k))
+ k=kids(h); s=btn(h,(1,),"save"); e=file_edit(h); c=btn(h,(2,),"cancel"); y=btn(h,(6,),"yes"); n=btn(h,(7,),"no"); oc=owners(h); ev=err_info(h)[0]; sh=shell_ev(h); bs=[x for x in k if cls(x).lower()=="button"]; b=bs[0] if len(bs)==1 and win32gui.IsWindowVisible(bs[0]) and win32gui.IsWindowEnabled(bs[0]) and cid(bs[0]) in (1,2) and norm(text(bs[0],128))=="ok" else 0; ub,ue=uia_content(h)
+ log("CTRL_COUNTS",total=len(k),edit=sum(cls(x).lower()=="edit" for x in k),button=sum(cls(x).lower()=="button" for x in k),uia_button=(-1 if ub is None else len(ub)),uia_edit=(-1 if ue is None else ue))
  log("UNKNOWN_EVIDENCE",pid_match=int(pidof(h)==MAIN),dlg32770=int(cls(h)=="#32770"),owner_present=int(bool(oc)),owner_browser=int(BROWSER in oc),owner_main=int(any(pidof(o)==MAIN for o in oc)),owner_depth=len(oc),save=int(bool(s)),save_id=cid(s),edit=int(bool(e)),edit_id=cid(e),cancel=int(bool(c)),cancel_id=cid(c),yes=int(bool(y)),no=int(bool(n)),ok=int(bool(b)),ok_id=cid(b))
  log("UNKNOWN_EVIDENCE",err_js=ev[0],err_uncaught=ev[1],err_downloads=ev[2],desktop=sh[0],documents=sh[1],downloads=sh[2],pathmiss=sh[3],location=sh[4],permission=sh[5],network=sh[6],offline=sh[7],match=sh[8],shell_ok=int(marked))
 def unk_fail(h): unk_log(h,0); fail("FAIL_UNKNOWN_DIALOG")
@@ -154,7 +175,14 @@ def unk_wait(un,t0,allow=0):
  if time.monotonic()-t0[2]<1.5:return t0
  b,e=shell_ok(h)
  if not (b and win32gui.IsWindow(h) and win32gui.IsWindowVisible(h)):unk_fail(h)
- SHELL_USED=1; unk_log(h,1); log("ACTION_OK",ctrl_id=cid(b)); click(b); wait_closed(h,4.0); return None
+ SHELL_USED=1; unk_log(h,1)
+ if isinstance(b,int):
+  log("ACTION_OK",ctrl_id=cid(b)); click(b)
+ else:
+  bi=uiacid(b)
+  if not inv_uia_el(b):unk_fail(h)
+  log("ACTION_OK",ctrl_id=bi)
+ wait_closed(h,4.0); return None
 def loop(dl,fn,tgt=""):
  t0=None
  while time.monotonic()<dl:
