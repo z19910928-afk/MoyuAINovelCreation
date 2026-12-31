@@ -7,7 +7,7 @@ const {openView}=require(path.resolve(__dirname,'../../tests/_studio_ui_helper.c
 const exercise=require('./exercise.cjs');
 const HARD=Date.now()+145000,args=process.argv.slice(2);
 const appRoot=args[0],tmp=args[1],version=args[2],profile=args[3],mode=args[4];
-let stage='init',app,child,identity,port=0,primary=null,primaryStage='';
+let stage='init',app,child,identity,port=0,primary=null,primaryStage='',launchPathVerified=false,launchTempVerified=false;
 const logs=[],log=(k,v)=>logs.push('G '+k+(v===undefined?'':'='+v));
 const PUBLIC_ERROR_NAMES=new Set(['Error','TypeError','TimeoutError','AssertionError','EvidenceError','PageError','PrematureExitError','PortOpenError']);
 const publicErrorName=e=>{const n=e&&typeof e.name==='string'?e.name:'';return PUBLIC_ERROR_NAMES.has(n)?n:'Error';};
@@ -29,14 +29,20 @@ function probe(p){return new Promise(res=>{const s=net.connect({host:'127.0.0.1'
  try{
   if(args.length!==5||!['old','fixed'].includes(version)||!['raw','known','folder'].includes(profile)||!['auto','native'].includes(mode)||!path.isAbsolute(appRoot)||!path.isAbsolute(tmp))throw new TypeError();
   fs.mkdirSync(tmp,{recursive:true});
-  const home=path.join(tmp,'home'),data=path.join(tmp,'data'),downloads=path.join(tmp,'downloads');
-  fs.mkdirSync(home,{recursive:true});fs.mkdirSync(data,{recursive:true});
+  const smokeRoot=fs.mkdtempSync(path.join(tmp,'moyu-desktop-smoke-'));
+  const home=path.join(tmp,'home'),data=path.join(smokeRoot,'data'),downloads=path.join(tmp,'downloads');
+  fs.mkdirSync(home,{recursive:true});fs.mkdirSync(data);
   if(profile==='known')fs.mkdirSync(downloads,{recursive:true});
   if(profile==='folder')fs.mkdirSync(path.join(home,'Downloads'),{recursive:true});
-  const env={HOME:home,USERPROFILE:home,PATH:process.env.PATH,PYTHONDONTWRITEBYTECODE:'1',
+  {
+   const tempReal=fs.realpathSync(tmp),dataReal=fs.realpathSync(data),relative=path.relative(tempReal,dataReal),parts=relative.split(path.sep);
+   launchPathVerified=parts.length===2&&/^moyu-desktop-smoke-[A-Za-z0-9_-]+$/.test(parts[0])&&parts[1]==='data'&&fs.statSync(dataReal).isDirectory();
+  }
+  const env={HOME:home,USERPROFILE:home,PATH:process.env.PATH,PYTHONDONTWRITEBYTECODE:'1',TMPDIR:tmp,TEMP:tmp,TMP:tmp,
    MOYU_DESKTOP_TEST_DATA_DIR:data,MOYU_DB:path.join(data,'moyu.sqlite3'),MOYU_CREDENTIALS_DIR:path.join(data,'credentials'),
    MOYU_BACKUP_DIR:path.join(data,'auto-backups'),MOYU_DESKTOP_PYTHON:process.env.MOYU_TEST_PYTHON||'python'};
-  for(const n of ['TMPDIR','TEMP','TMP','SYSTEMROOT','SystemRoot','WINDIR','LANG','DISPLAY','XAUTHORITY'])if(process.env[n])env[n]=process.env[n];
+  for(const n of ['SYSTEMROOT','SystemRoot','WINDIR','LANG','DISPLAY','XAUTHORITY'])if(process.env[n])env[n]=process.env[n];
+  launchTempVerified=env.TMPDIR===tmp&&env.TEMP===tmp&&env.TMP===tmp;
   if(process.platform==='win32'){const a=path.join(home,'AppData','Roaming'),l=path.join(home,'AppData','Local');fs.mkdirSync(a,{recursive:true});fs.mkdirSync(l,{recursive:true});env.APPDATA=a;env.LOCALAPPDATA=l;}
   stage='launch';app=await bounded(electron.launch({executablePath:electronPath,args:[appRoot,'--smoke-test'],cwd:tmp,env,timeout:60000}),60000);child=app.process();
   stage='first_window';const page=await bounded(app.firstWindow({timeout:60000}),60000);page.setDefaultTimeout(30000);let pageErrors=0;page.on('pageerror',()=>{pageErrors++;});
@@ -151,7 +157,24 @@ function probe(p){return new Promise(res=>{const s=net.connect({host:'127.0.0.1'
   if(child){stage='cleanup_status';assert.equal(child.exitCode,0);}
   if(port){stage='cleanup_port';let closed=false;const end=Math.min(Date.now()+5000,HARD);while(Date.now()<=end){if(await probe(port)){closed=true;break;}await pause(100);}if(!closed)throw named('PortOpenError');}
  }catch(e){if(!primary){primary=e;primaryStage=stage;}else log('cleanup-error',publicErrorName(e));}
- if(primary){log('fail-stage',primaryStage||stage);log('error-name',publicErrorName(primary));}
+ if(primary){
+  log('fail-stage',primaryStage||stage);log('error-name',publicErrorName(primary));
+  if(primaryStage==='launch'){
+   const m=primary&&typeof primary.message==='string'?primary.message:'';
+   const pathRejected=/SMOKE_DATA_DIRECTORY_(?:REQUIRED|MUST_BE_TEMPORARY)/.test(m);
+   const chromiumFailed=/(?:chromium|zygote|sandbox|gpu process|check failed)/i.test(m);
+   const productExit=pathRejected||/(?:exited with (?:code|status)|exit code|application exited|process failed to launch)/i.test(m);
+   const cm=m.match(/(?:exited with (?:code|status)|exit code)\s*[:=]?\s*(-?\d{1,3})\b/i);
+   const rawCode=cm?Number(cm[1]):(Number.isInteger(primary.code)?primary.code:null);
+   log('launch-path-valid',launchPathVerified);
+   log('launch-temp-valid',launchTempVerified);
+   log('launch-product-started',!!app);
+   log('launch-product-exit',productExit);
+   log('launch-path-rejected',pathRejected);
+   log('launch-chromium-failed',chromiumFailed);
+   log('launch-exit-code',Number.isInteger(rawCode)&&rawCode>=-255&&rawCode<=255?rawCode:'unknown');
+  }
+ }
  const out=logs.join('\n')+'\n'+(primary?'':'CASE_OK\n');
  process.stdout.write(out,()=>process.exit(primary?1:0));
 })();
