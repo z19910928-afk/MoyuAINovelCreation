@@ -806,14 +806,45 @@ def _window_on_screen(rect, bounds):
     if right <= left or bottom <= top:
         return False
     return (
-        left >= virtual_left - 16
-        and top >= virtual_top - 16
-        and right <= virtual_right + 16
-        and bottom <= virtual_bottom + 16
+        left >= virtual_left
+        and top >= virtual_top
+        and right <= virtual_right
+        and bottom <= virtual_bottom
     )
 
 
-def _ensure_window_fully_visible(hwnd):
+def _close_region_on_screen(rect, bounds):
+    left, top, right, bottom = rect
+    virtual_left, virtual_top, virtual_right, virtual_bottom = bounds
+    if right <= left or bottom <= top:
+        return False
+    region_left = max(left, right - 280)
+    region_top = top
+    region_right = right
+    region_bottom = min(bottom, top + 160)
+    if region_right <= region_left or region_bottom <= region_top:
+        return False
+    return (
+        region_left >= virtual_left
+        and region_top >= virtual_top
+        and region_right <= virtual_right
+        and region_bottom <= virtual_bottom
+    )
+
+
+def _window_visibility_metrics(hwnd, bounds):
+    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+    virtual_left, virtual_top, virtual_right, virtual_bottom = bounds
+    return (
+        f'screen_w={virtual_right - virtual_left} '
+        f'screen_h={virtual_bottom - virtual_top} '
+        f'window_w={right - left} window_h={bottom - top} '
+        f'full_window_visible={int(_window_on_screen((left, top, right, bottom), bounds))} '
+        f'close_area_visible={int(_close_region_on_screen((left, top, right, bottom), bounds))}'
+    )
+
+
+def _ensure_close_region_visible(hwnd):
     if not win32gui.IsWindow(hwnd):
         fail('WINDOW_GONE')
     if win32gui.IsIconic(hwnd):
@@ -827,41 +858,31 @@ def _ensure_window_fully_visible(hwnd):
         if win32gui.IsIconic(hwnd):
             fail('WINDOW_RESTORE_TIMEOUT')
     bounds = _virtual_screen_rect()
+    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+    virtual_left, virtual_top, virtual_right, virtual_bottom = bounds
+    width = right - left
+    height = bottom - top
+    if width <= 0 or height <= 0 or virtual_right <= virtual_left or virtual_bottom <= virtual_top:
+        fail('WINDOW_BOUNDS')
+    margin = 8
+    new_left = virtual_right - width - margin
+    new_top = virtual_top + margin
+    try:
+        win32gui.SetWindowPos(
+            hwnd,
+            0,
+            new_left,
+            new_top,
+            0,
+            0,
+            0x0001 | 0x0004 | 0x0010,
+        )
+    except Exception:
+        fail('WINDOW_MOVE')
+    time.sleep(0.05)
     rect = win32gui.GetWindowRect(hwnd)
-    if not _window_on_screen(rect, bounds):
-        try:
-            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-        except Exception:
-            fail('WINDOW_RESTORE')
-        time.sleep(0.05)
-        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-        virtual_left, virtual_top, virtual_right, virtual_bottom = bounds
-        virtual_width = virtual_right - virtual_left
-        virtual_height = virtual_bottom - virtual_top
-        width = right - left
-        height = bottom - top
-        if width <= 0 or height <= 0 or virtual_width <= 0 or virtual_height <= 0:
-            fail('WINDOW_BOUNDS')
-        new_width = min(width, virtual_width)
-        new_height = min(height, virtual_height)
-        new_left = max(virtual_left, min(left, virtual_right - new_width))
-        new_top = max(virtual_top, min(top, virtual_bottom - new_height))
-        try:
-            win32gui.SetWindowPos(
-                hwnd,
-                0,
-                new_left,
-                new_top,
-                new_width,
-                new_height,
-                0x0004 | 0x0010,
-            )
-        except Exception:
-            fail('WINDOW_FIT')
-        time.sleep(0.05)
-    rect = win32gui.GetWindowRect(hwnd)
-    if not _window_on_screen(rect, bounds):
-        fail('WINDOW_NOT_FULLY_VISIBLE')
+    if not _close_region_on_screen(rect, bounds):
+        fail('CLOSE_REGION_NOT_VISIBLE')
 
 
 def _nchittest_point(hwnd, x, y):
@@ -980,7 +1001,7 @@ def _inspect_uia_close_buttons(window):
     return close_buttons, titlebar_count, len(visible_titlebars), len(buttons)
 
 
-def _validate_uia_close_button(button, hwnd, expected_pid, window_rect):
+def _validate_uia_close_button(button, hwnd, expected_pid, window_rect, bounds):
     try:
         visible = bool(button.is_visible())
         enabled = bool(button.is_enabled())
@@ -1013,6 +1034,14 @@ def _validate_uia_close_button(button, hwnd, expected_pid, window_rect):
         or right > win_right + 2
     ):
         fail('TITLEBAR_CLOSE_POSITION')
+    virtual_left, virtual_top, virtual_right, virtual_bottom = bounds
+    if (
+        left < virtual_left
+        or top < virtual_top
+        or right > virtual_right
+        or bottom > virtual_bottom
+    ):
+        fail('TITLEBAR_CLOSE_SCREEN_BOUNDS')
 
 
 def _validate_native_close_point(hwnd, expected_pid, proc, point, bounds):
@@ -1039,8 +1068,8 @@ def _validate_native_close_point(hwnd, expected_pid, proc, point, bounds):
     if not (virtual_left <= x < virtual_right and virtual_top <= y < virtual_bottom):
         fail('CLOSE_POINT_SCREEN_BOUNDS')
     window_rect = win32gui.GetWindowRect(hwnd)
-    if not _window_on_screen(window_rect, bounds):
-        fail('WINDOW_NOT_FULLY_VISIBLE')
+    if not _close_region_on_screen(window_rect, bounds):
+        fail('CLOSE_REGION_NOT_VISIBLE')
     win_left, win_top, win_right, win_bottom = window_rect
     if not (win_left <= x < win_right and win_top <= y < win_bottom):
         fail('CLOSE_POINT_WINDOW_BOUNDS')
@@ -1121,7 +1150,7 @@ def trigger_close(ctx):
         fail('WINDOW_DISABLED')
     if win32gui.GetWindow(hwnd, win32con.GW_OWNER) != 0 or win32gui.GetParent(hwnd) != 0:
         fail('WINDOW_NOT_MAIN')
-    _ensure_window_fully_visible(hwnd)
+    _ensure_close_region_visible(hwnd)
     if not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd) or not win32gui.IsWindowEnabled(hwnd):
         fail('WINDOW_CHANGED')
     try:
@@ -1163,17 +1192,18 @@ def trigger_close(ctx):
     native_hit = int(native_point is not None)
     close_buttons, titlebar_count, visible_titlebar_count, button_count = _inspect_uia_close_buttons(window)
     close_id_count = len(close_buttons)
+    visibility = _window_visibility_metrics(hwnd, bounds)
     emit(
         f'WIN_CLOSE_DIAG native_hit={native_hit} titlebar_count={titlebar_count} '
         f'titlebar_visible={visible_titlebar_count} titlebar_buttons={button_count} '
-        f'close_id_count={close_id_count} fully_visible=1'
+        f'close_id_count={close_id_count} {visibility}'
     )
     if close_id_count > 1:
         fail('TITLEBAR_CLOSE_COUNT')
     if close_id_count == 1:
         button = close_buttons[0]
         window_rect = win32gui.GetWindowRect(hwnd)
-        _validate_uia_close_button(button, hwnd, expected_pid, window_rect)
+        _validate_uia_close_button(button, hwnd, expected_pid, window_rect, bounds)
         try:
             if proc is not None and proc.poll() is not None:
                 fail('PROCESS_GONE')
@@ -1202,7 +1232,7 @@ def trigger_close(ctx):
         emit(
             f'WIN_CLOSE method=UIA_INVOKE hwnd_ok=1 pid_ok=1 '
             f'titlebar_count={titlebar_count} close_id_count=1 close_ready=1 '
-            f'native_hit={native_hit} fully_visible=1'
+            f'native_hit={native_hit} {visibility}'
         )
         return
     if native_point is None:
@@ -1211,7 +1241,7 @@ def trigger_close(ctx):
     emit(
         f'WIN_CLOSE method=NATIVE_MOUSE_CLICK hwnd_ok=1 pid_ok=1 '
         f'titlebar_count={titlebar_count} close_id_count=0 close_ready=1 '
-        f'native_hit=1 foreground=1 ownership=1 bounds=1 fully_visible=1'
+        f'native_hit=1 foreground=1 ownership=1 bounds=1 {visibility}'
     )
 
 
