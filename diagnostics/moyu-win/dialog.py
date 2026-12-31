@@ -92,10 +92,10 @@ def uiacid(c):
  try:return int(getattr(c.element_info,"control_id",0) or 0)
  except Exception:return 0
 def over_flags(h,p):
- if not p or os.path.basename(p).lower()!="overwrite.txt":return False,False
+ if not p or os.path.basename(p).lower()!="overwrite.json":return False,False
  xs=[text(h) or ""]+[text(c,4096) or "" for c in kids(h)]+uia_texts(h)
  t="\n".join(normtxt(x).replace("\u201c",chr(34)).replace("\u201d",chr(34)) for x in xs if x)
- ex=re.search(r"^(?:confirm save as[ \t]+)?(?:(?:the|a)[ \t]+file[ \t]+(?:named[ \t]+)?)?(?:\x22overwrite(?:\.txt)?\x22|'overwrite(?:\.txt)?'|overwrite(?:\.txt)?)[ \t]+already exists\b",t,re.M) is not None
+ ex=re.search(r"^(?:confirm save as[ \t]+)?(?:(?:the|a)[ \t]+file[ \t]+(?:named[ \t]+)?)?(?:\x22overwrite(?:\.json)?\x22|'overwrite(?:\.json)?'|overwrite(?:\.json)?)[ \t]+already exists\b",t,re.M) is not None
  qu=re.search(r"\bdo you want to (?:replace|overwrite) it\b",t) is not None
  return ex,qu
 def over_sem(h,p):
@@ -132,7 +132,7 @@ def scan(tgt=""):
  for h in hs:
   if h in sv:continue
   oc=owners(h); bs=[s for s in sv if s in oc]
-  if len(bs)==1 and tgt and os.path.basename(tgt).lower()=="overwrite.txt":
+  if len(bs)==1 and tgt and os.path.basename(tgt).lower()=="overwrite.json":
    y,n=uia_yes_no(h); ok=over_sem(h,tgt)
    if len(y)==1 and len(n)==1 and ok:ov.append((h,bs[0])); continue
    ctrl_counts(h,tgt,y,n)
@@ -253,7 +253,7 @@ def path_ok(p,act):
  try:cparts=os.path.relpath(cwd,b).split(os.sep)
  except Exception:return False
  if len(cparts)!=1 or os.path.normcase(cparts[0])!=os.path.normcase(parts[0]) or not re.fullmatch(r"moyu-cell-\d{2}-[A-Za-z0-9_-]{4,32}",cparts[0]):return False
- nm={"save":{"native.txt","native.json"},"cancel":{"native.txt","native.json"},"error":{"error.txt"},"overwrite-no":{"overwrite.txt"},"overwrite-yes":{"overwrite.txt"}}
+ nm={"save":{"native.txt","native.json"},"cancel":{"native.txt","native.json"},"error":{"error.txt"},"overwrite-no":{"overwrite.json"},"overwrite-yes":{"overwrite.json"}}
  if parts[2].lower() not in nm.get(act,()):return False
  cell=os.path.join(b,parts[0]); out=os.path.join(cell,"out"); bs=lf(b); cs=lf(cell); ds=lf(out)
  if not bs or not cs or not ds or not all(stat.S_ISDIR(x.st_mode) for x in (bs,cs,ds)):return False

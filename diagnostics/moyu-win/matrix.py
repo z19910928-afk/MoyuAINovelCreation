@@ -1,291 +1,1324 @@
-import ctypes,hashlib,os,re,shutil,subprocess,sys,tempfile,time
-from ctypes import wintypes
+import ctypes
+from ctypes import wintypes as W
+import hashlib
+import os
+import re
+import secrets
+import shutil
+import socket
+import string
+import struct
+import subprocess
+import sys
+import time
+import urllib.request
 from pathlib import Path
-import psutil,pywintypes,win32api,win32con,win32event,win32file,win32job,win32process
-RT=Path(__file__).resolve().parents[2];CT=170.;GN=1490.;EG=5.;KG=3.;SL=.05;CNW=0x08000000;SUSP=4
-C={'old':'b18d581d80e116a6a54b52f8e88f299aea3f2749','fixed':'807cb168f1e5b221564ac34907e2345dd6137879'}
-H={'old':'820de1ee2942accdeeb788d1da4728a738d8c5126652a7455b7a5cb0bafc648c','fixed':'03460398ed91f527102e2fbe101c2829b4daa4d1b68e71c8605523dc5e447eab'}
-R=[('fixed','raw','native'),('old','raw','native'),('fixed','raw','auto'),('old','raw','auto'),('fixed','known','native'),('old','known','native'),('fixed','known','auto'),('old','known','auto'),('old','raw','auto'),('fixed','raw','auto'),('old','folder','native'),('fixed','desk','native'),('fixed','docs','native'),('fixed','normal','native'),('fixed','paired','native'),('old','raw','auto'),('fixed','bare','native'),('old','bare','auto')]
-K=r'[a-z][a-z0-9_-]{0,39}';V=r'(?:-?\d{1,16}(?:\.\d{1,8})?|[A-Za-z0-9][A-Za-z0-9_.-]{0,63})';P=K+'='+V;Q=P+r'(?: '+P+r'){0,23}'
-HT=r'(?:FILE|ACTION|CLICK_FAIL|BASELINE|STOP|STATE|EVIDENCE|FAIL|CTRL_COUNTS)'
-L=r'[A-Z][A-Z0-9_]{0,39}'
-RX=re.compile(r'^(?:G '+Q+r'|H (?:DLG(?: (?:(?:STAGE_START|EXIT|CTRL_COUNTS)(?: '+Q+r')?|'+L+' '+Q+r'))?|VERIFY(?: final(?: '+Q+r')?| '+Q+r'| '+V+r')?|STOP_FAIL='+V+r'|'+HT+r'(?: '+Q+r'| '+V+r')?))$')
+
+import psutil
+import win32api
+import win32con
+import win32gui
+import win32process
+
 try:
- _IP=ctypes.WinDLL('kernel32',use_last_error=True).IsProcessInJob
- _IP.argtypes=[wintypes.HANDLE,wintypes.HANDLE,ctypes.POINTER(wintypes.BOOL)];_IP.restype=wintypes.BOOL
-except Exception:_IP=None
-def emit(s):sys.stdout.write(s+'\n');sys.stdout.flush()
-def exn(e):
- for k in ('winerror','errno'):
-  v=getattr(e,k,None)
-  if isinstance(v,int):return v
- try:
-  if e.args and isinstance(e.args[0],int):return e.args[0]
- except Exception:pass
- return 0
-def inj(h,j):
- try:
-  if hasattr(win32job,'IsProcessInJob'):
-   try:return bool(win32job.IsProcessInJob(h,j))
-   except TypeError:pass
-  if _IP is None:return None
-  r=wintypes.BOOL()
-  if not _IP(wintypes.HANDLE(int(h)),wintypes.HANDLE(int(j)),ctypes.byref(r)):return None
-  return bool(r.value)
- except Exception:return None
-def rq(a,c=RT,t=30):
- e=os.environ.copy();e['GIT_TERMINAL_PROMPT']='0';e['GCM_INTERACTIVE']='never'
- try:return subprocess.run([str(x) for x in a],cwd=str(c) if c else None,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,shell=False,timeout=t,creationflags=CNW,env=e)
- except Exception:return None
-def st(d,g):
- a=rq([g,'rev-parse','HEAD'],d,20);b=rq([g,'status','--porcelain'],d,60)
- return None if not a or not b or a.returncode or b.returncode else (a.stdout.strip(),b.stdout)
-def sha(p):
- h=hashlib.sha256()
- try:
-  with open(p,'rb') as f:
-   for b in iter(lambda:f.read(1<<20),b''):h.update(b)
-  return h.hexdigest()
- except Exception:return None
-def vf(d,m,g):
- s=st(d,g);return bool(s and s[0].lower()==C[m].encode() and not s[1].strip() and sha(d/'desktop'/'main.cjs')==H[m])
-def mk(dst,m,g):
- r=rq([g,'-c','core.autocrlf=false','clone','--no-local','--no-hardlinks','--no-checkout',RT,dst],dst.parent,180)
- if not r or r.returncode:return False
- r=rq([g,'config','core.autocrlf','false'],dst)
- if not r or r.returncode:return False
- r=rq([g,'checkout','--detach',C[m]],dst,120)
- return bool(r and not r.returncode and vf(dst,m,g))
-def jobn(j):
- try:return int(win32job.QueryInformationJobObject(j,win32job.JobObjectBasicAccountingInformation)['ActiveProcesses'])
- except Exception:return None
-def mkjob(name):
- j=win32job.CreateJobObject(None,name)
- try:
-  q=win32job.QueryInformationJobObject(j,win32job.JobObjectExtendedLimitInformation)
-  q['BasicLimitInformation']['LimitFlags']|=win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-  win32job.SetInformationJobObject(j,win32job.JobObjectExtendedLimitInformation,q);return j
- except Exception:
-  try:win32api.CloseHandle(j)
-  except Exception:pass
-  raise
-def jzero(j,sec):
- e=time.monotonic()+sec
- while True:
-  n=jobn(j)
-  if n is None:return False
-  if n==0:return True
-  if time.monotonic()>=e:return False
-  time.sleep(SL)
-def jkill(j):
- try:win32job.TerminateJobObject(j,1)
- except Exception:pass
- return jzero(j,KG)
-def killstart(hp,j):
- ec=0
- if j:
-  try:win32job.TerminateJobObject(j,1)
-  except Exception as e:ec=exn(e)
- if hp:
-  try:
-   if win32event.WaitForSingleObject(hp,0)!=win32event.WAIT_OBJECT_0:
-    try:win32process.TerminateProcess(hp,1)
-    except Exception as e:
-     if not ec:ec=exn(e)
-  except Exception as e:
-   if not ec:ec=exn(e)
-  try:
-   if win32event.WaitForSingleObject(hp,int(KG*1000))!=win32event.WAIT_OBJECT_0:return ec or 258
-  except Exception as e:return ec or exn(e)
- if j and not jzero(j,EG):return ec or 1
- return 0
-def lip(x):return x in ('::1','::ffff:127.0.0.1') or x.startswith('127.')
-def sample(pid,ports):
- try:
-  r=psutil.Process(pid);ps=[r]+r.children(recursive=True);pids={p.pid for p in ps}
- except psutil.NoSuchProcess:return True
- except Exception:return False
- try:cs=psutil.net_connections(kind='tcp')
- except Exception:return False
- for c in cs:
-  if c.pid in pids and c.status==psutil.CONN_LISTEN and c.laddr and lip(c.laddr.ip):ports.add(int(c.laddr.port))
- return True
-def norelease(ports):
- if not ports:return True
- try:cs=psutil.net_connections(kind='tcp')
- except Exception:return False
- return not any(c.status==psutil.CONN_LISTEN and c.laddr and c.laddr.port in ports for c in cs)
-def relay(p):
- ok=False
- try:
-  with open(p,'rb') as f:
-   for b in f:
-    s=b.rstrip(b'\r\n')
-    if s==b'CASE_OK':ok=True;emit('CASE_OK');continue
-    try:t=s.decode('ascii')
-    except Exception:continue
-    if t and len(t)<=2000 and RX.fullmatch(t):emit(t)
- except Exception:pass
- return ok
-def sp(cmd,log,cwd,jn):
- hi=ho=ht=hp=j=None;stage='HANDLES'
- try:
-  sa=pywintypes.SECURITY_ATTRIBUTES();sa.bInheritHandle=1
-  hi=win32file.CreateFile('NUL',win32con.GENERIC_READ,win32con.FILE_SHARE_READ|win32con.FILE_SHARE_WRITE,sa,win32con.OPEN_EXISTING,win32con.FILE_ATTRIBUTE_NORMAL,0)
-  ho=win32file.CreateFile(str(log),win32con.GENERIC_WRITE,win32con.FILE_SHARE_READ|win32con.FILE_SHARE_WRITE,sa,win32con.CREATE_ALWAYS,win32con.FILE_ATTRIBUTE_NORMAL,0)
-  si=win32process.STARTUPINFO();si.dwFlags|=0x100;si.hStdInput=hi;si.hStdOutput=ho;si.hStdError=ho
-  stage='CREATE_JOB';j=mkjob(jn)
-  old=os.environ.get('MOYU_WIN_JOB');os.environ['MOYU_WIN_JOB']=jn
-  try:
-   stage='CREATE_PROCESS'
-   hp,ht,pid,_=win32process.CreateProcess(None,subprocess.list2cmdline([str(x) for x in cmd]),None,None,1,32|SUSP,None,str(cwd),si)
-  finally:
-   if old is None:os.environ.pop('MOYU_WIN_JOB',None)
-   else:os.environ['MOYU_WIN_JOB']=old
-  stage='ASSIGN_JOB';win32job.AssignProcessToJobObject(j,hp)
-  stage='VERIFY_JOB'
-  if inj(hp,j) is not True:raise OSError(win32api.GetLastError())
-  stage='RESUME'
-  if win32process.ResumeThread(ht)!=1:raise OSError(win32api.GetLastError())
-  return (j,hp,pid),None,0,0
- except Exception as e:
-  ec=exn(e);ce=killstart(hp,j)
-  for h in (hp,j):
-   if h:
-    try:win32api.CloseHandle(h)
-    except Exception as x:
-     if not ce:ce=exn(x)
-  return None,stage,ec,ce
- finally:
-  for h in (hi,ho,ht):
-   if h:
-    try:win32api.CloseHandle(h)
-    except Exception:pass
-def cell(app,tmp,m,p,meth,node,case,dl):
- log=tmp/'node.log';ports=set();jn='moyu-win-'+os.urandom(16).hex()
- z,stage,ec,ce=sp([node,case,app,tmp,m,p,meth],log,RT,jn)
- if not z:
-  emit('G fail-stage=%s error-name=%d cleanup-error=%d'%(stage,ec,ce))
-  return False,'SPAWN_FAIL',False
- j,hp,pid=z;cd=time.monotonic()+CT;timed=moni=resid=portbad=False;rc=None;clear=True
- try:
-  while True:
-   if not sample(pid,ports) or jobn(j) is None:moni=True;break
-   if win32event.WaitForSingleObject(hp,50)==win32event.WAIT_OBJECT_0:break
-   if time.monotonic()>=min(cd,dl):timed=True;break
-  if timed or moni:clear=jkill(j)
-  else:
-   rc=win32process.GetExitCodeProcess(hp)
-   if jzero(j,EG):clear=True
-   else:resid=True;clear=jkill(j)
-  if clear:clear=(jobn(j)==0)
-  if not clear:emit('G fail-stage=CLEANUP cleanup-error=1');return False,'CLEANUP_FAIL',False
-  oklog=relay(log);portbad=not norelease(ports)
-  if portbad:return False,'PORT_RESIDUE',False
-  if moni:return False,'MONITOR_FAIL',False
-  if timed:return False,'TIMEOUT',True
-  if resid:return False,'RESIDUE',True
-  if rc!=0:return False,'NONZERO',True
-  if not oklog:return False,'NO_CASE_OK',True
-  return True,'PASS',True
- except BaseException:
-  jkill(j);raise
- finally:
-  for h in (hp,j):
-   try:win32api.CloseHandle(h)
-   except Exception:pass
-def stop(a):
- hj=he=hb=None
- try:
-  if len(a)!=5:return False,'ARG'
-  jn=os.environ.get('MOYU_WIN_JOB','')
-  if not re.fullmatch(r'moyu-win-[0-9a-f]{32}',jn):return False,'JOB'
-  try:
-   mp=int(a[0]);bp_id=int(a[1]);port=int(a[2]);exe=a[3];hs=a[4]
-  except Exception:return False,'ARG'
-  if mp<=0 or bp_id<=0 or mp==bp_id or not 1<=port<=65535 or not exe:return False,'ARG'
-  try:hw=int(hs,0)
-  except Exception:
-   try:hw=int(hs)
-   except Exception:return False,'ARG'
-  if hw<=0:return False,'ARG'
-  try:ep=psutil.Process(mp);bp=psutil.Process(bp_id)
-  except Exception:return False,'PROC'
-  try:bt=bp.create_time();et=ep.create_time()
-  except Exception:return False,'PROC'
-  try:
-   if not os.path.isabs(exe) or not os.path.samefile(ep.exe(),exe):return False,'EXE'
-  except Exception:return False,'EXE'
-  try:
-   tw,wp=win32process.GetWindowThreadProcessId(hw)
-   if not tw or wp!=ep.pid:return False,'WINDOW'
-  except Exception:return False,'WINDOW'
-  if bp.name().lower()!='python.exe':return False,'CHILD'
-  if bp.ppid()!=ep.pid or bt+0.002<et:return False,'OWNER'
-  cl=bp.cmdline()
-  if not any(str(x).replace('/','\\').lower().endswith('desktop\\service_entry.py') for x in cl):return False,'CMD'
-  try:hj=win32job.OpenJobObject(0x0004,False,jn)
-  except Exception:return False,'JOB'
-  try:
-   he=win32api.OpenProcess(0x1000,False,ep.pid)
-   hb=win32api.OpenProcess(0x1000,False,bp.pid)
-  except Exception:return False,'JOB_QUERY'
-  qe=inj(he,hj);qb=inj(hb,hj)
-  if qe is None or qb is None:return False,'JOB_QUERY'
-  if not qe or not qb:return False,'JOB_OWNER'
-  cs=psutil.net_connections(kind='tcp')
-  if not any(c.pid==bp.pid and c.status==psutil.CONN_LISTEN and c.laddr and c.laddr.port==port and lip(c.laddr.ip) for c in cs):return False,'PORT'
-  if not ep.is_running() or abs(ep.create_time()-et)>0.002 or abs(bp.create_time()-bt)>0.002:return False,'REUSE'
-  bp.terminate();bp.wait(timeout=5);end=time.monotonic()+5
-  while True:
-   cs=psutil.net_connections(kind='tcp')
-   if not any(c.status==psutil.CONN_LISTEN and c.laddr and c.laddr.port==port for c in cs):return True,'OK'
-   if time.monotonic()>=end:return False,'PORT_WAIT'
-   time.sleep(SL)
- except Exception:return False,'STOP'
- finally:
-  for h in (he,hb,hj):
-   if h:
-    try:win32api.CloseHandle(h)
-    except Exception:pass
+    from pywinauto import Desktop as UiaDesktop
+except Exception:
+    UiaDesktop = None
+
+INSTALLER_URL = "https://github.com/z19910928-afk/MoyuAINovelCreation/releases/download/v0.1.17/Moyu-0.1.17-win-x64.exe"
+INSTALLER_SIZE = 133240472
+INSTALLER_SHA256 = "f0374dd0c1faae82ba0fd9388ed6682b21df8daa9a58d238ab68d57dbb98de0c"
+EXPECTED_VERSION = (0, 1, 17)
+PHASE_TIMEOUT = 120
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+DIALOG_TITLE = "\u8fd8\u6709\u672a\u4fdd\u5b58\u7684\u4fee\u6539"
+LABEL_CONTINUE = "\u7ee7\u7eed\u7f16\u8f91"
+LABEL_EXIT = "\u4ecd\u7136\u9000\u51fa"
+LABEL_CLOSE = "\u5173\u95ed"
+LABEL_CLOSE_WINDOW = "\u5173\u95ed\u7a97\u53e3"
+LABEL_UNINSTALL = "\u5378\u8f7d"
+
+CURRENT_STAGE = "init"
+INSTALL_DIR = None
+ACTIVE_CHILD = None
+TRACKED_POPENS = []
+TRACKED_PROCESSES = []
+TRACKED_PORTS = set()
+
+
+class Failure(Exception):
+    pass
+
+
+def emit(line):
+    sys.stdout.write(str(line) + "\n")
+    sys.stdout.flush()
+
+
+def fail(code):
+    raise Failure(code)
+
+
+JOB_HANDLE=None
+K=ctypes.WinDLL("kernel32",use_last_error=True)
+K.CreateJobObjectW.restype=W.HANDLE
+K.GetCurrentProcess.restype=W.HANDLE
+K.AssignProcessToJobObject.argtypes=[W.HANDLE,W.HANDLE]
+K.QueryInformationJobObject.argtypes=[W.HANDLE,ctypes.c_int,ctypes.c_void_p,W.DWORD,ctypes.c_void_p]
+class _J(ctypes.Structure):
+    _fields_=[("t",ctypes.c_ulonglong*4),("d",W.DWORD*4)]
+def job_count():
+    if JOB_HANDLE is None:return None
+    a=_J()
+    if not K.QueryInformationJobObject(JOB_HANDLE,1,ctypes.byref(a),ctypes.sizeof(a),None):
+        emit(f"WIN_JOB_QUERY_FAIL err={ctypes.get_last_error()}");return None
+    return int(a.d[2])
+def init_self_job():
+    global JOB_HANDLE
+    if JOB_HANDLE is not None:return
+    h=K.CreateJobObjectW(None,None)
+    if not h:
+        emit(f"WIN_JOB_INIT_FAIL step=create err={ctypes.get_last_error()}");fail("JOB_CREATE")
+    if not K.AssignProcessToJobObject(h,K.GetCurrentProcess()):
+        emit(f"WIN_JOB_INIT_FAIL step=assign err={ctypes.get_last_error()}");fail("JOB_ASSIGN")
+    JOB_HANDLE=h;c=job_count()
+    if c is None or c<1:
+        emit(f"WIN_JOB_INIT_FAIL step=query active={c}");fail("JOB_QUERY")
+    emit(f"WIN_JOB_INIT=1 active={c}")
+def wait_job_only_self(sec,why):
+    if JOB_HANDLE is None:
+        emit(f"WIN_JOB_FAIL reason={why} active=missing");return False
+    end=time.monotonic()+sec;last=None
+    while time.monotonic()<end:
+        last=job_count()
+        if last==1:
+            emit(f"WIN_JOB_OK reason={why} active=1");return True
+        if last is None:break
+        time.sleep(0.1)
+    emit(f"WIN_JOB_FAIL reason={why} active={last} timeout={sec}");return False
+
+
+def sanitize_code(value):
+    text = re.sub(r"[^A-Z0-9_]", "_", str(value).upper())[:48]
+    return text or "FAIL"
+
+
+def norm_label(value):
+    if value is None:
+        return ""
+    text = str(value).replace("&", "").strip()
+    text = re.sub(r"\s*\([A-Za-z0-9]\)\s*$", "", text).strip()
+    return text
+
+
+def make_env(cell):
+    tmp = cell / "tmp"
+    appdata = cell / "appdata"
+    localappdata = cell / "localappdata"
+    for directory in (tmp, appdata, localappdata):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    keep = [
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "PATH",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        "OS",
+        "SYSTEMDRIVE",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMDATA",
+        "COMMONPROGRAMFILES",
+        "COMMONPROGRAMFILES(X86)",
+        "PUBLIC",
+        "ALLUSERSPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "USERPROFILE",
+        "RUNNER_TEMP",
+    ]
+    env = {}
+    for key in keep:
+        if key in os.environ:
+            env[key] = os.environ[key]
+
+    env["TEMP"] = str(tmp)
+    env["TMP"] = str(tmp)
+    env["APPDATA"] = str(appdata)
+    env["LOCALAPPDATA"] = str(localappdata)
+    env["RUNNER_TEMP"] = os.environ["RUNNER_TEMP"]
+
+    for key in (
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "ACTIONS_RUNTIME_TOKEN",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        "NODE_OPTIONS",
+        "ELECTRON_RUN_AS_NODE",
+    ):
+        env.pop(key, None)
+    return env
+
+
+def safe_emit_child_lines(raw):
+    try:
+        text = raw.decode("ascii", "ignore")
+    except Exception:
+        return
+    pattern = re.compile(r"^(?:G_[A-Za-z0-9 _=.,+\-]{1,240}|H [A-Za-z0-9 _=.,+\-]{1,240})$")
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if "\\" in line or "/" in line or ":" in line:
+            continue
+        if pattern.match(line):
+            emit(line)
+
+
+def terminate_tree(pid, timeout=5):
+    try:
+        root = psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        return True
+    except Exception:
+        return False
+    procs = {}
+    collect_error = [False]
+
+    def collect():
+        candidates = [root]
+        try:
+            candidates.extend(root.children(recursive=True))
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            pass
+        except Exception:
+            collect_error[0] = True
+        for proc in list(procs.values()) + candidates:
+            try:
+                procs[(proc.pid, proc.create_time())] = proc
+                for child in proc.children(recursive=True):
+                    procs[(child.pid, child.create_time())] = child
+            except (psutil.NoSuchProcess, psutil.ZombieProcess):
+                pass
+            except Exception:
+                collect_error[0] = True
+
+    def alive_exists():
+        for proc in list(procs.values()):
+            try:
+                if proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE:
+                    return True
+            except psutil.NoSuchProcess:
+                pass
+            except Exception:
+                return True
+        return False
+
+    collect()
+    for proc in reversed(list(procs.values())):
+        try:
+            proc.terminate()
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            pass
+        except Exception:
+            pass
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        collect()
+        if not collect_error[0] and not alive_exists():
+            return True
+        time.sleep(0.1)
+    collect()
+    for proc in list(procs.values()):
+        try:
+            proc.kill()
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            pass
+        except Exception:
+            pass
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        collect()
+        if not collect_error[0] and not alive_exists():
+            return True
+        for proc in list(procs.values()):
+            try:
+                if proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE:
+                    proc.kill()
+            except (psutil.NoSuchProcess, psutil.ZombieProcess):
+                pass
+            except Exception:
+                pass
+        time.sleep(0.1)
+    collect()
+    return not collect_error[0] and not alive_exists()
+
+
+def product_processes(install_dir):
+    result = []
+    if install_dir is None:
+        return result
+    try:
+        root = os.path.normcase(os.path.abspath(str(install_dir.resolve())))
+    except Exception:
+        root = os.path.normcase(os.path.abspath(str(install_dir)))
+    prefix = root + os.sep
+    for proc in psutil.process_iter(["pid", "exe"]):
+        try:
+            exe = proc.info.get("exe")
+            if not exe:
+                continue
+            norm = os.path.normcase(os.path.abspath(exe))
+            if norm == root or norm.startswith(prefix):
+                result.append(proc)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            pass
+    return result
+
+
+def find_backend_pids(install_dir, backend_exe):
+    target = os.path.normcase(os.path.abspath(str(backend_exe)))
+    result = []
+    for proc in product_processes(install_dir):
+        try:
+            exe = proc.info.get("exe")
+            if exe and os.path.normcase(os.path.abspath(exe)) == target:
+                result.append(proc.pid)
+        except Exception:
+            pass
+    return result
+
+
+def app_tree_pids(main_pid):
+    pids = {main_pid}
+    try:
+        root = psutil.Process(main_pid)
+        for child in root.children(recursive=True):
+            pids.add(child.pid)
+    except Exception:
+        pass
+    return pids
+
+
+def tcp_connections():
+    return psutil.net_connections(kind="tcp")
+
+
+def record_listen_ports(pids):
+    ports = set()
+    for conn in tcp_connections():
+        try:
+            if conn.status != psutil.CONN_LISTEN:
+                continue
+            if conn.pid in pids and conn.laddr and conn.laddr.port:
+                ports.add(conn.laddr.port)
+        except Exception:
+            pass
+    return ports
+
+
+def wait_ports_stopped(ports, timeout):
+    if not ports:
+        return True
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        active = False
+        for conn in tcp_connections():
+            try:
+                if conn.status == psutil.CONN_LISTEN and conn.laddr and conn.laddr.port in ports:
+                    active = True
+                    break
+            except Exception:
+                return False
+        if not active:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def port_listening(port):
+    for conn in tcp_connections():
+        try:
+            if conn.status == psutil.CONN_LISTEN and conn.laddr and conn.laddr.port == port:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def cdp_established_count(port):
+    count = 0
+    for conn in tcp_connections():
+        try:
+            if conn.status != psutil.CONN_ESTABLISHED:
+                continue
+            local_port = conn.laddr.port if conn.laddr else None
+            remote_port = conn.raddr.port if conn.raddr else None
+            if local_port == port or remote_port == port:
+                count += 1
+        except Exception:
+            pass
+    return count
+
+
+def wait_no_cdp(port, timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if cdp_established_count(port) == 0:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def free_port():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+    finally:
+        sock.close()
+
+
+def download_installer(cell):
+    installer = cell / "installer.exe"
+    digest = hashlib.sha256()
+    total = 0
+    request = urllib.request.Request(INSTALLER_URL, headers={"User-Agent": "moyu-win-matrix"})
+    with urllib.request.urlopen(request, timeout=120) as response:
+        with open(installer, "wb") as handle:
+            while True:
+                chunk = response.read(1 << 20)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > INSTALLER_SIZE:
+                    fail("INSTALLER_SIZE")
+                handle.write(chunk)
+                digest.update(chunk)
+    if total != INSTALLER_SIZE:
+        fail("INSTALLER_SIZE")
+    actual = digest.hexdigest().lower()
+    if actual != INSTALLER_SHA256:
+        fail("INSTALLER_SHA")
+    emit(f"WIN_INSTALLER_OK size={total} sha256={actual}")
+    return installer
+
+
+def track_popen(proc):
+    global ACTIVE_CHILD
+    ACTIVE_CHILD = proc
+    TRACKED_POPENS.append(proc)
+
+
+def track_process(proc, create_time=None):
+    try:
+        pid = int(getattr(proc, "pid", proc))
+        if create_time is None:
+            create_time = proc.create_time()
+        if create_time is None:
+            return False
+        item = (pid, float(create_time))
+    except Exception:
+        return False
+    if item not in TRACKED_PROCESSES:
+        TRACKED_PROCESSES.append(item)
+    return True
+
+
+def run_installer(installer, install_dir, cell):
+    global ACTIVE_CHILD
+    if install_dir.exists():
+        fail("INSTALL_DIR_EXISTS")
+    text = str(install_dir)
+    if '"' in text or " " in text or "\t" in text or text.endswith("\\"):
+        fail("INSTALL_PATH")
+    args = [str(installer), "/S", "/currentuser", f"/D={text}"]
+    env = make_env(cell)
+    proc = subprocess.Popen(
+        args,
+        cwd=str(cell),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        shell=False,
+        creationflags=CREATE_NO_WINDOW,
+    )
+    track_popen(proc)
+    try:
+        proc.wait(timeout=180)
+    except subprocess.TimeoutExpired:
+        if terminate_tree(proc.pid) is False:
+            emit(f"WIN_CLEANUP_FAIL stage={CURRENT_STAGE} code=TERMINATE_TREE")
+        ACTIVE_CHILD = None
+        fail("INSTALL_TIMEOUT")
+    ACTIVE_CHILD = None
+    if proc.returncode != 0:
+        fail(f"INSTALL_RC_{proc.returncode}")
+    deadline = time.time() + 30
+    while time.time() < deadline and not install_dir.is_dir():
+        time.sleep(0.2)
+    if not install_dir.is_dir():
+        fail("INSTALL_DIR_MISSING")
+
+
+def find_app_exe(install_dir):
+    candidates = []
+    for entry in install_dir.iterdir():
+        try:
+            if not entry.is_file() or entry.suffix.lower() != ".exe":
+                continue
+            name = entry.name.lower()
+            if "uninstall" in name or LABEL_UNINSTALL in entry.name:
+                continue
+            if name == "elevate.exe":
+                continue
+            candidates.append(entry)
+        except Exception:
+            pass
+    if not candidates:
+        fail("APP_EXE_MISSING")
+    candidates.sort(key=lambda item: item.stat().st_size, reverse=True)
+    return candidates[0]
+
+
+def get_file_version_tuple(path):
+    try:
+        info = win32api.GetFileVersionInfo(str(path), "\\")
+        if isinstance(info, dict):
+            ms = info.get("FileVersionMS")
+            ls = info.get("FileVersionLS")
+            if ms is not None and ls is not None:
+                return (
+                    (int(ms) >> 16) & 0xFFFF,
+                    int(ms) & 0xFFFF,
+                    (int(ls) >> 16) & 0xFFFF,
+                    int(ls) & 0xFFFF,
+                )
+        elif isinstance(info, (bytes, bytearray)) and len(info) >= 16:
+            signature = struct.unpack_from("<I", info, 0)[0]
+            if signature == 0xFEEF04BD:
+                ms, ls = struct.unpack_from("<II", info, 8)
+                return (
+                    (ms >> 16) & 0xFFFF,
+                    ms & 0xFFFF,
+                    (ls >> 16) & 0xFFFF,
+                    ls & 0xFFFF,
+                )
+    except Exception:
+        pass
+
+    try:
+        trans = win32api.GetFileVersionInfo(str(path), r"\VarFileInfo\Translation")
+        pairs = []
+        if isinstance(trans, (bytes, bytearray)) and len(trans) >= 4:
+            for offset in range(0, len(trans) - 3, 4):
+                pairs.append(struct.unpack_from("<HH", trans, offset))
+        elif isinstance(trans, (tuple, list)):
+            for item in trans:
+                if isinstance(item, (tuple, list)) and len(item) >= 2:
+                    pairs.append((item[0], item[1]))
+                elif isinstance(item, int) and len(trans) >= 2:
+                    pairs.append((trans[0], trans[1]))
+                    break
+        for lang, codepage in pairs:
+            for key in ("FileVersion", "ProductVersion"):
+                block = f"\\StringFileInfo\\{lang:04X}{codepage:04X}\\{key}"
+                value = win32api.GetFileVersionInfo(str(path), block)
+                if isinstance(value, (bytes, bytearray)):
+                    value = value.decode("ascii", "ignore")
+                if value:
+                    match = re.match(r"(\d+)\.(\d+)\.(\d+)", str(value))
+                    if match:
+                        return (
+                            int(match.group(1)),
+                            int(match.group(2)),
+                            int(match.group(3)),
+                            0,
+                        )
+    except Exception:
+        pass
+    return None
+
+
+def verify_install(install_dir):
+    app_exe = find_app_exe(install_dir)
+    backend_exe = install_dir / "resources" / "backend" / "moyu-service.exe"
+    if not backend_exe.is_file():
+        fail("BACKEND_EXE_MISSING")
+    version = get_file_version_tuple(app_exe)
+    if not version or version[:3] != EXPECTED_VERSION:
+        fail("VERSION_MISMATCH")
+    try:
+        root = os.path.normcase(os.path.abspath(str(install_dir.resolve())))
+        exe = os.path.normcase(os.path.abspath(str(app_exe.resolve())))
+        if not exe.startswith(root + os.sep):
+            fail("APP_PATH")
+    except Failure:
+        raise
+    except Exception:
+        fail("APP_PATH")
+    emit("WIN_INSTALLED version=0.1.17")
+    return app_exe, backend_exe
+
+
+def find_main_window(main_pid):
+    candidates = []
+
+    def callback(hwnd, _):
+        try:
+            if not win32gui.IsWindowVisible(hwnd):
+                return True
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if pid != main_pid:
+                return True
+            title = win32gui.GetWindowText(hwnd)
+            cls = win32gui.GetClassName(hwnd)
+            rect = win32gui.GetWindowRect(hwnd)
+            width = rect[2] - rect[0]
+            height = rect[3] - rect[1]
+            if width < 200 or height < 150:
+                return True
+            if cls.startswith("Chrome_WidgetWin") or title:
+                candidates.append((width * height, hwnd))
+        except Exception:
+            pass
+        return True
+
+    win32gui.EnumWindows(callback, None)
+    if not candidates:
+        return None
+    candidates.sort(reverse=True)
+    return candidates[0][1]
+
+
+def wait_main_window(main_pid, proc, timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            fail("APP_EXIT_EARLY")
+        hwnd = find_main_window(main_pid)
+        if hwnd:
+            return hwnd
+        time.sleep(0.5)
+    fail("WINDOW_MISSING")
+
+
+def wait_backend(install_dir, backend_exe, proc, timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            fail("APP_EXIT_EARLY")
+        pids = find_backend_pids(install_dir, backend_exe)
+        if pids:
+            return pids
+        time.sleep(0.5)
+    fail("BACKEND_MISSING")
+
+
+def wait_debug_listener(port, main_pid, proc, timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            fail("APP_EXIT_EARLY")
+        tree = app_tree_pids(main_pid)
+        for conn in tcp_connections():
+            try:
+                if conn.status != psutil.CONN_LISTEN:
+                    continue
+                if not conn.laddr or conn.laddr.port != port:
+                    continue
+                if conn.pid not in tree:
+                    fail("DEBUG_PORT_OWNER")
+                if conn.laddr.ip not in ("127.0.0.1", "::ffff:127.0.0.1"):
+                    fail("DEBUG_PORT_BIND")
+                return
+            except Failure:
+                raise
+            except Exception:
+                pass
+        time.sleep(0.5)
+    fail("DEBUG_PORT_MISSING")
+
+
+def bind_backend(main_proc, pids, install_dir, backend_exe):
+    try:
+        ids = list(pids)
+        if len(ids) != 1 or set(ids) != set(find_backend_pids(install_dir, backend_exe)):
+            fail("BACKEND_ID")
+        proc = psutil.Process(ids[0])
+        if os.path.normcase(os.path.abspath(proc.exe())) != os.path.normcase(os.path.abspath(str(backend_exe))):
+            fail("BACKEND_ID")
+        if proc.ppid() != main_proc.pid:
+            fail("BACKEND_ID")
+        ports = record_listen_ports(ids)
+        if not ports:
+            fail("BACKEND_PORT")
+        return proc, proc.create_time(), ports
+    except Failure:
+        raise
+    except Exception:
+        fail("BACKEND_ID")
+
+
+def launch_and_wait(app_exe, install_dir, backend_exe, cell, launch_index):
+    port = free_port()
+    TRACKED_PORTS.add(port)
+    env = make_env(cell)
+    args = [
+        str(app_exe),
+        f"--remote-debugging-port={port}",
+        "--remote-debugging-address=127.0.0.1",
+    ]
+    proc = subprocess.Popen(
+        args,
+        cwd=str(install_dir),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        shell=False,
+    )
+    track_popen(proc)
+    hwnd = wait_main_window(proc.pid, proc, 120)
+    backend_pids = wait_backend(install_dir, backend_exe, proc, 120)
+    backend_proc, backend_create_time, backend_ports = bind_backend(proc, backend_pids, install_dir, backend_exe)
+    if not track_process(backend_proc, backend_create_time):
+        fail("TRACK_PROCESS")
+    for tracked_port in (backend_ports or ()):
+        if tracked_port is not None:
+            TRACKED_PORTS.add(int(tracked_port))
+    wait_debug_listener(port, proc.pid, proc, 120)
+    emit(
+        f"WIN_LAUNCH launch={launch_index} port={port} main_ok=1 hwnd_ok=1 backend_ok=1 debug_ok=1"
+    )
+    return {
+        "proc": proc,
+        "pid": proc.pid,
+        "hwnd": hwnd,
+        "port": port,
+        "backend_pids": backend_pids,
+        "backend_proc": backend_proc,
+        "backend_create_time": backend_create_time,
+        "backend_ports": backend_ports,
+    }
+
+
+def run_g(phase, ctx, cell, case_cjs, node_exe):
+    global ACTIVE_CHILD
+    env = make_env(cell)
+    args = [
+        node_exe,
+        str(case_cjs),
+        phase,
+        str(ctx["port"]),
+        str(ctx["pid"]),
+        str(ctx["hwnd"]),
+    ]
+    start = time.monotonic()
+    proc = subprocess.Popen(
+        args,
+        cwd=str(cell),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        shell=False,
+        creationflags=CREATE_NO_WINDOW,
+    )
+    track_popen(proc)
+    try:
+        out, err = proc.communicate(timeout=PHASE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        if terminate_tree(proc.pid) is False:
+            emit(f"WIN_CLEANUP_FAIL stage={CURRENT_STAGE} code=TERMINATE_TREE")
+        try:
+            out, err = proc.communicate(timeout=5)
+        except Exception:
+            out, err = b"", b""
+        ACTIVE_CHILD = None
+        safe_emit_child_lines(out)
+        safe_emit_child_lines(err)
+        fail("G_TIMEOUT")
+    ACTIVE_CHILD = None
+    safe_emit_child_lines(out)
+    safe_emit_child_lines(err)
+    rc = proc.returncode
+    if rc != 0:
+        fail(f"G_RC_{rc}")
+    stdout_text = out.decode("ascii", "strict")
+    stdout_lines = stdout_text.splitlines()
+    marker = f"WIN_PHASE_OK={phase}"
+    if not stdout_lines or stdout_lines[-1] != marker or sum(line == marker for line in stdout_lines) != 1:
+        fail("G_STDOUT")
+    phase_prefix = f"H PHASE phase={phase} "
+    if not any(line.startswith(phase_prefix) and re.search(r"(?:^| )ok=1(?: |$)", line) for line in stdout_lines[:-1]):
+        fail("G_PHASE_EVIDENCE")
+    if not wait_no_cdp(ctx["port"], 10):
+        fail("CDP_CLIENT")
+    duration_ms = int((time.monotonic() - start) * 1000)
+    emit(
+        f"WIN_G_OK phase={phase} rc=0 duration_ms={duration_ms} stdout_ok=1 cdp_clients=0"
+    )
+
+
+def trigger_close(ctx):
+    hwnd = ctx.get('hwnd')
+    expected_pid = ctx.get('pid')
+    proc = ctx.get('proc')
+    if not hwnd or not win32gui.IsWindow(hwnd):
+        fail('WINDOW_GONE')
+    if not expected_pid or expected_pid <= 0:
+        fail('MAIN_PID_INVALID')
+    try:
+        if proc is not None and proc.poll() is not None:
+            fail('PROCESS_GONE')
+    except Failure:
+        raise
+    except Exception:
+        fail('PROCESS_CHECK')
+    _, actual_pid = win32process.GetWindowThreadProcessId(hwnd)
+    if actual_pid != expected_pid:
+        fail('WINDOW_PID')
+    if not win32gui.IsWindowVisible(hwnd):
+        fail('WINDOW_NOT_VISIBLE')
+    if not win32gui.IsWindowEnabled(hwnd):
+        fail('WINDOW_DISABLED')
+    if win32gui.GetWindow(hwnd, win32con.GW_OWNER) != 0 or win32gui.GetParent(hwnd) != 0:
+        fail('WINDOW_NOT_MAIN')
+    if UiaDesktop is None:
+        fail('UIA_UNAVAILABLE')
+    try:
+        desktop = UiaDesktop(backend='uia')
+        window = desktop.window(handle=hwnd)
+    except Exception:
+        fail('UIA_INIT')
+    if not window.exists(timeout=1):
+        fail('UIA_WINDOW_MISSING')
+    try:
+        if not window.is_visible() or not window.is_enabled():
+            fail('UIA_WINDOW_STATE')
+    except Failure:
+        raise
+    except Exception:
+        fail('UIA_WINDOW_STATE')
+    try:
+        titlebars = window.children(control_type='TitleBar')
+    except Exception:
+        fail('TITLEBAR_QUERY')
+    tb_count = len(titlebars)
+    emit(f'WIN_CLOSE_DIAG titlebar_count={tb_count}')
+    if tb_count != 1:
+        fail('TITLEBAR_COUNT')
+    titlebar = titlebars[0]
+    try:
+        if not titlebar.is_visible() or not titlebar.is_enabled():
+            fail('TITLEBAR_STATE')
+    except Failure:
+        raise
+    except Exception:
+        fail('TITLEBAR_STATE')
+    try:
+        all_buttons = titlebar.descendants(control_type='Button')
+    except Exception:
+        fail('CLOSE_QUERY')
+    close_buttons = []
+    for button in all_buttons:
+        try:
+            automation_id = button.element_info.automation_id or ''
+        except Exception:
+            automation_id = ''
+        if automation_id == 'Close':
+            close_buttons.append(button)
+    id_count = len(close_buttons)
+    emit(f'WIN_CLOSE_DIAG titlebar_buttons={len(all_buttons)} close_id_count={id_count}')
+    if id_count != 1:
+        fail('TITLEBAR_CLOSE_COUNT')
+    button = close_buttons[0]
+    try:
+        visible = bool(button.is_visible())
+        enabled = bool(button.is_enabled())
+        rect = button.rectangle()
+        rect_ok = rect.right > rect.left and rect.bottom > rect.top
+    except Exception:
+        fail('TITLEBAR_CLOSE_STATE')
+    emit(f'WIN_CLOSE_DIAG close_visible={int(visible)} close_enabled={int(enabled)} close_rect_ok={int(rect_ok)}')
+    if not visible or not enabled or not rect_ok:
+        fail('TITLEBAR_CLOSE_STATE')
+    if not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd) or not win32gui.IsWindowEnabled(hwnd):
+        fail('WINDOW_CHANGED')
+    _, actual_pid = win32process.GetWindowThreadProcessId(hwnd)
+    if actual_pid != expected_pid:
+        fail('WINDOW_PID_CHANGED')
+    if win32gui.GetWindow(hwnd, win32con.GW_OWNER) != 0 or win32gui.GetParent(hwnd) != 0:
+        fail('WINDOW_OWNER_CHANGED')
+    try:
+        button.invoke()
+    except Exception:
+        fail('TITLEBAR_INVOKE')
+    emit('WIN_CLOSE method=UIA_INVOKE hwnd_ok=1 pid_ok=1 titlebar_count=1 close_id_count=1 close_ready=1')
+
+
+def find_confirm_dialogs(main_pid, main_hwnd):
+    result = []
+
+    def callback(hwnd, _):
+        try:
+            if not win32gui.IsWindowVisible(hwnd):
+                return True
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if pid != main_pid:
+                return True
+            if win32gui.GetWindowText(hwnd) != DIALOG_TITLE:
+                return True
+            if win32gui.GetWindow(hwnd, win32con.GW_OWNER) == main_hwnd:
+                result.append(hwnd)
+        except Exception:
+            pass
+        return True
+
+    win32gui.EnumWindows(callback, None)
+    return result
+
+
+def wait_confirm_dialog(main_pid, main_hwnd, timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        dialogs = find_confirm_dialogs(main_pid, main_hwnd)
+        if len(dialogs) > 1:
+            fail("DIALOG_DUP")
+        if len(dialogs) == 1:
+            return dialogs[0]
+        time.sleep(0.2)
+    fail("DIALOG_MISSING")
+
+
+def dialog_buttons_uia(dialog_hwnd):
+    if UiaDesktop is None:
+        return []
+    result = []
+    try:
+        _, dialog_pid = win32process.GetWindowThreadProcessId(dialog_hwnd)
+        desktop = UiaDesktop(backend="uia")
+        window = desktop.window(handle=dialog_hwnd)
+        if not window.exists(timeout=1):
+            return result
+        if window.process_id() != dialog_pid:
+            return result
+        for button in window.descendants(control_type="Button"):
+            try:
+                if button.process_id() != dialog_pid:
+                    continue
+                top = button.top_level_window()
+                if top.handle != dialog_hwnd or top.process_id() != dialog_pid:
+                    continue
+                if not button.is_visible() or not button.is_enabled():
+                    continue
+                name = norm_label(button.window_text())
+                if name:
+                    result.append((name, button))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return result
+
+
+def dialog_buttons_win32(dialog_hwnd):
+    result = []
+
+    def callback(hwnd, _):
+        try:
+            cls = win32gui.GetClassName(hwnd).lower()
+            if cls == 'button' and win32gui.IsWindowVisible(hwnd) and win32gui.IsWindowEnabled(hwnd):
+                text = norm_label(win32gui.GetWindowText(hwnd))
+                if text:
+                    result.append((text, hwnd))
+        except Exception:
+            pass
+        return True
+
+    win32gui.EnumChildWindows(dialog_hwnd, callback, None)
+    return result
+
+
+def validate_and_click_dialog(dialog_hwnd, action, main_pid, main_hwnd):
+    if action not in ('continue', 'exit'):
+        fail('DIALOG_ACTION')
+    if not win32gui.IsWindow(dialog_hwnd) or not win32gui.IsWindowVisible(dialog_hwnd):
+        fail('DIALOG_GONE')
+    if not win32gui.IsWindowEnabled(dialog_hwnd):
+        fail('DIALOG_NOT_READY')
+    if win32gui.GetWindow(dialog_hwnd, win32con.GW_OWNER) != main_hwnd:
+        fail('DIALOG_OWNER')
+    _, pid = win32process.GetWindowThreadProcessId(dialog_hwnd)
+    if pid != main_pid:
+        fail('DIALOG_PID')
+    if win32gui.GetWindowText(dialog_hwnd) != DIALOG_TITLE:
+        fail('DIALOG_TITLE')
+    target = LABEL_CONTINUE if action == 'continue' else LABEL_EXIT
+    uia_buttons = dialog_buttons_uia(dialog_hwnd)
+    uia_names = [name for name, _ in uia_buttons]
+    uia_continue = uia_names.count(LABEL_CONTINUE)
+    uia_exit = uia_names.count(LABEL_EXIT)
+    emit(f'WIN_DIALOG_DIAG uia_continue={uia_continue} uia_exit={uia_exit}')
+    if uia_continue != 1 or uia_exit != 1:
+        fail('DIALOG_NOT_READY')
+    target_button = None
+    for name, button in uia_buttons:
+        if name == target:
+            target_button = button
+            break
+    if target_button is None:
+        fail('DIALOG_NOT_READY')
+    try:
+        if norm_label(target_button.window_text()) != target:
+            fail('DIALOG_LABEL')
+        if target_button.process_id() != pid:
+            fail('DIALOG_PID')
+        top = target_button.top_level_window()
+        if top.handle != dialog_hwnd or top.process_id() != pid:
+            fail('DIALOG_OWNER')
+        if not target_button.is_visible() or not target_button.is_enabled():
+            fail('DIALOG_NOT_READY')
+    except Failure:
+        raise
+    except Exception:
+        fail('DIALOG_UIA_STATE')
+    if not win32gui.IsWindow(dialog_hwnd) or not win32gui.IsWindowVisible(dialog_hwnd) or not win32gui.IsWindowEnabled(dialog_hwnd):
+        fail('DIALOG_GONE')
+    if win32gui.GetWindow(dialog_hwnd, win32con.GW_OWNER) != main_hwnd:
+        fail('DIALOG_OWNER')
+    _, pid_again = win32process.GetWindowThreadProcessId(dialog_hwnd)
+    if pid_again != main_pid or pid_again != pid:
+        fail('DIALOG_PID')
+    if win32gui.GetWindowText(dialog_hwnd) != DIALOG_TITLE:
+        fail('DIALOG_TITLE')
+    try:
+        target_button.invoke()
+    except Exception:
+        fail('UIA_INVOKE_FAILED')
+    return 'UIA_INVOKE'
+
+
+def handle_confirm_dialog(ctx, action, timeout):
+    main_pid = ctx.get('pid')
+    main_hwnd = ctx.get('hwnd')
+    if not main_pid or not main_hwnd:
+        fail('MAIN_CTX')
+    dialog_hwnd = wait_confirm_dialog(main_pid, main_hwnd, timeout)
+    ready_deadline = time.time() + 5
+    method = None
+    last = 'DIALOG_NOT_READY'
+    while time.time() < ready_deadline:
+        dialogs = find_confirm_dialogs(main_pid, main_hwnd)
+        if len(dialogs) > 1:
+            fail('DIALOG_DUP')
+        if len(dialogs) == 0:
+            time.sleep(0.2)
+            continue
+        dialog_hwnd = dialogs[0]
+        try:
+            method = validate_and_click_dialog(dialog_hwnd, action, main_pid, main_hwnd)
+            break
+        except Failure as exc:
+            last = str(exc)
+            if last not in ('DIALOG_NOT_READY', 'DIALOG_GONE'):
+                raise
+            time.sleep(0.2)
+    if method is None:
+        fail(last)
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if not find_confirm_dialogs(main_pid, main_hwnd):
+            break
+        time.sleep(0.2)
+    else:
+        fail('DIALOG_STUCK')
+    action_name = 'CONTINUE' if action == 'continue' else 'EXIT'
+    emit(f'WIN_DIALOG action={action_name} method={method} owner_exact=1 ok=1')
+
+
+def wait_exit_no_dialog(ctx, install_dir, start, stage, timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if ctx["proc"].poll() is not None:
+            verify_exit(ctx, install_dir, start, stage)
+            return
+        if find_confirm_dialogs(ctx["pid"], ctx["hwnd"]):
+            fail("UNEXPECTED_DIALOG")
+        time.sleep(0.2)
+    fail("EXIT_TIMEOUT")
+
+
+def wait_exit_after_dialog(ctx, install_dir, start, stage, timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if ctx["proc"].poll() is not None:
+            verify_exit(ctx, install_dir, start, stage)
+            return
+        time.sleep(0.2)
+    fail("EXIT_TIMEOUT")
+
+
+def verify_exit(ctx, install_dir, start, stage):
+    code = ctx["proc"].returncode
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if not product_processes(install_dir):
+            break
+        time.sleep(0.2)
+    else:
+        fail("RESIDUE_PROC")
+    if not wait_ports_stopped(ctx.get("backend_ports", set()), 10):
+        fail("BACKEND_PORT")
+    if not wait_no_cdp(ctx["port"], 10):
+        fail("CDP_CLIENT")
+    if port_listening(ctx["port"]):
+        fail("DEBUG_PORT")
+    duration_ms = int((time.monotonic() - start) * 1000)
+    if code != 0:
+        fail(f"EXIT_CODE_{code}")
+    if duration_ms > 20000:
+        emit(f"WIN_EXIT_SLOW stage={stage} duration_ms={duration_ms}")
+        fail("EXIT_DURATION")
+    emit(
+        f"WIN_EXIT_OK stage={stage} code={code} duration_ms={duration_ms} product_procs=0 backend_ports=0 cdp_clients=0"
+    )
+
+
+def check_backend(ctx, install_dir, backend_exe):
+    try:
+        proc = ctx["backend_proc"]
+        if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+            fail("BACKEND_ID")
+        if os.path.normcase(os.path.abspath(proc.exe())) != os.path.normcase(os.path.abspath(str(backend_exe))):
+            fail("BACKEND_ID")
+        if proc.ppid() != ctx["pid"] or proc.create_time() != ctx["backend_create_time"]:
+            fail("BACKEND_ID")
+        if set(find_backend_pids(install_dir, backend_exe)) != {proc.pid}:
+            fail("BACKEND_ID")
+        ports = record_listen_ports([proc.pid])
+        if not ports or ports != ctx["backend_ports"]:
+            fail("BACKEND_PORT")
+        return proc
+    except Failure:
+        raise
+    except Exception:
+        fail("BACKEND_ID")
+
+
+def stop_backend(ctx, install_dir, backend_exe):
+    proc = check_backend(ctx, install_dir, backend_exe)
+    try:
+        proc.terminate()
+        proc.wait(timeout=10)
+    except psutil.TimeoutExpired:
+        check_backend(ctx, install_dir, backend_exe)
+        try:
+            proc.kill()
+            proc.wait(timeout=10)
+        except Exception:
+            fail("BACKEND_STOP")
+    except psutil.NoSuchProcess:
+        pass
+    except Exception:
+        fail("BACKEND_STOP")
+    if find_backend_pids(install_dir, backend_exe):
+        fail("BACKEND_STOP")
+    if not wait_ports_stopped(ctx["backend_ports"], 10):
+        fail("BACKEND_PORT")
+    if ctx["proc"].poll() is not None:
+        fail("APP_DIED")
+    emit("WIN_BACKEND_STOPPED count=1 ports=0")
+
+
+def cleanup_failure():
+    global ACTIVE_CHILD
+    ACTIVE_CHILD = None
+    clean = True
+    for proc in list(TRACKED_POPENS):
+        try:
+            if proc.poll() is None and not terminate_tree(proc.pid):
+                clean = False
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            if proc.poll() is None:
+                clean = False
+        except Exception:
+            clean = False
+    for pid, create_time in list(TRACKED_PROCESSES):
+        try:
+            proc = psutil.Process(pid)
+            if abs(proc.create_time() - create_time) > 0.01:
+                continue
+            if proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE:
+                if not terminate_tree(pid):
+                    clean = False
+        except psutil.NoSuchProcess:
+            pass
+        except Exception:
+            clean = False
+    if INSTALL_DIR is not None:
+        for action in ("terminate", "kill"):
+            procs = product_processes(INSTALL_DIR)
+            if not procs:
+                break
+            for proc in procs:
+                try:
+                    getattr(proc, action)()
+                except (psutil.NoSuchProcess, psutil.ZombieProcess):
+                    pass
+                except Exception:
+                    pass
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                if not product_processes(INSTALL_DIR):
+                    break
+                time.sleep(0.1)
+        if product_processes(INSTALL_DIR):
+            clean = False
+    if not wait_ports_stopped(set(TRACKED_PORTS), 10):
+        clean = False
+    if not wait_job_only_self(10, "cleanup"):
+        clean = False
+    return clean
+
+
 def main():
- if len(sys.argv)>1 and sys.argv[1]=='--stop':
-  if len(sys.argv)!=7:emit('STOP_FAIL_ARG');return 4
-  ok,why=stop(sys.argv[2:]);emit('STOP_OK=1' if ok else 'STOP_FAIL_'+why);return 0 if ok else 4
- emit('MATRIX_BEGIN=1');dl=time.monotonic()+GN;rt=os.environ.get('RUNNER_TEMP')
- if not rt or not Path(rt).is_dir():emit('MATRIX_SETUP_FAIL=TEMP');emit('MATRIX_RESULT=FAIL');return 1
- rt=Path(rt).resolve();git=shutil.which('git');node=shutil.which('node');case=RT/'diagnostics'/'moyu-win'/'case.cjs'
- if not git or not node or not case.is_file():emit('MATRIX_SETUP_FAIL=TOOLS');emit('MATRIX_RESULT=FAIL');return 1
- orig=st(RT,git)
- if orig is None:emit('MATRIX_SETUP_FAIL=REPO');emit('MATRIX_RESULT=FAIL');return 1
- try:cp=Path(tempfile.mkdtemp(prefix='moyu-win-clones-',dir=str(rt)))
- except Exception:emit('MATRIX_SETUP_FAIL=TMPROOT');emit('MATRIX_RESULT=FAIL');return 1
- clones={}
- for m in ('old','fixed'):
-  if not mk(cp/m,m,git):emit('MATRIX_SETUP_FAIL=CLONE');emit('MATRIX_RESULT=FAIL');return 1
-  clones[m]=cp/m
- emit('MATRIX_CLONES_READY=2');emit('MATRIX_HASH_CHECK=1');emit('MATRIX_CELLS_TOTAL='+str(len(R)))
- res=[];abort=False;integ=True;proc=True
- for i,(m,p,meth) in enumerate(R,1):
-  if time.monotonic()>=dl:emit('MATRIX_TIMEOUT_GLOBAL=1');abort=True;break
-  if not vf(clones[m],m,git) or st(RT,git)!=orig:emit('MATRIX_INTEGRITY_FAIL=1');integ=False;abort=True;break
-  try:tmp=Path(tempfile.mkdtemp(prefix='moyu-cell-%02d-'%i,dir=str(rt)))
-  except Exception:emit('MATRIX_SETUP_FAIL=CELLTMP');abort=True;break
-  emit('MATRIX_CELL_START='+str(i));emit('MATRIX_CELL_SPEC=%d:%s:%s:%s'%(i,m,p,meth))
-  ok,why,safe=cell(clones[m],tmp,m,p,meth,node,case,dl);res.append(ok)
-  emit('MATRIX_CELL_OK='+('1' if ok else '0'))
-  if not ok:emit('MATRIX_CELL_REASON='+why)
-  if not safe:proc=False;emit('MATRIX_ABORT=CLEANUP');abort=True;break
-  if not vf(clones[m],m,git) or st(RT,git)!=orig:emit('MATRIX_INTEGRITY_FAIL=1');integ=False;abort=True;break
- for m in ('old','fixed'):
-  if not vf(clones[m],m,git):integ=False
- if st(RT,git)!=orig:integ=False
- passed=sum(1 for x in res if x);failed=len(R)-passed
- emit('MATRIX_PROC_OK='+('1' if proc else '0'));emit('MATRIX_INTEGRITY_OK='+('1' if integ else '0'))
- emit('MATRIX_CELLS_PASS='+str(passed));emit('MATRIX_CELLS_FAIL='+str(failed))
- if not abort and proc and integ and len(res)==len(R) and passed==len(R):emit('MATRIX_RESULT=PASS');return 0
- emit('MATRIX_RESULT=FAIL');return 1
-if __name__=='__main__':
- try:rc=main()
- except BaseException:emit('MATRIX_FATAL=1');rc=1
- raise SystemExit(rc)
+    global CURRENT_STAGE, INSTALL_DIR
+    CURRENT_STAGE = "init"
+    init_self_job()
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "Windows":
+        fail("RUNNER_GUARD")
+    runner_environment = os.environ.get("RUNNER_ENVIRONMENT")
+    if runner_environment != "github-hosted":
+        fail("RUNNER_ENVIRONMENT")
+    runner_temp = os.environ.get("RUNNER_TEMP")
+    if not runner_temp or not os.path.isabs(runner_temp):
+        fail("RUNNER_TEMP")
+    runner_root = Path(runner_temp).resolve()
+
+    cell = None
+    alphabet = string.ascii_letters + string.digits
+    for _ in range(32):
+        suffix = "".join(secrets.choice(alphabet) for _ in range(8))
+        candidate = runner_root / f"moyu-cell-01-{suffix}"
+        try:
+            candidate.mkdir()
+            cell = candidate
+            break
+        except FileExistsError:
+            continue
+    if cell is None:
+        fail("CELL_CREATE")
+
+    out = cell / "out"
+    out.mkdir()
+    for name in ("tmp", "appdata", "localappdata"):
+        (cell / name).mkdir()
+    if any(out.iterdir()):
+        fail("OUT_NOT_EMPTY")
+    emit("WIN_ENV_ISOLATED=1")
+    real_appdata = os.environ.get("APPDATA")
+    real_localappdata = os.environ.get("LOCALAPPDATA")
+    if real_appdata and (Path(real_appdata) / "Moyu").exists():
+        fail("USER_INSTALL_MOYU")
+    if real_localappdata and (Path(real_localappdata) / "Programs" / "墨屿").exists():
+        fail("USER_INSTALL_MOYU")
+
+    case_cjs = Path(__file__).resolve().parent / "case.cjs"
+    if not case_cjs.is_file():
+        fail("CASE_MISSING")
+    node_exe = shutil.which("node")
+    if not node_exe:
+        fail("NODE_MISSING")
+
+    CURRENT_STAGE = "download"
+    emit("WIN_STAGE name=download")
+    installer = download_installer(cell)
+
+    CURRENT_STAGE = "install"
+    emit("WIN_STAGE name=install")
+    install_dir = cell / "app"
+    INSTALL_DIR = install_dir
+    run_installer(installer, install_dir, cell)
+
+    CURRENT_STAGE = "verify_install"
+    emit("WIN_STAGE name=verify_install")
+    app_exe, backend_exe = verify_install(install_dir)
+
+    CURRENT_STAGE = "launch1"
+    emit("WIN_STAGE name=launch1")
+    ctx1 = launch_and_wait(app_exe, install_dir, backend_exe, cell, 1)
+
+    CURRENT_STAGE = "seed"
+    emit("WIN_STAGE name=seed")
+    run_g("seed", ctx1, cell, case_cjs, node_exe)
+
+    CURRENT_STAGE = "close_seed"
+    emit("WIN_STAGE name=close_seed")
+    check_backend(ctx1, install_dir, backend_exe)
+    close_start = time.monotonic()
+    trigger_close(ctx1)
+    wait_exit_no_dialog(ctx1, install_dir, close_start, "seed", 20)
+
+    CURRENT_STAGE = "launch2"
+    emit("WIN_STAGE name=launch2")
+    ctx2 = launch_and_wait(app_exe, install_dir, backend_exe, cell, 2)
+
+    CURRENT_STAGE = "reopen"
+    emit("WIN_STAGE name=reopen")
+    run_g("reopen", ctx2, cell, case_cjs, node_exe)
+
+    CURRENT_STAGE = "stop_backend"
+    emit("WIN_STAGE name=stop_backend")
+    stop_backend(ctx2, install_dir, backend_exe)
+
+    CURRENT_STAGE = "offline"
+    emit("WIN_STAGE name=offline")
+    run_g("offline", ctx2, cell, case_cjs, node_exe)
+
+    CURRENT_STAGE = "close_continue"
+    emit("WIN_STAGE name=close_continue")
+    trigger_close(ctx2)
+    handle_confirm_dialog(ctx2, "continue", 60)
+    if ctx2["proc"].poll() is not None:
+        fail("APP_DIED")
+
+    CURRENT_STAGE = "export"
+    emit("WIN_STAGE name=export")
+    run_g("export", ctx2, cell, case_cjs, node_exe)
+
+    CURRENT_STAGE = "close_exit"
+    emit("WIN_STAGE name=close_exit")
+    close_start = time.monotonic()
+    trigger_close(ctx2)
+    handle_confirm_dialog(ctx2, "exit", 60)
+    wait_exit_after_dialog(ctx2, install_dir, close_start, "final", 20)
+
+    if not wait_job_only_self(10, "normal"):
+        fail("JOB_LEFTOVER")
+    emit("WIN_ALL_OK=1")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        exit_code = main()
+    except Failure as failure:
+        emit(f"WIN_FAIL stage={CURRENT_STAGE} code={sanitize_code(str(failure))}")
+        if not cleanup_failure():
+            emit(f"WIN_CLEANUP_FAIL stage={CURRENT_STAGE} code=CLEANUP")
+        sys.exit(1)
+    except Exception:
+        emit(f"WIN_FAIL stage={CURRENT_STAGE} code=EXC")
+        if not cleanup_failure():
+            emit(f"WIN_CLEANUP_FAIL stage={CURRENT_STAGE} code=CLEANUP")
+        sys.exit(1)
+    sys.exit(exit_code)

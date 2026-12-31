@@ -1,181 +1,57 @@
 'use strict';
-const fs=require('fs'),path=require('path'),crypto=require('crypto');
-const {spawn,execFileSync}=require('child_process');
-module.exports=async function exercise({page,editor,app,child,identity,tmp,mode,version,profile,check,root,watch}){
- let stage='init',saved,draft,offline,snapshot,expectedBuf;
- const fail=s=>{throw new Error('H_'+s)},need=(c,s)=>{if(!c)fail(s)};
- const sleep=ms=>new Promise(r=>setTimeout(r,ms));
- const traces=()=>watch.trace();
- const completed=()=>traces().filter(e=>e.event==='done'&&e.state==='completed').length;
- const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
- const tmpR=path.resolve(tmp),out=path.join(tmpR,'out'),box=page.locator('#desktopRecovery');
- const holdCase=version==='old'&&profile==='raw'&&((path.basename(tmpR).startsWith('moyu-cell-02-')&&mode==='native')||(path.basename(tmpR).startsWith('moyu-cell-16-')&&mode==='auto'));
- const fAutoTxt=path.join(out,'auto.txt'),fAutoJson=path.join(out,'auto.json');
- const fNativeTxt=path.join(out,'native.txt'),fNativeJson=path.join(out,'native.json');
- const fErr=path.join(out,'error.txt'),fOw=path.join(out,'overwrite.txt');
- const until=async(fn,ms,code)=>{const end=Date.now()+ms;while(Date.now()<end){check();if(await fn())return;await sleep(30)}fail(code)};
- const canon=v=>{if(Array.isArray(v))return '['+v.map(canon).join(',')+']';if(v&&typeof v==='object')return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}';return JSON.stringify(v)};
- const logFile=(k,b)=>console.log('H FILE kind='+k+' bytes='+b.length+' sha256='+sha(b)+' ok=1');
- let clickEv=-1;
- const hFiles=()=>{try{return fs.readdirSync(out,{withFileTypes:true}).filter(e=>e.isFile()).map(e=>String(e.name))}catch{return null}};
- const hTmpN=()=>{try{return fs.readdirSync(out,{withFileTypes:true}).filter(e=>e.isFile()&&/\.(crdownload|tmp)$/i.test(e.name)).length}catch{return -1}};
- const hState=()=>{try{
-  const all=traces(),ev=clickEv>=0?all.slice(clickEv):[],cnt=n=>ev.filter(e=>e&&e.event===n).length;let latest=null;
-  for(let i=ev.length-1;i>=0;i--)if(ev[i]&&ev[i].event==='done'){latest=ev[i];break}
-  const st=cnt('done'),comp=ev.filter(e=>e&&e.event==='done'&&e.state==='completed').length;
-  const canc=ev.filter(e=>e&&e.event==='done'&&e.state==='cancelled').length,intr=ev.filter(e=>e&&e.event==='done'&&e.state==='interrupted').length;
-  const bit=(o,k)=>o&&o[k]===true?1:0,fsn=hFiles(),norm=new Set((fsn||[]).map(n=>String(n).toLowerCase()));
-  console.log('H STATE click_marked='+(clickEv>=0?1:0)+' entered='+cnt('entered')+' done='+st+' completed='+comp+' cancelled='+canc+' interrupted='+intr+' latest_done='+(latest?1:0)+' in_out='+bit(latest,'inOut')+' exact_txt='+bit(latest,'exactTxt')+' exact_json='+bit(latest,'exactJson')+' in_tmp='+bit(latest,'inTmp')+' fn_match='+bit(latest,'fnMatch')+' has_path='+bit(latest,'hasPath'));
-  console.log('H STATE out_files='+(fsn?fsn.length:-1)+' native_txt='+(fs.existsSync(fNativeTxt)?1:0)+' native_json='+(fs.existsSync(fNativeJson)?1:0)+' dup_txt='+(Array.from(norm).some(n=>/\.txt\.txt$/.test(n))?1:0)+' dup_json='+(Array.from(norm).some(n=>/\.json\.json$/.test(n))?1:0)+' out_crdownload_tmp='+hTmpN());
- }catch{}};
- const chkTxt=(f,exp,k)=>{const b=fs.readFileSync(f);need(Buffer.compare(b,exp)===0,'TXT_BYTES');logFile(k,b)};
- const chkJson=(f,s,k)=>{let b,j;try{b=fs.readFileSync(f)}catch{fail('JSON_READ')}try{j=JSON.parse(b.toString('utf8'))}catch{fail('JSON_PARSE')}
-  need(j&&j.project&&typeof j.project==='object'&&!Array.isArray(j.project)&&canon(j.project)===canon(s.project),'JSON_PROJECT');
-  need(Array.isArray(j.chapters)&&j.chapters.length===s.chapters.length,'JSON_LEN');
-  need(canon(j.chapters)===canon(s.chapters),'JSON_CH');
-  logFile(k,b)};
- const isDlg=l=>{if(!/^[A-Za-z0-9_ .:=+-]+$/.test(l)||!/^[A-Z]/.test(l))return false;const m=l.match(/^[A-Z][A-Z0-9_]*/);if(!m)return false;
-  return /^(?:ACTION_(?:SAVE|CANCEL|YES|NO|OK)|TIMING_CLOSED|TIMING_ERROR_CLOSED|NEXT_DIALOG|WINDOW_ERROR|EVIDENCE|WINDOW_OVERWRITE|EXIT|FAIL_[A-Z0-9_]+|UNKNOWN_EVIDENCE|CTRL_COUNTS|STAGE_START)$/.test(m[0])};
- const runDialog=(action,full)=>new Promise(resolve=>{
-  const realHoldCell=holdCase&&action==='error';
-  need(path.dirname(full)===out&&(full.endsWith('.txt')||full.endsWith('.json')),'BAD_PATH');
-  const start=Date.now(),MAX=4096;let chunks=[],size=0,truncated=false,procClosed=false,settled=false,timedOut=false,spawnError=false,timer=null,p=null;
-  const finish=code=>{if(settled)return;settled=true;if(timer){clearTimeout(timer);timer=null}const at=Date.now();
-   const raw=Buffer.concat(chunks).toString('utf8'),m=raw.match(/next_dialog=([01])/i),n=m?Number(m[1]):null;
-   const lines=raw.split(/\r?\n/),exitOk=!truncated&&lines.some(l=>/^EXIT(?:[ \t:=]).*?\bresult=0\b/.test(l));
-   const ok=!timedOut&&!spawnError&&!truncated&&code===0&&exitOk;
-   console.log('H ACTION action='+action+' start='+start+' end='+at+' code='+code+(n===null?'':' next_dialog='+n));
-   if(!truncated)for(const l of lines)if(l&&isDlg(l))console.log('H DLG '+l);
-   resolve({ok,code,next:n,end:at})};
-  const killOwned=()=>{if(!p||procClosed||settled||!p.pid||p.exitCode!==null||p.signalCode!==null)return;try{p.kill('SIGKILL')}catch(e){}};
-  try{p=spawn('python',['-u',path.join(__dirname,'dialog.py'),String(identity.mainPid),String(identity.hwnd),action,full],{cwd:tmpR,env:{...process.env,MOYU_REAL_HOLD:realHoldCell?'1':'0'},stdio:['ignore','pipe','pipe']})}
-  catch(e){spawnError=true;finish(-2);return}
-  p.stdout.on('data',d=>{const b=Buffer.isBuffer(d)?d:Buffer.from(String(d));if(size+b.length>MAX){truncated=true;const room=MAX-size;if(room>0){chunks.push(b.subarray(0,room));size=MAX}}else{chunks.push(b);size+=b.length}});
-  p.stderr.on('data',()=>{});
-  p.once('error',()=>{spawnError=true;if(!p.pid&&!procClosed&&!settled){procClosed=true;finish(-3)}});
-  p.once('close',code=>{procClosed=true;finish(timedOut?-4:spawnError?-3:(code===null?-1:code))});
-  timer=setTimeout(()=>{if(procClosed||settled)return;timedOut=true;killOwned()},realHoldCell?90000:27000)});
- const clickSafe=async(loc,action)=>{try{await loc.click({timeout:holdCase&&action==='error'?90000:18000});return null}catch(e){return (e&&e.name)||'Error'}};
- const trigger=async(action,file,loc)=>{clickEv=action==='auto'?-1:traces().length;const dp=runDialog(action,file),clickStart=Date.now(),ce=await clickSafe(loc,action),clickMs=Date.now()-clickStart,d=await dp;
-  const clickCompleted=!ce,clickDoneMs=clickCompleted?clickMs:0,clickOver30000=clickCompleted&&clickMs>30000,realHoldCell=holdCase&&action==='error';
-  if(realHoldCell)console.log('H STATE hold=1 click_completed='+(clickCompleted?1:0)+' click_done_ms='+clickDoneMs+' click_over_30000='+(clickOver30000?1:0));
-  if(ce){const en=(typeof ce==='string'&&/^[A-Za-z][A-Za-z0-9_]*$/.test(ce))?ce:'Error';console.log('H CLICK_FAIL action='+action+' error='+en)}return {d,ce,clickMs,clickCompleted,clickDoneMs,clickOver30000}};
- const closeRecovery=async()=>{if(await page.evaluate(()=>!!document.querySelector('#desktopRecovery[open]')))
-  await box.locator('[data-stay]').click({timeout:6000})};
- const openRecovery=async()=>{await closeRecovery();await page.locator('#saveState').click({timeout:6000});
-  await until(()=>page.evaluate(()=>!!document.querySelector('#desktopRecovery[open]')),8000,'RECOVERY_OPEN');check()};
- const doAction=async(kind,act,file)=>{await openRecovery();return trigger(act,file,box.locator('[data-save="'+kind+'"]'))};
- const ls=()=>fs.readdirSync(out).sort();
- const isLs=exp=>JSON.stringify(ls())===JSON.stringify(exp.slice().sort());
- try{
-  need(mode==='auto'||mode==='native','MODE');need(version==='old'||version==='fixed','VERSION');
-  need(profile==='raw'||profile==='known','PROFILE');check();
-  need(path.dirname(out)===tmpR,'OUT_DIR');
-  if(fs.existsSync(out))need(fs.statSync(out).isDirectory()&&ls().length===0,'OUT_EXISTS');else fs.mkdirSync(out);
-  const id=String(child.pid)+'-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);
-  saved='合成测试已保存段落。['+id+']';stage='baseline';
-  await editor.fill(saved);check();
-  await page.waitForFunction(()=>confirmedState&&backendOnline&&!syncInFlight&&!isDirty(),null,{timeout:15000});check();
-  const api=await page.evaluate(async()=>{const r=await fetch('/api/state');return {s:r.status,j:await r.json()}});
-  need(api.s===200&&api.j&&api.j.project&&typeof api.j.project.title==='string'&&Array.isArray(api.j.chapters)&&api.j.chapters.length>0&&api.j.chapters.every(c=>c&&typeof c==='object'&&c.id!==undefined&&typeof c.title==='string'&&typeof c.body==='string')&&api.j.chapters[0].body===saved,'BASELINE_API');
-  const base={projectTitle:api.j.project.title,chapters:api.j.chapters.map(c=>({id:c.id,title:c.title,body:c.body}))};
-  console.log('H BASELINE ok=1');stage='storage';
-  await page.evaluate(()=>{const o=Storage.prototype.setItem;
-   Storage.prototype.setItem=function(k,v){if(this===localStorage)throw new DOMException('Simulated storage failure','QuotaExceededError');return o.call(this,k,v)}});
-  stage='stop';need(child.exitCode===null&&child.signalCode===null,'CHILD_DEAD');check();
-  const ts=Date.now();
-  try{execFileSync('python',[path.join(__dirname,'matrix.py'),'--stop',String(identity.mainPid),String(identity.pid),String(identity.port),String(identity.mainExe),String(identity.hwnd)],{stdio:'pipe',timeout:15000})}
-  catch(e){
-   const so=(e&&e.stdout!==undefined&&e.stdout!==null)?String(e.stdout):'';
-   let tag='FAILED';
-   for(const l of so.split(/\r?\n/)){const t=l.trim();if(/^STOP_FAIL(?:_[A-Z0-9]+)*$/.test(t)){tag=t;break}}
-   if(tag==='FAILED'&&e&&e.code==='ETIMEDOUT')tag='TIMEOUT';
-   else if(tag==='FAILED'&&e&&typeof e.status==='number')tag='EXIT_FAIL';
-   console.log('H STOP_FAIL='+tag);throw new Error('H_STOP_FAIL');
-  }
-  console.log('H STOP start='+ts+' end='+Date.now()+' ok=1');check();
-  await until(()=>page.evaluate(()=>!!document.querySelector('#desktopRecovery[open]')),10000,'STOP_RECOVERY');
-  await until(async()=>{try{return await page.evaluate(async()=>(await fetch('/api/state')).status===503)}catch{return false}},10000,'NO_503');
-  await page.locator('[data-stay]').click({timeout:6000});stage='poststop';
-  draft=saved+'\n\n　　新增未同步文字 **草稿**\n结尾  ';
-  offline=draft+'\n\n停服后新增唯一文字['+id+'B]\n结尾  ';await editor.fill(offline);check();
-  need(await page.evaluate(()=>isDirty()&&!cacheDraft()&&backendOnline===false),'POSTSTOP_STATE');
-  need(await editor.inputValue()===offline,'POSTSTOP_VALUE');
-  await openRecovery();need(/未能写入/.test(await box.locator('[role="alert"]').innerText()),'RECOVERY_ALERT');
-  snapshot=await page.evaluate(()=>JSON.parse(JSON.stringify(state)));
-  need(snapshot&&snapshot.project&&snapshot.project.title===base.projectTitle,'SNAP_PROJECT');
-  need(Array.isArray(snapshot.chapters)&&snapshot.chapters.length===base.chapters.length,'SNAP_LEN');
-  for(let i=0;i<base.chapters.length;i++){
-   const b=base.chapters[i],a=snapshot.chapters[i];
-   need(a&&a.id===b.id,'SNAP_ID');need(a.title===b.title,'SNAP_TITLE');
-   need(a.body===(i===0?offline:b.body),(i===0?'SNAP_BODY':'SNAP_OTHER'));
-  }
-  expectedBuf=Buffer.from([snapshot.project.title,...snapshot.chapters.map(c=>c.title+'\n\n'+c.body)].join('\n\n'),'utf8');
-  console.log('H STATE chapters='+snapshot.chapters.length+' ok=1');
-  if(version==='old'&&profile==='raw'){
-   const realHoldCell=holdCase;
-   stage='oldraw';const before=ls(),r=await trigger('error',fErr,box.locator('[data-save="txt"]'));
-   need(!r.ce,'ERR_CLICK');need(r.d.ok,'ERR_DIALOG');const next=r.d.next;need(next===0||next===1,'ERR_NEXT');
-   let rec=false;const he=Date.now()+4000;
-   while(Date.now()<he){check();if(!rec&&traces().some(e=>e.event==='heartbeat'&&e.time>=r.d.end))rec=true;await sleep(25)}
-   if(!rec&&traces().some(e=>e.event==='heartbeat'&&e.time>=r.d.end))rec=true;
-   const ev=traces().slice(clickEv),u=ev.find(e=>e.event==='uncaught'&&e.download===true&&Number(e.line)>0);
-   const entered=ev.some(e=>e.event==='entered');
-   const hb=ev.filter(e=>e.event==='heartbeat').map(e=>e.time).sort((a,b)=>a-b);let gap=0;
-   for(let i=1;i<hb.length;i++)gap=Math.max(gap,hb[i]-hb[i-1]);
-   let firstRecover=null;if(realHoldCell&&u)for(let i=ev.indexOf(u)+1;i<ev.length;i++)if(ev[i].event==='heartbeat'){firstRecover=ev[i].time;break}
-   const recoverGap=realHoldCell&&u&&firstRecover!==null?firstRecover-u.time:0;
-   if(realHoldCell)console.log('H STATE uncaught_to_heartbeat_ms='+recoverGap+' recover_over_30000='+(recoverGap>30000?1:0));
-   console.log('H EVIDENCE uncaught='+(u?1:0)+' download='+(u&&u.download?1:0)+' line='+(u?Number(u.line):-1)+' entered='+(entered?1:0)+' helper='+(r.d.ok?1:0)+' click='+(r.ce?0:1)+' next_dialog='+(next===null?-1:next)+' only_error='+(next===0?1:0)+' max_gap_ms='+gap+' heartbeat_recovered='+(rec?1:0));
-   need(u,'ERR_UNCAUGHT');need(!entered,'ERR_ENTERED');need(rec,'ERR_HEARTBEAT');if(realHoldCell)need(recoverGap>30000,'ERR_RECOVER_GAP');need(completed()===0,'ERR_DONE');
-   need(!fs.existsSync(fErr)&&JSON.stringify(ls())===JSON.stringify(before),'ERR_FILE');
-   need(await editor.inputValue()===offline,'ERR_EDIT');check();
-   console.log('H VERIFY kind=oldraw ok=1');return;
-  }
-  if(mode==='auto'){
-   stage='auto_txt';let t=Date.now();await box.locator('[data-save="txt"]').click({timeout:18000});
-   await until(()=>completed()>=1&&fs.existsSync(fAutoTxt),15000,'AUTO_TXT_WAIT');
-   console.log('H ACTION action=auto_txt start='+t+' end='+Date.now()+' code=0');chkTxt(fAutoTxt,expectedBuf,'auto_txt');await closeRecovery();
-   await openRecovery();stage='auto_json';t=Date.now();await box.locator('[data-save="json"]').click({timeout:18000});
-   await until(()=>completed()>=2&&fs.existsSync(fAutoJson),15000,'AUTO_JSON_WAIT');
-   console.log('H ACTION action=auto_json start='+t+' end='+Date.now()+' code=0');chkJson(fAutoJson,snapshot,'auto_json');await closeRecovery();
-   need(completed()===2,'AUTO_DONE_COUNT');need(traces().filter(e=>e.event==='uncaught').length===0,'UNCAUGHT');
-   need(await editor.inputValue()===offline,'FINAL_EDIT');
-   need(await page.evaluate(()=>isDirty()&&!cacheDraft()&&backendOnline===false),'FINAL_FLAG');
-   console.log('H VERIFY final mode=auto completed=2 uncaught=0 ok=1');check();return;
-  }
-  stage='native_cancel_txt';let c=completed(),r=await doAction('txt','cancel',fNativeTxt);
-  need(!r.ce&&r.d.ok,'CANCEL_TXT_DLG');need(await editor.inputValue()===offline,'CANCEL_TXT_EDIT');
-  need(!fs.existsSync(fNativeTxt)&&isLs([])&&completed()===c,'CANCEL_TXT_FILE');
-  console.log('H VERIFY kind=cancel_txt new=0 ok=1');await closeRecovery();
-  stage='native_txt';c=completed();r=await doAction('txt','save',fNativeTxt);need(!r.ce&&r.d.ok,'TXT_DLG');
-  await until(()=>completed()>=c+1&&fs.existsSync(fNativeTxt),15000,'TXT_WAIT');chkTxt(fNativeTxt,expectedBuf,'native_txt');await closeRecovery();
-  stage='native_cancel_json';c=completed();r=await doAction('json','cancel',fNativeJson);
-  need(!r.ce&&r.d.ok,'CANCEL_JSON_DLG');need(await editor.inputValue()===offline,'CANCEL_JSON_EDIT');
-  need(!fs.existsSync(fNativeJson)&&isLs([path.basename(fNativeTxt)])&&completed()===c,'CANCEL_JSON_FILE');
-  console.log('H VERIFY kind=cancel_json new=0 ok=1');await closeRecovery();
-  stage='native_json';c=completed();r=await doAction('json','save',fNativeJson);need(!r.ce&&r.d.ok,'JSON_DLG');
-  await until(()=>completed()>=c+1&&fs.existsSync(fNativeJson),15000,'JSON_WAIT');chkJson(fNativeJson,snapshot,'native_json');await closeRecovery();
-  let expect=2;
-  if(version==='fixed'&&profile==='raw'){
-   stage='native_ow_no';const seed=Buffer.from('旧文件-'+id+'\n旧内容','utf8');fs.writeFileSync(fOw,seed,{flag:'wx'});
-   const owList=[path.basename(fNativeTxt),path.basename(fNativeJson),path.basename(fOw)];
-   c=completed();r=await doAction('txt','overwrite-no',fOw);need(!r.ce&&r.d.ok,'OW_NO_DLG');
-   need(await editor.inputValue()===offline,'OW_NO_EDIT');need(Buffer.compare(fs.readFileSync(fOw),seed)===0,'OW_NO_FILE');
-   need(isLs(owList)&&completed()===c,'OW_NO_EXTRA');
-   console.log('H VERIFY kind=overwrite_no bytes='+seed.length+' sha256='+sha(seed)+' unchanged=1 ok=1');await closeRecovery();
-   stage='native_ow_yes';c=completed();r=await doAction('txt','overwrite-yes',fOw);need(!r.ce&&r.d.ok,'OW_YES_DLG');
-   await until(()=>completed()>=c+1&&fs.existsSync(fOw),15000,'OW_YES_WAIT');chkTxt(fOw,expectedBuf,'overwrite_txt');await closeRecovery();
-   need(isLs(owList),'OW_YES_FILES');expect=3;
-  }
-  await closeRecovery();need(completed()===expect,'NATIVE_DONE_COUNT');
-  need(traces().filter(e=>e.event==='uncaught').length===0,'UNCAUGHT');
-  need(await editor.inputValue()===offline,'FINAL_EDIT');
-  need(await page.evaluate(()=>isDirty()&&!cacheDraft()&&backendOnline===false),'FINAL_FLAG');
-  hState();console.log('H VERIFY final mode=native completed='+expect+' uncaught=0 ok=1');check();
- }catch(e){
-  const nm=(e&&e.name)?e.name:'Error';
-  const cd=(e&&typeof e.message==='string'&&/^H_[A-Z0-9_]+$/.test(e.message))?e.message:'H_ERROR';
-  console.log('H FAIL stage='+stage+' error='+nm+' code='+cd);hState();throw new Error(cd);
- }
+const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),{spawn}=require('node:child_process');
+module.exports=async({phase,page,editor,tmp,identity})=>{
+  const cell=path.resolve(tmp||process.cwd()),out=path.join(cell,'out');
+  const m=path.basename(cell).match(/[A-Za-z0-9]{8}$/),tag=m?m[0]:'CELL0000';
+  const mk=n=>`第${n}章 合成稿\n\n　　[SYN-${tag}-${n}] 山雾初开，石阶有回声。\n【单元·${n}】\n符号：${['『书』“稿”……','「卷」《文》——','？！￥％＆＊'][n-1]}`;
+  const bodies=[mk(1),mk(2),mk(3)],add=`\n\n【离线增补】${tag}：合成多行\n第二行……「未完」`;
+  const log=s=>console.log('H '+s),need=(c,s)=>{if(!c)throw Error(s)},sleep=ms=>new Promise(r=>setTimeout(r,ms));
+  const ls=()=>fs.readdirSync(out).sort(),same=(a,b)=>JSON.stringify(a.slice().sort())===JSON.stringify(b.slice().sort());
+  const sha=f=>crypto.createHash('sha256').update(fs.readFileSync(path.join(out,f))).digest('hex'),hash=b=>crypto.createHash('sha256').update(b).digest('hex'),seedFile=path.join(cell,'seed.sha256');const deq=(a,b)=>a===b||!!(a&&b&&typeof a==='object'&&typeof b==='object'&&Array.isArray(a)===Array.isArray(b)&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.prototype.hasOwnProperty.call(b,k)&&deq(a[k],b[k])));
+  const panel=()=>page.evaluate(()=>!!document.querySelector('#desktopRecovery[open]'));
+  const stay=async()=>{if(await panel()){await page.locator('#desktopRecovery [data-stay]').first().click({timeout:8000});await page.waitForFunction(()=>!document.querySelector('#desktopRecovery[open]'),null,{timeout:8000})}};
+  const openPanel=async()=>{if(!(await panel()))await page.locator('#saveState').first().click({timeout:8000});await page.waitForFunction(()=>!!document.querySelector('#desktopRecovery[open]'),null,{timeout:10000})};
+  const active=()=>page.evaluate(()=>activeChapter);
+  const ids=()=>page.evaluate(()=>{let a=[...document.querySelectorAll('.workbench-library [data-chapter]')];if(!a.length)a=[...document.querySelectorAll('[data-chapter]')];return [...new Set(a.map(e=>String(e.getAttribute('data-chapter'))).filter(Boolean))]});
+  const sel=async id=>{await stay();await page.locator(`[data-chapter="${id}"]`).first().click({timeout:10000});await page.waitForFunction(v=>String(activeChapter)===String(v),id,{timeout:10000})};
+  const saved=()=>page.waitForFunction(()=>typeof confirmedState!=='undefined'&&confirmedState&&typeof backendOnline!=='undefined'&&backendOnline&&typeof isDirty==='function'&&!syncInFlight&&!isDirty(),null,{timeout:20000});
+  const dirty=()=>page.evaluate(()=>typeof isDirty==='function'&&isDirty()===true);
+  const state=()=>page.evaluate(async()=>{try{const r=await fetch('/api/state',{cache:'no-store'});let j=null;try{j=await r.json()}catch{}return{s:r.status,j}}catch{return{s:0,j:null}}});const psnap=()=>page.evaluate(()=>{const s=typeof state!=='undefined'?state:null;return s&&s.project&&Array.isArray(s.chapters)?JSON.parse(JSON.stringify({project:s.project,chapters:s.chapters})):null});const base=s=>JSON.stringify({project:s.project.title,chapters:s.chapters.map((c,i)=>({id:String(c.id),title:c.title,body:bodies[i]}))});
+  const wait503=async()=>{for(let i=0;i<100;i++){if((await state()).s===503)return;await sleep(150)}throw Error('H_503')};
+  const waitSet=async e=>{const end=Date.now()+5000;while(Date.now()<end){if(same(ls(),e)){await sleep(150);if(same(ls(),e))return}await sleep(100)}throw Error('H_SET')};
+  const addChapter=async(i,old)=>{await stay();await page.locator('.workbench-library [data-action="newChapter"]').first().click({timeout:10000});await page.waitForFunction(o=>typeof activeChapter!=='undefined'&&!o.includes(String(activeChapter)),old.map(String),{timeout:12000});const id=String(await active());await saved();await editor.fill(bodies[i]);await saved();return id};
+  const collect=async()=>{const a=await ids();need(a.length===3,'H_IDS');const r=[];for(const id of a){await sel(id);r.push({id,body:await editor.inputValue()})}for(let i=0;i<3;i++)need(r[i].body===(i===2?bodies[2]+add:bodies[i]),i===2?'H_ADD3':'H_BODY');need(String(await active())===a[2],'H_ACTIVE3');return{r,k:2}};
+  const runDialog=(act,full)=>new Promise(resolve=>{if(path.dirname(full)!==out){resolve({ok:false,code:-9});return}let ch=[],n=0,tr=false,closed=false,done=false,to=false,se=false,ti=null,p=null;const start=Date.now();const fin=c=>{if(done)return;done=true;if(ti)clearTimeout(ti);const raw=Buffer.concat(ch).toString('utf8'),x=raw.match(/next_dialog=([01])/i),nx=x?+x[1]:null,ex=/^EXIT(?:[ \t:=]).*?\bresult=0\b/m.test(raw),ok=!to&&!se&&!tr&&c===0&&ex;for(const l of raw.split(/\r?\n/)){if(/ACTION_|WINDOW_OVERWRITE|FAIL_|EXIT/.test(l)){const v=l.replace(/[^A-Za-z0-9 _=]/g,'').trim();if(v)log('DLG '+v)}}log('ACTION action='+act+' file='+path.basename(full)+' code='+c+' next_dialog='+(nx===null?'na':nx)+' elapsed='+(Date.now()-start)+' ok='+(ok?1:0));resolve({ok,code:c,next:nx})};const kill=()=>{if(p&&!closed&&!done&&p.exitCode===null&&p.signalCode===null)try{p.kill('SIGKILL')}catch{}};try{p=spawn('python',['-u',path.join(__dirname,'dialog.py'),String(identity.mainPid),String(identity.hwnd),act,full],{cwd:cell,env:{...process.env,MOYU_REAL_HOLD:'0'},stdio:['ignore','pipe','pipe']})}catch{se=true;fin(-2);return}p.stdout.on('data',d=>{const b=Buffer.isBuffer(d)?d:Buffer.from(String(d));if(n+b.length>4096){tr=true;const r=4096-n;if(r>0){ch.push(b.subarray(0,r));n=4096}}else{ch.push(b);n+=b.length}});p.stderr.on('data',()=>{});p.once('error',()=>{se=true;if(!p.pid&&!closed&&!done){closed=true;fin(-3)}});p.once('close',c=>{closed=true;fin(to?-4:se?-3:c===null?-1:c)});ti=setTimeout(()=>{if(closed||done)return;to=true;kill()},20000)});
+  const trig=async(act,kind,file)=>{need(['cancel','save','overwrite-no','overwrite-yes'].includes(act),'H_ACT');if(act.indexOf('overwrite')===0)need(file==='overwrite.json','H_OVFILE');const d=runDialog(act,path.join(out,file));let ce=null;try{await page.locator('#desktopRecovery [data-save="'+kind+'"]').first().click({timeout:15000})}catch{ce=1}const r=await d;need(!ce,'H_CLICK');need(r.ok,'H_DIALOG');need(await panel(),'H_KEEP')};
+  const vj=(f,s)=>{const j=JSON.parse(fs.readFileSync(path.join(out,f),'utf8'));need(j&&!Array.isArray(j)&&typeof j==='object'&&j.project&&Array.isArray(j.chapters),'H_JSON_SHAPE');need(deq(j.project,s.project)&&deq(j.chapters,s.chapters),'H_JSON_DIFF');return j};
+  const vt=s=>{const b=fs.readFileSync(path.join(out,'native.txt')),e=Buffer.from([s.project.title,...s.chapters.map(c=>c.title+'\n\n'+c.body)].join('\n\n'),'utf8');need(b.equals(e),'H_TXT_FULL')};
+
+  try{
+    const pm=Number(identity&&identity.mainPid),hm=Number(identity&&identity.hwnd);need(Number.isFinite(pm)&&pm>0&&Number.isFinite(hm)&&hm>=0,'H_ID');
+    need(fs.existsSync(out)&&fs.statSync(out).isDirectory(),'H_OUT');await editor.waitFor({state:'visible',timeout:10000});
+    if(phase==='seed'){
+      await saved();let s=await state();need(s.s===200&&s.j&&s.j.project&&Array.isArray(s.j.chapters)&&s.j.chapters.length===1&&s.j.chapters.every(c=>c&&typeof c.title==='string'&&c.title.trim()&&typeof c.body==='string'),'H_SEED_DEF');
+      let a=await ids();need(a.length===1,'H_SEED_ONE');const all=[String(a[0])];await editor.fill(bodies[0]);await saved();all.push(await addChapter(1,all));all.push(await addChapter(2,all));
+      await saved();s=await state();need(s.s===200&&s.j&&s.j.chapters.length===3&&s.j.project&&typeof s.j.project.title==='string'&&s.j.project.title.trim(),'H_SEED_3');const cs=s.j.chapters,t=new Set();for(let i=0;i<3;i++){need(String(cs[i].id)===all[i]&&cs[i].body===bodies[i]&&typeof cs[i].title==='string'&&cs[i].title.trim(),'H_SEED_ITEM');t.add(cs[i].title.trim())}need(t.size===3&&!(await dirty()),'H_SEED_STATE');const dg=hash(Buffer.from(base({project:s.j.project,chapters:cs}),'utf8'));need(!fs.existsSync(seedFile),'H_SEED_EXIST');fs.writeFileSync(seedFile,dg,{flag:'wx'});
+      log('PHASE phase=seed chapters=3 status=200 dirty=0 sha='+dg+' ok=1');return true;
+    }
+    if(phase==='reopen'){
+      await saved();need(fs.existsSync(seedFile),'H_RE_SEED');const dg=fs.readFileSync(seedFile,'utf8').trim();let s=await state();need(s.s===200&&s.j&&Array.isArray(s.j.chapters)&&s.j.chapters.length===3&&s.j.project&&typeof s.j.project.title==='string'&&s.j.project.title.trim(),'H_RE_3');const cs=s.j.chapters,a=await ids();need(a.length===3,'H_RE_IDS');for(let i=0;i<3;i++){need(String(cs[i].id)===a[i]&&cs[i].body===bodies[i]&&typeof cs[i].title==='string'&&cs[i].title.trim(),'H_RE_API');await sel(a[i]);need(await editor.inputValue()===bodies[i],'H_RE_UI');const t=await state();need(t.s===200&&t.j.chapters[i].body===bodies[i]&&String(t.j.chapters[i].id)===a[i],'H_RE_AGAIN')}need(hash(Buffer.from(base({project:s.j.project,chapters:cs}),'utf8'))===dg,'H_RE_BIND');need(String(await active())===a[2],'H_RE_ACTIVE3');
+      log('PHASE phase=reopen chapters=3 status=200 dirty=0 sha='+dg+' ok=1');return true;
+    }
+    if(phase==='offline'){
+      await wait503();await openPanel();need(await page.evaluate(()=>{const d=document.querySelector('#desktopRecovery[open]');return !!d&&!!d.querySelector('[data-stay]')&&d.textContent.trim().length>0}),'H_TIP');await stay();const sp=await psnap();need(sp&&sp.chapters.length===3,'H_OFF_SNAP');need(fs.existsSync(seedFile),'H_OFF_SEED');const dg=fs.readFileSync(seedFile,'utf8').trim();need(hash(Buffer.from(base(sp),'utf8'))===dg,'H_OFF_BIND');for(let i=0;i<3;i++)need(sp.chapters[i].body===bodies[i],'H_OFF_BODY');const id3=String(sp.chapters[2].id);need(String(await active())===id3&&await editor.inputValue()===bodies[2],'H_OFF_CUR');await editor.fill(bodies[2]+add);await page.waitForFunction(()=>typeof isDirty==='function'&&isDirty()===true,null,{timeout:6000});need((await state()).s===503&&!(await panel()),'H_OFF_STATE');
+      log('PHASE phase=offline status=503 dirty=1 chapter=3 sha='+dg+' ok=1');return true;
+    }
+    need(phase==='export','H_PHASE');need((await state()).s===503&&await dirty(),'H_EXP_START');const sn=await psnap();need(sn&&sn.chapters.length===3,'H_EXP_SNAP');need(fs.existsSync(seedFile),'H_EXP_SEED');const dg=fs.readFileSync(seedFile,'utf8').trim();need(hash(Buffer.from(base(sn),'utf8'))===dg,'H_EXP_BIND');for(let i=0;i<3;i++)need(sn.chapters[i].body===(i===2?bodies[2]+add:bodies[i]),i===2?'H_ADD3':'H_BODY');const c=await collect();need(c.r.every((x,i)=>String(x.id)===String(sn.chapters[i].id)),'H_EXP_IDS');need(await dirty()&&(await state()).s===503,'H_EXP_KEEP');need(same(ls(),[]),'H_OUT_EMPTY');
+    const old={project:{title:'合成旧稿'},chapters:[{id:'old-1',title:'旧合成章',body:'旧合成正文'}]},ob=Buffer.from(JSON.stringify(old,null,2),'utf8');need(JSON.parse(ob.toString()).chapters.length===1,'H_OLD');fs.writeFileSync(path.join(out,'overwrite.json'),ob,{flag:'wx'});const oh=hash(ob);await waitSet(['overwrite.json']);log('FILE tag=old bytes='+ob.length+' sha='+oh);
+    await openPanel();await trig('cancel','txt','native.txt');need(same(ls(),['overwrite.json']),'H_CT');await trig('cancel','json','native.json');need(same(ls(),['overwrite.json'])&&await dirty(),'H_CJ');
+    await trig('save','txt','native.txt');await waitSet(['overwrite.json','native.txt']);log('FILE tag=txt bytes='+fs.statSync(path.join(out,'native.txt')).size+' sha='+sha('native.txt'));await trig('save','json','native.json');await waitSet(['overwrite.json','native.txt','native.json']);vj('native.json',sn);vt(sn);log('FILE tag=json bytes='+fs.statSync(path.join(out,'native.json')).size+' sha='+sha('native.json'));const th=sha('native.txt'),jh=sha('native.json');
+    await trig('overwrite-no','json','overwrite.json');const rb=fs.readFileSync(path.join(out,'overwrite.json'));need(rb.equals(ob)&&same(ls(),['overwrite.json','native.txt','native.json']),'H_REJECT');log('FILE tag=reject bytes='+rb.length+' sha='+hash(rb));
+    await trig('overwrite-yes','json','overwrite.json');let rep=false,end=Date.now()+10000;while(Date.now()<end){try{const b=fs.readFileSync(path.join(out,'overwrite.json')),j=JSON.parse(b.toString('utf8'));if(!b.equals(ob)&&j&&!Array.isArray(j)&&deq(j.project,sn.project)&&deq(j.chapters,sn.chapters)){rep=true;break}}catch{}await sleep(100)}need(rep,'H_OVER_WAIT');vj('overwrite.json',sn);need(sha('overwrite.json')!==oh,'H_OVER_SAME');need(same(ls(),['overwrite.json','native.txt','native.json'])&&sha('native.txt')===th&&sha('native.json')===jh,'H_OVER_KEEP');need(await dirty()&&(await state()).s===503,'H_EXP_DIRTY');
+    need(String(await active())===String(sn.chapters[2].id)&&await editor.inputValue()===bodies[2]+add&&await panel()&&await dirty(),'H_FINAL');
+    await stay();
+    need(!(await panel())&&String(await active())===String(sn.chapters[2].id)&&await editor.inputValue()===bodies[2]+add&&await dirty(),'H_FINAL_STAY');
+    log('PHASE phase=export chapters=3 files=3 dirty=1 status=503 sha='+sha('overwrite.json')+' ok=1');return true;
+  }catch(e){const x=e&&/^[A-Z][A-Z0-9_]*$/.test(e.message)?e.message:'H_UNKNOWN';log('FAIL phase='+phase+' code='+x);throw Error('H_FAIL_'+phase)}
 };
