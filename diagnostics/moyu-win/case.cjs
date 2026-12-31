@@ -27,13 +27,17 @@ function check(){if(Date.now()>=HARD-1000)throw named('TimeoutError');}
 function probe(p){return new Promise(res=>{const s=net.connect({host:'127.0.0.1',port:p});let done=false;const f=v=>{if(!done){done=true;s.destroy();res(v);}};s.once('connect',()=>f(false));s.once('error',()=>f(true));s.setTimeout(800,()=>f(false));});}
 (async()=>{
  try{
-  if(args.length!==5||!['old','fixed'].includes(version)||!['raw','known','folder'].includes(profile)||!['auto','native'].includes(mode)||!path.isAbsolute(appRoot)||!path.isAbsolute(tmp))throw new TypeError();
+  if(args.length!==5||!['old','fixed'].includes(version)||!['raw','known','folder','desk','docs','normal','paired'].includes(profile)||!['auto','native'].includes(mode)||!path.isAbsolute(appRoot)||!path.isAbsolute(tmp))throw new TypeError();
   fs.mkdirSync(tmp,{recursive:true});
   const smokeRoot=fs.mkdtempSync(path.join(tmp,'moyu-desktop-smoke-'));
   const home=path.join(tmp,'home'),data=path.join(smokeRoot,'data'),downloads=path.join(tmp,'downloads');
   fs.mkdirSync(home,{recursive:true});fs.mkdirSync(data);
   if(profile==='known')fs.mkdirSync(downloads,{recursive:true});
   if(profile==='folder')fs.mkdirSync(path.join(home,'Downloads'),{recursive:true});
+  if(profile==='desk')fs.mkdirSync(path.join(home,'Desktop'),{recursive:true});
+  if(profile==='docs')fs.mkdirSync(path.join(home,'Documents'),{recursive:true});
+  if(profile==='normal'){fs.mkdirSync(path.join(home,'Desktop'),{recursive:true});fs.mkdirSync(path.join(home,'Documents'),{recursive:true});fs.mkdirSync(path.join(home,'Downloads'),{recursive:true});}
+  if(profile==='paired'){fs.mkdirSync(path.join(home,'Desktop'),{recursive:true});fs.mkdirSync(path.join(home,'Documents'),{recursive:true});}
   {
    const tempReal=fs.realpathSync(tmp),dataReal=fs.realpathSync(data),relative=path.relative(tempReal,dataReal),parts=relative.split(path.sep);
    launchPathVerified=parts.length===2&&/^moyu-desktop-smoke-[A-Za-z0-9_-]+$/.test(parts[0])&&parts[1]==='data'&&fs.statSync(dataReal).isDirectory();
@@ -74,7 +78,7 @@ function probe(p){return new Promise(res=>{const s=net.connect({host:'127.0.0.1'
    try{const p=app.getPath('downloads');if(typeof p!=='string'||!p)throw new Error();originalPath=p;originalOk=true;}catch{originalError='Error';}
    let setOk=false;
    if(a.profile==='known'){app.setPath('downloads',a.downloads);const got=app.getPath('downloads');if(fs.realpathSync(got)!==fs.realpathSync(a.downloads))throw new Error();setOk=true;}
-   const effective=a.profile==='folder'?(originalOk?'known':'raw'):a.profile;
+   const effective=['folder','desk','docs','normal','paired'].includes(a.profile)?(originalOk?'known':'raw'):a.profile;
    const wins=BrowserWindow.getAllWindows().filter(w=>!w.isDestroyed()),win=wins.find(w=>w.isVisible())||wins[0];
    if(!win)throw new Error();win.show();if(!win.isVisible())throw new Error();
    const inside=p=>{try{if(typeof p!=='string'||!p||!path.isAbsolute(p))return false;const rel=path.relative(a.tmp,p);return rel===''||(!path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep));}catch{return false;}};
@@ -89,6 +93,24 @@ function probe(p){return new Promise(res=>{const s=net.connect({host:'127.0.0.1'
    return {originalOk,originalPath,originalError,setOk,effective,pid,port:p,hwnd,mainPid:Number(process.pid)||0,mainExe:typeof process.execPath==='string'?process.execPath:''};
   },{trace:tracePath,tmp,downloads,profile,mode}),30000);
   log('downloads-original',info.originalOk?'ok':'error');if(!info.originalOk)log('downloads-original-error',info.originalError||'Error');if(profile==='known')log('downloads-set',info.setOk?'ok':'failed');log('profile-effective',info.effective);
+  let originalPlace='error',originalExists=0;
+  if(info.originalOk&&typeof info.originalPath==='string'&&info.originalPath){
+   const p=info.originalPath;
+   if(path.isAbsolute(p)){
+    const norm=x=>{const r=path.resolve(x);return process.platform==='win32'?r.toLowerCase():r;};
+    const np=norm(p),same=x=>np===norm(x);
+    if(same(path.join(home,'Downloads')))originalPlace='downloads';
+    else if(same(path.join(home,'Documents','Downloads')))originalPlace='docs-downloads';
+    else if(same(path.join(home,'Documents')))originalPlace='documents';
+    else if(same(home))originalPlace='home';
+    else originalPlace='other';
+    let inside=false;
+    try{const rel=path.relative(path.resolve(tmp),path.resolve(p));inside=rel===''||(!path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep));}catch{}
+    if(inside){try{fs.statSync(p);originalExists=1;}catch{originalExists=0;}}
+   }else originalPlace='other';
+  }
+  log('original-place',originalPlace);
+  log('original-exists',originalExists);
   stage='identity';assert(Number.isInteger(info.pid)&&info.pid>1);assert(Number.isInteger(info.port)&&info.port>1);assert(/^[1-9]\d*$/.test(info.hwnd));assert(Number.isInteger(info.mainPid)&&info.mainPid>1);assert(typeof info.mainExe==='string'&&info.mainExe);
   log('launcher-match',child&&child.pid===info.mainPid?1:0);
   const canonicalExe=p=>{let r=fs.realpathSync.native(p);return process.platform==='win32'?r.toLowerCase():r;};
