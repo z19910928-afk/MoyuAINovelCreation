@@ -301,9 +301,21 @@ function stopLocalService(child, {graceMs=3500, terminateMs=2000, confirmMs=1500
   });
 }
 
+function constrainWindowOptions(options, workArea, platform = process.platform) {
+  const ok = (v) => Number.isFinite(v) && v > 0;
+  if (platform !== 'win32' || !workArea || !ok(workArea.width) || !ok(workArea.height)) return options;
+  const w = Math.floor(workArea.width), h = Math.floor(workArea.height);
+  if (w < 1 || h < 1) return options;
+  const width = Math.max(1, Math.min(ok(options.width) ? Math.floor(options.width) : w, w));
+  const height = Math.max(1, Math.min(ok(options.height) ? Math.floor(options.height) : h, h));
+  const minWidth = Math.max(1, Math.min(ok(options.minWidth) ? Math.floor(options.minWidth) : width, width));
+  const minHeight = Math.max(1, Math.min(ok(options.minHeight) ? Math.floor(options.minHeight) : height, height));
+  return {...options, width, height, minWidth, minHeight};
+}
+
 module.exports = {stopLocalService, launchPreparedUpdate, APP_ORIGIN, CSP, GITHUB_REPO, RELEASES_PAGE_URL, LATEST_RELEASE_API,
   isAppURL, isDownloadURL, proxyURL, proxyHeaders, backendEnvironment,
   smokeDataDirectory, backendCommand, readyMessage, newToken,
   parseSemver, compareVersions, isTrustedReleaseURL, isTrustedAssetURL,
   isTrustedDownloadRedirectURL, parseSha256Sums, extractAssetSha256Digest,
-  selectReleaseAssets, resolveMacAppBundle};
+  selectReleaseAssets, resolveMacAppBundle, constrainWindowOptions};

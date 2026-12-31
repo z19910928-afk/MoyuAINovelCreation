@@ -271,13 +271,13 @@
     },
     {
       "path": "desktop/main.cjs",
-      "lines": 810,
-      "sha256": "03460398ed91f527102e2fbe101c2829b4daa4d1b68e71c8605523dc5e447eab"
+      "lines": 811,
+      "sha256": "ccb22528efe018df3bb2f6981e19029c101888f3a7f6fa2a59bae2934fab0eff"
     },
     {
       "path": "desktop/runtime.cjs",
-      "lines": 309,
-      "sha256": "63bd3900d81b6cabd7dc720c2f5b972c32ae5f3a30d0b5c4f811e15a866cc718"
+      "lines": 321,
+      "sha256": "cec25d7199ede0d47067daf4f5cc576be4c938f2af86cc0b4b70fd0dcfdaf072"
     },
     {
       "path": "desktop/service_entry.py",
@@ -1061,8 +1061,8 @@
     },
     {
       "path": "tests/desktop_runtime.test.cjs",
-      "lines": 175,
-      "sha256": "36408eb67601e52651e71c8dafb2da871541418224c23237d9ead99251712964"
+      "lines": 185,
+      "sha256": "ffc91c9005f2cc99d89e2b7747416963fcde495f4006406f47cb1e4eaf156417"
     },
     {
       "path": "tests/desktop_smoke.cjs",

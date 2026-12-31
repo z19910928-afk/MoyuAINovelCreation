@@ -385,27 +385,47 @@ def free_port():
 
 
 def download_installer(cell):
-    installer = cell / "installer.exe"
-    digest = hashlib.sha256()
-    total = 0
-    request = urllib.request.Request(INSTALLER_URL, headers={"User-Agent": "moyu-win-matrix"})
-    with urllib.request.urlopen(request, timeout=120) as response:
-        with open(installer, "wb") as handle:
-            while True:
-                chunk = response.read(1 << 20)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > INSTALLER_SIZE:
-                    fail("INSTALLER_SIZE")
-                handle.write(chunk)
-                digest.update(chunk)
-    if total != INSTALLER_SIZE:
-        fail("INSTALLER_SIZE")
-    actual = digest.hexdigest().lower()
-    if actual != INSTALLER_SHA256:
+    candidate = Path(__file__).resolve().parents[2] / "dist" / "Moyu-0.1.17-win-x64.exe"
+    if candidate.is_symlink() or not candidate.is_file():
+        fail("INSTALLER_SOURCE")
+    source_digest = hashlib.sha256()
+    with open(candidate, "rb") as handle:
+        while True:
+            chunk = handle.read(1 << 20)
+            if not chunk:
+                break
+            source_digest.update(chunk)
+    source_sha = source_digest.hexdigest().lower()
+    expected = os.environ.get("MOYU_FIT_SHA256", "").strip().lower()
+    if not expected or source_sha != expected:
         fail("INSTALLER_SHA")
-    emit(f"WIN_INSTALLER_OK size={total} sha256={actual}")
+    if source_sha == INSTALLER_SHA256:
+        fail("INSTALLER_FIXED_SHA")
+    installer = cell / "installer.exe"
+    if installer.exists() or installer.is_symlink():
+        fail("INSTALLER_TARGET")
+    try:
+        with open(candidate, "rb") as source:
+            with open(installer, "xb") as target:
+                shutil.copyfileobj(source, target)
+    except FileExistsError:
+        fail("INSTALLER_TARGET")
+    copy_digest = hashlib.sha256()
+    with open(installer, "rb") as handle:
+        while True:
+            chunk = handle.read(1 << 20)
+            if not chunk:
+                break
+            copy_digest.update(chunk)
+    copy_sha = copy_digest.hexdigest().lower()
+    if copy_sha != source_sha or copy_sha != expected:
+        fail("INSTALLER_COPY_SHA")
+    if copy_sha == INSTALLER_SHA256:
+        fail("INSTALLER_FIXED_SHA")
+    total = installer.stat().st_size
+    if total <= 0:
+        fail("INSTALLER_SIZE")
+    emit(f"WIN_INSTALLER_OK size={total} sha256={copy_sha}")
     return installer
 
 
@@ -674,6 +694,43 @@ def bind_backend(main_proc, pids, install_dir, backend_exe):
         fail("BACKEND_ID")
 
 
+def _visible_rect(hwnd):
+    rect = W.RECT()
+    try:
+        if ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(rect), ctypes.sizeof(rect)) == 0:
+            if rect.right > rect.left and rect.bottom > rect.top:
+                return (rect.left, rect.top, rect.right, rect.bottom)
+    except Exception:
+        pass
+    return win32gui.GetWindowRect(hwnd)
+
+
+def _check_fit(hwnd, launch_index):
+    work = W.RECT()
+    ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(work), 0)
+    work_rect = (work.left, work.top, work.right, work.bottom)
+    visible = _visible_rect(hwnd)
+    work_w = work_rect[2] - work_rect[0]
+    work_h = work_rect[3] - work_rect[1]
+    win_w = visible[2] - visible[0]
+    win_h = visible[3] - visible[1]
+    tol = 2
+    fits = int(
+        work_w > 0 and work_h > 0 and win_w > 0 and win_h > 0
+        and win32gui.IsWindow(hwnd)
+        and win32gui.IsWindowVisible(hwnd)
+        and not win32gui.IsIconic(hwnd)
+        and visible[0] >= work_rect[0] - tol
+        and visible[1] >= work_rect[1] - tol
+        and visible[2] <= work_rect[2] + tol
+        and visible[3] <= work_rect[3] + tol
+        and _close_region_on_screen(visible, work_rect)
+    )
+    emit(f"WIN_FIT launch={launch_index} work_w={work_w} work_h={work_h} window_w={win_w} window_h={win_h} fits={fits}")
+    if not fits:
+        fail('WINDOW_FIT')
+
+
 def launch_and_wait(app_exe, install_dir, backend_exe, cell, launch_index):
     port = free_port()
     TRACKED_PORTS.add(port)
@@ -694,6 +751,7 @@ def launch_and_wait(app_exe, install_dir, backend_exe, cell, launch_index):
     )
     track_popen(proc)
     hwnd = wait_main_window(proc.pid, proc, 120)
+    _check_fit(hwnd, launch_index)
     backend_pids = wait_backend(install_dir, backend_exe, proc, 120)
     backend_proc, backend_create_time, backend_ports = bind_backend(proc, backend_pids, install_dir, backend_exe)
     if not track_process(backend_proc, backend_create_time):
@@ -833,7 +891,7 @@ def _close_region_on_screen(rect, bounds):
 
 
 def _window_visibility_metrics(hwnd, bounds):
-    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+    left, top, right, bottom = _visible_rect(hwnd)
     virtual_left, virtual_top, virtual_right, virtual_bottom = bounds
     return (
         f'screen_w={virtual_right - virtual_left} '
@@ -848,39 +906,15 @@ def _ensure_close_region_visible(hwnd):
     if not win32gui.IsWindow(hwnd):
         fail('WINDOW_GONE')
     if win32gui.IsIconic(hwnd):
-        try:
-            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-        except Exception:
-            fail('WINDOW_RESTORE')
-        deadline = time.monotonic() + 0.8
-        while win32gui.IsIconic(hwnd) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if win32gui.IsIconic(hwnd):
-            fail('WINDOW_RESTORE_TIMEOUT')
+        fail('WINDOW_MINIMIZED')
+    if not win32gui.IsWindowVisible(hwnd):
+        fail('WINDOW_NOT_VISIBLE')
     bounds = _virtual_screen_rect()
-    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-    virtual_left, virtual_top, virtual_right, virtual_bottom = bounds
-    width = right - left
-    height = bottom - top
-    if width <= 0 or height <= 0 or virtual_right <= virtual_left or virtual_bottom <= virtual_top:
+    rect = _visible_rect(hwnd)
+    if rect[2] <= rect[0] or rect[3] <= rect[1]:
         fail('WINDOW_BOUNDS')
-    margin = 8
-    new_left = virtual_right - width - margin
-    new_top = virtual_top + margin
-    try:
-        win32gui.SetWindowPos(
-            hwnd,
-            0,
-            new_left,
-            new_top,
-            0,
-            0,
-            0x0001 | 0x0004 | 0x0010,
-        )
-    except Exception:
-        fail('WINDOW_MOVE')
-    time.sleep(0.05)
-    rect = win32gui.GetWindowRect(hwnd)
+    if not _window_on_screen(rect, bounds):
+        fail('WINDOW_NOT_VISIBLE')
     if not _close_region_on_screen(rect, bounds):
         fail('CLOSE_REGION_NOT_VISIBLE')
 
@@ -1067,7 +1101,7 @@ def _validate_native_close_point(hwnd, expected_pid, proc, point, bounds):
     virtual_left, virtual_top, virtual_right, virtual_bottom = bounds
     if not (virtual_left <= x < virtual_right and virtual_top <= y < virtual_bottom):
         fail('CLOSE_POINT_SCREEN_BOUNDS')
-    window_rect = win32gui.GetWindowRect(hwnd)
+    window_rect = _visible_rect(hwnd)
     if not _close_region_on_screen(window_rect, bounds):
         fail('CLOSE_REGION_NOT_VISIBLE')
     win_left, win_top, win_right, win_bottom = window_rect

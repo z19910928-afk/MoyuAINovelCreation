@@ -8,12 +8,19 @@ on:
       - diagnostics/moyu-win/case.cjs
       - diagnostics/moyu-win/dialog.py
       - diagnostics/moyu-win/exercise.cjs
+      - desktop/main.cjs
+      - desktop/runtime.cjs
+      - tests/desktop_runtime.test.cjs
+      - docs/current-bytes-manifest-local-review.json
 permissions:
   contents: read
 jobs:
   windows-native-save:
     runs-on: windows-latest
     timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - name: Checkout isolated diagnostic branch
         uses: actions/checkout@v7
@@ -27,12 +34,18 @@ jobs:
           $ErrorActionPreference = 'Stop'
           try {
             $base = '807cb168f1e5b221564ac34907e2345dd6137879'
-            $expected = @(
+            $expectedAdded = @(
               '.github/workflows/windows-native-save.yml',
               'diagnostics/moyu-win/matrix.py',
               'diagnostics/moyu-win/case.cjs',
               'diagnostics/moyu-win/dialog.py',
               'diagnostics/moyu-win/exercise.cjs'
+            )
+            $expectedModified = @(
+              'desktop/main.cjs',
+              'desktop/runtime.cjs',
+              'tests/desktop_runtime.test.cjs',
+              'docs/current-bytes-manifest-local-review.json'
             )
 
             git cat-file -e "${base}^{commit}" 2>$null
@@ -42,16 +55,38 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'ancestor' }
 
             $raw = @(git -c core.abbrev=40 diff --raw --no-abbrev --full-index --no-renames --no-ext-diff $base HEAD 2>$null)
-            if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 5) { throw 'diff' }
+            if ($LASTEXITCODE -ne 0 -or $raw.Count -ne 9) { throw 'diff' }
 
+            $addedSeen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            $modifiedSeen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
             $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
             foreach ($line in $raw) {
-              if ($line -notmatch '^:000000 100644 [0-9a-f]{40} [0-9a-f]{40} A\t(.+)$') { throw 'mode-or-status' }
-              if (-not $seen.Add($matches[1])) { throw 'duplicate' }
+              if ($line -notmatch '^:([0-9]{6}) ([0-9]{6}) [0-9a-f]{40} [0-9a-f]{40} ([AM])\t(.+)$') { throw 'mode-or-status' }
+              $oldMode = $matches[1]
+              $newMode = $matches[2]
+              $status = $matches[3]
+              $path = $matches[4]
+              if (-not $seen.Add($path)) { throw 'duplicate' }
+              if ($status -eq 'A') {
+                if ($oldMode -ne '000000' -or $newMode -ne '100644') { throw 'mode-or-status' }
+                if (-not $addedSeen.Add($path)) { throw 'duplicate' }
+              } elseif ($status -eq 'M') {
+                if ($oldMode -ne '100644' -or $newMode -ne '100644') { throw 'mode-or-status' }
+                if (-not $modifiedSeen.Add($path)) { throw 'duplicate' }
+              } else {
+                throw 'mode-or-status'
+              }
             }
-            if ($seen.Count -ne $expected.Count) { throw 'count' }
-            foreach ($path in $expected) {
-              if (-not $seen.Contains($path)) { throw 'path' }
+            if ($seen.Count -ne 9 -or $addedSeen.Count -ne $expectedAdded.Count -or $modifiedSeen.Count -ne $expectedModified.Count) { throw 'count' }
+            foreach ($path in $expectedAdded) {
+              if (-not $addedSeen.Contains($path)) { throw 'path' }
+            }
+            foreach ($path in $expectedModified) {
+              if (-not $modifiedSeen.Contains($path)) { throw 'path' }
+            }
+
+            $allExpected = @($expectedAdded + $expectedModified)
+            foreach ($path in $allExpected) {
               $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
               if ($item.PSIsContainer) { throw 'container' }
               if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'reparse' }
@@ -92,14 +127,375 @@ jobs:
           npm ci --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements.txt -r desktop/requirements-build.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           python -m pip install pywinauto==0.6.9 pywin32==311 psutil==7.0.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run isolated Windows native save matrix
+      - name: Run desktop runtime tests
         shell: pwsh
         run: |
-          python diagnostics/moyu-win/matrix.py
-          exit $LASTEXITCODE
+          $PSNativeCommandUseErrorActionPreference = $false
+          $ErrorActionPreference = 'Stop'
+          $testLog = Join-Path $env:RUNNER_TEMP 'moyu-desktop-runtime-test.log'
+          $testExit = 1
+          try {
+            & node --test tests/desktop_runtime.test.cjs *> $testLog
+            $testExit = $LASTEXITCODE
+          } catch {
+            $testExit = 1
+          }
+          if ($testExit -ne 0) {
+            Write-Output 'MOYU_TEST_FAILURE_CLASS=desktop_runtime'
+            Write-Output "MOYU_TEST_EXIT_CODE=$testExit"
+            exit $testExit
+          }
+          Write-Output 'MOYU_TEST_SUCCESS=1'
+          Write-Output 'MOYU_TEST_EXIT_CODE=0'
+
+      - name: Build Windows NSIS installer and run isolated matrix
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $ErrorActionPreference = 'Stop'
+          $artifact = 'dist/Moyu-0.1.17-win-x64.exe'
+          $distDir = 'dist'
+
+          $distPre = Get-Item -LiteralPath $distDir -Force -ErrorAction SilentlyContinue
+          if ($null -ne $distPre) {
+            Write-Output 'MOYU_BUILD_FAILURE_CLASS=preflight_dist_exists'
+            Write-Output 'MOYU_BUILD_EXIT_CODE=1'
+            exit 1
+          }
+          $artifactPre = Get-Item -LiteralPath $artifact -Force -ErrorAction SilentlyContinue
+          if ($null -ne $artifactPre) {
+            Write-Output 'MOYU_BUILD_FAILURE_CLASS=preflight_target_exists'
+            Write-Output 'MOYU_BUILD_EXIT_CODE=1'
+            exit 1
+          }
+          Write-Output 'MOYU_BUILD_PREFLIGHT_SUCCESS=1'
+
+          $buildLog = Join-Path $env:RUNNER_TEMP 'moyu-desktop-build.log'
+          $buildExit = 1
+          try {
+            & python scripts/build_desktop.py --arch x64 *> $buildLog
+            $buildExit = $LASTEXITCODE
+          } catch {
+            $buildExit = 1
+          }
+          if ($buildExit -ne 0) {
+            Write-Output 'MOYU_BUILD_FAILURE_CLASS=desktop_build'
+            Write-Output "MOYU_BUILD_EXIT_CODE=$buildExit"
+            exit $buildExit
+          }
+          Write-Output 'MOYU_BUILD_SUCCESS=1'
+          Write-Output 'MOYU_BUILD_EXIT_CODE=0'
+
+          $distItem = Get-Item -LiteralPath $distDir -Force -ErrorAction SilentlyContinue
+          if ($null -eq $distItem -or -not $distItem.PSIsContainer -or (($distItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+            Write-Output 'MOYU_ARTIFACT_FAILURE_CLASS=dist_not_regular_directory'
+            Write-Output 'MOYU_ARTIFACT_EXIT_CODE=1'
+            exit 1
+          }
+
+          $item = Get-Item -LiteralPath $artifact -Force -ErrorAction SilentlyContinue
+          if ($null -eq $item -or $item.PSIsContainer -or (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) -or $item.Length -le 0) {
+            Write-Output 'MOYU_ARTIFACT_FAILURE_CLASS=missing_or_not_file'
+            Write-Output 'MOYU_ARTIFACT_EXIT_CODE=1'
+            exit 1
+          }
+
+          $hash = Get-FileHash -LiteralPath $artifact -Algorithm SHA256 -ErrorAction SilentlyContinue
+          if ($null -eq $hash) {
+            Write-Output 'MOYU_ARTIFACT_FAILURE_CLASS=hash_invalid'
+            Write-Output 'MOYU_ARTIFACT_EXIT_CODE=1'
+            exit 1
+          }
+          $sha = $hash.Hash.ToLowerInvariant()
+          if ($sha -notmatch '^[0-9a-f]{64}$') {
+            Write-Output 'MOYU_ARTIFACT_FAILURE_CLASS=hash_invalid'
+            Write-Output 'MOYU_ARTIFACT_EXIT_CODE=1'
+            exit 1
+          }
+          $env:MOYU_FIT_SHA256 = $sha
+          Write-Output 'MOYU_ARTIFACT_SUCCESS=1'
+          Write-Output 'MOYU_ARTIFACT_EXIT_CODE=0'
+
+          $matrixLog = Join-Path $env:RUNNER_TEMP 'moyu-win-matrix.log'
+          $matrixExit = 1
+          try {
+            & python diagnostics/moyu-win/matrix.py *> $matrixLog
+            $matrixExit = $LASTEXITCODE
+          } catch {
+            $matrixExit = 1
+          }
+
+          $matrixLines = $null
+          try {
+            $matrixLines = @(Get-Content -LiteralPath $matrixLog -Encoding UTF8 -ErrorAction Stop)
+          } catch {
+            $matrixLines = $null
+          }
+
+          $filtered = [System.Collections.Generic.List[string]]::new()
+          $dim = '(?:[2-9][0-9]{2}|[1-9][0-9]{3,4})'
+          $port = '(?:[1-9][0-9]{2,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])'
+          $fit1 = $false
+          $fit2 = $false
+          $fitCount = 0
+          $fitInvalid = $false
+          $closeCount = 0
+          $closeInvalid = $false
+          $closeStages=@{};$closeHits=@{};$curClose='';$fitWins=@{};$closeDim=$null
+          $actionCounts = @{}
+          $actionInvalid = $false
+          $overwriteNoCount = 0
+          $overwriteYesCount = 0
+          $fileCounts = @{}
+          $fileShas = @{}
+          $fileInvalid = $false
+          $phaseCounts = @{}
+          $phaseInvalid = $false
+          $exportSha = $null
+          $exitSeed = $false
+          $exitFinal = $false
+          $exitCount = 0
+          $phaseCount = 0
+          $phaseSeen = @{}
+          $dialogSeen = @{}
+          $overwriteNo = $false
+          $overwriteYes = $false
+          $allOk = $false
+          $installerHash = $null
+          $installerCount = 0
+          $hashConflict = $false
+          $failMarkerCount = 0
+
+          if ($null -ne $matrixLines) {
+            foreach ($line in $matrixLines) {
+              if ($null -eq $line) { continue }
+              if ($line.Length -lt 1 -or $line.Length -gt 400) { continue }
+
+              if ($line -cmatch '^WIN_BASELINE_CHECK=1$') { $filtered.Add($line); continue }
+              if ($line -cmatch '^WIN_SESSION_ID=[0-9]{1,3}$') { $filtered.Add($line); continue }
+              if ($line -cmatch '^WIN_USER_INTERACTIVE=1$') { $filtered.Add($line); continue }
+              if ($line -cmatch '^WIN_JOB_INIT=1 active=1$') { $filtered.Add($line); continue }
+              if ($line -cmatch '^WIN_ENV_ISOLATED=1$') { $filtered.Add($line); continue }
+              if ($line -cmatch '^WIN_STAGE name=(download|install|verify_install|launch1|seed|close_seed|launch2|reopen|stop_backend|offline|close_continue|export|close_exit)$') {
+                $n = $Matches[1]
+                if ($n -like 'close_*') { $closeStages[$n] = 1 + [int]($closeStages[$n]); $curClose = $n } else { $curClose = '' }
+                $filtered.Add($line); continue
+              }
+
+              if ($line -cmatch '^WIN_INSTALLER_OK size=[1-9][0-9]{0,9} sha256=([0-9a-f]{64})$') {
+                $installerCount++
+                if ($null -eq $installerHash) {
+                  $installerHash = $Matches[1]
+                } elseif ($installerHash -ne $Matches[1]) {
+                  $hashConflict = $true
+                }
+                $filtered.Add($line)
+                continue
+              }
+
+              if ($line -cmatch '^WIN_INSTALLED version=0\.1\.17$') { $filtered.Add($line); continue }
+
+              if ($line -cmatch ('^WIN_FIT launch=([12]) work_w=(' + $dim + ') work_h=(' + $dim + ') window_w=(' + $dim + ') window_h=(' + $dim + ') fits=([01])$')) {
+                $fitCount++
+                if ($Matches[1] -eq '1') { $fit1 = $true } else { $fit2 = $true }
+                if (($Matches[6] -ne '1') -or ([int]$Matches[4] -gt ([int]$Matches[2] + 2)) -or ([int]$Matches[5] -gt ([int]$Matches[3] + 2))) {
+                  $fitInvalid = $true
+                }
+                $fitWins[$Matches[1]] = "$($Matches[4])x$($Matches[5])"
+                $filtered.Add($line)
+                continue
+              }
+              if ($line -cmatch '^WIN_FIT ') { $fitInvalid = $true; continue }
+
+              if ($line -cmatch ('^WIN_LAUNCH launch=([12]) port=' + $port + ' main_ok=1 hwnd_ok=1 backend_ok=1 debug_ok=1$')) { $filtered.Add($line); continue }
+
+              if ($line -cmatch ('^WIN_CLOSE_DIAG native_hit=[01] titlebar_count=[0-9]{1,2} titlebar_visible=[01] titlebar_buttons=[0-9]{1,2} close_id_count=[0-9]{1,2} screen_w=' + $dim + ' screen_h=' + $dim + ' window_w=' + $dim + ' window_h=' + $dim + ' full_window_visible=[01] close_area_visible=[01]$')) { $filtered.Add($line); continue }
+
+              if ($line -cmatch ('^WIN_CLOSE method=NATIVE_MOUSE_CLICK hwnd_ok=1 pid_ok=1 titlebar_count=[0-9]{1,2} close_id_count=[0-9]{1,2} close_ready=1 native_hit=1 foreground=1 ownership=1 bounds=1 screen_w=' + $dim + ' screen_h=' + $dim + ' window_w=' + $dim + ' window_h=' + $dim + ' full_window_visible=1 close_area_visible=1$')) { $closeCount++
+                $null = $line -cmatch 'screen_w=([0-9]+) screen_h=([0-9]+) window_w=([0-9]+) window_h=([0-9]+)'
+                $d = "$($Matches[1])x$($Matches[2])/$($Matches[3])x$($Matches[4])"
+                $w = "$($Matches[3])x$($Matches[4])"
+                $k = if ($curClose -eq 'close_seed') { '1' } else { '2' }
+                if ([int]($closeStages[$curClose]) -ne 1 -or $fitWins[$k] -ne $w) { $closeInvalid = $true }
+                else {
+                  $closeHits[$curClose] = 1 + [int]($closeHits[$curClose])
+                  if ($null -eq $closeDim) { $closeDim = $d } elseif ($closeDim -ne $d) { $closeInvalid = $true }
+                }
+                $filtered.Add($line); continue }
+              if ($line -cmatch '^WIN_CLOSE ') { $closeInvalid = $true; continue }
+
+              if ($line -cmatch '^WIN_BACKEND_STOPPED count=[0-9]{1,3} ports=0$') { $filtered.Add($line); continue }
+
+              if ($line -cmatch '^WIN_EXIT_OK stage=(seed|final) code=0 duration_ms=[1-9][0-9]{0,6} product_procs=0 backend_ports=0 cdp_clients=0$') {
+                $exitCount++
+                if ($Matches[1] -eq 'seed') { $exitSeed = $true } else { $exitFinal = $true }
+                $c = if ($Matches[1] -eq 'seed') { 'close_seed' } else { 'close_exit' }
+                if ($curClose -ne $c -or [int]($closeHits[$c]) -ne 1) { $closeInvalid = $true }
+                $filtered.Add($line)
+                continue
+              }
+
+              if ($line -cmatch '^WIN_G_OK phase=(seed|reopen|offline|export) rc=0 duration_ms=[1-9][0-9]{0,6} stdout_ok=1 cdp_clients=0$') { $filtered.Add($line); continue }
+
+              if ($line -cmatch '^WIN_DIALOG_DIAG stage=uia_labels controls=[0-9]{1,3} buttons=[0-9]{1,3} parent_ok=[0-9]{1,3} ready=[0-9]{1,3} uia_continue=[01] uia_exit=[01] win32_continue=[01] win32_exit=[01]$') { $filtered.Add($line); continue }
+
+              if ($line -cmatch '^WIN_DIALOG action=(CONTINUE|EXIT) method=UIA_INVOKE owner_exact=1 ok=1$') {
+                $dialogSeen[$Matches[1]] = $true
+                $filtered.Add($line)
+                continue
+              }
+
+              if ($line -cmatch '^WIN_ALL_OK=1$') {
+                $allOk = $true
+                $filtered.Add($line)
+                continue
+              }
+
+              if ($line -cmatch '^WIN_JOB_OK reason=normal active=1$') { $filtered.Add($line); continue }
+
+              if ($line -cmatch '^WIN_FAIL stage=(baseline|session|env|job|preflight|download|install|verify_install|launch1|seed|close_seed|launch2|reopen|stop_backend|offline|close_continue|export|close_exit|final) code=([1-9][0-9]{0,9}|[A-Z][A-Z0-9_]{0,63})$') {
+                $failMarkerCount++
+                $filtered.Add("WIN_FAIL stage=$($Matches[1]) code=$($Matches[2])")
+                continue
+              }
+              if ($line -cmatch '^WIN_FAIL stage=(baseline|session|env|job|preflight|download|install|verify_install|launch1|seed|close_seed|launch2|reopen|stop_backend|offline|close_continue|export|close_exit|final) code=') {
+                $failMarkerCount++
+                $filtered.Add("WIN_FAIL stage=$($Matches[1]) code=UNKNOWN_ERROR")
+                continue
+              }
+              if ($line -cmatch '^WIN_FAIL ') { $failMarkerCount++; $filtered.Add('WIN_FAIL stage=unknown code=UNKNOWN_ERROR'); continue }
+
+              if ($line -cmatch '^H PHASE phase=(seed|reopen) chapters=[1-9][0-9]{0,2} status=200 dirty=0 sha=[0-9a-f]{64} ok=1$') {
+                $phaseCount++
+                $phaseSeen[$Matches[1]] = $true
+                $phaseCounts[$Matches[1]] = 1 + [int]($phaseCounts[$Matches[1]])
+                $filtered.Add($line)
+                continue
+              }
+
+              if ($line -cmatch '^H PHASE phase=offline status=503 dirty=1 chapter=[1-9][0-9]{0,2} sha=[0-9a-f]{64} ok=1$') {
+                $phaseCount++
+                $phaseSeen['offline'] = $true
+                $phaseCounts['offline'] = 1 + [int]($phaseCounts['offline'])
+                $filtered.Add($line)
+                continue
+              }
+
+              if ($line -cmatch '^H PHASE phase=export chapters=[1-9][0-9]{0,2} files=[1-9][0-9]{0,2} dirty=1 status=503 sha=([0-9a-f]{64}) ok=1$') {
+                $phaseCount++
+                $phaseSeen['export'] = $true
+                $phaseCounts['export'] = 1 + [int]($phaseCounts['export'])
+                $exportSha = $Matches[1]
+                $filtered.Add($line)
+                continue
+              }
+              if ($line -cmatch '^H PHASE ') { $phaseInvalid = $true; continue }
+
+              if ($line -cmatch '^H FILE tag=(old|txt|json|reject) bytes=[1-9][0-9]{0,8} sha=([0-9a-f]{64})$') {
+                $fileCounts[$Matches[1]] = 1 + [int]($fileCounts[$Matches[1]])
+                $fileShas[$Matches[1]] = $Matches[2]
+                $filtered.Add($line)
+                continue
+              }
+              if ($line -cmatch '^H FILE ') { $fileInvalid = $true; continue }
+
+              if ($line -cmatch '^H DLG ACTION_(CANCEL|SAVE|NO|YES) ms=[1-9][0-9]{0,6} ctrl_id=[0-9]$') { $filtered.Add($line); continue }
+              if ($line -cmatch '^H DLG WINDOW_OVERWRITE ms=[1-9][0-9]{0,6} ctrl_yes=[0-9]{1,2} ctrl_no=[0-9]{1,2}$') { $filtered.Add($line); continue }
+              if ($line -cmatch '^H DLG EXIT ms=[1-9][0-9]{0,6} result=0$') { $filtered.Add($line); continue }
+
+              if ($line -cmatch '^H ACTION action=(cancel|save) file=(native\.txt|native\.json) code=0 next_dialog=na elapsed=[1-9][0-9]{0,6} ok=1$') {
+                $actionKey = "$($Matches[1]):$($Matches[2])"
+                $actionCounts[$actionKey] = 1 + [int]($actionCounts[$actionKey])
+                $filtered.Add($line)
+                continue
+              }
+
+              if ($line -cmatch '^H ACTION action=(overwrite-no|overwrite-yes) file=overwrite\.json code=0 next_dialog=na elapsed=[1-9][0-9]{0,6} ok=1$') {
+                if ($Matches[1] -eq 'overwrite-no') { $overwriteNo = $true; $overwriteNoCount++ } else { $overwriteYes = $true; $overwriteYesCount++ }
+                $filtered.Add($line)
+                continue
+              }
+              if ($line -cmatch '^H ACTION ') { $actionInvalid = $true; continue }
+
+              if ($line -cmatch '^H FAIL phase=(seed|reopen|offline|export) code=([1-9][0-9]{0,9}|[A-Z][A-Z0-9_]{0,63})$') {
+                $failMarkerCount++
+                $filtered.Add("H FAIL phase=$($Matches[1]) code=$($Matches[2])")
+                continue
+              }
+              if ($line -cmatch '^H FAIL phase=(seed|reopen|offline|export) code=') {
+                $failMarkerCount++
+                $filtered.Add("H FAIL phase=$($Matches[1]) code=UNKNOWN_ERROR")
+                continue
+              }
+              if ($line -cmatch '^H FAIL ') { $failMarkerCount++; $filtered.Add('H FAIL phase=unknown code=UNKNOWN_ERROR'); continue }
+            }
+          }
+
+          foreach ($line in $filtered) {
+            Write-Output $line
+          }
+          Write-Output "WIN_CANDIDATE_SHA256=$sha"
+
+          if ($matrixExit -ne 0) {
+            Write-Output 'MOYU_MATRIX_FAILURE_CLASS=isolated_matrix'
+            Write-Output "MOYU_MATRIX_EXIT_CODE=$matrixExit"
+            exit $matrixExit
+          }
+
+          $evidenceOk = (
+            ($null -ne $matrixLines) -and
+            ($filtered.Count -gt 0) -and
+            ($failMarkerCount -eq 0) -and
+            $fit1 -and $fit2 -and ($fitCount -eq 2) -and (-not $fitInvalid) -and
+            ($closeCount -eq 3) -and (-not $closeInvalid) -and
+            (@('close_seed','close_continue','close_exit').Where({ $closeStages[$_] -eq 1 -and $closeHits[$_] -eq 1 }).Count -eq 3) -and
+            $exitSeed -and $exitFinal -and ($exitCount -eq 2) -and
+            ($phaseCount -eq 4) -and (-not $phaseInvalid) -and
+            ($phaseCounts['seed'] -eq 1) -and
+            ($phaseCounts['reopen'] -eq 1) -and
+            ($phaseCounts['offline'] -eq 1) -and
+            ($phaseCounts['export'] -eq 1) -and
+            $phaseSeen.ContainsKey('seed') -and
+            $phaseSeen.ContainsKey('reopen') -and
+            $phaseSeen.ContainsKey('offline') -and
+            $phaseSeen.ContainsKey('export') -and
+            $dialogSeen.ContainsKey('CONTINUE') -and
+            $dialogSeen.ContainsKey('EXIT') -and
+            ($actionCounts['cancel:native.txt'] -eq 1) -and
+            ($actionCounts['cancel:native.json'] -eq 1) -and
+            ($actionCounts['save:native.txt'] -eq 1) -and
+            ($actionCounts['save:native.json'] -eq 1) -and
+            (-not $actionInvalid) -and
+            ($overwriteNoCount -eq 1) -and ($overwriteYesCount -eq 1) -and
+            ($fileCounts['old'] -eq 1) -and
+            ($fileCounts['txt'] -eq 1) -and
+            ($fileCounts['json'] -eq 1) -and
+            ($fileCounts['reject'] -eq 1) -and
+            (-not $fileInvalid) -and
+            ($null -ne $exportSha) -and
+            ($null -ne $fileShas['old']) -and
+            ($null -ne $fileShas['reject']) -and
+            ($null -ne $fileShas['json']) -and
+            ($fileShas['old'] -eq $fileShas['reject']) -and
+            ($fileShas['json'] -eq $exportSha) -and
+            ($fileShas['old'] -ne $fileShas['json']) -and
+            $allOk -and
+            ($installerCount -eq 1) -and
+            (-not $hashConflict) -and
+            ($null -ne $installerHash) -and
+            ($installerHash -eq $sha)
+          )
+          if (-not $evidenceOk) {
+            Write-Output 'MOYU_MATRIX_FAILURE_CLASS=matrix_log_evidence'
+            Write-Output 'MOYU_MATRIX_EXIT_CODE=1'
+            exit 1
+          }
+
+          Write-Output 'MOYU_MATRIX_SUCCESS=1'
+          Write-Output 'MOYU_MATRIX_EXIT_CODE=0'

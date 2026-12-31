@@ -1,6 +1,6 @@
 'use strict';
 
-const {app, BrowserWindow, Menu, dialog, net, protocol, session, shell} = require('electron');
+const {app, BrowserWindow, Menu, dialog, net, protocol, screen, session, shell} = require('electron');
 const {spawn} = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -403,7 +403,8 @@ async function registerLocalProtocol() {
 
 function createWindow() {
   window = new BrowserWindow({
-    title: applicationName, width: 1440, height: 1000, minWidth: 1100, minHeight: 760,
+    ...runtime.constrainWindowOptions({width: 1440, height: 1000, minWidth: 1100, minHeight: 760}, process.platform === 'win32' ? screen.getPrimaryDisplay().workArea : null, process.platform),
+    title: applicationName,
     backgroundColor: '#ffffff', show: false,
     webPreferences: {partition: 'persist:moyu', nodeIntegration: false,
       contextIsolation: true, sandbox: true, webSecurity: true,
