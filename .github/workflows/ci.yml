@@ -66,13 +66,100 @@ jobs:
         run: |
           node tests/javascript_scope_fixtures.cjs
           node tests/javascript_dependencies_fixtures.cjs
-      - name: Browser regressions
+
+  browser-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install Python runtime
+        run: python -m pip install -r requirements.txt ruff==0.17.8
+      - name: Install browser regression runtime
+        run: |
+          npm install --prefix "$RUNNER_TEMP/moyu-browser-runtime" --no-audit --no-fund --package-lock=false playwright@1.62.1 eslint@10.17.0 globals@17.15.1 acorn@8.19.2 eslint-scope@9.1.3 pyright@1.1.414
+          "$RUNNER_TEMP/moyu-browser-runtime/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Verify and run browser regression shard
         env:
           MOYU_PLAYWRIGHT_MODULE: ${{ runner.temp }}/moyu-browser-runtime/node_modules/playwright
           MOYU_TEST_PYTHON: python
+          SHARD_INDEX: ${{ matrix.shard }}
         run: |
-          set -e
-          for test in tests/*regressions.cjs; do
+          set -euo pipefail
+          shard_count=4
+          regression_list="$RUNNER_TEMP/browser-regressions.list"
+          shopt -s nullglob
+          candidates=(tests/*regressions.cjs)
+          shopt -u nullglob
+          for candidate in "${candidates[@]}"; do
+            if [[ -L "$candidate" ]]; then
+              echo "Symlink browser regression file is not allowed: $candidate" >&2
+              exit 1
+            fi
+            if [[ ! -f "$candidate" ]]; then
+              echo "Browser regression path is not a regular file: $candidate" >&2
+              exit 1
+            fi
+            if [[ ! -r "$candidate" ]]; then
+              echo "Browser regression file is not readable: $candidate" >&2
+              exit 1
+            fi
+          done
+          printf '%s\0' "${candidates[@]}" | LC_ALL=C sort -z -s > "$regression_list"
+          mapfile -t -d '' tests < "$regression_list"
+          total=${#tests[@]}
+          if (( total < 69 )); then
+            echo "Expected at least 69 browser regression files, found $total" >&2
+            exit 1
+          fi
+          if (( SHARD_INDEX < 0 || SHARD_INDEX >= shard_count )); then
+            echo "Invalid shard index: $SHARD_INDEX" >&2
+            exit 1
+          fi
+          declare -a shard_counts
+          for ((i = 0; i < shard_count; i++)); do
+            shard_counts[$i]=0
+          done
+          for ((i = 0; i < total; i++)); do
+            shard=$((i % shard_count))
+            shard_counts[$shard]=$((shard_counts[$shard] + 1))
+          done
+          for ((i = 0; i < shard_count; i++)); do
+            if (( shard_counts[$i] == 0 )); then
+              echo "Shard $i is empty" >&2
+              exit 1
+            fi
+          done
+          assigned_total=$((shard_counts[0] + shard_counts[1] + shard_counts[2] + shard_counts[3]))
+          if (( assigned_total != total )); then
+            echo "Sharding plan does not cover all files: assigned $assigned_total of $total" >&2
+            exit 1
+          fi
+          echo "Browser regression files: $total (minimum 69)"
+          echo "Sharding plan: shard0=${shard_counts[0]} shard1=${shard_counts[1]} shard2=${shard_counts[2]} shard3=${shard_counts[3]}"
+          shard_tests=()
+          for ((i = 0; i < total; i++)); do
+            if (( i % shard_count == SHARD_INDEX )); then
+              shard_tests+=("${tests[$i]}")
+            fi
+          done
+          if (( ${#shard_tests[@]} == 0 )); then
+            echo "Shard $SHARD_INDEX has no assigned browser regression files" >&2
+            exit 1
+          fi
+          for test in "${shard_tests[@]}"; do
             echo "== $test"
             node "$test"
           done

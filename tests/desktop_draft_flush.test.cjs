@@ -5,11 +5,18 @@ const {test} = require('node:test');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const {execFile} = require('node:child_process');
+const {setTimeout: startTimer, clearTimeout: clearTimer} = require('node:timers');
 const {setTimeout: pause} = require('node:timers/promises');
 const {_electron: electron} = require(process.env.MOYU_PLAYWRIGHT_MODULE || 'playwright');
 const executablePath = require('electron');
 const {openView} = require('./_studio_ui_helper.cjs');
 const root = path.resolve(__dirname, '..');
+const taskkillPath = path.win32.join(
+  process.env.SystemRoot || process.env.SYSTEMROOT || process.env.WINDIR || 'C:\\Windows',
+  'System32',
+  'taskkill.exe'
+);
 
 async function until(check, name) {
   const deadline = Date.now() + 15000;
@@ -18,6 +25,53 @@ async function until(check, name) {
     await pause(30);
   }
   throw Error('Timed out: ' + name);
+}
+
+async function closeWindows(instance) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = startTimer(() => reject(Error('Timed out closing Electron')), 15000);
+  });
+  try {
+    await Promise.race([instance.close(), timeout]);
+  } finally {
+    clearTimer(timer);
+  }
+}
+
+async function killWindowsTree(child) {
+  const closed = new Promise(resolve => child.once('close', resolve));
+  if (!Number.isInteger(child.pid) || child.pid <= 1 || child.exitCode !== null || child.signalCode !== null) {
+    throw Error('Electron process is not alive before abrupt shutdown');
+  }
+  const deadline = Date.now() + 15000;
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = startTimer(
+      () => reject(Error('Timed out waiting for Electron process tree to close')),
+      Math.max(0, deadline - Date.now())
+    );
+  });
+  const taskkill = new Promise((resolve, reject) => {
+    execFile(taskkillPath, ['/PID', String(child.pid), '/T', '/F'], {
+      windowsHide: true,
+      timeout: Math.max(1, deadline - Date.now())
+    }, error => {
+      if (error) reject(error);
+      else resolve();
+    });
+  });
+  try {
+    await Promise.race([
+      Promise.all([taskkill, closed]),
+      timeout
+    ]);
+  } finally {
+    clearTimer(timer);
+  }
+  if (child.exitCode === null && child.signalCode === null) {
+    throw Error('abrupt test shutdown');
+  }
 }
 
 test('offline drafts reach disk through the editor session and survive an abrupt main-process exit', async t => {
@@ -36,6 +90,7 @@ test('offline drafts reach disk through the editor session and survive an abrupt
   async function withEditor(run) {
     const instance = await electron.launch({executablePath,args:[root,'--smoke-test'],cwd:tmp,env,timeout:60000});
     const child = instance.process();
+    let firstError;
     try {
       const page = await instance.firstWindow({timeout:60000});
       page.setDefaultTimeout(20000);
@@ -50,8 +105,25 @@ test('offline drafts reach disk through the editor session and survive an abrupt
       await page.waitForFunction(()=>typeof backendOnline!=='undefined' && backendOnline && confirmedState && !syncInFlight && !isDirty());
       await openView(page,'editor');
       await run({instance,child,page,identity});
+    } catch (error) {
+      firstError = error;
+      throw error;
     } finally {
-      if (child.exitCode===null && child.signalCode===null) await instance.close().catch(()=>child.kill());
+      if (child.exitCode===null && child.signalCode===null) {
+        try {
+          if (process.platform === 'win32') {
+            await closeWindows(instance);
+          } else {
+            await instance.close().catch(()=>child.kill());
+          }
+        } catch (cleanupError) {
+          if (firstError) {
+            firstError.cleanupError = cleanupError;
+          } else {
+            throw cleanupError;
+          }
+        }
+      }
     }
   }
   const last = '离线缓存的最后一段临时文字。';
@@ -91,8 +163,12 @@ test('offline drafts reach disk through the editor session and survive an abrupt
     // flushStorageData has no completion callback. Leave the browser's
     // storage worker a short interval, then bypass the normal quit path.
     await pause(150);
-    child.kill('SIGKILL');
-    await until(()=>child.signalCode!==null || child.exitCode!==null,'abrupt test shutdown');
+    if (process.platform === 'win32') {
+      await killWindowsTree(child);
+    } else {
+      child.kill('SIGKILL');
+      await until(()=>child.signalCode!==null || child.exitCode!==null,'abrupt test shutdown');
+    }
   });
   await withEditor(async ({page})=>{
     assert.equal(await page.locator('#chapterBody').inputValue(),last);

@@ -6,8 +6,8 @@
   "files": [
     {
       "path": ".github/workflows/ci.yml",
-      "lines": 78,
-      "sha256": "0abfbc6836c3c6986cb656c4beb9b10bef03a12baa835ad16d6048fe118abcef"
+      "lines": 165,
+      "sha256": "16078dc01b0e5498394da57db939c2f2db0d265710de3cc955b8f506596ceb55"
     },
     {
       "path": ".github/workflows/desktop.yml",
@@ -1036,8 +1036,8 @@
     },
     {
       "path": "tests/desktop_draft_flush.test.cjs",
-      "lines": 101,
-      "sha256": "a8b4f0a5743e6c1c4c330e81e11877ea1c40e9111a9cdecddebc54f527cb26a3"
+      "lines": 177,
+      "sha256": "dc1afb023a513443b3ebb0306cffe8f265f7ca205fb8374780b28db574e10046"
     },
     {
       "path": "tests/desktop_draft_reopen.test.cjs",
