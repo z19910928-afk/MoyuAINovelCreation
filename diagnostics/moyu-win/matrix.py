@@ -577,24 +577,32 @@ def find_main_window(main_pid):
             _, pid = win32process.GetWindowThreadProcessId(hwnd)
             if pid != main_pid:
                 return True
-            title = win32gui.GetWindowText(hwnd)
             cls = win32gui.GetClassName(hwnd)
             rect = win32gui.GetWindowRect(hwnd)
             width = rect[2] - rect[0]
             height = rect[3] - rect[1]
             if width < 200 or height < 150:
                 return True
-            if cls.startswith("Chrome_WidgetWin") or title:
-                candidates.append((width * height, hwnd))
+            if not cls.startswith("Chrome_WidgetWin"):
+                return True
+            if win32gui.GetWindow(hwnd, win32con.GW_OWNER) != 0:
+                return True
+            candidates.append(hwnd)
         except Exception:
             pass
         return True
 
     win32gui.EnumWindows(callback, None)
-    if not candidates:
+    if len(candidates) != 1:
         return None
-    candidates.sort(reverse=True)
-    return candidates[0][1]
+    return candidates[0]
+
+
+def _require_unique_foreground_main(hwnd, pid):
+    if find_main_window(pid) != hwnd:
+        fail('MAIN_WINDOW_NOT_UNIQUE')
+    if int(win32gui.GetForegroundWindow()) != int(hwnd):
+        fail('WINDOW_NOT_FOREGROUND')
 
 
 def wait_main_window(main_pid, proc, timeout):
@@ -767,6 +775,328 @@ def run_g(phase, ctx, cell, case_cjs, node_exe):
     )
 
 
+HTCLOSE = 20
+
+_SEND_MESSAGE_TIMEOUT = ctypes.windll.user32.SendMessageTimeoutW
+_SEND_MESSAGE_TIMEOUT.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_uint,
+    ctypes.c_size_t,
+    ctypes.c_ssize_t,
+    ctypes.c_uint,
+    ctypes.c_uint,
+    ctypes.POINTER(ctypes.c_ssize_t),
+]
+_SEND_MESSAGE_TIMEOUT.restype = ctypes.c_ssize_t
+
+
+def _virtual_screen_rect():
+    left = int(win32api.GetSystemMetrics(76))
+    top = int(win32api.GetSystemMetrics(77))
+    width = int(win32api.GetSystemMetrics(78))
+    height = int(win32api.GetSystemMetrics(79))
+    if width <= 0 or height <= 0:
+        fail('VIRTUAL_SCREEN')
+    return left, top, left + width, top + height
+
+
+def _window_on_screen(rect, bounds):
+    left, top, right, bottom = rect
+    virtual_left, virtual_top, virtual_right, virtual_bottom = bounds
+    if right <= left or bottom <= top:
+        return False
+    return (
+        left >= virtual_left - 16
+        and top >= virtual_top - 16
+        and right <= virtual_right + 16
+        and bottom <= virtual_bottom + 16
+    )
+
+
+def _ensure_window_fully_visible(hwnd):
+    if not win32gui.IsWindow(hwnd):
+        fail('WINDOW_GONE')
+    if win32gui.IsIconic(hwnd):
+        try:
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        except Exception:
+            fail('WINDOW_RESTORE')
+        deadline = time.monotonic() + 0.8
+        while win32gui.IsIconic(hwnd) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if win32gui.IsIconic(hwnd):
+            fail('WINDOW_RESTORE_TIMEOUT')
+    bounds = _virtual_screen_rect()
+    rect = win32gui.GetWindowRect(hwnd)
+    if not _window_on_screen(rect, bounds):
+        try:
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        except Exception:
+            fail('WINDOW_RESTORE')
+        time.sleep(0.05)
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        virtual_left, virtual_top, virtual_right, virtual_bottom = bounds
+        virtual_width = virtual_right - virtual_left
+        virtual_height = virtual_bottom - virtual_top
+        width = right - left
+        height = bottom - top
+        if width <= 0 or height <= 0 or virtual_width <= 0 or virtual_height <= 0:
+            fail('WINDOW_BOUNDS')
+        new_width = min(width, virtual_width)
+        new_height = min(height, virtual_height)
+        new_left = max(virtual_left, min(left, virtual_right - new_width))
+        new_top = max(virtual_top, min(top, virtual_bottom - new_height))
+        try:
+            win32gui.SetWindowPos(
+                hwnd,
+                0,
+                new_left,
+                new_top,
+                new_width,
+                new_height,
+                0x0004 | 0x0010,
+            )
+        except Exception:
+            fail('WINDOW_FIT')
+        time.sleep(0.05)
+    rect = win32gui.GetWindowRect(hwnd)
+    if not _window_on_screen(rect, bounds):
+        fail('WINDOW_NOT_FULLY_VISIBLE')
+
+
+def _nchittest_point(hwnd, x, y):
+    lparam = ((int(y) & 0xFFFF) << 16) | (int(x) & 0xFFFF)
+    result = ctypes.c_ssize_t(0)
+    try:
+        ok = _SEND_MESSAGE_TIMEOUT(
+            ctypes.c_void_p(int(hwnd)),
+            win32con.WM_NCHITTEST,
+            0,
+            lparam,
+            0x0002,
+            250,
+            ctypes.byref(result),
+        )
+    except Exception:
+        fail('NATIVE_HITTEST')
+    if not ok:
+        fail('NATIVE_HITTEST_TIMEOUT')
+    return int(result.value)
+
+
+def _find_native_close_point(hwnd, bounds):
+    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+    width = right - left
+    height = bottom - top
+    if width < 40 or height < 16:
+        return None
+    span_width = min(width, 180)
+    span_height = min(height, 80)
+    min_x = right - span_width
+    max_x = right - 2
+    min_y = top + 2
+    max_y = min(bottom - 2, top + span_height)
+    if max_x < min_x or max_y < min_y:
+        return None
+    virtual_left, virtual_top, virtual_right, virtual_bottom = bounds
+    deadline = time.monotonic() + 0.3
+    hits = []
+    timed_out = False
+    for y in range(min_y, max_y + 1, 3):
+        for x in range(max_x, min_x - 1, -3):
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            if not (virtual_left <= x < virtual_right and virtual_top <= y < virtual_bottom):
+                continue
+            if _nchittest_point(hwnd, x, y) == HTCLOSE:
+                hits.append((x, y))
+        if timed_out:
+            break
+    if not hits:
+        return None
+    center_x = sum(point[0] for point in hits) // len(hits)
+    center_y = sum(point[1] for point in hits) // len(hits)
+    return min(
+        hits,
+        key=lambda point: (point[0] - center_x) ** 2 + (point[1] - center_y) ** 2,
+    )
+
+
+def _inspect_uia_close_buttons(window):
+    try:
+        titlebars = window.descendants(control_type='TitleBar')
+    except Exception:
+        fail('TITLEBAR_QUERY')
+    titlebar_count = len(titlebars)
+    visible_titlebars = []
+    for titlebar in titlebars:
+        try:
+            if bool(titlebar.is_visible()) and bool(titlebar.is_enabled()):
+                visible_titlebars.append(titlebar)
+        except Exception:
+            fail('TITLEBAR_STATE')
+    seen = set()
+    buttons = []
+    for titlebar in visible_titlebars:
+        try:
+            found = titlebar.descendants(control_type='Button')
+        except Exception:
+            fail('CLOSE_QUERY')
+        for button in found:
+            key = None
+            try:
+                runtime_id = button.element_info.runtime_id
+                if runtime_id is not None:
+                    key = ('runtime', tuple(runtime_id))
+            except Exception:
+                key = None
+            if key is None:
+                try:
+                    rect = button.rectangle()
+                    automation_id = button.element_info.automation_id or ''
+                    key = (
+                        'rect',
+                        automation_id,
+                        int(rect.left),
+                        int(rect.top),
+                        int(rect.right),
+                        int(rect.bottom),
+                    )
+                except Exception:
+                    key = ('object', id(button))
+            if key in seen:
+                continue
+            seen.add(key)
+            buttons.append(button)
+    close_buttons = []
+    for button in buttons:
+        try:
+            automation_id = button.element_info.automation_id or ''
+        except Exception:
+            automation_id = ''
+        if automation_id == 'Close':
+            close_buttons.append(button)
+    return close_buttons, titlebar_count, len(visible_titlebars), len(buttons)
+
+
+def _validate_uia_close_button(button, hwnd, expected_pid, window_rect):
+    try:
+        visible = bool(button.is_visible())
+        enabled = bool(button.is_enabled())
+        rect = button.rectangle()
+        element_pid = int(button.element_info.process_id)
+    except Exception:
+        fail('TITLEBAR_CLOSE_STATE')
+    if not visible or not enabled:
+        fail('TITLEBAR_CLOSE_STATE')
+    if element_pid != expected_pid:
+        fail('TITLEBAR_CLOSE_PID')
+    left = int(rect.left)
+    top = int(rect.top)
+    right = int(rect.right)
+    bottom = int(rect.bottom)
+    if right <= left or bottom <= top:
+        fail('TITLEBAR_CLOSE_STATE')
+    win_left, win_top, win_right, win_bottom = window_rect
+    if (
+        left < win_left - 2
+        or top < win_top - 2
+        or right > win_right + 2
+        or bottom > win_bottom + 2
+    ):
+        fail('TITLEBAR_CLOSE_POSITION')
+    if (
+        left < max(win_left, win_right - 280)
+        or top < win_top - 2
+        or bottom > min(win_bottom, win_top + 160)
+        or right > win_right + 2
+    ):
+        fail('TITLEBAR_CLOSE_POSITION')
+
+
+def _validate_native_close_point(hwnd, expected_pid, proc, point, bounds):
+    x, y = int(point[0]), int(point[1])
+    if not hwnd or not win32gui.IsWindow(hwnd):
+        fail('WINDOW_CHANGED')
+    try:
+        if proc is not None and proc.poll() is not None:
+            fail('PROCESS_GONE')
+    except Failure:
+        raise
+    except Exception:
+        fail('PROCESS_CHECK')
+    if not win32gui.IsWindowVisible(hwnd) or not win32gui.IsWindowEnabled(hwnd):
+        fail('WINDOW_STATE_CHANGED')
+    if win32gui.IsIconic(hwnd):
+        fail('WINDOW_MINIMIZED')
+    _, actual_pid = win32process.GetWindowThreadProcessId(hwnd)
+    if actual_pid != expected_pid:
+        fail('WINDOW_PID_CHANGED')
+    if win32gui.GetWindow(hwnd, win32con.GW_OWNER) != 0 or win32gui.GetParent(hwnd) != 0:
+        fail('WINDOW_OWNER_CHANGED')
+    virtual_left, virtual_top, virtual_right, virtual_bottom = bounds
+    if not (virtual_left <= x < virtual_right and virtual_top <= y < virtual_bottom):
+        fail('CLOSE_POINT_SCREEN_BOUNDS')
+    window_rect = win32gui.GetWindowRect(hwnd)
+    if not _window_on_screen(window_rect, bounds):
+        fail('WINDOW_NOT_FULLY_VISIBLE')
+    win_left, win_top, win_right, win_bottom = window_rect
+    if not (win_left <= x < win_right and win_top <= y < win_bottom):
+        fail('CLOSE_POINT_WINDOW_BOUNDS')
+    if x < max(win_left, win_right - 280) or y > min(win_bottom, win_top + 160):
+        fail('CLOSE_POINT_REGION')
+    if int(win32gui.GetForegroundWindow()) != int(hwnd):
+        fail('WINDOW_NOT_FOREGROUND')
+    if _nchittest_point(hwnd, x, y) != HTCLOSE:
+        fail('NATIVE_HIT_CHANGED')
+    hit_hwnd = win32gui.WindowFromPoint((x, y))
+    if not hit_hwnd or int(hit_hwnd) != int(hwnd):
+        fail('CLOSE_POINT_OCCLUDED')
+    _, hit_pid = win32process.GetWindowThreadProcessId(hit_hwnd)
+    if hit_pid != expected_pid:
+        fail('CLOSE_POINT_PID')
+
+
+def _real_click_native_close(hwnd, expected_pid, proc, point):
+    try:
+        if int(win32gui.GetForegroundWindow()) != int(hwnd):
+            win32gui.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+    deadline = time.monotonic() + 1.0
+    while (
+        int(win32gui.GetForegroundWindow()) != int(hwnd)
+        and time.monotonic() < deadline
+    ):
+        time.sleep(0.05)
+    _require_unique_foreground_main(hwnd, expected_pid)
+    bounds = _virtual_screen_rect()
+    _validate_native_close_point(hwnd, expected_pid, proc, point, bounds)
+    try:
+        win32api.SetCursorPos((int(point[0]), int(point[1])))
+    except Exception:
+        fail('CURSOR_MOVE')
+    _validate_native_close_point(hwnd, expected_pid, proc, point, bounds)
+    _require_unique_foreground_main(hwnd, expected_pid)
+    try:
+        cursor = win32api.GetCursorPos()
+    except Exception:
+        fail('CURSOR_POSITION')
+    if tuple(cursor) != (int(point[0]), int(point[1])):
+        fail('CURSOR_POSITION')
+    try:
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        time.sleep(0.05)
+    except Exception:
+        fail('MOUSE_DOWN')
+    finally:
+        try:
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        except Exception:
+            fail('MOUSE_UP')
+
+
 def trigger_close(ctx):
     hwnd = ctx.get('hwnd')
     expected_pid = ctx.get('pid')
@@ -791,6 +1121,21 @@ def trigger_close(ctx):
         fail('WINDOW_DISABLED')
     if win32gui.GetWindow(hwnd, win32con.GW_OWNER) != 0 or win32gui.GetParent(hwnd) != 0:
         fail('WINDOW_NOT_MAIN')
+    _ensure_window_fully_visible(hwnd)
+    if not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd) or not win32gui.IsWindowEnabled(hwnd):
+        fail('WINDOW_CHANGED')
+    try:
+        if proc is not None and proc.poll() is not None:
+            fail('PROCESS_GONE')
+    except Failure:
+        raise
+    except Exception:
+        fail('PROCESS_CHECK')
+    _, actual_pid = win32process.GetWindowThreadProcessId(hwnd)
+    if actual_pid != expected_pid:
+        fail('WINDOW_PID_CHANGED')
+    if win32gui.GetWindow(hwnd, win32con.GW_OWNER) != 0 or win32gui.GetParent(hwnd) != 0:
+        fail('WINDOW_OWNER_CHANGED')
     if UiaDesktop is None:
         fail('UIA_UNAVAILABLE')
     try:
@@ -808,60 +1153,66 @@ def trigger_close(ctx):
     except Exception:
         fail('UIA_WINDOW_STATE')
     try:
-        titlebars = window.children(control_type='TitleBar')
+        uia_pid = int(window.element_info.process_id)
     except Exception:
-        fail('TITLEBAR_QUERY')
-    tb_count = len(titlebars)
-    emit(f'WIN_CLOSE_DIAG titlebar_count={tb_count}')
-    if tb_count != 1:
-        fail('TITLEBAR_COUNT')
-    titlebar = titlebars[0]
-    try:
-        if not titlebar.is_visible() or not titlebar.is_enabled():
-            fail('TITLEBAR_STATE')
-    except Failure:
-        raise
-    except Exception:
-        fail('TITLEBAR_STATE')
-    try:
-        all_buttons = titlebar.descendants(control_type='Button')
-    except Exception:
-        fail('CLOSE_QUERY')
-    close_buttons = []
-    for button in all_buttons:
-        try:
-            automation_id = button.element_info.automation_id or ''
-        except Exception:
-            automation_id = ''
-        if automation_id == 'Close':
-            close_buttons.append(button)
-    id_count = len(close_buttons)
-    emit(f'WIN_CLOSE_DIAG titlebar_buttons={len(all_buttons)} close_id_count={id_count}')
-    if id_count != 1:
+        fail('UIA_WINDOW_PID')
+    if uia_pid != expected_pid:
+        fail('UIA_WINDOW_PID')
+    bounds = _virtual_screen_rect()
+    native_point = _find_native_close_point(hwnd, bounds)
+    native_hit = int(native_point is not None)
+    close_buttons, titlebar_count, visible_titlebar_count, button_count = _inspect_uia_close_buttons(window)
+    close_id_count = len(close_buttons)
+    emit(
+        f'WIN_CLOSE_DIAG native_hit={native_hit} titlebar_count={titlebar_count} '
+        f'titlebar_visible={visible_titlebar_count} titlebar_buttons={button_count} '
+        f'close_id_count={close_id_count} fully_visible=1'
+    )
+    if close_id_count > 1:
         fail('TITLEBAR_CLOSE_COUNT')
-    button = close_buttons[0]
-    try:
-        visible = bool(button.is_visible())
-        enabled = bool(button.is_enabled())
-        rect = button.rectangle()
-        rect_ok = rect.right > rect.left and rect.bottom > rect.top
-    except Exception:
-        fail('TITLEBAR_CLOSE_STATE')
-    emit(f'WIN_CLOSE_DIAG close_visible={int(visible)} close_enabled={int(enabled)} close_rect_ok={int(rect_ok)}')
-    if not visible or not enabled or not rect_ok:
-        fail('TITLEBAR_CLOSE_STATE')
-    if not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd) or not win32gui.IsWindowEnabled(hwnd):
-        fail('WINDOW_CHANGED')
-    _, actual_pid = win32process.GetWindowThreadProcessId(hwnd)
-    if actual_pid != expected_pid:
-        fail('WINDOW_PID_CHANGED')
-    if win32gui.GetWindow(hwnd, win32con.GW_OWNER) != 0 or win32gui.GetParent(hwnd) != 0:
-        fail('WINDOW_OWNER_CHANGED')
-    try:
-        button.invoke()
-    except Exception:
-        fail('TITLEBAR_INVOKE')
-    emit('WIN_CLOSE method=UIA_INVOKE hwnd_ok=1 pid_ok=1 titlebar_count=1 close_id_count=1 close_ready=1')
+    if close_id_count == 1:
+        button = close_buttons[0]
+        window_rect = win32gui.GetWindowRect(hwnd)
+        _validate_uia_close_button(button, hwnd, expected_pid, window_rect)
+        try:
+            if proc is not None and proc.poll() is not None:
+                fail('PROCESS_GONE')
+        except Failure:
+            raise
+        except Exception:
+            fail('PROCESS_CHECK')
+        if not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd) or not win32gui.IsWindowEnabled(hwnd):
+            fail('WINDOW_CHANGED')
+        _, actual_pid = win32process.GetWindowThreadProcessId(hwnd)
+        if actual_pid != expected_pid:
+            fail('WINDOW_PID_CHANGED')
+        if win32gui.GetWindow(hwnd, win32con.GW_OWNER) != 0 or win32gui.GetParent(hwnd) != 0:
+            fail('WINDOW_OWNER_CHANGED')
+        try:
+            top_hwnd = int(button.top_level_window().handle)
+        except Exception:
+            fail('TITLEBAR_TOPLEVEL')
+        if top_hwnd != int(hwnd):
+            fail('TITLEBAR_TOPLEVEL')
+        _require_unique_foreground_main(hwnd, expected_pid)
+        try:
+            button.invoke()
+        except Exception:
+            fail('TITLEBAR_INVOKE')
+        emit(
+            f'WIN_CLOSE method=UIA_INVOKE hwnd_ok=1 pid_ok=1 '
+            f'titlebar_count={titlebar_count} close_id_count=1 close_ready=1 '
+            f'native_hit={native_hit} fully_visible=1'
+        )
+        return
+    if native_point is None:
+        fail('CLOSE_TARGET_UNAVAILABLE')
+    _real_click_native_close(hwnd, expected_pid, proc, native_point)
+    emit(
+        f'WIN_CLOSE method=NATIVE_MOUSE_CLICK hwnd_ok=1 pid_ok=1 '
+        f'titlebar_count={titlebar_count} close_id_count=0 close_ready=1 '
+        f'native_hit=1 foreground=1 ownership=1 bounds=1 fully_visible=1'
+    )
 
 
 def find_confirm_dialogs(main_pid, main_hwnd):
