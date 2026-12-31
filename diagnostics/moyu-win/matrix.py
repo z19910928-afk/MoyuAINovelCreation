@@ -1247,23 +1247,29 @@ def trigger_close(ctx):
 
 def find_confirm_dialogs(main_pid, main_hwnd):
     result = []
+    errors = []
 
     def callback(hwnd, _):
         try:
-            if not win32gui.IsWindowVisible(hwnd):
-                return True
             _, pid = win32process.GetWindowThreadProcessId(hwnd)
             if pid != main_pid:
+                return True
+            if not win32gui.IsWindowVisible(hwnd):
                 return True
             if win32gui.GetWindowText(hwnd) != DIALOG_TITLE:
                 return True
             if win32gui.GetWindow(hwnd, win32con.GW_OWNER) == main_hwnd:
                 result.append(hwnd)
         except Exception:
-            pass
+            errors.append(hwnd)
         return True
 
-    win32gui.EnumWindows(callback, None)
+    try:
+        win32gui.EnumWindows(callback, None)
+    except Exception:
+        fail('DIALOG_ENUM_FAILED')
+    if errors:
+        fail('DIALOG_ENUM_FAILED')
     return result
 
 
@@ -1279,35 +1285,54 @@ def wait_confirm_dialog(main_pid, main_hwnd, timeout):
     fail("DIALOG_MISSING")
 
 
+def uia_reaches_hwnd(c, h):
+    try:
+        p = c.parent()
+        for _ in range(32):
+            if p is None:
+                return False
+            if getattr(p.element_info, 'handle', None) == h:
+                return True
+            p = p.parent()
+    except Exception:
+        raise
+    return False
+
+
 def dialog_buttons_uia(dialog_hwnd):
-    if UiaDesktop is None:
-        return []
+    diag = {'controls': 0, 'buttons': 0, 'parent_ok': 0, 'ready': 0, 'errors': 0}
     result = []
+    if UiaDesktop is None:
+        return result, diag
     try:
         _, dialog_pid = win32process.GetWindowThreadProcessId(dialog_hwnd)
-        desktop = UiaDesktop(backend="uia")
+        desktop = UiaDesktop(backend='uia')
         window = desktop.window(handle=dialog_hwnd)
-        if not window.exists(timeout=1):
-            return result
-        if window.process_id() != dialog_pid:
-            return result
-        for button in window.descendants(control_type="Button"):
+        if not window.exists(timeout=1) or window.process_id() != dialog_pid:
+            return result, diag
+        for c in window.descendants():
+            diag['controls'] += 1
             try:
-                if button.process_id() != dialog_pid:
+                ei = c.element_info
+                if (getattr(ei, 'control_type', '') or '').lower() != 'button':
                     continue
-                top = button.top_level_window()
-                if top.handle != dialog_hwnd or top.process_id() != dialog_pid:
+                diag['buttons'] += 1
+                if getattr(ei, 'process_id', None) != dialog_pid and c.process_id() != dialog_pid:
                     continue
-                if not button.is_visible() or not button.is_enabled():
+                if not uia_reaches_hwnd(c, dialog_hwnd):
                     continue
-                name = norm_label(button.window_text())
+                diag['parent_ok'] += 1
+                if not c.is_visible() or not c.is_enabled():
+                    continue
+                diag['ready'] += 1
+                name = norm_label(c.window_text())
                 if name:
-                    result.append((name, button))
+                    result.append((name, c))
             except Exception:
-                pass
+                diag['errors'] += 1
     except Exception:
-        pass
-    return result
+        diag['errors'] += 1
+    return result, diag
 
 
 def dialog_buttons_win32(dialog_hwnd):
@@ -1331,24 +1356,44 @@ def dialog_buttons_win32(dialog_hwnd):
 def validate_and_click_dialog(dialog_hwnd, action, main_pid, main_hwnd):
     if action not in ('continue', 'exit'):
         fail('DIALOG_ACTION')
-    if not win32gui.IsWindow(dialog_hwnd) or not win32gui.IsWindowVisible(dialog_hwnd):
-        fail('DIALOG_GONE')
-    if not win32gui.IsWindowEnabled(dialog_hwnd):
-        fail('DIALOG_NOT_READY')
-    if win32gui.GetWindow(dialog_hwnd, win32con.GW_OWNER) != main_hwnd:
-        fail('DIALOG_OWNER')
-    _, pid = win32process.GetWindowThreadProcessId(dialog_hwnd)
+    stage = 'window'
+    diag = {'controls': 0, 'buttons': 0, 'parent_ok': 0, 'ready': 0,
+            'uia_continue': 0, 'uia_exit': 0, 'win32_continue': 0, 'win32_exit': 0}
+    def fail_diag(code):
+        emit('WIN_DIALOG_DIAG stage=%s controls=%s buttons=%s parent_ok=%s ready=%s uia_continue=%s uia_exit=%s win32_continue=%s win32_exit=%s' % (stage, diag['controls'], diag['buttons'], diag['parent_ok'], diag['ready'], diag['uia_continue'], diag['uia_exit'], diag['win32_continue'], diag['win32_exit']))
+        fail(code)
+    if not win32gui.IsWindow(dialog_hwnd):
+        fail_diag('DIALOG_GONE')
+    try:
+        _, pid = win32process.GetWindowThreadProcessId(dialog_hwnd)
+    except Exception:
+        fail_diag('DIALOG_QUERY_FAILED')
     if pid != main_pid:
-        fail('DIALOG_PID')
+        fail_diag('DIALOG_PID')
+    if not win32gui.IsWindowVisible(dialog_hwnd):
+        fail_diag('DIALOG_GONE')
+    if not win32gui.IsWindowEnabled(dialog_hwnd):
+        fail_diag('DIALOG_NOT_READY')
+    if win32gui.GetWindow(dialog_hwnd, win32con.GW_OWNER) != main_hwnd:
+        fail_diag('DIALOG_OWNER')
     if win32gui.GetWindowText(dialog_hwnd) != DIALOG_TITLE:
-        fail('DIALOG_TITLE')
+        fail_diag('DIALOG_TITLE')
     target = LABEL_CONTINUE if action == 'continue' else LABEL_EXIT
-    uia_buttons = dialog_buttons_uia(dialog_hwnd)
+    stage = 'win32_buttons'
+    w32_names = [name for name, _ in dialog_buttons_win32(dialog_hwnd)]
+    diag['win32_continue'] = w32_names.count(LABEL_CONTINUE)
+    diag['win32_exit'] = w32_names.count(LABEL_EXIT)
+    stage = 'uia_scan'
+    uia_buttons, scan = dialog_buttons_uia(dialog_hwnd)
+    diag.update(scan)
+    if scan.get('errors'):
+        fail_diag('DIALOG_UIA_SCAN')
     uia_names = [name for name, _ in uia_buttons]
-    uia_continue = uia_names.count(LABEL_CONTINUE)
-    uia_exit = uia_names.count(LABEL_EXIT)
-    emit(f'WIN_DIALOG_DIAG uia_continue={uia_continue} uia_exit={uia_exit}')
-    if uia_continue != 1 or uia_exit != 1:
+    diag['uia_continue'] = uia_names.count(LABEL_CONTINUE)
+    diag['uia_exit'] = uia_names.count(LABEL_EXIT)
+    stage = 'uia_labels'
+    emit('WIN_DIALOG_DIAG stage=%s controls=%s buttons=%s parent_ok=%s ready=%s uia_continue=%s uia_exit=%s win32_continue=%s win32_exit=%s' % (stage, diag['controls'], diag['buttons'], diag['parent_ok'], diag['ready'], diag['uia_continue'], diag['uia_exit'], diag['win32_continue'], diag['win32_exit']))
+    if diag['uia_continue'] != 1 or diag['uia_exit'] != 1:
         fail('DIALOG_NOT_READY')
     target_button = None
     for name, button in uia_buttons:
@@ -1356,34 +1401,40 @@ def validate_and_click_dialog(dialog_hwnd, action, main_pid, main_hwnd):
             target_button = button
             break
     if target_button is None:
-        fail('DIALOG_NOT_READY')
+        fail_diag('DIALOG_NOT_READY')
+    stage = 'uia_state'
     try:
         if norm_label(target_button.window_text()) != target:
-            fail('DIALOG_LABEL')
+            fail_diag('DIALOG_LABEL')
         if target_button.process_id() != pid:
-            fail('DIALOG_PID')
-        top = target_button.top_level_window()
-        if top.handle != dialog_hwnd or top.process_id() != pid:
-            fail('DIALOG_OWNER')
+            fail_diag('DIALOG_PID')
+        if not uia_reaches_hwnd(target_button, dialog_hwnd):
+            fail_diag('DIALOG_OWNER')
         if not target_button.is_visible() or not target_button.is_enabled():
-            fail('DIALOG_NOT_READY')
+            fail_diag('DIALOG_NOT_READY')
     except Failure:
         raise
     except Exception:
-        fail('DIALOG_UIA_STATE')
-    if not win32gui.IsWindow(dialog_hwnd) or not win32gui.IsWindowVisible(dialog_hwnd) or not win32gui.IsWindowEnabled(dialog_hwnd):
-        fail('DIALOG_GONE')
-    if win32gui.GetWindow(dialog_hwnd, win32con.GW_OWNER) != main_hwnd:
-        fail('DIALOG_OWNER')
-    _, pid_again = win32process.GetWindowThreadProcessId(dialog_hwnd)
+        fail_diag('DIALOG_UIA_STATE')
+    stage = 'pre_invoke'
+    if not win32gui.IsWindow(dialog_hwnd):
+        fail_diag('DIALOG_GONE')
+    try:
+        _, pid_again = win32process.GetWindowThreadProcessId(dialog_hwnd)
+    except Exception:
+        fail_diag('DIALOG_QUERY_FAILED')
     if pid_again != main_pid or pid_again != pid:
-        fail('DIALOG_PID')
+        fail_diag('DIALOG_PID')
+    if not win32gui.IsWindowVisible(dialog_hwnd) or not win32gui.IsWindowEnabled(dialog_hwnd):
+        fail_diag('DIALOG_GONE')
+    if win32gui.GetWindow(dialog_hwnd, win32con.GW_OWNER) != main_hwnd:
+        fail_diag('DIALOG_OWNER')
     if win32gui.GetWindowText(dialog_hwnd) != DIALOG_TITLE:
-        fail('DIALOG_TITLE')
+        fail_diag('DIALOG_TITLE')
     try:
         target_button.invoke()
     except Exception:
-        fail('UIA_INVOKE_FAILED')
+        fail_diag('UIA_INVOKE_FAILED')
     return 'UIA_INVOKE'
 
 
@@ -1401,23 +1452,26 @@ def handle_confirm_dialog(ctx, action, timeout):
         if len(dialogs) > 1:
             fail('DIALOG_DUP')
         if len(dialogs) == 0:
-            time.sleep(0.2)
-            continue
-        dialog_hwnd = dialogs[0]
+            fail('DIALOG_GONE')
+        if dialogs[0] != dialog_hwnd:
+            fail('DIALOG_CHANGED')
         try:
             method = validate_and_click_dialog(dialog_hwnd, action, main_pid, main_hwnd)
             break
         except Failure as exc:
             last = str(exc)
-            if last not in ('DIALOG_NOT_READY', 'DIALOG_GONE'):
+            if last != 'DIALOG_NOT_READY':
                 raise
             time.sleep(0.2)
     if method is None:
         fail(last)
     deadline = time.time() + 10
     while time.time() < deadline:
-        if not find_confirm_dialogs(main_pid, main_hwnd):
-            break
+        try:
+            if not win32gui.IsWindow(dialog_hwnd):
+                break
+        except Exception:
+            fail('DIALOG_CLOSE_QUERY')
         time.sleep(0.2)
     else:
         fail('DIALOG_STUCK')
