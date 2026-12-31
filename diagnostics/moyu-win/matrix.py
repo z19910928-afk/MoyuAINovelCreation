@@ -197,13 +197,29 @@ def cell(app,tmp,m,p,meth,node,case,dl):
 def stop(a):
  hj=he=hb=None
  try:
-  if len(a)!=3:return False,'ARG'
+  if len(a)!=5:return False,'ARG'
   jn=os.environ.get('MOYU_WIN_JOB','')
   if not re.fullmatch(r'moyu-win-[0-9a-f]{32}',jn):return False,'JOB'
-  ep=psutil.Process(int(a[0]));bp=psutil.Process(int(a[1]));port=int(a[2])
-  if not 1<=port<=65535:return False,'ARG'
-  bt=bp.create_time();et=ep.create_time()
-  if ep.name().lower()!='electron.exe':return False,'PARENT'
+  try:
+   mp=int(a[0]);bp_id=int(a[1]);port=int(a[2]);exe=a[3];hs=a[4]
+  except Exception:return False,'ARG'
+  if mp<=0 or bp_id<=0 or mp==bp_id or not 1<=port<=65535 or not exe:return False,'ARG'
+  try:hw=int(hs,0)
+  except Exception:
+   try:hw=int(hs)
+   except Exception:return False,'ARG'
+  if hw<=0:return False,'ARG'
+  try:ep=psutil.Process(mp);bp=psutil.Process(bp_id)
+  except Exception:return False,'PROC'
+  try:bt=bp.create_time();et=ep.create_time()
+  except Exception:return False,'PROC'
+  try:
+   if not os.path.isabs(exe) or not os.path.samefile(ep.exe(),exe):return False,'EXE'
+  except Exception:return False,'EXE'
+  try:
+   tw,wp=win32process.GetWindowThreadProcessId(hw)
+   if not tw or wp!=ep.pid:return False,'WINDOW'
+  except Exception:return False,'WINDOW'
   if bp.name().lower()!='python.exe':return False,'CHILD'
   if bp.ppid()!=ep.pid or bt+0.002<et:return False,'OWNER'
   cl=bp.cmdline()
@@ -234,7 +250,7 @@ def stop(a):
     except Exception:pass
 def main():
  if len(sys.argv)>1 and sys.argv[1]=='--stop':
-  if len(sys.argv)!=5:emit('STOP_FAIL_ARG');return 4
+  if len(sys.argv)!=7:emit('STOP_FAIL_ARG');return 4
   ok,why=stop(sys.argv[2:]);emit('STOP_OK=1' if ok else 'STOP_FAIL_'+why);return 0 if ok else 4
  emit('MATRIX_BEGIN=1');dl=time.monotonic()+GN;rt=os.environ.get('RUNNER_TEMP')
  if not rt or not Path(rt).is_dir():emit('MATRIX_SETUP_FAIL=TEMP');emit('MATRIX_RESULT=FAIL');return 1

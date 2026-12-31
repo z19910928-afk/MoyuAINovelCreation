@@ -34,7 +34,7 @@ module.exports=async function exercise({page,editor,app,child,identity,tmp,mode,
    if(!truncated)for(const l of lines)if(l&&isDlg(l))console.log('H DLG '+l);
    resolve({ok,code,next:n,end:at})};
   const killOwned=()=>{if(!p||procClosed||settled||!p.pid||p.exitCode!==null||p.signalCode!==null)return;try{p.kill('SIGKILL')}catch(e){}};
-  try{p=spawn('python',['-u',path.join(__dirname,'dialog.py'),String(child.pid),String(identity.hwnd),action,full],{cwd:tmpR,env:process.env,stdio:['ignore','pipe','pipe']})}
+  try{p=spawn('python',['-u',path.join(__dirname,'dialog.py'),String(identity.mainPid),String(identity.hwnd),action,full],{cwd:tmpR,env:process.env,stdio:['ignore','pipe','pipe']})}
   catch(e){spawnError=true;finish(-2);return}
   p.stdout.on('data',d=>{const b=Buffer.isBuffer(d)?d:Buffer.from(String(d));if(size+b.length>MAX){truncated=true;const room=MAX-size;if(room>0){chunks.push(b.subarray(0,room));size=MAX}}else{chunks.push(b);size+=b.length}});
   p.stderr.on('data',()=>{});
@@ -68,7 +68,7 @@ module.exports=async function exercise({page,editor,app,child,identity,tmp,mode,
    Storage.prototype.setItem=function(k,v){if(this===localStorage)throw new DOMException('Simulated storage failure','QuotaExceededError');return o.call(this,k,v)}});
   stage='stop';need(child.exitCode===null&&child.signalCode===null,'CHILD_DEAD');check();
   const ts=Date.now();
-  try{execFileSync('python',[path.join(__dirname,'matrix.py'),'--stop',String(child.pid),String(identity.pid),String(identity.port)],{stdio:'pipe',timeout:8000})}
+  try{execFileSync('python',[path.join(__dirname,'matrix.py'),'--stop',String(identity.mainPid),String(identity.pid),String(identity.port),String(identity.mainExe),String(identity.hwnd)],{stdio:'pipe',timeout:15000})}
   catch(e){
    const so=(e&&e.stdout!==undefined&&e.stdout!==null)?String(e.stdout):'';
    let tag='FAILED';

@@ -86,11 +86,15 @@ function probe(p){return new Promise(res=>{const s=net.connect({host:'127.0.0.1'
    const b=app.__moyuSmokeBackend||{},pid=Number(b.pid);let p=Number(b.port);
    if(!(p>1)){try{p=Number(new URL(String(b.url||b.origin||win.webContents.getURL())).port);}catch{}}
    const raw=win.getNativeWindowHandle(),hwnd=(raw.length>=8?raw.readBigUInt64LE(0):BigInt(raw.readUInt32LE(0))).toString();
-   return {originalOk,originalPath,originalError,setOk,effective,pid,port:p,hwnd};
+   return {originalOk,originalPath,originalError,setOk,effective,pid,port:p,hwnd,mainPid:Number(process.pid)||0,mainExe:typeof process.execPath==='string'?process.execPath:''};
   },{trace:tracePath,tmp,downloads,profile,mode}),30000);
   log('downloads-original',info.originalOk?'ok':'error');if(!info.originalOk)log('downloads-original-error',info.originalError||'Error');if(profile==='known')log('downloads-set',info.setOk?'ok':'failed');log('profile-effective',info.effective);
-  stage='identity';assert(Number.isInteger(info.pid)&&info.pid>1);assert(Number.isInteger(info.port)&&info.port>1);assert(/^[1-9]\d*$/.test(info.hwnd));
-  identity={pid:info.pid,port:info.port,hwnd:info.hwnd};port=info.port;
+  stage='identity';assert(Number.isInteger(info.pid)&&info.pid>1);assert(Number.isInteger(info.port)&&info.port>1);assert(/^[1-9]\d*$/.test(info.hwnd));assert(Number.isInteger(info.mainPid)&&info.mainPid>1);assert(typeof info.mainExe==='string'&&info.mainExe);
+  log('launcher-match',child&&child.pid===info.mainPid?1:0);
+  const canonicalExe=p=>{let r=fs.realpathSync.native(p);return process.platform==='win32'?r.toLowerCase():r;};
+  let approvedMainExe='';
+  try{const a=canonicalExe(electronPath),b=canonicalExe(info.mainExe);if(a!==b)throw new Error();approvedMainExe=info.mainExe;}catch{throw named('EvidenceError');}
+  identity={pid:info.pid,port:info.port,hwnd:info.hwnd,mainPid:info.mainPid,mainExe:approvedMainExe};port=info.port;
   function readTrace(){
    let text;
    try{text=fs.readFileSync(tracePath,'utf8');}catch{throw named('EvidenceError');}
@@ -127,7 +131,7 @@ function probe(p){return new Promise(res=>{const s=net.connect({host:'127.0.0.1'
   const sc=traceOk&&traceState.counts&&typeof traceState.counts==='object'?traceState.counts:{};
   const fc=Object.create(null);
   if(traceOk){
-   traceOk=Number.isInteger(traceState.seq)&&traceState.seq>0&&traceState.pid===child.pid&&traceState.seq===ev.length&&traceState.closed===true&&Number(traceState.recordErrors)===0&&Number(traceState.captureErrors)===0&&typeof traceState.captureError==='string'&&traceState.captureError==='';
+   traceOk=Number.isInteger(traceState.seq)&&traceState.seq>0&&traceState.pid===identity.mainPid&&traceState.seq===ev.length&&traceState.closed===true&&Number(traceState.recordErrors)===0&&Number(traceState.captureErrors)===0&&typeof traceState.captureError==='string'&&traceState.captureError==='';
   }
   if(traceOk){
    for(const r of ev){if(typeof r.event!=='string'||!/^[a-z]+$/.test(r.event)||typeof r.time!=='number'||!Number.isFinite(r.time)){traceOk=false;break;}fc[r.event]=(fc[r.event]||0)+1;}
