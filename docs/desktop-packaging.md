@@ -4,7 +4,10 @@
 
 ## 当前发布
 
-[v0.1.16](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/tag/v0.1.16) 在 `v0.1.15` 基础上紧急修复 **桌面端自动更新因 Electron 拦截 GitHub `302` 跳转导致完全不可用** 的问题：改用基于 `net.request` 的可控跳转请求（保留系统代理与 `useSessionCookies: false` 并逐跳校验可信下载域），为校验文件（20s）与流式安装包下载（45s 空闲超时）加上中断控制与 1 次瞬时重试，细化网络/超时/校验/跳转错误提示，并在检查到新版本但下载失败时直接显示「重试下载」按钮，详见[更新说明](releases/v0.1.16.md)。**特别提醒**：由于 `v0.1.12–v0.1.15` 旧桌面端内嵌了旧的 `net.fetch` 缺陷，请从本页手动下载 `v0.1.16` 覆盖安装一次（全部本地小说数据自动保留）；从 `v0.1.16` 起即可正常使用应用内自动下载与一键原地升级。
+- [v0.1.18](releases/v0.1.18.md)：修复 Windows 1024×768 小屏窗口超出可见区问题。
+
+
+历史版本：[v0.1.16](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/tag/v0.1.16) 在 `v0.1.15` 基础上紧急修复 **桌面端自动更新因 Electron 拦截 GitHub `302` 跳转导致完全不可用** 的问题：改用基于 `net.request` 的可控跳转请求（保留系统代理与 `useSessionCookies: false` 并逐跳校验可信下载域），为校验文件（20s）与流式安装包下载（45s 空闲超时）加上中断控制与 1 次瞬时重试，细化网络/超时/校验/跳转错误提示，并在检查到新版本但下载失败时直接显示「重试下载」按钮，详见[更新说明](releases/v0.1.16.md)。**特别提醒**：由于 `v0.1.12–v0.1.15` 旧桌面端内嵌了旧的 `net.fetch` 缺陷，请从本页手动下载 `v0.1.16` 覆盖安装一次（全部本地小说数据自动保留）；从 `v0.1.16` 起即可正常使用应用内自动下载与一键原地升级。
 
 历史版本 [v0.1.15](https://github.com/z19910928-afk/MoyuAINovelCreation/releases/tag/v0.1.15) 保留下载（建议直接安装或升级至 `v0.1.16`），在 `v0.1.14` 基础上实现 **GitHub Actions「墨屿检查」全部 33/33 自动化检查步骤绿灯通过**，并完成两轮三路独立只读红队全面复审归零（**P0: 0、P1: 0、P2: 0**）：修复阅读设置弹窗动态定位、切章滚动位置恢复、划词「原位改这段」坐标同步与复制作品标题兜底；彻底收紧微调模型名（`ft:` / `openrouter:ft:...`）、多段斜杠与泛词+版本/短修订号、专用档位（`prover`/`coder`）、Anthropic 全事件/嵌套 `model` 与严格空尾帧类型校验；全仓 16 处模型配置检测统一改为直查数据库（`_has_saved_db_model_settings`）；离线审稿不再静默触发后台返修，历史任务点击竞态、私有 SSE 缓冲冲洗、空书架备份冲突 `409`、僵尸模型清理与伏笔去重均已加固，详见[更新说明](releases/v0.1.15.md)。
 
@@ -74,9 +77,9 @@ Windows 另通过默认卸载后保留应用数据的检查，卸载前后样本
 
 | 电脑 | 安装文件 | 备用压缩包 |
 | --- | --- | --- |
-| Mac，Apple 芯片 | `Moyu-0.1.16-mac-arm64.dmg` | `Moyu-0.1.16-mac-arm64.zip` |
-| Mac，Intel 芯片 | `Moyu-0.1.16-mac-x64.dmg` | `Moyu-0.1.16-mac-x64.zip` |
-| Windows，64 位 Intel 或 AMD | `Moyu-0.1.16-win-x64.exe` | `Moyu-0.1.16-win-x64.zip` |
+| Mac，Apple 芯片 | `Moyu-0.1.18-mac-arm64.dmg` | `Moyu-0.1.18-mac-arm64.zip` |
+| Mac，Intel 芯片 | `Moyu-0.1.18-mac-x64.dmg` | `Moyu-0.1.18-mac-x64.zip` |
+| Windows，64 位 Intel 或 AMD | `Moyu-0.1.18-win-x64.exe` | `Moyu-0.1.18-win-x64.zip` |
 
 Mac 需要 macOS 15 或更新版本，可在左上角苹果菜单的“关于本机”查看系统版本和芯片名称。打开 DMG 后将“墨屿”拖入“应用程序”；Windows 打开 EXE，按安装窗口完成安装。Windows 安装包可选择安装目录，默认只为当前用户安装。
 

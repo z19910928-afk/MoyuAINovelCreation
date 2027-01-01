@@ -4,6 +4,16 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const runtime = require('../desktop/runtime.cjs');
 
+test('window bounds fit the Windows work area', () => {
+  const base = {width: 1440, height: 1000, minWidth: 1100, minHeight: 760};
+  assert.deepEqual(runtime.constrainWindowOptions(base, {width: 1024, height: 728}, 'win32'), {width: 1024, height: 728, minWidth: 1024, minHeight: 728});
+  assert.deepEqual(runtime.constrainWindowOptions(base, {width: 1366, height: 728}, 'win32'), {width: 1366, height: 728, minWidth: 1100, minHeight: 728});
+  assert.deepEqual(runtime.constrainWindowOptions(base, {width: 1920, height: 1040}, 'win32'), base);
+  assert.deepEqual(runtime.constrainWindowOptions(base, {width: NaN, height: 0}, 'win32'), base);
+  assert.deepEqual(runtime.constrainWindowOptions({width: -1, height: 0, minWidth: -3, minHeight: NaN}, {width: 1024, height: 728}, 'win32'), {width: 1024, height: 728, minWidth: 1024, minHeight: 728});
+  assert.deepEqual(runtime.constrainWindowOptions(base, {width: 1024, height: 728}, 'linux'), base);
+});
+
 test('only the private app origin can reach the local proxy', () => {
   for (const url of ['https://example.com/', 'http://127.0.0.1:4174/',
     'moyu://app.evil/', 'moyu://user:password@app/', 'moyu://app:8080/', 'file:///tmp/a']) {
