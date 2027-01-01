@@ -37,8 +37,9 @@ function fixture({cancel=false, stopped=true, startup=false, unapplied=false, di
     quit(){this.emit('before-quit',{preventDefault(){}});},
   });
   class BrowserWindow extends EventEmitter {
-    constructor() {
+    constructor(options) {
       super();
+      if (platform === 'win32') assert.deepEqual([options.width, options.height, options.minWidth, options.minHeight], [1024, 720, 1024, 720]);
       this.webContents = Object.assign(new EventEmitter(), {setWindowOpenHandler(){}});
     }
     loadURL(){
@@ -59,7 +60,7 @@ function fixture({cancel=false, stopped=true, startup=false, unapplied=false, di
     }
   }
   const runtime = {...require('../desktop/runtime.cjs'),stopLocalService:()=>service.promise};
-  const electron = {app,BrowserWindow,protocol:{registerSchemesAsPrivileged(){}},
+  const electron = {app,BrowserWindow,screen:platform === 'win32' ? {getPrimaryDisplay:()=>({workArea:{x:0,y:0,width:1024,height:720}})} : undefined,protocol:{registerSchemesAsPrivileged(){}},
     dialog:{showMessageBoxSync:()=>0,showErrorBox:()=>calls.push('warning'),
       showMessageBox:async()=>{calls.push('unapplied');}}};
   const modules = {'electron':electron,'node:path':path,'node:fs':filesystem,'node:child_process':{},

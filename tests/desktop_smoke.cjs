@@ -551,6 +551,15 @@ async function main() {
     const state = await readAPI('/api/state');
     assert.equal(state.project.title, title);
     assert.equal(state.chapters.find(item => item.id === state.chapters[0].id).body, manuscript);
+    currentStep = 'prepare-chat-composer';
+    if (await page.evaluate(() => innerWidth < 1040) &&
+        !(await page.locator('#agentChatInput').isVisible())) {
+      const reopen = page.locator('[data-right-pane-reopen]');
+      assert.equal(await reopen.isVisible(), true, 'NARROW_CHAT_REOPEN_MISSING');
+      await reopen.click();
+    }
+    assert.equal(await page.locator('#agentChatInput').isVisible(), true,
+      'CHAT_COMPOSER_NOT_VISIBLE_BEFORE_DRAFT');
     currentStep = 'check-chat-draft-across-real-pages';
     await page.locator('#agentChatInput').fill(chatDraft);
     await openView('memory');

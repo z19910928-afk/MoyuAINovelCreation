@@ -1,5 +1,8 @@
 # 更新记录
 
+## v0.1.19（2027-01-01）
+- [更新说明](releases/v0.1.19.md)，修复 Windows 1024×768 小屏窗口超出可见区问题。
+
 ## 2026-12-27 · 墨屿 v0.1.16 桌面安装包发布（修复桌面端自动更新 302 跳转中断）
 
 - 将 `package.json` 与 `package-lock.json` 版本号更新为 `0.1.16`（同步 `backend/moyu_studio_ext.py` 与 `frontend/author-workspace.js` 默认版本回退值），新增 [v0.1.16 发布说明](releases/v0.1.16.md)，同步更新 `README.md` 与 `docs/desktop-packaging.md`（修正历史条目升级指向并提醒旧版需手动覆盖安装一次）。

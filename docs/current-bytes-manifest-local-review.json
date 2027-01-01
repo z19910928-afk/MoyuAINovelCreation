@@ -17,7 +17,7 @@
     {
       "path": "README.md",
       "lines": 206,
-      "sha256": "032ce384230e2cecbc40baf3606e7a23bd475dc9bd1788fa40b52fad773f8ded"
+      "sha256": "6cbc4823d2f76662555db2e0247c45249302b590fc515e61bcd050ca3b9ebc64"
     },
     {
       "path": "backend/moyu_agent_checkpoint.py",
@@ -187,7 +187,7 @@
     {
       "path": "backend/moyu_studio_ext.py",
       "lines": 15946,
-      "sha256": "338794052206570fa1e56ef54a9f7234619274a956b93cfcfaf178f62af80b9b"
+      "sha256": "74ad08eb7ee111bf87e2256e3be33060e018bb3dd372d4ff3fc616ce0440880f"
     },
     {
       "path": "backend/moyu_studio_memory.py",
@@ -271,13 +271,13 @@
     },
     {
       "path": "desktop/main.cjs",
-      "lines": 810,
-      "sha256": "03460398ed91f527102e2fbe101c2829b4daa4d1b68e71c8605523dc5e447eab"
+      "lines": 811,
+      "sha256": "ccb22528efe018df3bb2f6981e19029c101888f3a7f6fa2a59bae2934fab0eff"
     },
     {
       "path": "desktop/runtime.cjs",
-      "lines": 309,
-      "sha256": "63bd3900d81b6cabd7dc720c2f5b972c32ae5f3a30d0b5c4f811e15a866cc718"
+      "lines": 321,
+      "sha256": "cec25d7199ede0d47067daf4f5cc576be4c938f2af86cc0b4b70fd0dcfdaf072"
     },
     {
       "path": "desktop/service_entry.py",
@@ -712,7 +712,7 @@
     {
       "path": "frontend/workspace/updater.js",
       "lines": 364,
-      "sha256": "30d42d9300956693da785e461274fe283bd2c46301d9af9896d769e75d771a9f"
+      "sha256": "4534c4d70a6f277dd355945ff74806c87986b8a1615d0ab9644f7cfb579d09b8"
     },
     {
       "path": "frontend/workspace/voice.js",
@@ -777,7 +777,7 @@
     {
       "path": "package.json",
       "lines": 23,
-      "sha256": "e6c24244f07c86acbcbce154252993f213468feb23c845d9c60f4419e0949801"
+      "sha256": "1669551b5c684997f9d037dd32378c9cf726786e4e3ae9518d799c57497286c3"
     },
     {
       "path": "scripts/build_desktop.py",
@@ -1061,18 +1061,18 @@
     },
     {
       "path": "tests/desktop_runtime.test.cjs",
-      "lines": 175,
-      "sha256": "36408eb67601e52651e71c8dafb2da871541418224c23237d9ead99251712964"
+      "lines": 185,
+      "sha256": "ffc91c9005f2cc99d89e2b7747416963fcde495f4006406f47cb1e4eaf156417"
     },
     {
       "path": "tests/desktop_smoke.cjs",
-      "lines": 973,
-      "sha256": "5003b73de3cc45f911ad3cebd4f71d47ee4181f7528b2d1f55196e9778ce61e1"
+      "lines": 982,
+      "sha256": "1e63d77a83003eefb0b110c4032407b5eebb9c053b6bdd3e8aa0fd3df53b632c"
     },
     {
       "path": "tests/desktop_update_shutdown.test.cjs",
-      "lines": 365,
-      "sha256": "ae15a06eec8e014409f9078757b6ed3b7dac69987cf21734d13be1056afa7756"
+      "lines": 366,
+      "sha256": "3b3e1d3d01ad33100c2ccfc7016ad0c13687a26109fcc08a6a61677ce3dd74ec"
     },
     {
       "path": "tests/desktop_updater.test.cjs",
@@ -1732,7 +1732,7 @@
     {
       "path": "package-lock.json",
       "lines": 3652,
-      "sha256": "a6fdc1872a63fd60f73121080e0a3c94fa39ab3f4f948805cb6434c9a06fd0f3"
+      "sha256": "0b75b3bd5658db6e844fd478af891d2eb0a125c00a85197e7c9007007b436508"
     },
     {
       "path": "tests/cache_stale_window.test.cjs",
@@ -1793,6 +1793,11 @@
       "path": "tests/portable_model_credential_fixtures.py",
       "lines": 128,
       "sha256": "efa5b563e2608ce2bea8803d0a72a0332e767df425dcf8c855cfb5cfb3e35d33"
+    },
+    {
+      "path": "docs/releases/v0.1.19.md",
+      "lines": 16,
+      "sha256": "7d7c5c68ede39b9b35b89a2f972e9279ce47b4deff26d2ffcb2f04018834bb00"
     }
   ]
 }
